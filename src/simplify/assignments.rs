@@ -33,8 +33,8 @@ impl Plan<(&[Stmt], &[(Stmt, Live)])> for PlanStagedAssignment<'_, '_> {
     } = *self;
     let assignment = stored_result_fields(prefix, live | settings.cells)
       .or_else(|| staged_indexed_assignment(prefix, suffix, live, settings))
-      .or_else(|| staged_assignment(prefix, live, settings.optimization))
-      .or_else(|| staged_nonlocal_assignment(prefix, live));
+      .or_else(|| staged_result_assignment(prefix, suffix, live, settings))
+      .or_else(|| staged_assignment(prefix, live, settings.optimization));
     if let Some((start, statement)) = assignment {
       return Some(RecoveredAssignment {
         start,
@@ -184,13 +184,6 @@ fn staged_assignment(
     if let Some((start, values)) = staged_nil_padding(before_copies, *base, copied, temps) {
       return Some((start, Stmt::Set(targets, values)));
     }
-    if let Some(values) = before_copies
-      .last()
-      .and_then(|stmt| copied_results(stmt, *base, copied))
-      .filter(|values| reads(values) & temps == Live::EMPTY)
-    {
-      return Some((before_copies.len() - 1, Stmt::Set(targets, values.to_vec())));
-    }
   }
   let staged_values = |statements: &[Stmt]| {
     statements
@@ -275,40 +268,71 @@ fn staged_nil_padding(
   Some((start, values))
 }
 
-// These statements can use Lua's existing registers and RK operands.
-// A cell access or an expression that needs a temporary ends the scan.
-// SETUPVAL and SETGLOBAL also store staged results from right to left.
-// Keep every store, including repeated writes that can invoke a global
-// setter and observe the state of the other destinations.
-fn staged_nonlocal_assignment(body: &[Stmt], live: Live) -> Option<(usize, Stmt)> {
-  let mut base = None;
+// Lua stores call results from right to left. Repeated destinations
+// still receive every copy. An indexed target can also use a register
+// directly, provided the earlier stores cannot change its table or key.
+fn staged_result_assignment(
+  body: &[Stmt],
+  following: &[(Stmt, Live)],
+  live: Live,
+  settings: &Simplification<'_>,
+) -> Option<(usize, Stmt)> {
+  let cells = settings.cells;
+  let (_, Reg(base)) = single_store(body.last()?)? else {
+    return None;
+  };
+  let base = *base;
   let mut targets = Vec::new();
-  let mut has_nonlocal = false;
+  let mut indexed = Live::EMPTY;
+  let mut tables = Live::EMPTY;
   for stmt in body.iter().rev() {
-    let Stmt::Set(to, from) = stmt else { break };
-    let ([target], [Reg(value)]) = (to.as_slice(), from.as_slice()) else {
+    let Some((target, Reg(value))) = single_store(stmt) else {
       break;
     };
-    let first = *base.get_or_insert(*value);
-    if *value != first + targets.len() {
+    if *value != base + targets.len() {
       break;
     }
     match target {
-      Up(_) | Global(_) => has_nonlocal = true,
-      Reg(slot) if *slot < first => {}
+      Global(_) => {}
+      Up(index) if !tables.contains(*index) => {}
+      Field(table, key) if super::allocation::lower_rk(key, base, cells) => {
+        match table.as_ref() {
+          Reg(index) | RetainedLocal(index) if *index < base && !cells.contains(*index) => {}
+          TableUpvalue(index) => tables |= bit(*index),
+          _ => break,
+        }
+        indexed |= target.reads();
+      }
+      Reg(slot) | RetainedLocal(slot) if *slot < base && !indexed.contains(*slot) => {}
       _ => break,
     }
     targets.push(target.clone());
   }
-  let base = base?;
   let count = targets.len();
-  if !has_nonlocal || count < 2 {
+  // A call that starts above every result still reserves those slots,
+  // even if the individual stores consume their final reads.
+  if count < 2
+    || targets.iter().all(|t| matches!(t, Field(..)))
+    || following_call_at(following, base + count)
+  {
     return None;
   }
   let producer = body.len().checked_sub(count + 1)?;
   let values = copied_results(&body[producer], base, count)?;
-  let temps = crate::registers::range(base, base + count);
-  if (live | reads(values)) & temps != Live::EMPTY {
+  if (live | reads(values)) & range(base, base + count) != Live::EMPTY {
+    return None;
+  }
+  // The compiler interns assignment keys before the callee and arguments.
+  // A new key interned after the call belongs to a separate store.
+  if targets.iter().any(|t| matches!(t, Field(..)))
+    && !assignment_constants_in_order(
+      &body[..producer],
+      &targets,
+      values,
+      settings.constants,
+      |_| false,
+    )
+  {
     return None;
   }
   Some((producer, Stmt::Set(targets, values.to_vec())))
@@ -527,21 +551,32 @@ pub(crate) fn assignment_constants_in_order(
       _ => true,
     }
   }
-  let mut seen = HashSet::new();
+  // Constant indices are allocated in order. Any index below the
+  // highest one in a preceding statement has already been interned,
+  // possibly in an outer scope that is absent from this block.
+  let mut prior = 0;
   for stmt in prefix {
-    if let Stmt::Set(lhs, rhs) = stmt {
-      for expr in lhs.iter().chain(rhs) {
-        visit(expr, constants, &mut |index| {
-          seen.insert(index);
-          true
-        });
+    let mut note = |index| {
+      prior = prior.max(index + 1);
+      true
+    };
+    match stmt {
+      Stmt::Set(lhs, rhs) => {
+        for expr in lhs.iter().chain(rhs) {
+          visit(expr, constants, &mut note);
+        }
       }
+      Stmt::Call { expression, .. } => {
+        visit(expression, constants, &mut note);
+      }
+      _ => {}
     }
   }
+  let mut seen = HashSet::new();
   let mut last = None;
   targets.iter().chain(values).all(|expr| {
     visit(expr, constants, &mut |index| {
-      if already_interned(index) || !seen.insert(index) {
+      if index < prior || already_interned(index) || !seen.insert(index) {
         return true;
       }
       let ordered = last.is_none_or(|last| last < index);
@@ -1333,7 +1368,7 @@ fn staged_field_assignment(
   }
   let base = base?;
   let count = targets.len();
-  if fields == 0 || count < 2 {
+  if fields == 0 || count < 2 || following_call_at(following, base + count) {
     return None;
   }
   let (producer, values) = staged_call_values(&body[..body.len() - count], base, count)?;

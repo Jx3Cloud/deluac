@@ -253,6 +253,7 @@ impl Lift<'_> {
     let (op, base, table, key, _) = self.ins(start)?;
     let next = match op {
       6 if table < base && (key < base || key >= 256) => start + 1,
+      crate::bytecode::lua52::GETTABUP if key < base || key >= 256 => start + 1,
       4 | 5 => {
         let indexed_upvalue = op == 4
           && matches!(self.ins(start + 1), Some((4, into, ..)) if into == base + 1)

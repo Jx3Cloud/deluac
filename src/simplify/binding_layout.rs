@@ -54,11 +54,13 @@ fn keeps_result_slot(
   // lower slot is a separate assignment to an existing local,
   // whose lifetime continues after the temporaries are released.
   let assigns_call_result = keep_unused_initializers
-    && matches!(next, Stmt::Set(_, values) if matches!(values.as_slice(),
-      [Binary("+" | "-" | "*" | "/" | "%" | "^", ..)]))
     && match value {
-      Call(_, _, base) | Method(_, _, _, base) => base > r,
-      Reg(source) => source > r && is_staged_result(&remaining, *source, true),
+      Call(_, _, base) | Method(_, _, _, base) => {
+        base > r
+          && matches!(next, Stmt::Set(_, values) if matches!(values.as_slice(),
+            [Binary("+" | "-" | "*" | "/" | "%" | "^", ..)]))
+      }
+      Reg(source) => source > r && is_staged_result(remaining, *source, true),
       _ => false,
     };
   // Reuse a local already returned by the preceding guard.
@@ -114,11 +116,11 @@ fn keeps_result_slot(
   // A table and its key in lower locals can use the source register
   // directly. The extra MOVE therefore belongs to a binding of its own.
   let indexed_copy = keep_unused_initializers
-    && matches!(value, Reg(src) | RetainedLocal(src) if src < r)
+    && matches!(value, Reg(_) | RetainedLocal(_))
     && matches!(next, Stmt::Set(to, from)
       if matches!((to.as_slice(), from.as_slice()), ([Field(table, key)], [Reg(v) | RetainedLocal(v)])
         if v == r && matches!(table.as_ref(), Reg(t) | RetainedLocal(t) if t < r)
-        && matches!(key.as_ref(), Reg(k) | RetainedLocal(k) if k < r)));
+        && super::allocation::lower_rk(key, *r, Live::EMPTY)));
   indexed_copy
     || assigns_call_result
     || returns_outer_assignment

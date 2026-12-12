@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn tracks_result_slots_across_mixed_assignments_and_guards() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/result_slots.lua"),
+    concat!(
+      include_str!("roundtrip/result_slots_checks.lua"),
+      "\nreturn tostring(out.first)"
+    ),
+  )
+}
+
+#[test]
 fn keeps_upvalue_fields_and_closure_slots_across_branches() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/upvalue_fields.lua"),

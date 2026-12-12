@@ -141,18 +141,21 @@ fn store_allocations(target: &Expr, value: &Expr, code: &[u32]) -> Registers {
     // The compiler loads a field store's receiver before its closure, and
     // capture descriptors appear between CLOSURE and SETTABLE.
     (
-      Expr::Up(_) | Expr::Global(_),
+      Expr::Field(..) | Expr::Up(_) | Expr::Global(_),
       Expr::Closure {
         prototype,
         captures,
         ..
       },
     ) => code
-      .windows(captures.len() + 3)
-      .filter_map(|words| {
-        let dst = loaded_from(words[0], receiver)?;
-        (matches!(fields(words[1]), (36, a, _, _, bx) if a == dst + 1 && bx == *prototype)
-          && matches!(fields(words[words.len() - 1]), (9, a, b, c, _) if a == dst && b == key && c == dst + 1))
+      .windows(captures.len() + 2)
+      .enumerate()
+      .filter_map(|(pc,words)| {
+        let (36, base, _, _, child)=fields(words[0]) else {return None;};
+        let dst = base.checked_sub(1)?;
+        (child == *prototype
+          && matches!(fields(words[words.len() - 1]), (9, a, b, c, _) if a == dst && b == key && c == base)
+          && loaded_receiver(receiver,dst,&code[..pc]))
           .then_some(dst)
       })
       .fold(Registers::EMPTY, |found, dst| found | slot(dst)),
@@ -194,10 +197,15 @@ impl Allocation {
         if let Expr::Unary(UnaryOp::Not, inner) = first {
           first = inner;
         }
-        let confirmed = match first {
+        // A call can supply either the guard itself or the first
+        // operand of a comparison. Otherwise require the same frame
+        // at the start of each allocating arm.
+        let operand = match first {
+          Expr::Binary("==" | "~=" | "<" | "<=" | ">" | ">=", left, _, _) => left.as_ref(),
+          _ => first,
+        };
+        let confirmed = match operand {
           Expr::Call(.., base) | Expr::Method(.., base) => Some(*base),
-          // A matching field load elsewhere in the function is too
-          // weak. Require the same frame at the start of a branch.
           _ => {
             let mut arms = [yes, no]
               .into_iter()
@@ -207,6 +215,18 @@ impl Allocation {
         };
         if !search && !confirmed.is_some_and(|r| available.contains(r)) {
           return Self::default();
+        }
+        // Testing a local uses no temporary of its own. The first
+        // allocation inside the branch can reuse a slot before the test.
+        if matches!(first, Expr::Reg(_) | Expr::RetainedLocal(_)) {
+          if let Some(base) =
+            confirmed.filter(|&base| test.reads() & !Registers::below(base) == Registers::EMPTY)
+          {
+            return Allocation {
+              candidates: slot(base),
+              confirmed: Some(base),
+            };
+          }
         }
         let candidates = prepared_test(test, n);
         Allocation {
