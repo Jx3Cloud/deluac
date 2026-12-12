@@ -1,4 +1,4 @@
-use super::Function;
+use super::{Function, LuaVersion};
 use crate::bytecode::{fields, jump_target};
 
 #[derive(PartialEq, Eq)]
@@ -19,7 +19,9 @@ impl Function {
   /// Check the instructions of this prototype after collapsing equivalent
   /// Lua 5.1 boolean conversions. The caller compares number models and children.
   pub fn instructions_differ_only_in_boolean_coercion(&self, other: &Self) -> bool {
-    self.code != other.code
+    self.version() == LuaVersion::Lua51
+      && other.version() == LuaVersion::Lua51
+      && self.code != other.code
       && self.signature == other.signature
       && self.constants == other.constants
       && matches!((normalized(self), normalized(other)), (Some(a), Some(b)) if a == b)

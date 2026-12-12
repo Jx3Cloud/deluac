@@ -88,7 +88,7 @@ impl BlockRenderer<'_> {
   fn field(&self, base: usize, key: Operand) -> Result<String> {
     if let Operand::Constant(index) = key {
       if let Some(Constant::String(name)) = self.function.constants.get(index) {
-        if let Some(name) = identifier(name) {
+        if let Some(name) = super::field_identifier(self.function, name) {
           return Ok(format!("r[{base}].{name}"));
         }
       }
@@ -103,6 +103,9 @@ impl BlockRenderer<'_> {
       RegisterValue::Boolean(value) => value.to_string(),
       RegisterValue::Upvalue(index) => format!("H.get(s.up[{index}])"),
       RegisterValue::Global(index) => self.global(index)?,
+      RegisterValue::UpvalueField { index, key } => {
+        format!("H.get(s.up[{index}])[{}]", self.operand(key)?)
+      }
       RegisterValue::Field { table, key } => self.field(table, key)?,
       RegisterValue::Arithmetic {
         operator,
@@ -132,6 +135,11 @@ impl BlockRenderer<'_> {
   fn store(&self, store: Store) -> Result<String> {
     Ok(match store {
       Store::Global { name, source } => format!("{} = r[{source}]", self.global(name)?),
+      Store::UpvalueField { index, key, value } => format!(
+        "H.get(s.up[{index}])[{}] = {}",
+        self.operand(key)?,
+        self.operand(value)?
+      ),
       Store::Upvalue { index, source } => format!("H.set(s.up[{index}], r[{source}])"),
       Store::Field { table, key, value } => {
         format!("{} = {}", self.field(table, key)?, self.operand(value)?)

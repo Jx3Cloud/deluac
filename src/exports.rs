@@ -1,4 +1,4 @@
-//! Discover names published by Lua 5.1 modules that copy a table into _G.
+//! Discover names published by Lua modules that copy a table into _G.
 //! Names are lookup candidates. Executing the module in the target VM
 //! supplies the values, including computed constants and metatables.
 use crate::func::Function;
@@ -87,7 +87,10 @@ fn alias_prefix<'a>(f: &'a Function, dst: &Expr, record: usize, key: usize) -> O
 /// loops. Private nested constants and callback assignments stay private.
 pub fn published_names(f: &Function, module: &str) -> BTreeSet<String> {
   let mut public = BTreeSet::new();
-  let Some(body) = Node::lift(f, OptimizationLevel::Roundtrip).body else {
+  let Ok(main) = f.for_lift() else {
+    return public;
+  };
+  let Some(body) = Node::lift(&main, OptimizationLevel::Roundtrip).body else {
     return public;
   };
   let mut records = HashMap::new();

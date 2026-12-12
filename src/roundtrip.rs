@@ -1,6 +1,6 @@
 use anyhow::{ensure, Context, Result};
 use deluac::{
-  func::{Chunk, Function, LUA},
+  func::{Chunk, Function, LuaVersion, LUA},
   source::{
     compare_ir, render_source_with_encoding, solve_roundtrip_with_encoding, EncodingOptions,
     OptimizationLevel, BUNDLED_COMPILER,
@@ -9,11 +9,97 @@ use deluac::{
 use mlua::Lua;
 use serde_json::{json, Value};
 use std::{
+  cell::OnceCell,
   fs::{self, File},
   io::{self, BufWriter, Read, Write},
   path::Path,
   process::{Command, Stdio},
 };
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(super) enum CompilerVersion {
+  #[value(name = "5.1.2")]
+  Lua512,
+  #[value(name = "5.1.5")]
+  Lua515,
+  #[value(name = "5.2.4")]
+  Lua524,
+}
+
+impl CompilerVersion {
+  fn release(self) -> &'static str {
+    match self {
+      Self::Lua512 => "5.1.2",
+      Self::Lua515 => "5.1.5",
+      Self::Lua524 => "5.2.4",
+    }
+  }
+}
+
+pub(super) enum Compilers<'a> {
+  Selected(Compiler<'a>),
+  Auto {
+    bundled: Compiler<'a>,
+    lua52: OnceCell<Result<Compiler<'a>>>,
+  },
+}
+
+impl<'a> Compilers<'a> {
+  pub(super) fn select(
+    program: Option<&'a Path>,
+    requested: Option<CompilerVersion>,
+  ) -> Result<Self> {
+    let program = match (program, requested) {
+      (Some(path), _) => path,
+      (None, Some(CompilerVersion::Lua512)) => Path::new("luac5.1.2"),
+      (None, Some(CompilerVersion::Lua524)) => Path::new("luac5.2"),
+      (None, Some(CompilerVersion::Lua515)) => {
+        return Ok(Self::Selected(Compiler::Bundled(Lua::new())))
+      }
+      (None, None) => {
+        return Ok(Self::Auto {
+          bundled: Compiler::Bundled(Lua::new()),
+          lua52: OnceCell::new(),
+        })
+      }
+    };
+    Ok(Self::Selected(Compiler::external(program, requested)?))
+  }
+
+  pub(super) fn for_chunk(&self, chunk: &Chunk) -> Result<Option<&Compiler<'a>>> {
+    let compiler = match self {
+      Self::Selected(compiler) => compiler,
+      Self::Auto { bundled, .. } if chunk.version() == LuaVersion::Lua51 => bundled,
+      Self::Auto { lua52, .. } => {
+        let compiler = lua52.get_or_init(|| Compiler::external(Path::new("luac5.2"), None));
+        match compiler {
+          Ok(compiler) => compiler,
+          Err(e)
+            if e
+              .downcast_ref::<io::Error>()
+              .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+          {
+            return Ok(None)
+          }
+          Err(e) => anyhow::bail!("{e:#}"),
+        }
+      }
+    };
+    let version = match compiler {
+      Compiler::Bundled(_) => LuaVersion::Lua51,
+      Compiler::External { version, .. } => *version,
+    };
+    ensure!(
+      version == chunk.version(),
+      "Lua {} chunk requires a matching compiler, got Lua {version}",
+      chunk.version()
+    );
+    Ok(Some(compiler))
+  }
+}
+
+pub(super) const MISSING_COMPILER: &str =
+  "Lua 5.2 verification requires luac5.2 on PATH or --luac PROGRAM";
 
 pub(super) enum Compiler<'a> {
   Bundled(Lua),
@@ -21,26 +107,39 @@ pub(super) enum Compiler<'a> {
     program: &'a Path,
     source_dir: tempfile::TempDir,
     label: String,
+    version: LuaVersion,
   },
 }
 
 impl<'a> Compiler<'a> {
-  pub(super) fn select(program: Option<&'a Path>) -> Result<Self> {
-    let Some(program) = program else {
-      return Ok(Self::Bundled(Lua::new()));
-    };
+  fn external(program: &'a Path, requested: Option<CompilerVersion>) -> Result<Self> {
     let mut compiler = Self::External {
       program,
       source_dir: tempfile::tempdir()?,
-      label: "Lua 5.1 (external)".into(),
+      label: String::new(),
+      version: LuaVersion::Lua51,
     };
-    compiler
+    let probe = compiler
       .compile(b"return", Path::new("check.lua"))
-      .with_context(|| format!("check Lua 5.1 compiler at {}", program.display()))?;
-    if let Self::External { label, .. } = &mut compiler {
-      if let Some(version) = compiler_version(program) {
-        *label = format!("Lua {version} (external)");
-      }
+      .with_context(|| format!("check Lua compiler at {}", program.display()))?;
+    let detected = compiler_version(program);
+    if let Some(requested) = requested {
+      ensure!(
+        detected.as_deref() == Some(requested.release()),
+        "expected Lua {} from {}, got {}",
+        requested.release(),
+        program.display(),
+        detected.as_deref().unwrap_or("unknown version")
+      );
+    }
+    if let Self::External { label, version, .. } = &mut compiler {
+      *version = probe.version();
+      let release = detected.unwrap_or_else(|| version.to_string());
+      ensure!(
+        release == version.to_string() || release.starts_with(&format!("{version}.")),
+        "compiler version disagrees with bytecode header"
+      );
+      *label = format!("Lua {release} (external)");
     }
     Ok(compiler)
   }
@@ -89,10 +188,19 @@ impl<'a> Compiler<'a> {
     };
     let mut chunk = Chunk::decode(&bytecode).context("decode recompiled chunk")?;
     if matches!(self, Self::External { .. }) {
-      // Replace the compiler's temporary filename with the input chunk's
-      // relative name, just as the bundled compiler uses it for debug info.
-      chunk.main.source = name.to_string_lossy().as_bytes().to_vec();
-      chunk.main.source.push(0);
+      // Lua 5.2 stores the temporary filename in every child prototype.
+      // Keep inherited names empty when a compiler omits them.
+      fn rename(f: &mut Function, name: &[u8]) {
+        if !f.source.is_empty() {
+          f.source.clear();
+          f.source.extend_from_slice(name);
+          f.source.push(0);
+        }
+        for child in &mut f.children {
+          rename(child, name);
+        }
+      }
+      rename(&mut chunk.main, name.to_string_lossy().as_bytes());
     }
     Ok(chunk)
   }
@@ -118,6 +226,7 @@ fn compiler_version(program: &Path) -> Option<String> {
         .next()?;
       version
         .strip_prefix("5.1.")
+        .or_else(|| version.strip_prefix("5.2."))
         .filter(|patch| !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit()))
         .map(|_| version.to_owned())
     })
@@ -141,7 +250,8 @@ impl Differences {
     same_number_model: bool,
     path: &mut Vec<usize>,
   ) {
-    let signature_changed = original.signature != recompiled.signature;
+    let signature_changed =
+      original.signature != recompiled.signature || original.bindings != recompiled.bindings;
     let code_changed = original.code != recompiled.code;
     let constants_changed = original.constants != recompiled.constants;
     let children_changed = original.children.len() != recompiled.children.len();
@@ -162,14 +272,18 @@ impl Differences {
           let word = |code: &[u32]| code.get(pc).map(|word| format!("0x{word:08x}"));
           json!({"pc": pc, "original_word": word(&original.code), "recompiled_word": word(&recompiled.code)})
         });
-        prototypes.push(json!({
+        let mut detail = json!({
           "prototype": id,
           "original": prototype_shape(original),
           "recompiled": prototype_shape(recompiled),
           "instruction": instruction,
           "constant_index": first_difference(&original.constants, &recompiled.constants),
           "boolean_coercion_only": boolean_coercion_only,
-        }));
+        });
+        if let (Some(left), Some(right)) = (&original.bindings, &recompiled.bindings) {
+          detail["binding_index"] = json!(first_difference(left, right));
+        }
+        prototypes.push(detail);
       }
     }
     for (i, (left, right)) in original
@@ -207,13 +321,14 @@ fn prototype_shape(f: &Function) -> Value {
 }
 
 fn compare(
-  compiler: &Compiler<'_>,
+  compilers: &Compilers<'_>,
   path: &Path,
   bytes: &[u8],
   export: Option<&Path>,
   options: &Options<'_>,
 ) -> Result<Value> {
   let original = Chunk::decode(bytes).context("decode original chunk")?;
+  let compiler = compilers.for_chunk(&original)?.context(MISSING_COMPILER)?;
   let binary_identical = original.encode(original.layout)? == bytes;
   let (recompiled, solver) = if options.solve {
     let result = solve_roundtrip_with_encoding(&original, options.encoding, |source| {
@@ -240,6 +355,12 @@ fn compare(
   };
   let same_number_model = (original.layout.number, original.layout.integral)
     == (recompiled.layout.number, recompiled.layout.integral);
+  ensure!(
+    original.version() == recompiled.version(),
+    "verification compiler produced Lua {}, expected Lua {}",
+    recompiled.version(),
+    original.version()
+  );
   if let Some(target) = export {
     let data = recompiled
       .encode(original.layout)
@@ -259,6 +380,8 @@ fn compare(
     &mut Vec::new(),
   );
   let mut row = json!({
+    "lua_version": original.version().to_string(),
+    "compiler": compiler.label(),
     "binary_identical": binary_identical,
     "unreachable_suffix_only": same_number_model && !diff.is_empty()
       && original.main.differs_only_after_last_reachable_instruction(&recompiled.main),
@@ -309,12 +432,13 @@ pub struct Options<'a> {
   pub optimization: OptimizationLevel,
   pub encoding: EncodingOptions,
   pub luac: Option<&'a Path>,
+  pub lua_version: Option<CompilerVersion>,
   pub compare_ir: bool,
   pub solve: bool,
 }
 
 pub fn run(input: &Path, options: Options<'_>) -> Result<()> {
-  let compiler = Compiler::select(options.luac)?;
+  let compiler = Compilers::select(options.luac, options.lua_version)?;
   let metadata = fs::symlink_metadata(input).with_context(|| input.display().to_string())?;
   let root = if metadata.is_dir() {
     input

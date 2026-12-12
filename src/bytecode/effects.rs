@@ -29,6 +29,7 @@ impl RegisterValue {
     match self {
       Self::Copy(register) | Self::Unary { register, .. } => slot(register),
       Self::Field { table, key } => slot(table) | key.reads(),
+      Self::UpvalueField { key, .. } => key.reads(),
       Self::Arithmetic { left, right, .. } => left.reads() | right.reads(),
       Self::Concat { first, last } => range(first, last + 1),
       Self::Constant(_) | Self::Boolean(_) | Self::Upvalue(_) | Self::Global(_) => Registers::EMPTY,
@@ -45,6 +46,7 @@ pub(super) fn flow(operation: Operation<'_>, exit: Exit, end: usize) -> Instruct
       let reads = match store {
         Store::Upvalue { source, .. } | Store::Global { source, .. } => slot(source),
         Store::Field { table, key, value } => slot(table) | key.reads() | value.reads(),
+        Store::UpvalueField { key, value, .. } => key.reads() | value.reads(),
       };
       (reads, none, none)
     }

@@ -1,0 +1,2896 @@
+[
+  {
+    "prototypes": ["main.1"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "aerial.nvim/lua/aerial/backends/asciidoc.lua",
+      "aerial.nvim/lua/aerial/backends/markdown.lua",
+      "apioak/apioak/sys/plugin.lua",
+      "apisix/apisix/stream/plugins/mqtt-proxy.lua",
+      "blink.cmp/lua/blink/cmp/lib/cmdline_events.lua",
+      "copilot.lua/lua/copilot/client/utils.lua",
+      "dressing.nvim/lua/dressing/select/nui.lua",
+      "grug-far.nvim/lua/grug-far/render/resultsHeader.lua",
+      "kong/kong/api/routes/certificates.lua",
+      "kulala.nvim/lua/kulala/graphql/init.lua",
+      "kulala.nvim/lua/kulala/parser/request_variables.lua",
+      "lua-resty-openssl/lib/resty/openssl/x509/extension.lua",
+      "mason.nvim/lua/mason-core/installer/InstallRunner.lua",
+      "mini.nvim/lua/mini/basics.lua",
+      "neogit/lua/neogit/lib/graph/unicode.lua",
+      "neotest/lua/neotest/consumers/run.lua",
+      "nvim-cmp/lua/cmp/matcher.lua",
+      "snacks.nvim/lua/snacks/bufdelete.lua",
+      "snacks.nvim/lua/snacks/gh/init.lua",
+      "snacks.nvim/lua/snacks/picker/source/explorer.lua",
+      "snacks.nvim/lua/snacks/picker/source/grep.lua",
+      "snacks.nvim/lua/snacks/picker/util/diff.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.3.0","main.4","main.5","main.6","main.7"],
+    "counts": {"signature":10,"instructions":10,"constants":10,"child_count":5},
+    "samples": [
+      "aerial.nvim/lua/aerial/backends/lsp/callbacks.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "aerial.nvim/lua/aerial/backends/lsp/init.lua",
+      "apisix/apisix/admin/consumers.lua",
+      "apisix/apisix/admin/routes.lua",
+      "apisix/apisix/cli/env.lua",
+      "apisix/apisix/core/config_util.lua",
+      "fidget.nvim/lua/fidget/progress/display.lua",
+      "fidget.nvim/lua/fidget/spinner.lua",
+      "kong/kong/concurrency.lua",
+      "kong/kong/globalpatches.lua",
+      "kong/kong/plugins/azure-functions/handler.lua",
+      "lazydev.nvim/lua/lazydev/integrations/coq.lua",
+      "lua-resty-aws/src/resty/aws/request/signatures/v4.lua",
+      "lua-resty-session/lib/resty/session/redis.lua",
+      "luacheck/filter.lua",
+      "neo-tree.nvim/lua/neo-tree/sources/filesystem/lib/filter.lua",
+      "neotest/lua/neotest/logging.lua",
+      "nightfox.nvim/lua/nightfox/lib/shade.lua",
+      "nvim-cmp/lua/cmp/utils/autocmd.lua",
+      "nvim-lspconfig/lsp/julials.lua",
+      "nvim-lspconfig/lua/lspconfig/configs/eslint.lua",
+      "nvim-lspconfig/lua/lspconfig/configs/julials.lua",
+      "nvim-lspconfig/lua/lspconfig/configs/leanls.lua",
+      "nvim-ufo/lua/ufo/preview/init.lua",
+      "snacks.nvim/lua/snacks/picker/source/diff.lua",
+      "tokyonight.nvim/lua/tokyonight/theme.lua",
+      "which-key.nvim/lua/which-key/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.1.0","main.2","main.3"],
+    "counts": {"signature":6,"instructions":6,"constants":6,"child_count":4},
+    "samples": [
+      "aerial.nvim/lua/aerial/backends/man.lua",
+      "grug-far.nvim/lua/grug-far/engine/ripgrep/parseResults.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.8"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "apioak/apioak/admin/dao/common.lua",
+      "conform.nvim/lua/conform/runner.lua",
+      "gitsigns.nvim/lua/gitsigns/hunks.lua",
+      "lua-resty-session/lib/resty/session/memcached.lua",
+      "luasnip/lua/luasnip/util/environ.lua",
+      "nvim-treesitter-context/lua/treesitter-context/context.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0"],
+    "counts": {"signature":1,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "apioak/apioak/pdk/consul.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "apisix/apisix/balancer.lua",
+      "apisix/apisix/plugins/zipkin.lua",
+      "gitsigns.nvim/lua/gitsigns/debug/log.lua",
+      "kong/kong/clustering/rpc/concentrator.lua",
+      "kong/kong/llm/plugin/shared-filters/normalize-request.lua",
+      "lapis/lapis/spec/server.lua",
+      "lazy.nvim/lua/lazy/pkg/rockspec.lua",
+      "nvim-ufo/lua/ufo/action.lua"
+    ]
+  },
+  {
+    "prototypes": ["main"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "apisix/apisix/control/router.lua",
+      "apisix/apisix/core/ctx.lua",
+      "apisix/apisix/plugins/proxy-rewrite.lua",
+      "apisix/apisix/utils/router.lua",
+      "avante.nvim/lua/avante/providers/bedrock.lua",
+      "binaryheap/binaryheap.lua",
+      "blink.cmp/plugin/blink-cmp.lua",
+      "date/date.lua",
+      "gitsigns.nvim/lua/gitsigns/highlight.lua",
+      "inspect/inspect.lua",
+      "kong/kong/api/routes/filter_chains.lua",
+      "kong/kong/db/strategies/off/init.lua",
+      "kong/kong/llm/init.lua",
+      "kong/kong/pdk/private/phases.lua",
+      "kong/kong/plugins/ai-prompt-template/templater.lua",
+      "kong/kong/plugins/aws-lambda/handler.lua",
+      "kong/kong/reports.lua",
+      "kong/kong/runloop/balancer/targets.lua",
+      "kong/kong/tools/protobuf.lua",
+      "kong/kong/tools/string.lua",
+      "kong/kong/tools/system.lua",
+      "kong/kong/tools/time.lua",
+      "lapis/lapis/cmd/attached_server.lua",
+      "lapis/lapis/cmd/cqueues/attached_server.lua",
+      "lapis/lapis/cmd/templates/application.lua",
+      "lapis/lapis/cmd/templates/gitignore.lua",
+      "lapis/lapis/cmd/templates/models.lua",
+      "lapis/lapis/cmd/templates/spec.lua",
+      "lapis/lapis/cmd/templates/tupfile.lua",
+      "lapis/lapis/csrf.lua",
+      "lapis/lapis/db/pagination.lua",
+      "lapis/lapis/db/postgres/model.lua",
+      "lapis/lapis/db/sqlite/model.lua",
+      "lapis/lapis/environment.lua",
+      "lapis/lapis/flow.lua",
+      "lapis/lapis/init.lua",
+      "lapis/lapis/lua.lua",
+      "lapis/lapis/nginx/cache.lua",
+      "lapis/lapis/nginx/http.lua",
+      "lapis/lapis/nginx/resty_http.lua",
+      "lapis/lapis/session.lua",
+      "lapis/lapis/spec/shared.lua",
+      "lapis/lapis/spec/stack.lua",
+      "lapis/lapis/views/error.lua",
+      "lapis/lapis/views/layout.lua",
+      "lua-resty-dns-client/src/resty/dns/balancer/base.lua",
+      "lua-resty-kafka/lib/resty/kafka/scramsha.lua",
+      "lua-resty-openssl/lib/resty/openssl/auxiliary/compat.lua",
+      "lua-resty-session/lib/resty/session/file.lua",
+      "luaposix/lib/posix/_strict.lua",
+      "luarocks/src/luarocks/admin/cache.lua",
+      "luarocks/src/luarocks/admin/cmd/add.lua",
+      "luarocks/src/luarocks/admin/cmd/remove.lua",
+      "luarocks/src/luarocks/build.lua",
+      "luarocks/src/luarocks/build/cmake.lua",
+      "luarocks/src/luarocks/build/make.lua",
+      "luarocks/src/luarocks/cmd/doc.lua",
+      "luarocks/src/luarocks/cmd/init.lua",
+      "luarocks/src/luarocks/cmd/list.lua",
+      "luarocks/src/luarocks/cmd/path.lua",
+      "luarocks/src/luarocks/cmd/search.lua",
+      "luarocks/src/luarocks/cmd/show.lua",
+      "luarocks/src/luarocks/cmd/test.lua",
+      "luarocks/src/luarocks/cmd/upload.lua",
+      "luarocks/src/luarocks/config.lua",
+      "luarocks/src/luarocks/core/dir.lua",
+      "luarocks/src/luarocks/core/manif.lua",
+      "luarocks/src/luarocks/core/path.lua",
+      "luarocks/src/luarocks/core/persist.lua",
+      "luarocks/src/luarocks/core/sysdetect.lua",
+      "luarocks/src/luarocks/core/vers.lua",
+      "luarocks/src/luarocks/dir.lua",
+      "luarocks/src/luarocks/download.lua",
+      "luarocks/src/luarocks/fetch.lua",
+      "luarocks/src/luarocks/fetch/cvs.lua",
+      "luarocks/src/luarocks/fetch/git.lua",
+      "luarocks/src/luarocks/fetch/sscm.lua",
+      "luarocks/src/luarocks/fetch/svn.lua",
+      "luarocks/src/luarocks/fun.lua",
+      "luarocks/src/luarocks/loader.lua",
+      "luarocks/src/luarocks/manif.lua",
+      "luarocks/src/luarocks/pack.lua",
+      "luarocks/src/luarocks/path.lua",
+      "luarocks/src/luarocks/persist.lua",
+      "luarocks/src/luarocks/queries.lua",
+      "luarocks/src/luarocks/remove.lua",
+      "luarocks/src/luarocks/results.lua",
+      "luarocks/src/luarocks/rockspecs.lua",
+      "luarocks/src/luarocks/test/busted.lua",
+      "luarocks/src/luarocks/test/command.lua",
+      "luarocks/src/luarocks/tools/patch.lua",
+      "luarocks/src/luarocks/tools/tar.lua",
+      "luarocks/src/luarocks/type/manifest.lua",
+      "luarocks/src/luarocks/type/rockspec.lua",
+      "luarocks/src/luarocks/upload/api.lua",
+      "luarocks/src/luarocks/upload/multipart.lua",
+      "luarocks/src/luarocks/util.lua",
+      "luasnip/lua/luasnip/nodes/util/trig_engines.lua",
+      "luasnip/lua/luasnip/util/log.lua",
+      "luatz/luatz/timetable.lua",
+      "mason.nvim/lua/mason-core/log.lua",
+      "neogit/lua/neogit/lib/color.lua",
+      "neotest/lua/neotest/lib/file/init.lua",
+      "neotest/lua/neotest/lib/subprocess.lua",
+      "neotest/lua/neotest/lib/ui/init.lua",
+      "nui.nvim/lua/nui/input/init.lua",
+      "nui.nvim/lua/nui/line/init.lua",
+      "nui.nvim/lua/nui/menu/init.lua",
+      "nui.nvim/lua/nui/popup/border.lua",
+      "nui.nvim/lua/nui/popup/init.lua",
+      "nui.nvim/lua/nui/split/init.lua",
+      "nui.nvim/lua/nui/table/init.lua",
+      "nui.nvim/lua/nui/text/init.lua",
+      "nui.nvim/lua/nui/tree/init.lua",
+      "nvim-cmp/lua/cmp/utils/char.lua",
+      "nvim-cmp/lua/cmp/utils/misc.lua",
+      "onedark.nvim/lua/onedark/highlights.lua",
+      "penlight/Set.lua",
+      "penlight/utils.lua",
+      "pgmoon/pgmoon/util.lua",
+      "vusted/lua/vusted/helper.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.10","main.11","main.15"],
+    "counts": {"signature":4,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "apisix/apisix/core/config_etcd.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.5","main.6","main.7","main.10"],
+    "counts": {"signature":5,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "apisix/apisix/core/table.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.6","main.11","main.12","main.13"],
+    "counts": {"signature":5,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "apisix/apisix/core/utils.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.8"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "apisix/apisix/init.lua",
+      "kulala.nvim/lua/kulala/ui/env_manager.lua",
+      "obsidian.nvim/lua/obsidian/picker/fzf.lua",
+      "snacks.nvim/lua/snacks/image/convert.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.4.0"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "apisix/apisix/plugins/http-logger.lua"
+    ]
+  },
+  {
+    "prototypes": ["main"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "apisix/apisix/plugins/limit-count.lua",
+      "lua_cliargs/src/cliargs/printer.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.10"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "apisix/apisix/plugins/wolf-rbac.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.2.0"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "apisix/apisix/ssl/router/radixtree_sni.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "apisix/apisix/utils/log-util.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.2.0","main.2.1","main.2.2","main.2.3","main.3","main.4","main.5"],
+    "counts": {"signature":11,"instructions":11,"constants":11,"child_count":6},
+    "samples": [
+      "avante.nvim/lua/avante/acp_session_selector.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.0.0","main.0.1"],
+    "counts": {"signature":3,"instructions":2,"constants":1,"child_count":1},
+    "samples": [
+      "avante.nvim/lua/avante/libs/ReAct_parser2.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.40.0"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "avante.nvim/lua/avante/libs/acp_client.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6","main.18.1"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "avante.nvim/lua/avante/llm.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1.0"],
+    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "avante.nvim/lua/avante/llm_tools/helpers.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "avante.nvim/lua/avante/providers/gemini.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.8"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "avante.nvim/lua/avante/providers/ollama.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.7","main.8"],
+    "counts": {"signature":3,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "avante.nvim/lua/avante/providers/watsonx_code_assistant.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5","main.5.0","main.5.2","main.5.3","main.5.4"],
+    "counts": {"signature":4,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "avante.nvim/lua/avante/repo_map.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.2.0"],
+    "counts": {"signature":2,"instructions":2,"constants":1,"child_count":1},
+    "samples": [
+      "avante.nvim/lua/avante/ui/button_group_line.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1","main.1.5"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "avante.nvim/lua/avante/ui/confirm.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0.0.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "avante.nvim/lua/avante/ui/input/providers/dressing.lua"
+    ]
+  },
+  {
+    "prototypes": ["main"],
+    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "avante.nvim/lua/avante/utils/logo.lua",
+      "gitsigns.nvim/lua/gitsigns/config.lua",
+      "luasnip/lua/luasnip/loaders/from_vscode.lua",
+      "mason.nvim/lua/mason-core/platform.lua",
+      "mason.nvim/lua/mason/settings.lua",
+      "neogit/lua/neogit/buffers/common.lua",
+      "plenary.nvim/lua/plenary/async_lib/util.lua",
+      "snacks.nvim/lua/snacks/init.lua",
+      "snacks.nvim/lua/snacks/picker/config/defaults.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.20"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "basexx/basexx.lua",
+      "kong/kong/plugins/statsd/log.lua",
+      "kong/kong/runloop/plugins_iterator.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.8","main.11"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "blink.cmp/lua/blink/cmp/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.4.1.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "blink.cmp/lua/blink/cmp/lib/buffer_events.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.6"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "blink.cmp/lua/blink/cmp/signature/window.lua",
+      "neo-tree.nvim/lua/neo-tree/git/parser.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.27"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "blink.cmp/lua/blink/cmp/sources/snippets/default/builtin.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "blink.cmp/lua/blink/cmp/sources/snippets/default/scan.lua",
+      "fidget.nvim/lua/fidget/notification/window.lua",
+      "grug-far.nvim/lua/grug-far/engine/ripgrep/replace.lua",
+      "kong/kong/conf_loader/parse.lua",
+      "kong/kong/llm/drivers/azure.lua",
+      "kong/kong/llm/drivers/mistral.lua",
+      "kong/kong/pdk/vault.lua",
+      "kong/kong/runloop/balancer/init.lua",
+      "kong/kong/runloop/plugin_servers/process.lua",
+      "kulala.nvim/lua/kulala/ui/winbar.lua",
+      "lua-resty-openssl/lib/resty/openssl/provider_key.lua",
+      "lua_cliargs/src/cliargs/core.lua",
+      "mason.nvim/lua/mason-vendor/zzlib/inflate-bit32.lua",
+      "neogit/lua/neogit/lib/graph/kitty.lua",
+      "nvim-ufo/lua/ufo/fold/driver.lua",
+      "nvim-ufo/lua/ufo/provider/lsp/init.lua",
+      "obsidian.nvim/lua/obsidian/picker/mini.lua",
+      "render-markdown.nvim/lua/render-markdown/integ/coq.lua",
+      "snacks.nvim/lua/snacks/animate/init.lua",
+      "snacks.nvim/lua/snacks/explorer/git.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5.16","main.5.16.0"],
+    "counts": {"signature":2,"instructions":2,"constants":1,"child_count":1},
+    "samples": [
+      "busted/busted/core.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0.14","main.0.14.0"],
+    "counts": {"signature":2,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "busted/busted/modules/cli.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.0.6"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "busted/busted/runner.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9","main.9.0","main.9.3","main.9.4","main.9.6"],
+    "counts": {"signature":5,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "conform.nvim/lua/conform/formatters/injected.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9.0"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "copilot.lua/lua/copilot/client/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1","main.1.1","main.1.2"],
+    "counts": {"signature":3,"instructions":3,"constants":1,"child_count":2},
+    "samples": [
+      "copilot.lua/lua/copilot/health.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "copilot.lua/lua/copilot/lsp/nodejs.lua",
+      "kong/kong/tls/plugins/certificate.lua",
+      "lua-resty-openssl/lib/resty/openssl/dh.lua",
+      "lua-resty-openssl/lib/resty/openssl/kdf.lua",
+      "lua-resty-openssl/lib/resty/openssl/rsa.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.33.1","main.33.1.1","main.33.1.2"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "copilot.lua/lua/copilot/lsp/store.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12"],
+    "counts": {"signature":14,"instructions":14,"constants":14,"child_count":5},
+    "samples": [
+      "dkjson/dkjson.lua",
+      "kong/kong/resty/dns/client.lua",
+      "lapis/lapis/nginx.lua",
+      "luarocks/src/luarocks/vendor/dkjson.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.19","main.19.0"],
+    "counts": {"signature":1,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "dressing.nvim/lua/dressing/input.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.14"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "etlua/etlua.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.8"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "fidget.nvim/lua/fidget/poll.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1","main.2.0","main.4"],
+    "counts": {"signature":1,"instructions":3,"constants":1,"child_count":0},
+    "samples": [
+      "fidget.nvim/lua/fidget/progress/lsp.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.4"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "flash.nvim/lua/flash/highlight.lua",
+      "grug-far.nvim/lua/grug-far/farBuffer.lua",
+      "kong/kong/db/schema/metaschema.lua",
+      "lua-resty-aws/src/resty/aws/request/build.lua",
+      "mini.nvim/lua/mini/comment.lua",
+      "neo-tree.nvim/lua/neo-tree/trash/freedesktop.lua",
+      "snacks.nvim/lua/snacks/image/inline.lua",
+      "snacks.nvim/lua/snacks/picker/source/lsp/config.lua",
+      "trouble.nvim/lua/trouble/spec.lua",
+      "trouble.nvim/lua/trouble/view/text.lua",
+      "which-key.nvim/lua/which-key/icons.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.8.0","main.8.0.0"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "flash.nvim/lua/flash/labeler.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.9","main.10","main.11","main.15","main.16","main.17","main.21","main.25","main.26","main.27","main.28","main.31","main.32","main.34","main.35","main.37","main.38","main.40","main.41","main.42","main.43","main.45","main.46","main.47","main.49","main.50","main.52","main.53","main.54","main.55","main.56","main.57","main.58","main.60","main.61","main.63","main.70","main.72","main.77","main.79","main.80","main.82","main.83","main.84","main.85","main.87","main.89","main.90","main.91","main.92","main.93"],
+    "counts": {"signature":51,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "fun/fun.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.14.10"],
+    "counts": {"signature":1,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "gitsigns.nvim/lua/gitsigns/actions/blame.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.1","main.1.0"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "gitsigns.nvim/lua/gitsigns/actions/show_commit.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.15","main.15.0","main.15.0.0"],
+    "counts": {"signature":3,"instructions":4,"constants":2,"child_count":1},
+    "samples": [
+      "gitsigns.nvim/lua/gitsigns/async.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5"],
+    "counts": {"signature":1,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "gitsigns.nvim/lua/gitsigns/cache.lua"
+    ]
+  },
+  {
+    "prototypes": ["main"],
+    "counts": {"signature":1,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "gitsigns.nvim/lua/gitsigns/manager.lua",
+      "lapis/lapis/util/encoding.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.4","main.4.0"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "gitsigns.nvim/lua/gitsigns/signs.lua",
+      "neo-tree.nvim/lua/neo-tree/setup/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.7","main.15"],
+    "counts": {"signature":1,"instructions":2,"constants":1,"child_count":0},
+    "samples": [
+      "gitsigns.nvim/lua/gitsigns/system/compat.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.0.1","main.0.2","main.0.3","main.0.4","main.0.5","main.0.6"],
+    "counts": {"signature":7,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "grug-far.nvim/lua/grug-far/actions/search.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "grug-far.nvim/lua/grug-far/engine/astgrep/replace.lua",
+      "kong/kong/api/routes/kong.lua",
+      "kong/kong/plugins/grpc-gateway/deco.lua",
+      "kong/kong/plugins/zipkin/reporter.lua",
+      "kong/kong/runloop/balancer/least_connections.lua",
+      "kong/kong/tools/uri.lua",
+      "lua-resty-openssl/lib/resty/openssl/asn1.lua",
+      "luarocks/src/luarocks/cmd/build.lua",
+      "neo-tree.nvim/lua/neo-tree/clipboard/init.lua",
+      "nvim-surround/lua/nvim-surround/init.lua",
+      "obsidian.nvim/lua/obsidian/yaml/parser.lua",
+      "orgmode/lua/orgmode/colors/highlighter/foldtext.lua",
+      "snacks.nvim/lua/snacks/util/init.lua",
+      "todo-comments.nvim/lua/todo-comments/config.lua",
+      "which-key.nvim/lua/which-key/text.lua",
+      "which-key.nvim/lua/which-key/win.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "grug-far.nvim/lua/grug-far/engine/astgrep/search.lua",
+      "kong/kong/llm/drivers/llama2.lua",
+      "kong/kong/plugins/key-auth/handler.lua",
+      "kong/kong/plugins/zipkin/span.lua",
+      "obsidian.nvim/lua/obsidian/resolvers.lua",
+      "snacks.nvim/lua/snacks/words.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11","main.12","main.22"],
+    "counts": {"signature":1,"instructions":3,"constants":1,"child_count":0},
+    "samples": [
+      "heirline.nvim/lua/heirline/statusline.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.7"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/api/arguments_decoder.lua",
+      "kong/kong/llm/drivers/openai.lua",
+      "mini.nvim/lua/mini/hues.lua",
+      "noice.nvim/lua/noice/ui/cmdline.lua",
+      "snacks.nvim/lua/snacks/gitbrowse.lua",
+      "snacks.nvim/lua/snacks/scratch.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.10","main.17.1"],
+    "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/api/endpoints.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.0.0","main.0.0.0"],
+    "counts": {"signature":3,"instructions":3,"constants":2,"child_count":1},
+    "samples": [
+      "kong/kong/api/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/cluster_events/init.lua",
+      "kong/kong/resty/mlcache/ipc.lua",
+      "lua-resty-dns-client/src/resty/dns/balancer/least_connections.lua",
+      "lua-resty-mlcache/lib/resty/mlcache/ipc.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.3"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/clustering/compat/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.21","main.21.2"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/cmd/utils/prefix_handler.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6","main.6.0","main.6.1","main.6.5"],
+    "counts": {"signature":3,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/conf_loader/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.13.0","main.18"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/db/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.40","main.44","main.45","main.46","main.47","main.52","main.53","main.54","main.55","main.57","main.59","main.65","main.67","main.72","main.77","main.79","main.80","main.81","main.82","main.83"],
+    "counts": {"signature":19,"instructions":7,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/db/schema/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.19"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/db/strategies/postgres/connector.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.17"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/dns/client.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.6","main.10","main.11","main.12","main.13","main.16","main.18","main.20","main.21","main.22","main.23","main.25","main.26","main.27","main.29","main.30","main.31","main.32","main.35","main.39"],
+    "counts": {"signature":21,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.12","main.16"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/llm/drivers/anthropic.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/llm/drivers/bedrock.lua",
+      "kong/kong/timing/context.lua",
+      "mini.nvim/lua/mini/bufremove.lua",
+      "neo-tree.nvim/lua/neo-tree/ui/selector.lua",
+      "trouble.nvim/lua/trouble/view/window.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.3","main.9"],
+    "counts": {"signature":0,"instructions":3,"constants":2,"child_count":0},
+    "samples": [
+      "kong/kong/llm/drivers/cohere.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.14"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/llm/drivers/gemini.lua",
+      "mini.nvim/lua/mini/tabline.lua",
+      "which-key.nvim/lua/which-key/node.lua",
+      "which-key.nvim/lua/which-key/view.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.7","main.8"],
+    "counts": {"signature":2,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/observability/otlp/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.8.0","main.9","main.12","main.14","main.15","main.16","main.18","main.19","main.20","main.21","main.22","main.23"],
+    "counts": {"signature":21,"instructions":7,"constants":5,"child_count":5},
+    "samples": [
+      "kong/kong/pdk/log.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0.19","main.0.20"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/pdk/request.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1","main.1.16"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/pdk/service/request.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2","main.3","main.3.4"],
+    "counts": {"signature":3,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/pdk/service/response.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.4"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/plugins/aws-lambda/request-util.lua",
+      "luacheck/stages/parse_inline_options.lua",
+      "neo-tree.nvim/lua/neo-tree/sources/filesystem/lib/filter_external.lua",
+      "obsidian.nvim/lua/obsidian/fs.lua"
+    ]
+  },
+  {
+    "prototypes": ["main"],
+    "counts": {"signature":1,"instructions":1,"constants":1,"child_count":1},
+    "samples": [
+      "kong/kong/plugins/datadog/schema.lua",
+      "kong/kong/plugins/statsd/schema.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.15"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/plugins/hmac-auth/access.lua",
+      "luacheck/config.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9","main.12","main.18"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/plugins/oauth2/access.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2","main.3","main.4","main.5","main.6"],
+    "counts": {"signature":6,"instructions":4,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/plugins/oauth2/secret.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1","main.1.0","main.1.1"],
+    "counts": {"signature":3,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "kong/kong/plugins/pre-function/_handler.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/plugins/proxy-cache/api.lua",
+      "lua-resty-openssl/lib/resty/openssl/ec.lua",
+      "nvim-lspconfig/lua/lspconfig/configs.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6","main.7"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/plugins/proxy-cache/handler.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/resty/ctx.lua",
+      "kulala.nvim/lua/kulala/ui/request_manager.lua",
+      "lua_cliargs/src/cliargs/utils/disect.lua",
+      "lua_cliargs/src/cliargs/utils/disect_argument.lua",
+      "nvim-lspconfig/lsp/matlab_ls.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5","main.12","main.20","main.22","main.23"],
+    "counts": {"signature":1,"instructions":5,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/resty/mlcache/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.7","main.8","main.9","main.10","main.12","main.14","main.17"],
+    "counts": {"signature":8,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/router/atc.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.13"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/router/fields.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.8","main.43","main.43.0"],
+    "counts": {"signature":1,"instructions":4,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/router/traditional.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/runloop/balancer/balancers.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.4.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/runloop/balancer/healthcheckers.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2","main.3","main.8","main.10","main.11","main.12","main.13","main.14","main.15","main.16","main.19","main.20","main.21","main.22","main.23","main.25","main.27","main.28","main.29","main.30","main.31","main.34","main.34.1","main.34.2","main.34.3","main.35","main.36","main.38","main.39","main.40"],
+    "counts": {"signature":31,"instructions":8,"constants":4,"child_count":3},
+    "samples": [
+      "kong/kong/runloop/handler.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.16","main.16.0","main.16.0.0","main.16.1"],
+    "counts": {"signature":4,"instructions":5,"constants":4,"child_count":2},
+    "samples": [
+      "kong/kong/runloop/plugin_servers/plugin.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12","main.13","main.14","main.15"],
+    "counts": {"signature":17,"instructions":16,"constants":17,"child_count":5},
+    "samples": [
+      "kong/kong/runloop/plugin_servers/rpc/mp_rpc.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.5","main.6","main.8","main.11","main.12","main.13","main.18","main.21","main.25"],
+    "counts": {"signature":12,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/runloop/plugin_servers/rpc/pb_rpc.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.14","main.14.0"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "kong/kong/runloop/wasm.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.14"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/tools/http.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.16"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/tools/ip.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/tools/rand.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.9","main.14"],
+    "counts": {"signature":3,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kong/kong/tools/table.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.15.1"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kulala.nvim/lua/kulala/cmd/websocket.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kulala.nvim/lua/kulala/config/init.lua",
+      "luassert/matchers/core.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.45","main.46"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "kulala.nvim/lua/kulala/ui/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.35"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "kulala.nvim/lua/kulala/ui/markdown.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.17","main.38"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "kulala.nvim/lua/kulala/utils/fs.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.3"],
+    "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/application/route_group.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.14.0","main.14.0.0","main.20","main.25","main.27","main.30"],
+    "counts": {"signature":6,"instructions":4,"constants":2,"child_count":1},
+    "samples": [
+      "lapis/lapis/application.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.8","main.9","main.14"],
+    "counts": {"signature":0,"instructions":4,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/cmd/actions.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.0.0","main.9"],
+    "counts": {"signature":0,"instructions":4,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/cmd/cqueues.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.3","main.4.0"],
+    "counts": {"signature":0,"instructions":4,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/cmd/nginx/config.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.10"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/cmd/path.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.1","main.2"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/cmd/templates/migration.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/cmd/templates/nginx/config.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.3"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/cmd/templates/rockspec.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2","main.6"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/cmd/util.lua",
+      "lua-resty-aws/src/resty/aws/utils.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.1","main.2","main.3","main.4","main.5","main.6","main.8","main.9","main.10"],
+    "counts": {"signature":10,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/config.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.6"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/cqueues.lua",
+      "luarocks/src/luarocks/search.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.16","main.16.1","main.16.3","main.16.6","main.17"],
+    "counts": {"signature":2,"instructions":6,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/base.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.4","main.6","main.7","main.9","main.11","main.18","main.24","main.30","main.33"],
+    "counts": {"signature":5,"instructions":6,"constants":1,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/base_model.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.4","main.12"],
+    "counts": {"signature":5,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/migrations.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.6","main.11","main.15","main.15.0","main.16.4"],
+    "counts": {"signature":1,"instructions":6,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/model/relations.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.4","main.5"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/mysql/model.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.1","main.3","main.11"],
+    "counts": {"signature":0,"instructions":4,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/mysql/schema.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.1"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/mysql.lua",
+      "lapis/lapis/nginx/context.lua",
+      "luarocks/src/luarocks/admin/index.lua",
+      "luarocks/src/luarocks/cmd/install.lua",
+      "luarocks/src/luarocks/test.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.1"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/postgres/parse_clause.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.1","main.3"],
+    "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/postgres/schema.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.9","main.9.0"],
+    "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/postgres.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/sqlite/schema.lua",
+      "plenary.nvim/lua/plenary/strings.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.4"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/db/sqlite.lua",
+      "luarocks/src/luarocks/type_check.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.8","main.13","main.13.0","main.13.1","main.13.2"],
+    "counts": {"signature":4,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/etlua.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.4","main.5","main.6","main.7","main.10","main.15","main.17","main.18","main.19","main.24","main.32","main.36"],
+    "counts": {"signature":9,"instructions":6,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/html.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2","main.3","main.4","main.6","main.7","main.8"],
+    "counts": {"signature":6,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/logging.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.15"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/moonscript/widget_optimizer.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.6","main.14"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/request.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.1","main.2","main.3"],
+    "counts": {"signature":0,"instructions":4,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/router.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/spec/db.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.1","main.4","main.4.3","main.4.15","main.6"],
+    "counts": {"signature":2,"instructions":5,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/spec/request.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.1"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/spec.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0"],
+    "counts": {"signature":2,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/util/functions.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/util/utf8.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.5","main.6","main.7","main.8","main.9","main.12","main.13.0","main.15","main.16","main.17","main.18","main.19","main.23","main.24","main.27","main.29","main.30"],
+    "counts": {"signature":20,"instructions":4,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/util.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.6","main.7","main.8","main.9","main.10","main.13","main.15","main.16","main.19","main.21","main.22","main.23","main.25","main.26","main.28","main.30","main.31","main.32","main.33","main.34","main.35","main.37","main.38","main.40"],
+    "counts": {"signature":22,"instructions":8,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/validate/types.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.15"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lapis/lapis/validate.lua",
+      "lua-resty-template/lib/resty/template.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.16","main.16.0"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "lazy.nvim/lua/lazy/core/cache.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.4"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lazy.nvim/lua/lazy/core/handler/keys.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5","main.9","main.9.1","main.19"],
+    "counts": {"signature":3,"instructions":3,"constants":1,"child_count":0},
+    "samples": [
+      "lazy.nvim/lua/lazy/core/loader.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.4","main.4.0"],
+    "counts": {"signature":2,"instructions":2,"constants":1,"child_count":1},
+    "samples": [
+      "lazy.nvim/lua/lazy/core/meta.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9","main.9.0","main.9.2"],
+    "counts": {"signature":3,"instructions":2,"constants":1,"child_count":1},
+    "samples": [
+      "lazy.nvim/lua/lazy/core/plugin.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.19"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "lazy.nvim/lua/lazy/core/util.lua",
+      "mason.nvim/lua/mason/ui/instance.lua",
+      "mini.nvim/lua/mini/jump.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.11.0","main.12","main.12.0"],
+    "counts": {"signature":16,"instructions":16,"constants":16,"child_count":5},
+    "samples": [
+      "lazy.nvim/lua/lazy/view/commands.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.10.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "lazy.nvim/lua/lazy/view/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.17"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "lazy.nvim/lua/lazy/view/render.lua",
+      "oil.nvim/lua/oil/columns.lua",
+      "telescope.nvim/lua/telescope/utils.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.17","main.45","main.45.0","main.52"],
+    "counts": {"signature":3,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "ldoc/ldoc/doc.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.19","main.19.0","main.19.1","main.19.2","main.28","main.31","main.31.0","main.31.1"],
+    "counts": {"signature":7,"instructions":4,"constants":3,"child_count":1},
+    "samples": [
+      "ldoc/ldoc/lang.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12"],
+    "counts": {"signature":12,"instructions":14,"constants":14,"child_count":5},
+    "samples": [
+      "ldoc/ldoc/lexer.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.42"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "ldoc/ldoc/markdown.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.18"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "ldoc/ldoc.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.9","main.10","main.11","main.12"],
+    "counts": {"signature":5,"instructions":2,"constants":1,"child_count":0},
+    "samples": [
+      "lpeg_patterns/lpeg_patterns/http.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0.1"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "lua-resty-aws/src/resty/aws/credentials/RemoteCredentials.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11","main.11.0","main.12","main.12.0","main.12.1","main.12.2"],
+    "counts": {"signature":6,"instructions":5,"constants":5,"child_count":3},
+    "samples": [
+      "lua-resty-aws/src/resty/aws/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.10","main.11","main.12","main.14","main.15","main.21","main.22","main.23","main.24","main.25","main.26","main.28","main.29","main.30","main.32"],
+    "counts": {"signature":16,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "lua-resty-aws/src/resty/aws/request/validate.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12"],
+    "counts": {"signature":13,"instructions":14,"constants":14,"child_count":5},
+    "samples": [
+      "lua-resty-dns-client/src/resty/dns/client.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.12","main.37"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lua-resty-healthcheck/lib/resty/healthcheck.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.12","main.18.0","main.23","main.25","main.29","main.36"],
+    "counts": {"signature":3,"instructions":6,"constants":0,"child_count":0},
+    "samples": [
+      "lua-resty-http/lib/resty/http.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12","main.13","main.14","main.15","main.16","main.19","main.22","main.24","main.25","main.28","main.29","main.30","main.31","main.32","main.34","main.35","main.36","main.37","main.38","main.39","main.40"],
+    "counts": {"signature":33,"instructions":5,"constants":2,"child_count":3},
+    "samples": [
+      "lua-resty-jwt/lib/resty/evp.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.1","main.2","main.3","main.4","main.6","main.7","main.10","main.11","main.12","main.14","main.15","main.16","main.19","main.20","main.21","main.22","main.24"],
+    "counts": {"signature":17,"instructions":3,"constants":3,"child_count":2},
+    "samples": [
+      "lua-resty-ljsonschema/src/resty/ljsonschema/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.15","main.22","main.25","main.32","main.33","main.34","main.35"],
+    "counts": {"signature":1,"instructions":8,"constants":0,"child_count":0},
+    "samples": [
+      "lua-resty-mlcache/lib/resty/mlcache.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3","main.6","main.7"],
+    "counts": {"signature":2,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "lua-resty-openssl/lib/resty/openssl/auxiliary/jwk.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.2","main.3","main.4","main.5","main.6","main.7"],
+    "counts": {"signature":8,"instructions":3,"constants":3,"child_count":2},
+    "samples": [
+      "lua-resty-openssl/lib/resty/openssl/auxiliary/nginx_c.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7"],
+    "counts": {"signature":9,"instructions":4,"constants":4,"child_count":3},
+    "samples": [
+      "lua-resty-openssl/lib/resty/openssl/auxiliary/nginx_legacy.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12","main.13","main.14","main.15","main.16","main.17","main.18","main.19","main.20","main.21","main.22","main.23","main.24","main.25","main.26","main.27","main.29","main.30","main.31","main.32","main.33","main.34","main.35","main.36","main.37","main.38"],
+    "counts": {"signature":39,"instructions":3,"constants":3,"child_count":2},
+    "samples": [
+      "lua-resty-openssl/lib/resty/openssl/bn.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.11"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lua-resty-openssl/lib/resty/openssl/cipher.lua",
+      "luarocks/src/luarocks/core/util.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.4"],
+    "counts": {"signature":5,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "lua-resty-openssl/lib/resty/openssl/ctx.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.5","main.8","main.9","main.12"],
+    "counts": {"signature":1,"instructions":5,"constants":0,"child_count":0},
+    "samples": [
+      "lua-resty-openssl/lib/resty/openssl/pkey.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.2.0","main.2.3","main.2.4","main.2.5","main.2.7","main.2.8"],
+    "counts": {"signature":7,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "lua-resty-openssl/lib/resty/openssl.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5","main.9"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lua-resty-requests/lib/resty/requests/adapter.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "lua-resty-requests/lib/resty/requests/response.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.23","main.25","main.33","main.38","main.48","main.49"],
+    "counts": {"signature":1,"instructions":6,"constants":0,"child_count":0},
+    "samples": [
+      "lua-resty-session/lib/resty/session.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.2.0","main.5"],
+    "counts": {"signature":2,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "lua_cliargs/src/cliargs/parser.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12"],
+    "counts": {"signature":14,"instructions":14,"constants":13,"child_count":5},
+    "samples": [
+      "luacheck/lexer.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.36"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luacheck/parser.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2","main.4","main.5","main.6","main.11","main.13","main.14","main.15","main.16","main.17","main.18"],
+    "counts": {"signature":11,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luacov/src/luacov/reporter/html.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.2.0","main.2.1"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "luacov/src/luacov/reporter.lua",
+      "snacks.nvim/lua/snacks/gh/buf.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.22"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luacov/src/luacov/runner.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.21"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luaposix/lib/posix/deprecated.lua",
+      "penlight/lexer.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.11","main.12"],
+    "counts": {"signature":13,"instructions":2,"constants":0,"child_count":1},
+    "samples": [
+      "luaposix/lib/posix/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.4"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/build/builtin.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.6.0","main.11"],
+    "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/cmd/config.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/cmd/make.lua",
+      "luarocks/src/luarocks/cmd/new_version.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/cmd/which.lua",
+      "nvim-lspconfig/lsp/vala_ls.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.13"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/cmd/write_rockspec.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.5","main.18","main.19","main.21","main.21.0","main.21.1","main.21.3"],
+    "counts": {"signature":8,"instructions":5,"constants":3,"child_count":2},
+    "samples": [
+      "luarocks/src/luarocks/cmd.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.8","main.8.1","main.8.3","main.8.4","main.8.5"],
+    "counts": {"signature":5,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/core/cfg.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.15","main.16"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/deps.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.27"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/fs/lua.lua",
+      "plenary.nvim/lua/plenary/path.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/fs/tools.lua",
+      "luassert/formatters/init.lua",
+      "neo-tree.nvim/lua/neo-tree/sources/common/file-nesting.lua",
+      "telescope.nvim/lua/telescope/pickers/layout_strategies.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2","main.2.0"],
+    "counts": {"signature":2,"instructions":3,"constants":2,"child_count":1},
+    "samples": [
+      "luarocks/src/luarocks/fs.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.8"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/manif/writer.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.23"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/repos.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.22"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "luarocks/src/luarocks/tools/zip.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.8.0.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luasnip/lua/luasnip/extras/_treesitter.lua",
+      "noice.nvim/lua/noice/text/markdown.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11","main.11.0"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luasnip/lua/luasnip/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2.1","main.2.1.0"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luasnip/lua/luasnip/loaders/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.16","main.16.0"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luasnip/lua/luasnip/nodes/util/snippet_string.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.1.0","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12"],
+    "counts": {"signature":15,"instructions":15,"constants":15,"child_count":6},
+    "samples": [
+      "luasnip/lua/luasnip/nodes/util.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.24"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luasnip/lua/luasnip/util/_builtin_vars.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.12","main.12.0"],
+    "counts": {"signature":2,"instructions":2,"constants":1,"child_count":0},
+    "samples": [
+      "luasnip/lua/luasnip/util/parser/ast_utils.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.12"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luasnip/lua/luasnip/util/path.lua",
+      "neo-tree.nvim/lua/neo-tree/sources/common/preview.lua",
+      "obsidian.nvim/lua/obsidian/completion/sources/refs.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.14"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "luassert/util.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.10","main.62","main.165"],
+    "counts": {"signature":0,"instructions":4,"constants":0,"child_count":0},
+    "samples": [
+      "luaunit/luaunit.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.0.1","main.0.2"],
+    "counts": {"signature":3,"instructions":3,"constants":3,"child_count":2},
+    "samples": [
+      "mason.nvim/lua/mason-core/fetch.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.3.0","main.4","main.5"],
+    "counts": {"signature":8,"instructions":8,"constants":7,"child_count":5},
+    "samples": [
+      "mason.nvim/lua/mason-core/installer/compiler/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.19.0","main.19.0.0"],
+    "counts": {"signature":1,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "mason.nvim/lua/mason-core/installer/compiler/link.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2.0","main.2.0.0","main.2.0.1","main.2.0.1.0"],
+    "counts": {"signature":4,"instructions":4,"constants":4,"child_count":2},
+    "samples": [
+      "mason.nvim/lua/mason-core/installer/managers/common.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.12","main.12.0"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "mason.nvim/lua/mason-core/process.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11"],
+    "counts": {"signature":13,"instructions":13,"constants":13,"child_count":5},
+    "samples": [
+      "mason.nvim/lua/mason-registry/sources/file.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.32","main.61"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/ai.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.52.2","main.77"],
+    "counts": {"signature":1,"instructions":2,"constants":1,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/align.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.30.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/animate.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6","main.11"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/bracketed.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.12"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/cmdline.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.7","main.25"],
+    "counts": {"signature":0,"instructions":3,"constants":2,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/colors.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5","main.30","main.55"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/completion.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.41.2","main.49"],
+    "counts": {"signature":1,"instructions":2,"constants":1,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/deps.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.44","main.45","main.49","main.63.0"],
+    "counts": {"signature":1,"instructions":4,"constants":2,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/diff.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.39","main.39.0"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "mini.nvim/lua/mini/doc.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.19.3","main.52.6"],
+    "counts": {"signature":0,"instructions":2,"constants":2,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/extra.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.15","main.99"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/files.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6","main.15","main.17.0.0","main.19.0","main.33","main.38","main.56","main.62"],
+    "counts": {"signature":2,"instructions":8,"constants":5,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/git.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.24"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/hipatterns.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.10","main.24"],
+    "counts": {"signature":1,"instructions":2,"constants":1,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/icons.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.28"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/input.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.27","main.32"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/jump2d.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3","main.3.2"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/keymap.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.23"],
+    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/notify.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.10.1"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/operators.lua",
+      "snacks.nvim/lua/snacks/toggle.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5","main.8","main.29","main.50","main.64","main.65","main.76","main.99","main.126","main.172","main.183"],
+    "counts": {"signature":5,"instructions":11,"constants":7,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/pick.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.23"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/sessions.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.14","main.25","main.87","main.87.0","main.87.1","main.89","main.91","main.98"],
+    "counts": {"signature":4,"instructions":6,"constants":3,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/snippets.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5.0","main.55"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/starter.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.41","main.86"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/surround.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.22.2","main.47","main.49","main.49.0","main.66"],
+    "counts": {"signature":3,"instructions":5,"constants":2,"child_count":1},
+    "samples": [
+      "mini.nvim/lua/mini/test.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.47"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "mini.nvim/lua/mini/visits.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.91"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "moses/moses.lua",
+      "moses/moses_min.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1","main.1.0"],
+    "counts": {"signature":2,"instructions":2,"constants":1,"child_count":1},
+    "samples": [
+      "neo-tree.nvim/lua/neo-tree/command/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.3"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "neo-tree.nvim/lua/neo-tree/health/typecheck.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.29"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "neo-tree.nvim/lua/neo-tree/sources/common/commands.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6","main.6.0"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "neo-tree.nvim/lua/neo-tree/sources/filesystem/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.7","main.12","main.16"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "neo-tree.nvim/lua/neo-tree/sources/filesystem/lib/fs_scan.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.3.0","main.4","main.4.0","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12","main.13","main.14","main.14.0","main.15","main.15.0"],
+    "counts": {"signature":21,"instructions":21,"constants":21,"child_count":7},
+    "samples": [
+      "neo-tree.nvim/lua/neo-tree/ui/renderer.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2"],
+    "counts": {"signature":4,"instructions":4,"constants":4,"child_count":2},
+    "samples": [
+      "neo-tree.nvim/lua/neo-tree/utils/filesize/filesize.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.11","main.64"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "neo-tree.nvim/lua/neo-tree/utils/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.4.0","main.4.0.0","main.43.0","main.43.0.0","main.43.0.1","main.43.0.2","main.43.0.3","main.43.0.4","main.43.0.5","main.43.0.6","main.43.0.7","main.43.0.8","main.43.0.9","main.43.0.10","main.43.0.12","main.43.0.13"],
+    "counts": {"signature":16,"instructions":6,"constants":6,"child_count":4},
+    "samples": [
+      "neogit/lua/neogit/buffers/status/actions.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.10","main.10.0"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "neogit/lua/neogit/lib/finder.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.35.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "neogit/lua/neogit/lib/git/cli.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.0.0","main.0.1","main.0.2","main.0.3","main.0.4","main.0.5","main.0.6","main.0.7"],
+    "counts": {"signature":8,"instructions":8,"constants":7,"child_count":6},
+    "samples": [
+      "neogit/lua/neogit/lib/git/log.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.12","main.12.3","main.12.4","main.12.5","main.12.6","main.12.7"],
+    "counts": {"signature":6,"instructions":4,"constants":4,"child_count":3},
+    "samples": [
+      "neogit/lua/neogit/lib/popup/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.16"],
+    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "neogit/lua/neogit/popups/branch/actions.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5.0.0","main.5.0.0.0","main.5.0.0.0.0"],
+    "counts": {"signature":2,"instructions":3,"constants":3,"child_count":2},
+    "samples": [
+      "neogit/lua/neogit.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.10"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "neotest/lua/neotest/client/runner.lua",
+      "orgmode/lua/orgmode/files/elements/search.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.4","main.4.2","main.4.4","main.4.5","main.4.6","main.4.7","main.4.8","main.4.9","main.4.10","main.4.11","main.4.12","main.4.13","main.4.14","main.4.15","main.4.16","main.4.17","main.4.18","main.4.19","main.4.20"],
+    "counts": {"signature":19,"instructions":14,"constants":13,"child_count":13},
+    "samples": [
+      "neotest/lua/neotest/consumers/summary/component.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12","main.12.0"],
+    "counts": {"signature":15,"instructions":15,"constants":15,"child_count":8},
+    "samples": [
+      "neotest/lua/neotest/lib/positions/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5","main.5.0"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "noice.nvim/lua/noice/view/nui.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.7","main.7.1","main.7.1.0"],
+    "counts": {"signature":3,"instructions":4,"constants":3,"child_count":1},
+    "samples": [
+      "nui.nvim/lua/nui/layout/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6","main.6.0"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "nui.nvim/lua/nui/utils/autocmd.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12","main.13","main.14"],
+    "counts": {"signature":16,"instructions":16,"constants":16,"child_count":8},
+    "samples": [
+      "nvim-autopairs/lua/nvim-autopairs.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9","main.9.0"],
+    "counts": {"signature":2,"instructions":2,"constants":1,"child_count":1},
+    "samples": [
+      "nvim-cmp/lua/cmp/config/compare.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9"],
+    "counts": {"signature":11,"instructions":10,"constants":11,"child_count":3},
+    "samples": [
+      "nvim-cmp/lua/cmp/config.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.10","main.11","main.17.4"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "nvim-cmp/lua/cmp/core.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5"],
+    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "nvim-cmp/lua/cmp/entry.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3","main.3.1"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "nvim-cmp/lua/cmp/view.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0.2","main.0.2.0","main.0.2.1","main.0.2.2"],
+    "counts": {"signature":4,"instructions":4,"constants":3,"child_count":3},
+    "samples": [
+      "nvim-dap-ui/lua/dapui/components/breakpoints.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0.2","main.0.2.0","main.0.2.0.0"],
+    "counts": {"signature":3,"instructions":3,"constants":3,"child_count":2},
+    "samples": [
+      "nvim-dap-ui/lua/dapui/components/variables.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11.0","main.11.0.0"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "nvim-lspconfig/lsp/gitlab_duo.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.8","main.8.1","main.8.1.0"],
+    "counts": {"signature":2,"instructions":3,"constants":3,"child_count":1},
+    "samples": [
+      "nvim-lspconfig/lua/lspconfig/health.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.7","main.8","main.9","main.10"],
+    "counts": {"signature":4,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "nvim-lspconfig/plugin/lspconfig.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1.1"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "nvim-notify/lua/notify/service/buffer/highlights.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1","main.1.6"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "nvim-ufo/lua/ufo/bufmanager.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1.0","main.1.0.0"],
+    "counts": {"signature":2,"instructions":2,"constants":1,"child_count":1},
+    "samples": [
+      "nvim-ufo/lua/ufo/render/treesitter.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "nvim-window-picker/lua/window-picker/utf-8.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.18"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "obsidian.nvim/lua/obsidian/api.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9","main.9.0"],
+    "counts": {"signature":1,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "obsidian.nvim/lua/obsidian/attachment.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.48","main.48.0"],
+    "counts": {"signature":1,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "obsidian.nvim/lua/obsidian/lib/moment/parse.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3","main.3.0","main.4","main.4.0"],
+    "counts": {"signature":4,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "obsidian.nvim/lua/obsidian/log.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6","main.8"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "obsidian.nvim/lua/obsidian/lsp/handlers/_definition.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.22","main.34","main.43"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "obsidian.nvim/lua/obsidian/note.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5","main.18"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "obsidian.nvim/lua/obsidian/search/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11","main.13.0"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "obsidian.nvim/lua/obsidian/sync/client.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1","main.1.0","main.1.1"],
+    "counts": {"signature":3,"instructions":3,"constants":2,"child_count":2},
+    "samples": [
+      "obsidian.nvim/lua/obsidian/templates.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.21","main.21.0"],
+    "counts": {"signature":1,"instructions":2,"constants":1,"child_count":1},
+    "samples": [
+      "obsidian.nvim/lua/obsidian/ui.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.16.0.0","main.24","main.24.0","main.24.2"],
+    "counts": {"signature":3,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "oil.nvim/lua/oil/adapters/files.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1","main.21","main.21.0"],
+    "counts": {"signature":2,"instructions":3,"constants":2,"child_count":1},
+    "samples": [
+      "oil.nvim/lua/oil/adapters/ssh.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9.0.0.0.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "oil.nvim/lua/oil/adapters/trash/freedesktop.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.6","main.9"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "oil.nvim/lua/oil/clipboard.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9","main.15","main.16.1.0"],
+    "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "oil.nvim/lua/oil/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.18","main.18.1","main.28"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "oil.nvim/lua/oil/util.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3","main.3.2"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "orgmode/lua/orgmode/agenda/filter.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.29","main.29.0","main.29.0.0","main.29.1","main.29.2"],
+    "counts": {"signature":5,"instructions":3,"constants":3,"child_count":1},
+    "samples": [
+      "orgmode/lua/orgmode/capture/template/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.4","main.5"],
+    "counts": {"signature":3,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "orgmode/lua/orgmode/colors/colors.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":2},
+    "samples": [
+      "overseer.nvim/lua/overseer/component/dependencies.lua",
+      "overseer.nvim/lua/overseer/component/unique.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3.1"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "overseer.nvim/lua/overseer/component/on_output_quickfix.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1.1"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "overseer.nvim/lua/overseer/component/open_output.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0.0","main.0.0.0"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "overseer.nvim/lua/overseer/component/run_after.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.8","main.12"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "overseer.nvim/lua/overseer/task_list/sidebar.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3.0","main.3.0.0"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "overseer.nvim/lua/overseer/template/mage.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2.0","main.2.0.0"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "overseer.nvim/lua/overseer/template/make.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.3.0","main.4","main.4.0","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12","main.13","main.14","main.15","main.16","main.16.0","main.17"],
+    "counts": {"signature":22,"instructions":22,"constants":22,"child_count":10},
+    "samples": [
+      "overseer.nvim/lua/overseer/template.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.28"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "penlight/Date.lua",
+      "snacks.nvim/lua/snacks/notifier.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.27"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "penlight/array2d.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "penlight/compat.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.14","main.14.1","main.14.2","main.14.3","main.14.4","main.14.5"],
+    "counts": {"signature":5,"instructions":3,"constants":1,"child_count":2},
+    "samples": [
+      "penlight/lapp.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6"],
+    "counts": {"signature":8,"instructions":8,"constants":8,"child_count":3},
+    "samples": [
+      "penlight/luabalanced.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "penlight/permute.lua",
+      "snacks.nvim/lua/snacks/picker/source/proc.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11","main.11.2"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "penlight/pretty.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.14","main.22.0"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "penlight/seq.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5","main.11.0"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "penlight/sip.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.37","main.38","main.40","main.43","main.45","main.46","main.47"],
+    "counts": {"signature":8,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "penlight/xml.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2","main.3","main.5","main.6","main.9"],
+    "counts": {"signature":6,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "pgmoon/pgmoon/arrays.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.3"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "pgmoon/pgmoon/crypto.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.3","main.5"],
+    "counts": {"signature":2,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "pgmoon/pgmoon/hstore.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.2","main.31","main.31.0","main.35","main.38","main.39","main.40","main.47"],
+    "counts": {"signature":2,"instructions":9,"constants":0,"child_count":0},
+    "samples": [
+      "pgmoon/pgmoon/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.11","main.15","main.16","main.17"],
+    "counts": {"signature":5,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "pgmoon/pgmoon/socket.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.14","main.14.0","main.14.1"],
+    "counts": {"signature":2,"instructions":3,"constants":3,"child_count":2},
+    "samples": [
+      "plenary.nvim/lua/plenary/curl.lua"
+    ]
+  },
+  {
+    "prototypes": ["main","main.14","main.15","main.16","main.20","main.21","main.22","main.23","main.26","main.28","main.29","main.30","main.32","main.34","main.35","main.36","main.38","main.39","main.40","main.41","main.42","main.46","main.51","main.52","main.53","main.54","main.55","main.56"],
+    "counts": {"signature":28,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "plenary.nvim/lua/plenary/iterators.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "plenary.nvim/lua/plenary/job.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2"],
+    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "plenary.nvim/lua/plenary/popup/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9","main.10"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "plenary.nvim/lua/plenary/scandir.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3","main.3.0","main.3.1"],
+    "counts": {"signature":3,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "plenary.nvim/lua/plenary/test_harness.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9","main.9.0"],
+    "counts": {"signature":2,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "render-markdown.nvim/lua/render-markdown/core/ui.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1.2","main.1.6"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "serpent/serpent.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11","main.24.1","main.30.0","main.34.0","main.36"],
+    "counts": {"signature":0,"instructions":5,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/dashboard.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.20.0"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/explorer/tree.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.14","main.14.0"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/gh/actions.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.14.0"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/gh/api.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.10","main.12"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/gh/render/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.3"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/health.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11.0.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/image/doc.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.15"],
+    "counts": {"signature":1,"instructions":2,"constants":1,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/image/placement.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11","main.11.0"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "snacks.nvim/lua/snacks/indent.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.0.0"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/layout.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3","main.3.0","main.3.1","main.3.2","main.3.3","main.8"],
+    "counts": {"signature":5,"instructions":3,"constants":2,"child_count":1},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/config/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.12","main.12.1","main.13.0.0","main.13.0.0.0"],
+    "counts": {"signature":3,"instructions":3,"constants":2,"child_count":1},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/core/finder.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0"],
+    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/core/input.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3","main.13"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/core/picker.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.15","main.15.1"],
+    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/core/preview.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1","main.1.1","main.20"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/format.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.4","main.6"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/preview.lua",
+      "snacks.nvim/lua/snacks/profiler/loc.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.2","main.3"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/source/files.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.13"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/source/gh.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3","main.3.0"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/source/git.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9.0","main.9.0.0","main.14.0.1","main.16","main.16.1"],
+    "counts": {"signature":3,"instructions":4,"constants":2,"child_count":1},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/source/lsp/init.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.1","main.2","main.2.1","main.10","main.19"],
+    "counts": {"signature":3,"instructions":5,"constants":2,"child_count":1},
+    "samples": [
+      "snacks.nvim/lua/snacks/picker/util/highlight.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.0.1"],
+    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/util/lsp.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2","main.5","main.31","main.33","main.41","main.42","main.47"],
+    "counts": {"signature":1,"instructions":7,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/win.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.3","main.4"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "snacks.nvim/lua/snacks/zen.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.12.0"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "telescope.nvim/lua/telescope/make_entry.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.0","main.0.0","main.0.2"],
+    "counts": {"signature":3,"instructions":2,"constants":2,"child_count":1},
+    "samples": [
+      "telescope.nvim/lua/telescope/pickers/entry_display.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11","main.11.0","main.11.0.0","main.47","main.47.0"],
+    "counts": {"signature":4,"instructions":5,"constants":3,"child_count":2},
+    "samples": [
+      "telescope.nvim/lua/telescope/pickers.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5","main.6.0","main.6.0.0"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "samples": [
+      "telescope.nvim/lua/telescope/previewers/buffer_previewer.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.4","main.5"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "samples": [
+      "which-key.nvim/lua/which-key/mappings.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.11"],
+    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
+    "samples": [
+      "zen-mode.nvim/lua/zen-mode/view.lua"
+    ]
+  }
+]

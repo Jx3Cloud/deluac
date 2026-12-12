@@ -3,15 +3,18 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { generatedSamples } from "./generated/cases";
 import generatedLua512Differences from "./generated/known-differences-5.1.2.json";
+import generatedLua524Differences from "./generated/known-differences-5.2.4.json";
 import generatedDifferences from "./generated/known-differences.json";
 import { differenceKinds, readRoundtripRows, type DifferenceCounts } from "../../tools/roundtrip-report";
 import sampleLua512Differences from "./samples/known-differences-5.1.2.json";
+import sampleLua524Differences from "./samples/known-differences-5.2.4.json";
 import sampleDifferences from "./samples/known-differences.json";
 
 const project = resolve(import.meta.dir, "../..");
 const working = join(project, "target/corpus");
 const sampleDirectory = join(import.meta.dir, "samples");
 const defaultLuaVersion = "5.1.5";
+const compilers = { "5.1.2": "luac5.1.2", "5.1.5": "luac5.1", "5.2.4": "luac5.2" };
 
 type Differences = {
   prototypes: string[];
@@ -19,7 +22,7 @@ type Differences = {
 };
 
 type SourceCorpus = "luarocks" | "generated";
-type LuaVersion = typeof defaultLuaVersion | "5.1.2";
+type LuaVersion = keyof typeof compilers;
 type DifferenceGroup = Differences & { samples: string[] };
 type RoundtripInput = { chunks: string; expected?: Map<string, Differences> };
 
@@ -66,7 +69,9 @@ async function compileSamples(scratch: string, compiler: string, corpus: SourceC
   }
   if (!samples.size) throw new Error("No Lua samples found in the selected corpus");
 
-  const baseline = readBaseline(corpus === "generated" ? generatedDifferences : sampleDifferences);
+  const baseline = version === "5.2.4"
+    ? readBaseline(corpus === "generated" ? generatedLua524Differences : sampleLua524Differences)
+    : readBaseline(corpus === "generated" ? generatedDifferences : sampleDifferences);
   if (version === "5.1.2") {
     const overrides = readBaseline(corpus === "generated" ? generatedLua512Differences : sampleLua512Differences);
     for (const [path, differences] of overrides) baseline.set(path, differences);
@@ -134,6 +139,7 @@ async function runRoundtrip(
   report: string,
   compiler: string | undefined,
   prepare: (scratch: string) => RoundtripInput | Promise<RoundtripInput>,
+  solve = false,
 ) {
   await mkdir(working, { recursive: true });
   const scratch = await mkdtemp(join(working, "run-"));
@@ -143,6 +149,7 @@ async function runRoundtrip(
     const child = Bun.spawn([
       "cargo", "run", "--quiet", "--locked", "--release", "--",
       "--roundtrip", "--roundtrip-details",
+      ...(solve ? ["--solve"] : []),
       ...(compiler ? ["--luac", compiler] : []), chunks,
     ], { cwd: project, stdout: "pipe", stderr: "inherit" });
     const text = await new Response(child.stdout).text();
@@ -155,7 +162,8 @@ async function runRoundtrip(
 
     const actual = readReport(text);
     if (expected) checkRegression(actual, expected);
-    console.log(`Checked ${actual.size} chunks${expected ? " against the baseline" : ""}.`);
+    const identical = [...actual.values()].filter(({ prototypes }) => prototypes.length === 0).length;
+    console.log(`${identical}/${actual.size} exact recompilations${expected ? ", baseline passed" : ""}.`);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -169,15 +177,16 @@ async function runFixtures() {
   if (exit !== 0) throw new Error(`Fixture tests exited with status ${exit}`);
 }
 
-const usage = `bun tests/corpus/run.ts <luarocks|generated|all> [--lua-version 5.1.5|5.1.2] [--luac PROGRAM]
+const usage = `bun tests/corpus/run.ts <luarocks|generated|all> [--lua-version 5.1.2|5.1.5|5.2.4|all] [--luac PROGRAM] [--solve]
 bun tests/corpus/run.ts fixtures
-bun tests/corpus/run.ts bytecode PATH [--luac PROGRAM] [--baseline REPORT.jsonl]`;
+bun tests/corpus/run.ts bytecode PATH [--luac PROGRAM] [--baseline REPORT.jsonl] [--solve]`;
 
 async function main() {
   const { positionals, values } = parseArgs({ allowPositionals: true, options: {
     chunks: { type: "string" },
     luac: { type: "string" },
     "lua-version": { type: "string" },
+    solve: { type: "boolean" },
     baseline: { type: "string" },
     help: { type: "boolean", short: "h" },
   } });
@@ -196,19 +205,19 @@ async function main() {
     if (input !== undefined && values.chunks !== undefined) throw new Error("Provide one bytecode path");
     const path = input ?? values.chunks;
     if (!path) throw new Error("The bytecode corpus requires a file or directory");
-    const report = values.baseline ? "external-current.jsonl" : "external.jsonl";
+    const report = `external${values.baseline ? "-current" : ""}${values.solve ? "-solved" : ""}.jsonl`;
     if (values.baseline && resolve(values.baseline) === join(working, report)) {
       throw new Error("Move the baseline report to a separate path before comparing");
     }
     const expected = values.baseline ? readReport(await Bun.file(values.baseline).text()) : undefined;
-    await runRoundtrip(report, compiler, () => ({ chunks: resolve(path), expected }));
+    await runRoundtrip(report, compiler, () => ({ chunks: resolve(path), expected }), values.solve);
     return;
   }
   if (values.baseline !== undefined || values.chunks !== undefined) {
     throw new Error("--baseline and --chunks require a bytecode run");
   }
   if (corpus === "fixtures") {
-    if (compiler !== undefined || requestedVersion !== undefined) {
+    if (compiler !== undefined || requestedVersion !== undefined || values.solve) {
       throw new Error("The fixtures corpus uses the bundled Lua 5.1.5 compiler");
     }
     await runFixtures();
@@ -216,26 +225,27 @@ async function main() {
   }
   if (corpus !== "luarocks" && corpus !== "generated" && corpus !== "all") throw new Error(usage);
 
-  const version = requestedVersion ?? defaultLuaVersion;
-  if (version !== "5.1.2" && version !== defaultLuaVersion) {
-    throw new Error("Supported corpus Lua versions are 5.1.5 and 5.1.2");
-  }
-  const sourceProgram = compiler ?? (version === defaultLuaVersion ? "luac5.1" : "luac5.1.2");
-  const sourceCompiler = Bun.which(sourceProgram);
-  if (!sourceCompiler) throw new Error(`Could not find ${sourceProgram}. Set --luac to a Lua ${version} compiler.`);
-  const probe = Bun.spawnSync([sourceCompiler, "-v"]);
-  const banner = probe.stdout.toString() + probe.stderr.toString();
-  const detectedVersion = banner.match(/\bLua (5\.1\.\d+)\b/)?.[1];
-  if (!probe.success || detectedVersion !== version) {
-    throw new Error(`Expected Lua ${version} from ${sourceCompiler}. Set --luac to a matching compiler.`);
-  }
-
+  const requested = requestedVersion ?? defaultLuaVersion;
+  if (requested === "all" && compiler) throw new Error("Select a single Lua version when using --luac");
+  const versions = (Object.keys(compilers) as LuaVersion[]).filter(v => requested === "all" || requested === v);
+  if (!versions.length) throw new Error(usage);
   const sources: SourceCorpus[] = corpus === "all" ? ["luarocks", "generated"] : [corpus];
-  for (const name of sources) {
-    console.log(`Running ${name} corpus with Lua ${version}`);
-    const reportName = version === defaultLuaVersion ? name : `${name}-${version}`;
-    await runRoundtrip(`${reportName}.jsonl`, sourceCompiler, (scratch) =>
-      compileSamples(scratch, sourceCompiler, name, version));
+  for (const version of versions) {
+    const sourceProgram = compiler ?? compilers[version];
+    const sourceCompiler = Bun.which(sourceProgram);
+    if (!sourceCompiler) throw new Error(`Could not find ${sourceProgram}. Set --luac to a Lua ${version} compiler.`);
+    const probe = Bun.spawnSync([sourceCompiler, "-v"]);
+    const banner = probe.stdout.toString() + probe.stderr.toString();
+    const detectedVersion = banner.match(/\bLua (5\.[12]\.\d+)\b/)?.[1];
+    if (!probe.success || detectedVersion !== version) {
+      throw new Error(`Expected Lua ${version} from ${sourceCompiler}. Set --luac to a matching compiler.`);
+    }
+    for (const name of sources) {
+      console.log(`Running ${name} corpus with Lua ${version}`);
+      const reportName = version === defaultLuaVersion ? name : `${name}-${version}`;
+      await runRoundtrip(`${reportName}${values.solve ? "-solved" : ""}.jsonl`, sourceCompiler, (scratch) =>
+        compileSamples(scratch, sourceCompiler, name, version), values.solve);
+    }
   }
   if (corpus === "all") {
     console.log("Running fixtures corpus");

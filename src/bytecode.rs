@@ -1,11 +1,12 @@
-//! Lua 5.1 instructions and control-flow edges before source reconstruction.
-use crate::func::Function;
+//! Register instructions and control-flow edges before source reconstruction.
+use crate::func::{Function, LuaVersion};
 use crate::registers::Registers;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
 mod block;
 mod effects;
+pub(crate) mod lua52;
 pub(crate) use block::{
   Arithmetic, Arity, BlockInstruction, Capture, ClosureBindings, Comparison, Exit, ListBatch,
   Operand, Operation, RegisterCopy, RegisterValue, Store, Test, TestSet, Unary, Values,
@@ -60,7 +61,12 @@ impl<'a> InstructionGraph<'a> {
     let mut pc = 0;
     while pc < code.len() {
       let operands @ (op, _, _, c, bx) = fields(code[pc]);
+      if op > 37 && function.version() == LuaVersion::Lua51 {
+        pc += 1;
+        continue;
+      }
       let extra = match op {
+        lua52::LOADKX => 1,
         34 if c == 0 => 1,
         36 => match function.children.get(bx) {
           Some(child) => usize::from(child.signature[0]),

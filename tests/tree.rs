@@ -547,7 +547,7 @@ fn roundtrip_checks_the_selected_compiler_before_creating_an_export() -> Result<
     .arg(&input)
     .output()?;
   assert!(!output.status.success());
-  assert!(String::from_utf8_lossy(&output.stderr).contains("check Lua 5.1 compiler"));
+  assert!(String::from_utf8_lossy(&output.stderr).contains("check Lua compiler"));
   assert!(!exported.exists());
   Ok(())
 }

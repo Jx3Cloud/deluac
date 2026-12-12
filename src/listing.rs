@@ -1,4 +1,4 @@
-use crate::func::{Chunk, Constant, Function, Layout};
+use crate::func::{Chunk, Constant, Function, Layout, LuaVersion, UpvalueBinding};
 use anyhow::{ensure, Context, Result};
 use std::io::Write;
 
@@ -41,6 +41,13 @@ const OPCODES: [&str; 38] = [
   "CLOSE",
   "CLOSURE",
   "VARARG",
+];
+
+const OPCODES52: [&str; 40] = [
+  "MOVE", "LOADK", "LOADKX", "LOADBOOL", "LOADNIL", "GETUPVAL", "GETTABUP", "GETTABLE", "SETTABUP",
+  "SETUPVAL", "SETTABLE", "NEWTABLE", "SELF", "ADD", "SUB", "MUL", "DIV", "MOD", "POW", "UNM",
+  "NOT", "LEN", "CONCAT", "JMP", "EQ", "LT", "LE", "TEST", "TESTSET", "CALL", "TAILCALL", "RETURN",
+  "FORLOOP", "FORPREP", "TFORCALL", "TFORLOOP", "SETLIST", "CLOSURE", "VARARG", "EXTRAARG",
 ];
 
 pub(crate) fn quoted(bytes: &[u8]) -> String {
@@ -116,7 +123,7 @@ pub(crate) fn literal(k: &Constant, layout: Layout) -> String {
 }
 
 pub fn listing(chunk: &Chunk, line: Option<u64>, out: &mut impl Write) -> Result<()> {
-  writeln!(out, "Lua 5.1 {:?}", chunk.layout)?;
+  writeln!(out, "Lua {} {:?}", chunk.version(), chunk.layout)?;
   let mut found = false;
   fn visit(
     f: &Function,
@@ -142,8 +149,22 @@ pub fn listing(chunk: &Chunk, line: Option<u64>, out: &mut impl Write) -> Result
       for (i, k) in f.constants.iter().enumerate() {
         writeln!(out, "  K{i} = {}", literal(k, layout))?;
       }
-      for (i, name) in f.upvalues.iter().enumerate() {
-        writeln!(out, "  U{i} {}", quoted(name))?;
+      if let Some(bindings) = &f.bindings {
+        for (i, binding) in bindings.iter().enumerate() {
+          let from = match binding {
+            UpvalueBinding::Stack(r) => format!("R{r}"),
+            UpvalueBinding::Outer(u) => format!("U{u}"),
+          };
+          let name = f
+            .upvalues
+            .get(i)
+            .map_or_else(String::new, |name| format!(" {}", quoted(name)));
+          writeln!(out, "  U{i} <- {from}{name}")?;
+        }
+      } else {
+        for (i, name) in f.upvalues.iter().enumerate() {
+          writeln!(out, "  U{i} {}", quoted(name))?;
+        }
       }
       for (name, start, end) in &f.locals {
         writeln!(out, "  local {} {start}..{end}", quoted(name))?;
@@ -155,32 +176,43 @@ pub fn listing(chunk: &Chunk, line: Option<u64>, out: &mut impl Write) -> Result
           format!("K{}", v - 256)
         }
       };
+      let lua52 = f.version() == LuaVersion::Lua52;
+      let opcodes: &[&str] = if lua52 { &OPCODES52 } else { &OPCODES };
       let mut code = f.code.iter().copied().enumerate();
       while let Some((pc, w)) = code.next() {
         let op = (w & 63) as usize;
-        let mnemonic = OPCODES
+        let mnemonic = *opcodes
           .get(op)
           .with_context(|| format!("unknown opcode {op} in {id} at {pc}"))?;
         let (a, b, c, bx) = ((w >> 6) & 255, w >> 23, (w >> 14) & 511, w >> 14);
-        let operands = match op {
-          0 | 3 | 18..=20 => format!("R{a} R{b}"),
-          1 | 5 | 7 => format!("R{a} K{bx}"),
-          4 | 8 => format!("R{a} U{b}"),
-          6 | 11 => format!("R{a} R{b} {}", rk(c)),
-          9 | 12..=17 => format!("R{a} {} {}", rk(b), rk(c)),
-          21 => format!("R{a} R{b} R{c}"),
-          22 | 31 | 32 => format!("R{a} -> {}", pc as i64 + 1 + i64::from(bx) - 131071),
-          23..=25 => format!("{a} {} {}", rk(b), rk(c)),
-          26 | 33 => format!("R{a} {c}"),
-          27 => format!("R{a} R{b} {c}"),
-          30 | 37 => format!("R{a} {b}"),
-          35 => format!("R{a}"),
-          36 => format!("R{a} {id}.{bx}"),
+        let dest = pc as i64 + 1 + i64::from(bx) - 131071;
+        let operands = match mnemonic {
+          "LOADNIL" if lua52 => format!("R{a} R{}", a + b),
+          "MOVE" | "LOADNIL" | "UNM" | "NOT" | "LEN" => format!("R{a} R{b}"),
+          "LOADK" | "GETGLOBAL" | "SETGLOBAL" => format!("R{a} K{bx}"),
+          "GETUPVAL" | "SETUPVAL" => format!("R{a} U{b}"),
+          "GETTABUP" => format!("R{a} U{b} {}", rk(c)),
+          "SETTABUP" => format!("U{a} {} {}", rk(b), rk(c)),
+          "GETTABLE" | "SELF" => format!("R{a} R{b} {}", rk(c)),
+          "SETTABLE" | "ADD" | "SUB" | "MUL" | "DIV" | "MOD" | "POW" => {
+            format!("R{a} {} {}", rk(b), rk(c))
+          }
+          "CONCAT" => format!("R{a} R{b} R{c}"),
+          "JMP" if lua52 && a != 0 => format!("close R{} -> {dest}", a - 1),
+          "TFORLOOP" if lua52 => format!("R{a} -> {dest}"),
+          "JMP" | "FORLOOP" | "FORPREP" => format!("R{a} -> {dest}"),
+          "EQ" | "LT" | "LE" => format!("{a} {} {}", rk(b), rk(c)),
+          "TEST" | "TFORCALL" | "TFORLOOP" => format!("R{a} {c}"),
+          "TESTSET" => format!("R{a} R{b} {c}"),
+          "RETURN" | "VARARG" => format!("R{a} {b}"),
+          "CLOSE" | "LOADKX" => format!("R{a}"),
+          "CLOSURE" => format!("R{a} {id}.{bx}"),
+          "EXTRAARG" => (w >> 6).to_string(),
           _ => format!("R{a} {b} {c}"),
         };
         let source = f.lines.get(pc).map(u64::to_string).unwrap_or_default();
         writeln!(out, "{pc:6} [{source}] {mnemonic:10} {operands}")?;
-        if op == 34 && c == 0 {
+        if !lua52 && op == 34 && c == 0 {
           let (pc, block) = code.next().context("missing SETLIST block")?;
           writeln!(out, "{pc:6}    BLOCK      {block}")?;
         }

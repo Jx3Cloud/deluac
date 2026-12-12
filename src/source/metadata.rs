@@ -6,13 +6,8 @@ use std::io::{self, Write};
 
 pub const BUNDLED_COMPILER: &str = "Lua 5.1.5 (bundled)";
 
-/// Annotate source with the comparison against the compiled form of those
-/// same bytes. A missing compiled chunk records a compilation failure.
-pub fn write_verified_source(
+pub(super) fn write_header(
   original: &Chunk,
-  source: &[u8],
-  compiled: Option<&Chunk>,
-  compiler: &str,
   optimization: OptimizationLevel,
   out: &mut impl Write,
 ) -> io::Result<()> {
@@ -27,15 +22,40 @@ pub fn write_verified_source(
     OptimizationLevel::Roundtrip => "-O0",
     OptimizationLevel::Readable => "-O3",
   };
-  writeln!(out, "-- Reconstructed Lua 5.1 source ({level}).")?;
+  writeln!(
+    out,
+    "-- Reconstructed Lua {} source ({level}).",
+    original.version()
+  )?;
   writeln!(
     out,
     "-- Original layout (byte widths): endian={endian}, int={}, size_t={}, instruction={}, number={} ({number})",
     layout.int, layout.size_t, layout.instruction, layout.number
   )?;
+  Ok(())
+}
+
+/// Annotate source with the comparison against the compiled form of those
+/// same bytes. A missing compiled chunk records a compilation failure.
+pub fn write_verified_source(
+  original: &Chunk,
+  source: &[u8],
+  compiled: Option<&Chunk>,
+  compiler: &str,
+  optimization: OptimizationLevel,
+  out: &mut impl Write,
+) -> io::Result<()> {
+  write_header(original, optimization, out)?;
+  let layout = original.layout;
   writeln!(out, "-- Verification compiler: {compiler:?}")?;
   if let Some(compiled) = compiled {
-    if (layout.number, layout.integral) != (compiled.layout.number, compiled.layout.integral) {
+    if original.version() != compiled.version() {
+      writeln!(
+        out,
+        "-- Executable bytecode and IR: incompatible Lua version"
+      )?;
+    } else if (layout.number, layout.integral) != (compiled.layout.number, compiled.layout.integral)
+    {
       writeln!(out, "-- Executable bytecode: different number model")?;
       writeln!(out, "-- IR: incomparable number model")?;
     } else {

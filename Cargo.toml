@@ -2,12 +2,12 @@
 name = "deluac"
 version = "0.1.0"
 edition = "2021"
-description = "Disassemble and decompile Lua 5.1 bytecode with round-trip verification"
+description = "Disassemble and decompile Lua 5.1 and 5.2 bytecode with round-trip verification"
 license = "MIT"
 repository = "https://github.com/Jx3Cloud/deluac"
 documentation = "https://docs.rs/deluac"
 readme = "README.md"
-keywords = ["lua", "lua51", "bytecode", "decompiler", "disassembler"]
+keywords = ["lua", "lua51", "lua52", "bytecode", "decompiler"]
 categories = ["command-line-utilities", "development-tools"]
 include = ["/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md", "/PASSES.md", "/src/**"]
 

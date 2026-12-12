@@ -114,7 +114,7 @@ pub(crate) enum Operand {
 }
 
 impl Operand {
-  fn decode(encoded: usize) -> Self {
+  pub(crate) fn decode(encoded: usize) -> Self {
     match encoded.checked_sub(256) {
       Some(index) => Self::Constant(index),
       None => Self::Register(encoded),
@@ -174,6 +174,10 @@ pub(crate) enum RegisterValue {
   Boolean(bool),
   Upvalue(usize),
   Global(usize),
+  UpvalueField {
+    index: usize,
+    key: Operand,
+  },
   Field {
     table: usize,
     key: Operand,
@@ -195,6 +199,11 @@ pub(crate) enum RegisterValue {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Store {
+  UpvalueField {
+    index: usize,
+    key: Operand,
+    value: Operand,
+  },
   Global {
     name: usize,
     source: usize,
@@ -404,6 +413,7 @@ impl BlockInstruction<'_> {
             RegisterValue::Constant(index) | RegisterValue::Global(index) => constant(index),
             RegisterValue::Boolean(_) => true,
             RegisterValue::Upvalue(index) => upvalue(index),
+            RegisterValue::UpvalueField { index, key } => upvalue(index) && operand(key),
             RegisterValue::Field { table, key } => register(table) && operand(key),
             RegisterValue::Arithmetic { left, right, .. } => operand(left) && operand(right),
             RegisterValue::Concat { first, last } => register(first) && register(last),
@@ -413,6 +423,9 @@ impl BlockInstruction<'_> {
       Operation::Store(store) => match store {
         Store::Global { name, source } => constant(name) && register(source),
         Store::Upvalue { index, source } => upvalue(index) && register(source),
+        Store::UpvalueField { index, key, value } => {
+          upvalue(index) && operand(key) && operand(value)
+        }
         Store::Field { table, key, value } => register(table) && operand(key) && operand(value),
       },
       Operation::Method {
@@ -543,6 +556,16 @@ pub(super) fn decode(
   let operation = match op {
     0 => load(RegisterValue::Copy(b)),
     1 => load(RegisterValue::Constant(bx)),
+    super::lua52::LOADKX => load(RegisterValue::Constant(code[pc + 1] as usize)),
+    super::lua52::GETTABUP => load(RegisterValue::UpvalueField {
+      index: b,
+      key: rk(c),
+    }),
+    super::lua52::SETTABUP => Operation::Store(Store::UpvalueField {
+      index: a,
+      key: rk(b),
+      value: rk(c),
+    }),
     2 => load(RegisterValue::Boolean(b != 0)),
     3 => Operation::Clear { first: a, last: b },
     4 => load(RegisterValue::Upvalue(b)),

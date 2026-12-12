@@ -1,6 +1,6 @@
 # deluac
 
-`deluac` disassembles Lua 5.1 bytecode and reconstructs Lua source. Install the CLI from crates.io with Cargo. Building the bundled Lua compiler requires a C toolchain.
+`deluac` disassembles Lua 5.1 and 5.2 bytecode and reconstructs Lua source. Install the CLI from crates.io with Cargo. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
 
 ```sh
 cargo install deluac --locked
@@ -13,15 +13,27 @@ Omit `--source` for the instruction listing. The reader takes endianness, intege
 
 The [analysis and transform inventory](PASSES.md) describes the rules used during lifting, simplification and source layout, with their code entry points. The decompiler code uses the [MIT license](LICENSE). The third-party corpus sources have their own [licenses and attributions](tests/corpus/samples/README.md).
 
-The default, `-O0`, favors bytecode roundtrips. It preserves explicit return branches, recoverable unreachable regions after an early return, and some unused initial values whose declarations affect Lua 5.1 register allocation. Add `-O3` to fold equivalent return branches and remove dead scalar initializers for readability. The cleanup checks liveness and captures before removing an assignment. Both levels apply to single files, directory reconstruction and `--roundtrip`.
+The default, `-O0`, favors bytecode roundtrips. It preserves explicit return branches, recoverable unreachable regions after an early return, and some unused initial values whose declarations affect Lua register allocation. Add `-O3` to fold equivalent return branches and remove dead scalar initializers for readability. The cleanup checks liveness and captures before removing an assignment. Both levels apply to single files, directory reconstruction and `--roundtrip`.
 
 Generated local names get an underscore prefix where the renderer can verify that the binding has no reads in its scope. The prefix retains the binding and all of its writes.
 
-Each reconstructed chunk starts with a Lua comment that records the original binary layout, the optimization level and the verification compiler. The compiler checks the emitted source and the comment reports executable bytecode equality and both indexed and resolved IR equality. Differences name the first affected prototype. Source verification uses bundled Lua 5.1.5 by default. Pass `--source --luac PROGRAM` to choose another compiler, or add `--solve` to try alternate layouts before reporting the emitted result.
+Each reconstructed chunk starts with a Lua comment that records the original binary layout and the optimization level. When a compiler is available, the comment names it and reports executable bytecode equality and both indexed and resolved IR equality. Differences name the first affected prototype. Add `--solve` to try alternate layouts before reporting the emitted result.
+
+### Selecting the verification compiler
+
+The CLI detects Lua 5.1 or 5.2 from each chunk, including in mixed directories. The header omits the patch release. For exact comparisons, select the release that produced the input.
+
+| CLI option | Compiler used without `--luac` |
+| --- | --- |
+| `--lua-version 5.1.2` | `luac5.1.2` on `PATH` |
+| `--lua-version 5.1.5` | Bundled compiler, the default for Lua 5.1 |
+| `--lua-version 5.2.4` | `luac5.2` on `PATH`, also the default program for Lua 5.2 |
+
+Use `--luac PROGRAM` to supply a compiler path. The CLI checks its output against the input dialect and checks its reported release when you specify `--lua-version`. If automatic selection cannot find `luac5.2`, `--source` still emits Lua 5.2 source with a verification warning. Both `--solve` and `--roundtrip` require a matching compiler.
 
 Use `--string-encoding ENCODING` to choose how to interpret the string bytes stored in the chunk. The default, `auto`, uses unambiguous strings in the chunk to decide how to display strings that are valid in both UTF-8 and GB18030. Explicit names and aliases come from `encoding_rs`, including `big5`, `shift_jis`, and `windows-1252`. The alias `iso-8859-1` selects Windows-1252. [Encoding names and aliases](https://encoding.spec.whatwg.org/#names-and-labels)
 
-Use `--output-encoding ENCODING` to choose the reconstructed file's encoding. It accepts ASCII-compatible `encoding_rs` codecs and defaults to UTF-8. UTF-16 and ISO-2022-JP are available for interpreting strings. The renderer writes readable text directly in a literal when Lua 5.1 reads it back as the original bytes. Otherwise it uses byte escapes and includes a readable comment when possible. Both options work with `--source` and `--roundtrip`, including `--solve`.
+Use `--output-encoding ENCODING` to choose the reconstructed file's encoding. It accepts ASCII-compatible `encoding_rs` codecs and defaults to UTF-8. UTF-16 and ISO-2022-JP are available for interpreting strings. The renderer writes readable text directly in a literal when Lua reads it back as the original bytes. Otherwise it uses byte escapes and includes a readable comment when possible. Both options work with `--source` and `--roundtrip`, including `--solve`.
 
 ```sh
 cargo run -- --source --string-encoding shift_jis --output-encoding shift_jis script.luac > recovered.lua
@@ -41,22 +53,21 @@ The command identifies compiled chunks by their Lua signature, including chunks 
 cargo run --release -- --roundtrip scripts > roundtrip.jsonl
 ```
 
-The command reconstructs and recompiles each local Lua 5.1 chunk. Each report row records whether decoding and re-encoding reproduced the input bytes and whether the recompiled executable structure matches. The source comparison uses the layouts declared by the two chunks, ignores debug metadata, and compares function signatures, instructions, constants, and child prototypes. `unreachable_suffix_only` identifies differences confined to code that control flow cannot reach. Add `--require-identical` to make any executable difference fail the command. A chunk using a different Lua number model receives its own status.
+Each report row records the Lua dialect, the compiler, whether decoding and re-encoding reproduced the input bytes, and whether recompiling the reconstructed source reproduced the executable structure. The executable comparison ignores debug metadata and checks function signatures, instructions, constants, child prototypes and Lua 5.2 upvalue bindings. Add `--require-identical` to make any executable difference fail the command. A chunk using a different Lua number model receives its own status.
 
-Use `--luac PROGRAM` to verify with a specific Lua 5.1 compiler. By default the roundtrip uses bundled Lua 5.1.5. Lua 5.1.2 through 5.1.4 emit the same instructions for `value and true or false`, and Lua 5.1.5 changes that sequence. The chunk header records the binary layout and the version marker shared by these Lua 5.1 releases.
-
-Use the Lua 5.1 compiler release that produced the input when checking for bytecode equality. For chunks produced by Lua 5.1.2, select that release explicitly.
+Patch releases can emit different instructions for the same expression. One example is `value and true or false` on Lua 5.1.2 and 5.1.5.
 
 ```sh
 target/release/deluac -O0 --roundtrip --roundtrip-details \
-  --luac /path/to/lua-5.1.2/src/luac /path/to/compiled-scripts > roundtrip-5.1.2.jsonl
+  --lua-version 5.1.2 --luac /path/to/lua-5.1.2/src/luac /path/to/compiled-scripts > roundtrip-5.1.2.jsonl
+target/release/deluac --roundtrip --lua-version 5.2.4 scripts52 > roundtrip-5.2.4.jsonl
 ```
 
-The `boolean_coercion_only` field identifies chunks whose differing instructions normalize to the same boolean conversion and matching branch destinations. This comparison covers the literal truthiness sequences emitted by both compiler releases and the corresponding `NOT` sequences. With `--roundtrip-details`, the same field identifies individual prototypes. These results still have status `different` and fail `--require-identical`.
+Two extra diagnostics apply to Lua 5.1. The `unreachable_suffix_only` field identifies differences confined to code that control flow cannot reach. The `boolean_coercion_only` field identifies chunks whose differing instructions normalize to the same boolean conversion and matching branch destinations. With `--roundtrip-details`, the same field identifies individual prototypes. These results still have status `different` and fail `--require-identical`.
 
 The `reference_layout_only` field identifies chunks whose instructions agree after resolving constant operands by value and matching upvalue slots through their closure bindings. Register operands, instruction boundaries, jump targets, prototype order, and the number model must agree. Debug metadata and unreferenced constants are outside this comparison. These chunks retain status `different` for `--require-identical`.
 
-Use `--roundtrip-details` to locate differences by prototype path. Paths such as `main.0.2` use zero-based child indices, as in the disassembly. Each entry gives the first differing instruction word or constant index, both sizes, and both signatures in the order upvalues, parameters, vararg flags, and stack slots. A change in the number of child functions appears on their parent.
+Use `--roundtrip-details` to locate differences by prototype path. Paths such as `main.0.2` use zero-based child indices, as in the disassembly. Each entry gives the first differing instruction word or constant index, both sizes, and both signatures in the order upvalues, parameters, vararg flags, and stack slots. For Lua 5.2, `binding_index` gives the first differing upvalue descriptor. A change in the number of child functions appears on their parent.
 
 Add `--compare-ir` to include an `ir` field with indexed and resolved comparisons of the renderer input. The resolved comparison looks up constants by value and skips stack ceilings and `CLOSE` instruction addresses. Both comparisons preserve register numbers, scopes and captures. `first_difference` gives the first prototype that differs in the resolved comparison.
 
@@ -88,21 +99,25 @@ bun tests/corpus/run.ts all
 ```
 
 - `luarocks` compiles 5,189 checked-in Lua sources from 109 releases with and without debug information for 10,378 chunks. [Sample sources and baseline](tests/corpus/samples/README.md)
-- `generated` compiles 4,736 generated Lua sources with and without debug information for 9,472 chunks. [Generated corpus](tests/corpus/generated/README.md)
+- `generated` compiles 4,737 generated Lua sources with and without debug information for 9,474 chunks. [Generated corpus](tests/corpus/generated/README.md)
 - `fixtures` runs the Rust round-trip integration tests with the bundled compiler, including runtime and solver checks for the 1,139 operand and replay cases. [Fixture sources](tests/corpus/fixtures)
 - `all` runs the three checked-in suites and checks each suite against its own expectations.
 
 The LuaRocks and generated suites default to Lua 5.1.5 and write `target/corpus/luarocks.jsonl` and `target/corpus/generated.jsonl`. Each chunk is checked for bytecode decoding, serialization, and source recompilation. A newly differing prototype or an increase in any difference count fails the check.
 
-Use `--lua-version 5.1.2` for the same source corpora with the matching compiler and its own baseline. Reports have a `-5.1.2.jsonl` suffix. The runner looks for `luac5.1.2` on `PATH`, or accepts a path with `--luac`. The Rust fixtures use the bundled Lua 5.1.5 compiler. [Official Lua source releases](https://www.lua.org/ftp/)
+Use `--lua-version all` to run each source corpus with Lua 5.1.2, 5.1.5 and 5.2.4. The runner looks for `luac5.1.2`, `luac5.1` and `luac5.2` on `PATH` and checks the release of each. For a single release, you can supply its path with `--luac`. Reports for other releases include the version in the filename. Add `--solve` for a separate `-solved.jsonl` report. The Rust fixtures use the bundled Lua 5.1.5 compiler. [Official Lua source releases](https://www.lua.org/ftp/)
 
 ```sh
 bun tests/corpus/run.ts luarocks --lua-version 5.1.2 --luac /path/to/lua-5.1.2/src/luac
+bun tests/corpus/run.ts luarocks --lua-version all
+bun tests/corpus/run.ts generated --lua-version 5.2.4 --solve
 ```
+
+Run `cargo test --test lua52 -- --include-ignored` to execute the Lua 5.2 runtime checks with stock `lua5.2` and `luac5.2`. Set `LUA52` and `LUAC52` to override the paths.
 
 Store Lua source when it reproduces the case with the corpus compiler. This keeps samples readable and lets the runner build both debug and stripped variants. Store original bytecode when a regression depends on a specific compiler output or serialized layout. LuaRocks samples use Lua source.
 
-The `bytecode` corpus takes an existing compiled chunk or directory of chunks. Use the Lua 5.1 compiler release that produced the inputs. The default report is `target/corpus/external.jsonl`.
+The `bytecode` corpus takes an existing compiled chunk or directory of chunks. Use the compiler release that produced the inputs. The default report is `target/corpus/external.jsonl`.
 
 ```sh
 bun tests/corpus/run.ts bytecode /path/to/compiled-scripts --luac /path/to/luac

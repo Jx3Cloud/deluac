@@ -23,6 +23,10 @@ impl Analyze<(&Lift<'_>, Range<usize>)> for AnalyzeParallelNameOrder {
       };
       let target = match instruction.operation {
         Operation::Store(Store::Global { name, .. })
+        | Operation::Store(Store::UpvalueField {
+          key: Operand::Constant(name),
+          ..
+        })
         | Operation::Store(Store::Field {
           key: Operand::Constant(name),
           ..
@@ -75,6 +79,11 @@ fn references_before_store<'a>(
   let (source, target, references) = match store {
     Store::Global { name, source } => (source, name, &references.constants),
     Store::Upvalue { index, source } => (source, index, &references.upvalues),
+    Store::UpvalueField {
+      key: Operand::Constant(index),
+      value: Operand::Register(source),
+      ..
+    } => (source, index, &references.constants),
     Store::Field {
       table,
       key: Operand::Constant(index),

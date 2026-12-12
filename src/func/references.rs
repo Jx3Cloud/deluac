@@ -1,6 +1,6 @@
 //! Compare executable references without changing registers or control flow.
 
-use super::{Chunk, Constant, Function};
+use super::{Chunk, Constant, Function, LuaVersion, UpvalueBinding};
 use crate::bytecode::{
   fields, BlockInstruction, Capture, ClosureBindings, Exit, InstructionGraph, Operand, Operation,
   RegisterValue, Store, Test,
@@ -16,7 +16,8 @@ impl Chunk {
   /// must agree. Debug information and unreferenced constants are outside this
   /// comparison.
   pub fn matches_after_resolving_references(&self, other: &Self) -> bool {
-    (self.layout.number, self.layout.integral) == (other.layout.number, other.layout.integral)
+    self.main.bindings == other.main.bindings
+      && (self.layout.number, self.layout.integral) == (other.layout.number, other.layout.integral)
       && match_prototype(&self.main, &other.main, &identity_bindings(&self.main)).is_some()
   }
 }
@@ -35,8 +36,6 @@ fn match_prototype(left: &Function, right: &Function, upvalues: &[usize]) -> Opt
     return None;
   }
 
-  let left_graph = InstructionGraph::new(left);
-  let right_graph = InstructionGraph::new(right);
   let right_upvalues = identity_bindings(right);
   let references = References {
     left: &left.constants,
@@ -44,6 +43,58 @@ fn match_prototype(left: &Function, right: &Function, upvalues: &[usize]) -> Opt
     upvalues,
   };
   let mut child_maps = vec![None; left.children.len()];
+  if left.version() == LuaVersion::Lua52 {
+    // Compare the original 5.2 positions, before expanding jumps and closures.
+    for (pc, (&a, &b)) in left.code.iter().zip(&right.code).enumerate() {
+      let loadkx = pc > 0 && left.code[pc - 1] & 63 == 2;
+      if !references.matches_lua52_word(a, b, loadkx) {
+        return None;
+      }
+    }
+    for ((a, b), mapping) in left
+      .children
+      .iter()
+      .zip(&right.children)
+      .zip(&mut child_maps)
+    {
+      let captures = |child: &Function, slots: &[usize]| -> Option<Vec<Capture>> {
+        child
+          .bindings
+          .as_ref()?
+          .iter()
+          .map(|binding| match *binding {
+            UpvalueBinding::Stack(r) if r < left.signature[3] => Some(Capture::Local(r.into())),
+            UpvalueBinding::Outer(i) => Some(Capture::Up(*slots.get(usize::from(i))?)),
+            _ => None,
+          })
+          .collect()
+      };
+      match_bindings(
+        mapping,
+        captures(a, upvalues)?,
+        captures(b, &right_upvalues)?,
+      )?;
+    }
+  } else {
+    match_lua51_code(left, right, &references, &right_upvalues, &mut child_maps)?;
+  }
+  for ((a, b), mapping) in left.children.iter().zip(&right.children).zip(child_maps) {
+    let upvalues = mapping.unwrap_or_else(|| identity_bindings(a));
+    match_prototype(a, b, &upvalues)?;
+  }
+  Some(())
+}
+
+fn match_lua51_code(
+  left: &Function,
+  right: &Function,
+  references: &References<'_>,
+  right_upvalues: &[usize],
+  child_maps: &mut [Option<Vec<usize>>],
+) -> Option<()> {
+  let len = left.code.len();
+  let left_graph = InstructionGraph::new(left);
+  let right_graph = InstructionGraph::new(right);
   for (a, b) in left_graph
     .lift_block(0..len)
     .zip(right_graph.lift_block(0..len))
@@ -67,16 +118,12 @@ fn match_prototype(left: &Function, right: &Function, upvalues: &[usize]) -> Opt
     ) = (a.operation, b.operation)
     {
       let stack = usize::from(left.signature[3]);
-      let from = capture_keys(a, left_payload, upvalues, stack)?;
-      let to = capture_keys(b, right_payload, &right_upvalues, stack)?;
+      let from = capture_keys(a, left_payload, references.upvalues, stack)?;
+      let to = capture_keys(b, right_payload, right_upvalues, stack)?;
       match_bindings(&mut child_maps[prototype], from, to)?;
     } else if left_payload != right_payload {
       return None;
     }
-  }
-  for ((a, b), mapping) in left.children.iter().zip(&right.children).zip(child_maps) {
-    let upvalues = mapping.unwrap_or_else(|| identity_bindings(a));
-    match_prototype(a, b, &upvalues)?;
   }
   Some(())
 }
@@ -122,11 +169,7 @@ fn capture_keys(
     .collect()
 }
 
-fn match_bindings(
-  mapping: &mut Option<Vec<usize>>,
-  from: Vec<(Capture, u32)>,
-  to: Vec<(Capture, u32)>,
-) -> Option<()> {
+fn match_bindings<T: Eq>(mapping: &mut Option<Vec<usize>>, from: Vec<T>, to: Vec<T>) -> Option<()> {
   if from.len() != to.len() {
     return None;
   }
@@ -145,7 +188,9 @@ fn match_bindings(
     from
       .into_iter()
       .map(|binding| {
-        let target = available.iter().position(|slot| *slot == Some(binding))?;
+        let target = available
+          .iter()
+          .position(|slot| slot.as_ref() == Some(&binding))?;
         available[target] = None;
         Some(target)
       })
@@ -161,6 +206,26 @@ struct References<'a> {
 }
 
 impl References<'_> {
+  fn matches_lua52_word(&self, left: u32, right: u32, loadkx: bool) -> bool {
+    let (op, a, b, c, bx) = fields(left);
+    let (other_op, ra, rb, rc, rbx) = fields(right);
+    if op != other_op {
+      return false;
+    }
+    let same_b = || self.operand(Operand::decode(b), rb);
+    let same_c = || self.operand(Operand::decode(c), rc);
+    match op {
+      1 => a == ra && self.constant(bx, rbx),
+      5 | 9 => a == ra && self.upvalues.get(b) == Some(&rb) && c == rc,
+      6 => a == ra && self.upvalues.get(b) == Some(&rb) && same_c(),
+      7 | 12 => a == ra && b == rb && same_c(),
+      8 => self.upvalues.get(a) == Some(&ra) && same_b() && same_c(),
+      10 | 13..=18 | 24..=26 => a == ra && same_b() && same_c(),
+      39 if loadkx => self.constant((left >> 6) as usize, (right >> 6) as usize),
+      _ => left == right,
+    }
+  }
+
   fn matches_word(&self, operation: Operation<'_>, left: u32, right: u32) -> bool {
     let (_, _, b, c, bx) = fields(right);
     let (mask, matches) = match operation {

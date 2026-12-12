@@ -14,11 +14,11 @@ mod sites;
 mod terminal;
 mod value;
 
-use crate::func::{Constant, Layout};
+use crate::func::{Constant, Layout, LuaVersion};
 use crate::ir::{global_name, Capture, Expr, Node, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan};
 use crate::registers::{range, slot, Registers};
-use crate::source::{identifier, lua_literal, prototype, LiteralEncoding, OptimizationLevel};
+use crate::source::{lua_literal, prototype, LiteralEncoding, OptimizationLevel};
 use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -310,7 +310,7 @@ impl Render<'_> {
     let mut active = Vec::new();
     for (name, start, end) in &f.locals {
       active.retain(|to| to > start);
-      if let Some(name) = identifier(name) {
+      if let Some(name) = crate::source::field_identifier(f, name) {
         names.entry(active.len()).or_default().insert(name);
       }
       active.push(*end);
@@ -340,7 +340,10 @@ impl Render<'_> {
               inferred.get(&r).cloned().flatten()
             }
           })
-          .filter(|name| crate::source::valid_identifier(name))
+          .filter(|name| {
+            crate::source::valid_identifier(name)
+              && (f.version() == LuaVersion::Lua51 || !matches!(name.as_str(), "goto" | "_ENV"))
+          })
           .unwrap_or_else(|| {
             if r < (f.signature[1] as usize) {
               format!("arg{}", r + 1)
@@ -392,6 +395,16 @@ impl Render<'_> {
       if !RESERVED.contains(&n) {
         return Ok(n.into());
       }
+    }
+    if node.f.version() == LuaVersion::Lua52 {
+      return Ok(format!(
+        "_ENV[{}]",
+        lua_literal(
+          node.f.constants.get(k).context("unknown global")?,
+          self.layout,
+          self.encoding
+        )
+      ));
     }
     self.env = true;
     Ok(format!(
@@ -485,7 +498,7 @@ impl Render<'_> {
     Ok(match e {
       Reg(r) | RetainedLocal(r) => s.register(*r)?.read(),
       RetainedInitializer(value) => self.expr(value, n, s, id, level)?,
-      Up(i) => s.up.get(*i).context("invalid IR upvalue")?.read(),
+      Up(i) | TableUpvalue(i) => s.up.get(*i).context("invalid IR upvalue")?.read(),
       K(k) => {
         let value = n.f.constants.get(*k).context("invalid constant")?;
         if s.signed_zero_literal && value::is_negative_zero(self.layout, value) {
@@ -521,7 +534,13 @@ impl Render<'_> {
         format!("{left} {op} {right}")
       }
       Field(t, k) => {
-        let table = prefix(t, sub(t)?);
+        // Parentheses force Lua 5.2 to fetch the upvalue before a computed
+        // key or right-hand side can replace it.
+        let table = if n.f.version() == LuaVersion::Lua52 && matches!(t.as_ref(), Up(_)) {
+          format!("({})", sub(t)?)
+        } else {
+          prefix(t, sub(t)?)
+        };
         if let Some(name) = key(n, k) {
           format!("{table}.{name}")
         } else {
@@ -2032,7 +2051,7 @@ fn key<'a>(n: &'a Node, k: &Expr) -> Option<&'a str> {
   let Constant::String(s) = n.f.constants.get(*i)? else {
     return None;
   };
-  identifier(s)
+  crate::source::field_identifier(n.f, s)
 }
 fn precedence(e: &Expr) -> u8 {
   match e {
@@ -2252,6 +2271,7 @@ fn is_prefix(e: &Expr) -> bool {
       | Expr::Reg(_)
       | Expr::RetainedLocal(_)
       | Expr::Up(_)
+      | Expr::TableUpvalue(_)
       | Expr::Call(..)
       | Expr::Method(..)
       | Expr::Field(..)
@@ -2285,13 +2305,21 @@ pub(super) fn write_node(
   };
   r.factories(root, "0", false)?;
   let factories = std::mem::take(&mut r.out);
+  let lua52 = root.f.version() == LuaVersion::Lua52;
+  let has_environment = lua52 && root.f.signature[0] == 1;
   if root.body.is_some() {
     let mut taken = reserved_names(root);
     let up = (0..root.f.signature[0])
-      .map(|i| allocate(format!("upvalue{}", i + 1), &mut taken))
+      .map(|i| {
+        if has_environment {
+          "_ENV".to_owned()
+        } else {
+          allocate(format!("upvalue{}", i + 1), &mut taken)
+        }
+      })
       .collect::<Vec<_>>();
     let scope = r.scope(root, up.iter().cloned().map(Binding::Value).collect());
-    if !up.is_empty() {
+    if !up.is_empty() && !has_environment {
       r.line(0, &format!("local {}", up.join(", ")))
     }
     if r.helpers || root.f.signature[1] > 0 {
@@ -2310,7 +2338,13 @@ pub(super) fn write_node(
   } else {
     r.env = true;
     let cells = (0..root.f.signature[0])
-      .map(|i| format!("[{i}] = {{{{}}, 1}}"))
+      .map(|i| {
+        if has_environment {
+          "[0] = H.reference(function() return _ENV end, function(v) _ENV = v end)".to_owned()
+        } else {
+          format!("[{i}] = {{{{}}, 1}}")
+        }
+      })
       .collect::<Vec<_>>()
       .join(", ");
     r.line(
@@ -2322,7 +2356,11 @@ pub(super) fn write_node(
     writeln!(out, "local __lua_select = select")?;
   }
   if r.env || r.helpers {
-    writeln!(out, "local __lua_env = getfenv")?
+    if lua52 {
+      writeln!(out, "local function __lua_env() return _ENV end")?;
+    } else {
+      writeln!(out, "local __lua_env = getfenv")?;
+    }
   }
   if r.setlist {
     out.write_all(
@@ -2346,6 +2384,21 @@ end
     encoding.output.write(out, &factories)?;
     // Isolate helper locals from script globals such as 'type' and 'unpack'.
     writeln!(out, "do")?;
+    if lua52 {
+      writeln!(
+        out,
+        "local unpack, select, rawset = table.unpack, select, rawset"
+      )?;
+      writeln!(
+        out,
+        "local setfenv, getfenv = function(f) return f end, __lua_env"
+      )?;
+    } else {
+      writeln!(
+        out,
+        "local unpack, select, rawset, setfenv, getfenv = unpack, select, rawset, setfenv, getfenv"
+      )?;
+    }
     out.write_all(include_bytes!("source_runtime.lua"))?;
     writeln!(out, "end\n")?;
   }

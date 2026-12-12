@@ -15,7 +15,7 @@ impl Expr {
   pub(super) fn inert(&self) -> bool {
     matches!(
       self,
-      Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Nil | Up(_) | LegacyArgs
+      Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Nil | Up(_) | TableUpvalue(_) | LegacyArgs
     )
   }
   fn truth(&self, constants: &[Constant]) -> Option<bool> {
@@ -84,7 +84,7 @@ pub(crate) fn simplify_expr(e: &mut Expr, pins: Live, constants: &[Constant]) ->
       if let (Reg(r), K(i), Some(Reg(arg))) = (&**base, &**k, args.first()) {
         if r == arg && pins & bit(*r) == Live::EMPTY {
           if let Some(Constant::String(bytes)) = constants.get(*i) {
-            if let Some(name) = crate::source::identifier(bytes) {
+            if let Some(name) = crate::source::identifier(bytes).filter(|name| *name != "goto") {
               *e = Method(
                 base.clone(),
                 name.into(),

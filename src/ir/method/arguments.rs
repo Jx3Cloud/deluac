@@ -163,7 +163,7 @@ impl Plan<&mut MethodCallInput<'_, '_>> for PlanBranchedMethod {
     let Constant::String(name) = lift.f.constants.get(key)? else {
       return None;
     };
-    let name = crate::source::identifier(name)?.to_owned();
+    let name = crate::source::field_identifier(lift.f, name)?.to_owned();
     let frame = AnalyzeBranchedMethod {
       base,
       start: input.pc,

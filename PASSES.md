@@ -6,6 +6,12 @@ The [pass traits](src/pass.rs) give analysis, planning, and transformation disti
 
 Call frames, constructor batches, and parallel assignments use an [operand group](src/ir/origins.rs#L11) to identify the consumed statement prefix and its bytecode continuation. Their plans read the prototype's cached register liveness. In the backward sweep, the [analyzed suffix](src/simplify/suffix.rs#L7) pairs each statement with its live-out set, gives consumer rewrites access to the nearest statement, and hands grouped statements back in execution order.
 
+## Lua dialects
+
+[`Function::for_lift`](src/bytecode/lua52.rs) borrows a Lua 5.1 prototype or prepares a separate instruction stream for Lua 5.2. It expands closure captures and jumps that close locals, translates generic loops and extended operands, and remaps jump destinations and debug ranges. Listings, serialization and exact comparisons use the original words and upvalue descriptors.
+
+Lua 5.2 accesses globals through the lexical environment. The translation follows the chunk's environment binding into child functions. Other table upvalues remain explicit. A direct table upvalue access reads the binding after computing the key, while a preceding `GETUPVAL` saves the table before that computation. The renderer preserves that order with parentheses when needed.
+
 ## Lowering schedule
 
 [`AnalyzeLoweringSchedule`](src/ir/lowering/schedule.rs#L42) partitions the decoded graph once per prototype. It indexes ordered runs of straight-line instructions and standalone control boundaries by bytecode position. Embedded closure bindings and extended `SETLIST` payloads are part of their producing instructions. Loop entry points have their own boundaries so the loop pass can claim the whole loop.

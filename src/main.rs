@@ -11,14 +11,14 @@ use deluac::{func::Chunk, listing::listing};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
-/// Disassemble a Lua 5.1 chunk or reconstruct source from local scripts.
+/// Disassemble a Lua 5.1 or 5.2 chunk or reconstruct source from local scripts.
 #[derive(Parser)]
 #[command(version)]
 #[command(group(clap::ArgGroup::new("reconstruction").args(["source", "roundtrip"])))]
 struct Args {
   /// Compiled chunk, or a directory of extracted files.
   name: PathBuf,
-  /// Emit executable, reconstructed Lua 5.1 source.
+  /// Emit reconstructed source for the input Lua version.
   #[arg(long, conflicts_with = "line")]
   source: bool,
   /// Write a local input tree to this new directory, preserving relative paths.
@@ -45,7 +45,10 @@ struct Args {
   /// Search source layout choices and emit a candidate verified by the compiler.
   #[arg(long, requires = "reconstruction")]
   solve: bool,
-  /// Use this Lua 5.1 compiler to check reconstructed source.
+  /// Choose the patch release for verification. The header determines the bytecode dialect.
+  #[arg(long, value_enum, requires = "reconstruction")]
+  lua_version: Option<roundtrip::CompilerVersion>,
+  /// Use this compiler to check reconstructed source.
   #[arg(long, requires = "reconstruction", value_name = "PROGRAM")]
   luac: Option<PathBuf>,
   /// Source optimization level. 0 favors roundtrips. 3 also folds return branches and removes unused scalar initializers.
@@ -94,6 +97,7 @@ fn main() -> Result<()> {
         optimization,
         encoding,
         luac: args.luac.as_deref(),
+        lua_version: args.lua_version,
         compare_ir: args.compare_ir,
         solve: args.solve,
       },
@@ -101,7 +105,7 @@ fn main() -> Result<()> {
   }
   let compiler = args
     .source
-    .then(|| roundtrip::Compiler::select(args.luac.as_deref()))
+    .then(|| roundtrip::Compilers::select(args.luac.as_deref(), args.lua_version))
     .transpose()?;
   if let (Some(dest), Some(compiler)) = (args.output_dir, compiler.as_ref()) {
     let counts = tree::reconstruct_tree(&args.name, &dest, |chunk, name, out| {
@@ -150,9 +154,13 @@ fn write_source(
   out: &mut impl Write,
   optimization: OptimizationLevel,
   encoding: EncodingOptions,
-  compiler: &roundtrip::Compiler<'_>,
+  compilers: &roundtrip::Compilers<'_>,
   solve: bool,
 ) -> Result<()> {
+  let Some(compiler) = compilers.for_chunk(chunk)? else {
+    ensure!(!solve, "{}", roundtrip::MISSING_COMPILER);
+    return deluac::source::write_unverified_source(chunk, out, optimization, encoding);
+  };
   let label = compiler.label();
   if solve {
     let result =

@@ -1,4 +1,4 @@
-//! Lift Lua 5.1 instructions into expressions, statements and single-entry regions.
+//! Lift register instructions into expressions, statements and single-entry regions.
 //! Registers remain explicit until the value/liveness pass can eliminate them.
 mod assignments;
 mod branches;
@@ -260,14 +260,31 @@ impl<'a> Lift<'a> {
       let mut upvalues = vec![usize::MAX; usize::from(self.f.signature[0])];
       let mut code = self.f.code.iter().copied().enumerate();
       while let Some((pc, word)) = code.next() {
-        let (op, _, b, c, bx) = fields(word);
+        let (op, a, b, c, bx) = fields(word);
         let mut mark = |index: usize| {
           if let Some(first) = constants.get_mut(index) {
             *first = (*first).min(pc);
           }
         };
+        use crate::bytecode::lua52::{GETTABUP, LOADKX, SETTABUP};
         match op {
           1 | 5 | 7 => mark(bx),
+          LOADKX => {
+            if let Some((_, index)) = code.next() {
+              mark(index as usize);
+            }
+          }
+          GETTABUP | SETTABUP => {
+            if let Some(first) = upvalues.get_mut(if op == GETTABUP { b } else { a }) {
+              *first = (*first).min(pc);
+            }
+            if op == SETTABUP && b >= 256 {
+              mark(b - 256);
+            }
+            if c >= 256 {
+              mark(c - 256);
+            }
+          }
           4 | 8 => {
             // GETUPVAL after a CLOSURE can be the first reference too.
             if let Some(first) = upvalues.get_mut(b) {

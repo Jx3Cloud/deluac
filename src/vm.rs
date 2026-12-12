@@ -14,7 +14,12 @@ fn vm_layout(lua: &Lua) -> Result<Layout> {
 }
 
 pub fn adapt_bytecode(lua: &Lua, bytes: &[u8]) -> Result<Vec<u8>> {
-  Chunk::decode(bytes)?.encode(vm_layout(lua)?)
+  let chunk = Chunk::decode(bytes)?;
+  anyhow::ensure!(
+    chunk.version() == crate::func::LuaVersion::Lua51,
+    "the bundled VM requires Lua 5.1 bytecode"
+  );
+  chunk.encode(vm_layout(lua)?)
 }
 
 pub fn load_bytecode<'a>(lua: &'a Lua, name: &str, bytes: &[u8]) -> Result<Function<'a>> {

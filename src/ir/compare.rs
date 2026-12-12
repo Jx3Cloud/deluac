@@ -61,6 +61,7 @@ fn resolve_expr(expr: &mut Expr, ids: &[usize]) {
     Expr::Reg(_)
     | Expr::RetainedLocal(_)
     | Expr::Up(_)
+    | Expr::TableUpvalue(_)
     | Expr::Bool(_)
     | Expr::Nil
     | Expr::PaddedNil
@@ -127,7 +128,9 @@ pub struct IrComparison {
 /// Compare the IR received by the renderer. The resolved comparison uses
 /// constant values and preserves register, scope and capture information.
 pub fn compare_ir(left: &Chunk, right: &Chunk, optimization: OptimizationLevel) -> IrComparison {
-  if (left.layout.number, left.layout.integral) != (right.layout.number, right.layout.integral) {
+  if left.version() != right.version()
+    || (left.layout.number, left.layout.integral) != (right.layout.number, right.layout.integral)
+  {
     return IrComparison {
       first_difference: Some("main".to_owned()),
       ..IrComparison::default()
@@ -147,6 +150,7 @@ pub fn compare_ir(left: &Chunk, right: &Chunk, optimization: OptimizationLevel) 
       _ => false,
     };
     let resolved = body_matches
+      && a.f.bindings == b.f.bindings
       && a.f.signature[..3] == b.f.signature[..3]
       && a.cells == b.cells
       && a.captured == b.captured
@@ -169,9 +173,15 @@ pub fn compare_ir(left: &Chunk, right: &Chunk, optimization: OptimizationLevel) 
     resolved_match: true,
     first_difference: None,
   };
+  let (Ok(a), Ok(b)) = (left.main.for_lift(), right.main.for_lift()) else {
+    return IrComparison {
+      first_difference: Some("main".to_owned()),
+      ..IrComparison::default()
+    };
+  };
   visit(
-    &mut Node::lift(&left.main, optimization),
-    &mut Node::lift(&right.main, optimization),
+    &mut Node::lift(&a, optimization),
+    &mut Node::lift(&b, optimization),
     "main",
     &mut comparison,
   );

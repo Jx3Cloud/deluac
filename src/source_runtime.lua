@@ -1,5 +1,3 @@
--- Lua 5.1 calling convention used by the reconstructed functions.
-local unpack, select, rawset, setfenv, getfenv = unpack, select, rawset, setfenv, getfenv
 local pairs, max, type = pairs, math.max, type
 local function pack(...) return { n = select("#", ...), ... } end
 

@@ -1,0 +1,331 @@
+use anyhow::{ensure, Result};
+use deluac::func::{Chunk, Constant, Layout, LuaVersion, UpvalueBinding};
+use deluac::listing::listing;
+use deluac::source::{
+  compare_ir, reconstruct, render_source, write_verified_source, OptimizationLevel,
+};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+// Stock Lua 5.2.4, stripped. The child captures the environment and n.
+// local n = ...
+// return function(x) return print(x, n) end
+const EXAMPLE: &[u8] = b"\
+\x1bLua\x52\x00\x01\x04\x08\x04\x08\x00\x19\x93\r\n\x1a\n\
+\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x04\x00\x00\x00\
+\x26\x00\x00\x01\x65\x00\x00\x00\x5f\x00\x00\x01\x1f\x00\x80\x00\
+\x00\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x04\x00\x00\x00\
+\x01\x00\x04\x06\x00\x00\x00\x46\x00\x40\x00\x80\x00\x00\x00\
+\xc5\x00\x80\x00\x5e\x00\x80\x01\x5f\x00\x00\x00\x1f\x00\x80\x00\
+\x01\x00\x00\x00\x04\x06\x00\x00\x00\x00\x00\x00\x00print\x00\
+\x00\x00\x00\x00\x02\x00\x00\x00\x00\x00\x01\x00\
+\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+\x01\x00\x00\x00\x01\x00\
+\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+
+#[test]
+fn stripped_bindings_and_layout_roundtrip() -> Result<()> {
+  let chunk = Chunk::decode(EXAMPLE)?;
+  assert_eq!(chunk.version(), LuaVersion::Lua52);
+  assert_eq!(chunk.main.signature, [1, 0, 1, 2]);
+  let child = &chunk.main.children[0];
+  assert!(child.upvalues.is_empty());
+  assert_eq!(
+    child.bindings.as_deref(),
+    Some([UpvalueBinding::Outer(0), UpvalueBinding::Stack(0)].as_slice())
+  );
+  assert_eq!(chunk.encode(chunk.layout)?, EXAMPLE);
+  let alternate = Layout {
+    little_endian: false,
+    size_t: 4,
+    int: 8,
+    instruction: 8,
+    ..chunk.layout
+  };
+  let converted = Chunk::decode(&chunk.encode(alternate)?)?;
+  assert_eq!(converted.encode(chunk.layout)?, EXAMPLE);
+  let mut text = Vec::new();
+  listing(&converted, None, &mut text)?;
+  let text = String::from_utf8(text)?;
+  assert!(text.starts_with("Lua 5.2 "));
+  assert!(text.contains("U1 <- R0"));
+  assert!(text.contains("GETTABUP"));
+  let mut source = Vec::new();
+  reconstruct(&converted, &mut source)?;
+  let source = String::from_utf8(source)?;
+  assert!(source.contains("Reconstructed Lua 5.2"));
+  assert!(source.contains("return print("));
+  assert!(!source.contains("local _ENV"));
+  assert!(deluac::vm::adapt_bytecode(&mlua::Lua::new(), EXAMPLE).is_err());
+  Ok(())
+}
+
+#[test]
+fn extended_operands_keep_their_payloads_and_reference_roles() -> Result<()> {
+  let mut chunk = Chunk::decode(EXAMPLE)?;
+  chunk.main.children.clear();
+  chunk.main.constants = vec![Constant::String(b"extended\0".to_vec())];
+  chunk.main.code = vec![
+    11 | (1 << 23), // NEWTABLE R0
+    2 | (1 << 6),
+    39, // LOADKX R1, EXTRAARG K0
+    36 | (1 << 23),
+    39 | (1 << 6), // SETLIST R0 1, EXTRAARG batch 1
+    31 | (2 << 23),
+    31 | (1 << 23),
+  ];
+  let mut text = Vec::new();
+  render_source(&chunk, &mut text, OptimizationLevel::Roundtrip)?;
+  assert!(String::from_utf8(text)?.contains("\"extended\""));
+  let mut shifted = Chunk::decode(&chunk.encode(chunk.layout)?)?;
+  shifted.main.constants.insert(0, Constant::Nil);
+  shifted.main.code[2] += 1 << 6;
+  assert!(chunk.matches_after_resolving_references(&shifted));
+  shifted.main.code[4] += 1 << 6;
+  assert!(!chunk.matches_after_resolving_references(&shifted));
+  Ok(())
+}
+
+#[test]
+fn resolved_references_follow_reordered_upvalues_and_constants() -> Result<()> {
+  let original = Chunk::decode(EXAMPLE)?;
+  let mut other = Chunk::decode(EXAMPLE)?;
+  let f = &mut other.main.children[0];
+  f.bindings.as_mut().unwrap().swap(0, 1);
+  f.constants.insert(0, Constant::Nil);
+  f.code[0] += (1 << 23) + (1 << 14); // GETTABUP R1 U1 K1
+  f.code[2] -= 1 << 23; // GETUPVAL R3 U0
+  assert!(original.matches_after_resolving_references(&other));
+  other.main.children[0].code[0] -= 1 << 23;
+  assert!(!original.matches_after_resolving_references(&other));
+  Ok(())
+}
+
+#[test]
+fn rejects_incomplete_chunks_and_invalid_payloads() -> Result<()> {
+  for end in 0..EXAMPLE.len() {
+    assert!(Chunk::decode(&EXAMPLE[..end]).is_err());
+  }
+  for i in [4, 5, 12, 13, 14, 15, 16, 17] {
+    let mut corrupt = EXAMPLE.to_vec();
+    corrupt[i] = 0xff;
+    assert!(Chunk::decode(&corrupt).is_err());
+  }
+  let mut chunk = Chunk::decode(EXAMPLE)?;
+  for words in [
+    vec![2],
+    vec![2, 31],
+    vec![36],
+    vec![39],
+    vec![37 | (5 << 14)],
+    vec![34, 31],
+    vec![35],
+  ] {
+    chunk.main.code = words;
+    assert!(render_source(&chunk, &mut Vec::new(), OptimizationLevel::Roundtrip).is_err());
+  }
+  Ok(())
+}
+
+#[test]
+fn capture_only_change_fails_both_comparisons() -> Result<()> {
+  let original = Chunk::decode(EXAMPLE)?;
+  let mut other = Chunk::decode(EXAMPLE)?;
+  other.main.children[0].bindings.as_mut().unwrap()[1] = UpvalueBinding::Stack(1);
+  assert!(!original.matches_after_resolving_references(&other));
+  assert_ne!(
+    original.encode(original.layout)?,
+    other.encode(other.layout)?
+  );
+  let comparison = compare_ir(&original, &other, OptimizationLevel::Roundtrip);
+  assert!(!comparison.indexed_match && !comparison.resolved_match);
+  let mut text = Vec::new();
+  write_verified_source(
+    &original,
+    b"return",
+    Some(&other),
+    "test",
+    OptimizationLevel::Roundtrip,
+    &mut text,
+  )?;
+  assert!(String::from_utf8(text)?.contains("Executable bytecode: different (first at main.0)"));
+  Ok(())
+}
+
+#[test]
+fn verification_requires_the_input_dialect() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let path = dir.path().join("example.luac");
+  fs::write(&path, EXAMPLE)?;
+  let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
+  let result = command()
+    .args(["--roundtrip", "--lua-version", "5.1.5"])
+    .arg(&path)
+    .output()?;
+  assert!(!result.status.success());
+  let row: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+  assert_eq!(row["status"], "error");
+  assert!(row["error"].as_str().unwrap().contains("Lua 5.2 chunk"));
+  let result = command()
+    .env("PATH", dir.path())
+    .arg("--source")
+    .arg(&path)
+    .output()?;
+  assert!(result.status.success());
+  assert!(String::from_utf8(result.stdout)?.contains("Verification skipped"));
+  let result = command()
+    .env("PATH", dir.path())
+    .args(["--source", "--solve"])
+    .arg(&path)
+    .output()?;
+  assert!(!result.status.success());
+  assert!(String::from_utf8_lossy(&result.stderr).contains("luac5.2"));
+  Ok(())
+}
+
+fn checked(command: &mut Command) -> Result<Vec<u8>> {
+  let output = command.output()?;
+  ensure!(
+    output.status.success(),
+    "{command:?} failed\n{}\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  Ok(output.stdout)
+}
+
+fn execute(program: &Path, file: &Path) -> Result<Vec<u8>> {
+  checked(Command::new(program).arg(file))
+}
+
+#[test]
+#[ignore = "requires stock luac5.2"]
+fn compiler_release_selection_and_exported_names() -> Result<()> {
+  let compiler = std::env::var_os("LUAC52").unwrap_or_else(|| "luac5.2".into());
+  let dir = tempfile::tempdir()?;
+  let input = dir.path().join("sample.luac");
+  let export = dir.path().join("export");
+  fs::write(&input, EXAMPLE)?;
+  let command = |release: &str| {
+    Command::new(env!("CARGO_BIN_EXE_deluac"))
+      .args(["--roundtrip", "--lua-version", release, "--luac"])
+      .arg(&compiler)
+      .arg("--recompiled-dir")
+      .arg(&export)
+      .arg(&input)
+      .output()
+  };
+  let bad = command("5.1.2")?;
+  assert!(!bad.status.success());
+  assert!(String::from_utf8_lossy(&bad.stderr).contains("expected Lua 5.1.2"));
+  assert!(!export.exists());
+  let ok = command("5.2.4")?;
+  assert!(ok.status.success());
+  let chunk = Chunk::decode(&fs::read(export.join("sample.luac"))?)?;
+  assert_eq!(chunk.main.source, b"sample.luac\0");
+  assert_eq!(chunk.main.children[0].source, chunk.main.source);
+  Ok(())
+}
+
+#[test]
+#[ignore = "requires stock Lua 5.2.4 and luac5.2"]
+fn stock_compiler_and_vm_preserve_evaluation_order_and_scope() -> Result<()> {
+  let compiler = std::env::var_os("LUAC52").unwrap_or_else(|| "luac5.2".into());
+  let lua = std::env::var_os("LUA52").unwrap_or_else(|| "lua5.2".into());
+  let lua = Path::new(&lua);
+  let dir = tempfile::tempdir()?;
+  let source = dir.path().join("example.lua");
+  let input = dir.path().join("input.luac");
+  let recovered = dir.path().join("recovered.lua");
+  let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
+  let cases = [
+    (
+      r#"local n = ...
+return function(x)
+  return print(x, n)
+end"#,
+      true,
+    ),
+    (
+      r#"local t = { k = "old" }
+local function replace()
+  t = { k = "new" }
+  return "k"
+end
+local function snapshot() return (t)[replace()] end
+local function live() return t[replace()] end
+print(snapshot())
+t = { k = "old" }
+print(live())"#,
+      true,
+    ),
+    (
+      r#"local o = { ["goto"] = function(self) return self.k end, k = "ok" }
+print(o["goto"](o))
+local function counter()
+  local _ENV = { n = 12 }
+  return function() n = n + 1 return n end
+end
+local count = counter()
+print(count(), count())"#,
+      false,
+    ),
+    (
+      r#"local callbacks = {}
+for _, x in ipairs({1,2,3,4}) do
+  local n = x
+  callbacks[x] = function() return n end
+  if x == 3 then break end
+end
+print(callbacks[1](),callbacks[2](),callbacks[3]())"#,
+      false,
+    ),
+    (
+      r#"local n = 0
+::again::
+n = n + 1
+if n < 3 then goto again end
+print(n)"#,
+      false,
+    ),
+  ];
+  for (code, exact) in cases {
+    fs::write(&source, code)?;
+    for stripped in [false, true] {
+      let mut compile = Command::new(&compiler);
+      if stripped {
+        compile.arg("-s");
+      }
+      checked(compile.arg("-o").arg(&input).arg(&source))?;
+      let expected = execute(lua, &input)?;
+      let mut roundtrip = command();
+      roundtrip
+        .args(["--roundtrip", "--lua-version", "5.2.4", "--luac"])
+        .arg(&compiler)
+        .arg("--solve");
+      if exact {
+        roundtrip.arg("--require-identical");
+      }
+      let row: serde_json::Value = serde_json::from_slice(&checked(roundtrip.arg(&input))?)?;
+      assert_eq!(row["binary_identical"], true);
+      assert_eq!(row["lua_version"], "5.2");
+      for opt in ["-O0", "-O3"] {
+        let bytes = checked(
+          command()
+            .args(["--source", opt, "--luac"])
+            .arg(&compiler)
+            .arg(&input),
+        )?;
+        fs::write(&recovered, &bytes)?;
+        assert_eq!(
+          execute(lua, &recovered)?,
+          expected,
+          "{}",
+          String::from_utf8_lossy(&bytes)
+        );
+      }
+    }
+  }
+  Ok(())
+}

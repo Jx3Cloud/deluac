@@ -1,0 +1,234 @@
+//! Translate Lua 5.2 instructions into the register operations used by the
+//! analysis passes. Serialization, listings and exact comparisons always use
+//! the original words and prototype bindings.
+use super::{fields, jump_target};
+use crate::func::{Constant, Function, LuaVersion, UpvalueBinding};
+use anyhow::{bail, ensure, Context, Result};
+use std::borrow::Cow;
+
+// The shared instruction stream uses Lua 5.1 numbering for common operations.
+// These additional operations have no single-word Lua 5.1 equivalent.
+pub(crate) const GETTABUP: usize = 38;
+pub(crate) const SETTABUP: usize = 39;
+pub(crate) const LOADKX: usize = 40;
+
+impl Function {
+  pub(crate) fn for_lift(&self) -> Result<Cow<'_, Self>> {
+    if self.version() == LuaVersion::Lua51 {
+      return Ok(Cow::Borrowed(self));
+    }
+    let mut main = self.clone();
+    // The 5.2 loader supplies the environment to a chunk with one upvalue.
+    let environment = (main.signature[0] == 1).then_some(0);
+    normalize(&mut main, environment)?;
+    Ok(Cow::Owned(main))
+  }
+}
+
+fn abc(op: usize, a: usize, b: usize, c: usize) -> u32 {
+  (op | (a << 6) | (c << 14) | (b << 23)) as u32
+}
+
+// A Lua 5.2 JMP with A > 0 closes registers from A - 1 on the taken
+// edge only. Emit the corresponding CLOSE and return the destination of
+// the following JMP, or None when control can fall through.
+fn emit_close(
+  words: &[u32],
+  pc: usize,
+  a: usize,
+  target: usize,
+  code: &mut Vec<u32>,
+  start: &mut Option<usize>,
+) -> Result<Option<usize>> {
+  let paired = pc > 0 && matches!(words[pc - 1] & 63, 24..=28);
+  if paired {
+    // Both arms may close the same frame on their way to a join.
+    if target > pc + 1
+      && words.get(target - 1).is_some_and(|&next| {
+        matches!(fields(next), (23, base, ..) if base == a)
+          && jump_target(words, target - 1) == Some(target)
+      })
+    {
+      return Ok(Some(target - 1));
+    }
+    let jump = |skip: u32| 22 | ((131_071 + skip) << 14);
+    let test = words[pc - 1] & 63;
+    if test == 28 {
+      // TESTSET copies a register on just one path. Preserve its polarity.
+      code.push(jump(1));
+    } else {
+      // Invert the test to skip over CLOSE and its following JMP.
+      *code.last_mut().context("missing jump test")? ^= if test == 27 { 1 << 14 } else { 1 << 6 };
+    }
+    code.push(jump(2));
+    *start = Some(code.len());
+  }
+  code.push(abc(35, a - 1, 0, 0));
+  // Lua may thread a scope's closing jump through the jump at the end
+  // of an if arm. The latter is still present in the instruction stream.
+  let threaded = words
+    .get(pc + 1)
+    .is_some_and(|&next| matches!(fields(next), (23, 0, ..)))
+    && jump_target(words, pc + 1) == Some(target);
+  Ok((paired || (target != pc + 1 && !threaded)).then_some(target))
+}
+
+fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
+  let words = std::mem::take(&mut f.code);
+  // Keep the 5.1 vararg flag convention inside the shared analyses.
+  ensure!(f.signature[2] <= 1, "invalid Lua 5.2 vararg flag");
+  f.signature[2] *= 2;
+  let mut starts = vec![None; words.len() + 1];
+  let mut jumps = Vec::new();
+  let mut code = Vec::with_capacity(words.len());
+  let global = |up: usize, key: usize| -> Option<usize> {
+    if Some(up) != environment {
+      return None;
+    }
+    let k = key.checked_sub(256)?;
+    let Constant::String(name) = f.constants.get(k)? else {
+      return None;
+    };
+    let name = crate::source::identifier(name)?;
+    (!matches!(name, "_ENV" | "goto")).then_some(k)
+  };
+  let mut pc = 0;
+  while let Some(&word) = words.get(pc) {
+    let (op, a, b, c, bx) = fields(word);
+    starts[pc] = Some(code.len());
+    let extra = || -> Result<u32> {
+      let next = words.get(pc + 1).context("missing EXTRAARG")?;
+      ensure!(next & 63 == 39, "expected EXTRAARG at {}", pc + 1);
+      Ok(next >> 6)
+    };
+    match op {
+      0 | 1 => code.push(word),
+      2 => {
+        let constant = extra()?;
+        code.extend([abc(LOADKX, a, 0, 0), constant]);
+        pc += 1;
+      }
+      4 => {
+        ensure!(a + b < 256, "invalid LOADNIL range");
+        code.push(abc(3, a, a + b, 0));
+      }
+      6 => code.push(match global(b, c) {
+        Some(name) => abc(5, a, 0, name),
+        None => abc(GETTABUP, a, b, c),
+      }),
+      8 => code.push(match global(a, b) {
+        Some(name) if c < 256 => abc(7, c, 0, name),
+        _ => abc(SETTABUP, a, b, c),
+      }),
+      23 | 32 | 33 | 35 => {
+        let mut target = jump_target(&words, pc).context("invalid Lua 5.2 jump")?;
+        let (jump, base) = match op {
+          23 => {
+            if a > 0 {
+              let Some(destination) =
+                emit_close(&words, pc, a, target, &mut code, &mut starts[pc])?
+              else {
+                pc += 1;
+                continue;
+              };
+              target = destination;
+            }
+            (22, 0)
+          }
+          35 => {
+            ensure!(
+              pc > 0 && matches!(fields(words[pc-1]), (34, base, ..) if base + 2 == a),
+              "unpaired TFORLOOP"
+            );
+            (22, 0)
+          }
+          _ => (op - 1, a),
+        };
+        jumps.push((code.len(), target));
+        code.push(abc(jump, base, 0, 0));
+      }
+      34 => {
+        ensure!(
+          words.get(pc + 1).is_some_and(|w| w & 63 == 35),
+          "unpaired TFORCALL"
+        );
+        code.push(abc(33, a, 0, c));
+      }
+      36 => {
+        code.push(abc(34, a, b, c));
+        if c == 0 {
+          code.push(extra()?);
+          pc += 1;
+        }
+      }
+      37 => {
+        code.push(abc(36, a, b, c));
+        let child = f
+          .children
+          .get(bx)
+          .context("unknown Lua 5.2 child prototype")?;
+        for binding in child
+          .bindings
+          .as_deref()
+          .context("missing closure bindings")?
+        {
+          let (op, index) = match *binding {
+            UpvalueBinding::Stack(r) if r < f.signature[3] => (0, r),
+            UpvalueBinding::Outer(i) if i < f.signature[0] => (4, i),
+            _ => bail!("invalid closure binding"),
+          };
+          code.push(abc(op, 0, usize::from(index), 0));
+        }
+      }
+      3 | 5 | 7 | 9..=22 | 24..=31 | 38 => code.push(word - 1),
+      _ => bail!("unexpected Lua 5.2 opcode {op} at {pc}"),
+    }
+    pc += 1;
+  }
+  starts[pc] = Some(code.len());
+  for (at, dest) in jumps {
+    let target = starts
+      .get(dest)
+      .copied()
+      .flatten()
+      .context("jump outside code or into payload")?;
+    let bx = target as i64 - at as i64 - 1 + 131071;
+    ensure!((0..=262143).contains(&bx), "expanded jump out of range");
+    code[at] |= (bx as u32) << 14;
+  }
+  // Local lifetimes and line numbers must refer to the expanded code too.
+  for (_, start, end) in &mut f.locals {
+    for pos in [start, end] {
+      if let Some(Some(mapped)) = starts.get(*pos as usize) {
+        *pos = *mapped as u64;
+      }
+    }
+  }
+  if !f.lines.is_empty() {
+    let mut lines = vec![0; code.len()];
+    for (pc, start) in starts.iter().take(words.len()).enumerate() {
+      if let Some(start) = *start {
+        let end = starts[pc + 1..]
+          .iter()
+          .flatten()
+          .next()
+          .copied()
+          .unwrap_or(code.len());
+        lines[start..end].fill(f.lines.get(pc).copied().unwrap_or_default());
+      }
+    }
+    f.lines = lines;
+  }
+  f.code = code;
+  for child in &mut f.children {
+    let env = environment.and_then(|slot| {
+      child
+        .bindings
+        .as_ref()?
+        .iter()
+        .position(|binding| *binding == UpvalueBinding::Outer(slot as u8))
+    });
+    normalize(child, env)?;
+  }
+  Ok(())
+}

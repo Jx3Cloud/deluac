@@ -8,6 +8,7 @@ pub(crate) use window::AssignmentWindowRecovery;
 use super::origins::{OperandGroup, StatementOrigins};
 use super::{regs, Expr, Lift, LocalScopeEnd, OptimizationLevel, Stmt};
 use crate::bytecode::{Operation, RegisterValue};
+use crate::func::LuaVersion;
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, slot, Registers};
 use std::ops::RangeInclusive;
@@ -39,6 +40,24 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
 
   fn apply(&self, (first, last): (usize, usize)) -> Self::Output {
     let count = last.checked_sub(first)? + 1;
+    // Lua 5.2 emits explicit clears for entry locals. If the following
+    // frame starts immediately above the cleared slots, trimming even a
+    // never-read slot shifts every local and closure in that frame.
+    if self.lift.f.version() == LuaVersion::Lua52
+      && self.lift.optimization == OptimizationLevel::Roundtrip
+      && self.pc == 0
+      && first == usize::from(self.lift.f.signature[1])
+      && !self.lift.loop_headers().contains_key(&0)
+      && self.lift.graph.lift(1).is_ok_and(|next| {
+        next.value_destination() == Some(last + 1)
+          || matches!(next.operation, Operation::Closure {target, ..} if target == last + 1)
+      })
+    {
+      return Some(NilAssignment::Assignment(Stmt::Set(
+        regs(first, count),
+        vec![Expr::RetainedInitializer(Box::new(Expr::Nil))],
+      )));
+    }
     if count > 1 && self.lift.optimization == OptimizationLevel::Roundtrip {
       if (AnalyzeNilCopyBeforeIterator {
         clear: self.pc,

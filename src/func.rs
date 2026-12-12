@@ -4,8 +4,51 @@ pub(crate) mod boolean;
 mod references;
 
 pub const LUA: &[u8; 4] = b"\x1bLua";
+const LUA52_TAIL: &[u8; 6] = b"\x19\x93\r\n\x1a\n";
 
-/// The six scalar settings in the Lua 5.1 chunk header. Sizes are bytes.
+/// Binary dialect recorded in the chunk. Patch releases share this marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LuaVersion {
+  Lua51 = 0x51,
+  Lua52 = 0x52,
+}
+
+impl std::fmt::Display for LuaVersion {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(match self {
+      Self::Lua51 => "5.1",
+      Self::Lua52 => "5.2",
+    })
+  }
+}
+
+impl LuaVersion {
+  fn parse(input: &[u8]) -> Result<Self> {
+    ensure!(input.starts_with(LUA), "missing Lua signature");
+    let h = input.get(4..12).context("truncated Lua header")?;
+    match (h[0], h[1]) {
+      (0x51, 0) => Ok(Self::Lua51),
+      (0x52, 0) => {
+        ensure!(
+          input.get(12..18) == Some(LUA52_TAIL),
+          "invalid Lua 5.2 header tail"
+        );
+        Ok(Self::Lua52)
+      }
+      _ => bail!("unsupported Lua version/format {:02x}/{}", h[0], h[1]),
+    }
+  }
+
+  fn header_len(self) -> usize {
+    match self {
+      Self::Lua51 => 12,
+      Self::Lua52 => 18,
+    }
+  }
+}
+
+/// The six scalar settings shared by Lua 5.1 and 5.2. Sizes are bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
   pub little_endian: bool,
@@ -18,14 +61,12 @@ pub struct Layout {
 
 impl Layout {
   pub fn parse(input: &[u8]) -> Result<Self> {
-    ensure!(input.starts_with(LUA), "missing Lua signature");
-    let h = input.get(4..12).context("truncated Lua header")?;
-    ensure!(
-      h[0] == 0x51 && h[1] == 0,
-      "unsupported Lua version/format {:02x}/{}",
-      h[0],
-      h[1]
-    );
+    Ok(Self::parse_header(input)?.0)
+  }
+
+  fn parse_header(input: &[u8]) -> Result<(Self, LuaVersion)> {
+    let version = LuaVersion::parse(input)?;
+    let h = &input[4..12];
     ensure!(h[2] <= 1 && h[7] <= 1, "invalid Lua header flags");
     ensure!(
       [2, 4, 8].contains(&h[3]) && [2, 4, 8].contains(&h[4]),
@@ -43,23 +84,24 @@ impl Layout {
       "unsupported number width {}",
       h[6]
     );
-    Ok(Self {
+    let layout = Self {
       little_endian: h[2] == 1,
       int: h[3],
       size_t: h[4],
       instruction: h[5],
       number: h[6],
       integral: h[7] == 1,
-    })
+    };
+    Ok((layout, version))
   }
 
-  fn header(self) -> [u8; 12] {
-    [
+  fn header(self, version: LuaVersion) -> Vec<u8> {
+    let mut header = vec![
       27,
       76,
       117,
       97,
-      81,
+      version as u8,
       0,
       self.little_endian as u8,
       self.int,
@@ -67,7 +109,11 @@ impl Layout {
       self.instruction,
       self.number,
       self.integral as u8,
-    ]
+    ];
+    if version == LuaVersion::Lua52 {
+      header.extend_from_slice(LUA52_TAIL);
+    }
+    header
   }
 }
 
@@ -76,6 +122,14 @@ pub struct Chunk {
   pub main: Function,
 }
 
+/// A Lua 5.2 closure captures a stack slot or an enclosing upvalue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpvalueBinding {
+  Stack(u8),
+  Outer(u8),
+}
+
+#[derive(Clone)]
 pub struct Function {
   pub source: Vec<u8>, // serialized bytes including the terminator, empty means inherited
   pub first_line: u64,
@@ -87,11 +141,23 @@ pub struct Function {
   pub lines: Vec<u64>,
   pub locals: Vec<(Vec<u8>, u64, u64)>,
   pub upvalues: Vec<Vec<u8>>,
+  /// Executable bindings survive debug stripping. Lua 5.1 places them in
+  /// the enclosing CLOSURE instruction instead.
+  pub bindings: Option<Vec<UpvalueBinding>>,
 }
 
 impl Function {
+  pub fn version(&self) -> LuaVersion {
+    if self.bindings.is_some() {
+      LuaVersion::Lua52
+    } else {
+      LuaVersion::Lua51
+    }
+  }
+
   pub(crate) fn same_prototype_code(&self, other: &Self) -> bool {
     self.signature == other.signature
+      && self.bindings == other.bindings
       && self.code == other.code
       && self.constants == other.constants
       && self.children.len() == other.children.len()
@@ -108,17 +174,19 @@ impl Function {
   /// control flow cannot reach. Callers must also compare Lua number models.
   pub fn differs_only_after_last_reachable_instruction(&self, other: &Self) -> bool {
     self.signature == other.signature
+      && self.bindings == other.bindings
       && self.constants == other.constants
       && self.children.len() == other.children.len()
       && (self.code == other.code
-        || crate::bytecode::InstructionGraph::new(self).stays_in_prefix(
-          self
-            .code
-            .iter()
-            .zip(&other.code)
-            .take_while(|(a, b)| a == b)
-            .count(),
-        ))
+        || self.version() == LuaVersion::Lua51
+          && crate::bytecode::InstructionGraph::new(self).stays_in_prefix(
+            self
+              .code
+              .iter()
+              .zip(&other.code)
+              .take_while(|(a, b)| a == b)
+              .count(),
+          ))
       && self
         .children
         .iter()
@@ -127,7 +195,7 @@ impl Function {
   }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Constant {
   Nil,
   Bool(bool),
@@ -138,6 +206,7 @@ pub enum Constant {
 struct Reader<'a> {
   data: &'a [u8],
   layout: Layout,
+  version: LuaVersion,
 }
 
 impl<'a> Reader<'a> {
@@ -194,10 +263,13 @@ impl<'a> Reader<'a> {
 
   fn function(&mut self, depth: usize) -> Result<Function> {
     ensure!(depth < 200, "excessive Lua prototype nesting");
-    let source = self.string()?;
+    let lua51 = self.version == LuaVersion::Lua51;
+    let mut source = if lua51 { self.string()? } else { Vec::new() };
     let first_line = self.int()?;
     let last_line = self.int()?;
-    let signature = self.take(4)?.try_into()?;
+    let mut signature = [0; 4];
+    let start = usize::from(!lua51);
+    signature[start..].copy_from_slice(self.take(4 - start)?);
     let code = self.list(|r| Ok(r.unsigned(r.layout.instruction)?.try_into()?))?;
     let constants = self.list(|r| {
       Ok(match r.byte()? {
@@ -213,6 +285,20 @@ impl<'a> Reader<'a> {
       })
     })?;
     let children = self.list(|r| r.function(depth + 1))?;
+    let bindings = if lua51 {
+      None
+    } else {
+      let bindings = self.list(|r| {
+        Ok(match r.byte()? {
+          0 => UpvalueBinding::Outer(r.byte()?),
+          1 => UpvalueBinding::Stack(r.byte()?),
+          _ => bail!("invalid upvalue binding"),
+        })
+      })?;
+      signature[0] = bindings.len().try_into().context("too many upvalues")?;
+      source = self.string()?;
+      Some(bindings)
+    };
     let lines = self.list(Self::int)?;
     let locals = self.list(|r| Ok((r.string()?, r.int()?, r.int()?)))?;
     let upvalues = self.list(Self::string)?;
@@ -227,16 +313,22 @@ impl<'a> Reader<'a> {
       lines,
       locals,
       upvalues,
+      bindings,
     })
   }
 }
 
 impl Chunk {
+  pub fn version(&self) -> LuaVersion {
+    self.main.version()
+  }
+
   pub fn decode(input: &[u8]) -> Result<Self> {
-    let layout = Layout::parse(input)?;
+    let (layout, version) = Layout::parse_header(input)?;
     let mut reader = Reader {
-      data: &input[12..],
+      data: &input[version.header_len()..],
       layout,
+      version,
     };
     let main = reader
       .function(0)
@@ -252,7 +344,8 @@ impl Chunk {
   /// Serialize for an explicitly supplied Lua VM layout. Never derive field
   /// sizes from Rust types. Different arithmetic models need a matching VM.
   pub fn encode(&self, target: Layout) -> Result<Vec<u8>> {
-    let layout = Layout::parse(&target.header())?;
+    let data = target.header(self.version());
+    let layout = Layout::parse(&data)?;
     ensure!(
       (self.layout.number, self.layout.integral) == (layout.number, layout.integral),
       "Lua number model differs: chunk {:?}, VM {:?}",
@@ -260,8 +353,9 @@ impl Chunk {
       layout
     );
     let mut writer = Writer {
-      data: layout.header().to_vec(),
+      data,
       layout,
+      version: self.version(),
     };
     writer.function(&self.main)?;
     Ok(writer.data)
@@ -271,6 +365,7 @@ impl Chunk {
 struct Writer {
   data: Vec<u8>,
   layout: Layout,
+  version: LuaVersion,
 }
 impl Writer {
   fn unsigned(&mut self, width: u8, n: u64) -> Result<()> {
@@ -303,10 +398,15 @@ impl Writer {
   }
 
   fn function(&mut self, f: &Function) -> Result<()> {
-    self.string(&f.source)?;
+    ensure!(f.version() == self.version, "mixed Lua prototype versions");
+    if self.version == LuaVersion::Lua51 {
+      self.string(&f.source)?;
+    }
     self.int(f.first_line)?;
     self.int(f.last_line)?;
-    self.data.extend_from_slice(&f.signature);
+    self
+      .data
+      .extend_from_slice(&f.signature[usize::from(f.bindings.is_some())..]);
     self.int(f.code.len() as u64)?;
     for &word in &f.code {
       self.unsigned(self.layout.instruction, u64::from(word))?;
@@ -329,6 +429,20 @@ impl Writer {
     self.int(f.children.len() as u64)?;
     for child in &f.children {
       self.function(child)?;
+    }
+    if let Some(bindings) = &f.bindings {
+      ensure!(
+        bindings.len() == usize::from(f.signature[0]),
+        "inconsistent upvalue count"
+      );
+      self.int(bindings.len() as u64)?;
+      for binding in bindings {
+        self.data.extend(match *binding {
+          UpvalueBinding::Outer(index) => [0, index],
+          UpvalueBinding::Stack(index) => [1, index],
+        });
+      }
+      self.string(&f.source)?;
     }
     self.int(f.lines.len() as u64)?;
     for &line in &f.lines {

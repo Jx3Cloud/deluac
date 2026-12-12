@@ -20,6 +20,9 @@ pub(crate) enum Expr {
   // This operand requires an existing local binding.
   RetainedLocal(usize),
   Up(usize),
+  // GETTABUP / SETTABUP read this table after evaluating the key and
+  // stored value. An ordinary Up operand came from an earlier GETUPVAL.
+  TableUpvalue(usize),
   Global(usize),
   K(usize),
   Bool(bool),

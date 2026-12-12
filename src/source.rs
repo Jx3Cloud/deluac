@@ -1,4 +1,4 @@
-//! Reconstruct executable Lua 5.1 source. Each basic block contains ordinary
+//! Reconstruct executable Lua source. Each basic block contains ordinary
 //! Lua expressions. Block transitions preserve arbitrary branches in stripped
 //! prototypes, including branches which cannot be expressed as a single loop.
 mod blocks;
@@ -14,7 +14,7 @@ pub use encoding::{legacy_path_alternative, EncodingOptions, OutputEncoding, Str
 pub use metadata::{write_verified_source, BUNDLED_COMPILER};
 pub use solve::{solve_roundtrip, solve_roundtrip_with_encoding, SolvedSource};
 
-use crate::func::{Chunk, Constant, Layout};
+use crate::func::{Chunk, Constant, Layout, LuaVersion};
 use crate::listing::literal;
 use anyhow::Result;
 use std::io::Write;
@@ -37,11 +37,26 @@ pub fn reconstruct_with_optimization(
   out: &mut impl Write,
   optimization: OptimizationLevel,
 ) -> Result<()> {
+  if chunk.version() == LuaVersion::Lua52 {
+    return write_unverified_source(chunk, out, optimization, EncodingOptions::default());
+  }
   let lua = mlua::Lua::new();
   reconstruct_with_compiler(chunk, out, optimization, BUNDLED_COMPILER, |source| {
     let compiled = lua.load(source).into_function()?.dump(true);
     Chunk::decode(&compiled)
   })
+}
+
+/// Emit a reconstructed chunk when a matching compiler is unavailable.
+pub fn write_unverified_source(
+  chunk: &Chunk,
+  out: &mut impl Write,
+  optimization: OptimizationLevel,
+  encoding: EncodingOptions,
+) -> Result<()> {
+  metadata::write_header(chunk, optimization, out)?;
+  writeln!(out, "-- Verification skipped (no matching compiler).")?;
+  render_source_with_encoding(chunk, out, optimization, encoding)
 }
 
 pub fn reconstruct_with_compiler(
@@ -100,7 +115,8 @@ pub fn render_source_with_encoding(
   optimization: OptimizationLevel,
   encoding: EncodingOptions,
 ) -> Result<()> {
-  let root = crate::ir::Node::lift(&chunk.main, optimization);
+  let main = chunk.main.for_lift()?;
+  let root = crate::ir::Node::lift(&main, optimization);
   let encoding = LiteralEncoding::new(&chunk.main, encoding);
   crate::render::write_node(chunk.layout, &root, out, optimization, encoding, None).map(|_| ())
 }
@@ -109,6 +125,11 @@ pub(super) fn identifier(s: &[u8]) -> Option<&str> {
   let name = std::str::from_utf8(s.strip_suffix(&[0])?).ok()?;
   valid_identifier(name).then_some(name)
 }
+
+pub(crate) fn field_identifier<'a>(f: &crate::func::Function, s: &'a [u8]) -> Option<&'a str> {
+  identifier(s).filter(|name| *name != "goto" || f.version() == LuaVersion::Lua51)
+}
+
 pub(crate) fn valid_identifier(name: &str) -> bool {
   !(name.is_empty()
     || name.as_bytes()[0].is_ascii_digit()

@@ -68,6 +68,10 @@ impl Lift<'_> {
       RegisterValue::Constant(index) => K(index),
       RegisterValue::Boolean(value) => Expr::Bool(value),
       RegisterValue::Upvalue(index) => Expr::Up(index),
+      RegisterValue::UpvalueField { index, key } => field(
+        Expr::TableUpvalue(index),
+        retain_local_operand(key.encoded(), destination),
+      ),
       RegisterValue::Global(index) => Expr::Global(index),
       RegisterValue::Field { table, key } => self.load_field(pc, bounds, destination, table, key),
       RegisterValue::Arithmetic {
@@ -140,6 +144,22 @@ impl Lift<'_> {
     }
     .analyze((self, store, body));
     match store {
+      Store::UpvalueField { index, key, value } => {
+        let value = match value {
+          Operand::Register(r)
+            if stored_binding == Some(r)
+              || assigned_call == Some(r)
+              || ordered_value == Some(r) =>
+          {
+            Expr::RetainedLocal(r)
+          }
+          _ => super::rk(value.encoded()),
+        };
+        Stmt::Set(
+          vec![field(Expr::TableUpvalue(index), super::rk(key.encoded()))],
+          vec![value],
+        )
+      }
       Store::Global {
         name: bx,
         source: a,

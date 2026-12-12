@@ -80,9 +80,16 @@ pub fn solve_roundtrip_with_encoding(
   mut compile: impl FnMut(&[u8]) -> Result<Chunk>,
 ) -> Result<SolvedSource> {
   let encoding = LiteralEncoding::new(&original.main, encoding);
-  let root = Node::lift(&original.main, OptimizationLevel::Roundtrip);
+  let main = original.main.for_lift()?;
+  let root = Node::lift(&main, OptimizationLevel::Roundtrip);
   let initial = render(original.layout, &root, &[], encoding)?;
   let compiled = compile(&initial.source)?;
+  anyhow::ensure!(
+    original.version() == compiled.version(),
+    "verification compiler produced Lua {}, expected Lua {}",
+    compiled.version(),
+    original.version()
+  );
   let result = SolvedSource {
     source: initial.source,
     compiled,
@@ -98,6 +105,7 @@ pub fn solve_roundtrip_with_encoding(
   }
   let mut search = Search {
     original,
+    main: &main,
     encoding,
     compile,
     result,
@@ -151,6 +159,7 @@ fn render_selection(
 
 struct Search<'a, Compile> {
   original: &'a Chunk,
+  main: &'a Function,
   encoding: LiteralEncoding,
   compile: Compile,
   result: SolvedSource,
@@ -181,7 +190,7 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
 
   fn lift(&self, choices: &LiftAlternatives) -> Node<'a> {
     Node::lift_with_alternatives(
-      &self.original.main,
+      self.main,
       OptimizationLevel::Roundtrip,
       Some((choices, "0")),
     )
@@ -207,7 +216,9 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
     let Ok(compiled) = (self.compile)(&source) else {
       return false;
     };
-    if number_model(self.original) != number_model(&compiled) {
+    if self.original.version() != compiled.version()
+      || number_model(self.original) != number_model(&compiled)
+    {
       return false;
     }
     let next = differing_functions(&self.original.main, &compiled.main);
@@ -578,6 +589,7 @@ mod tests {
     let calls = Cell::new(0);
     let mut search = Search {
       original: &original,
+      main: &original.main,
       encoding: LiteralEncoding::new(&original.main, EncodingOptions::default()),
       compile: |_: &[u8]| {
         calls.set(calls.get() + 1);
