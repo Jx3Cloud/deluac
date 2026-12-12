@@ -264,6 +264,15 @@ fn adjacent_rebinding(stmt: &Stmt, next: &Stmt, available: Registers) -> Option<
     {
       Some(*dst)
     }
+    // A forward declaration can reuse the lower of two old locals.
+    // Lua allocates the closure above it before copying it down.
+    Expr::Nil
+      if matches!(next, Stmt::Set(to, from)
+      if matches!((to.as_slice(), from.as_slice()),
+        ([Expr::Reg(slot)], [Expr::Closure{base, ..}]) if slot == dst && *base == *dst + 1)) =>
+    {
+      Some(*dst)
+    }
     Expr::Nil if next.table_destination() == Some(*dst + 1) => Some(*dst),
     Expr::Closure { base, .. }
       if base == dst

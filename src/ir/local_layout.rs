@@ -37,14 +37,17 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip || pc <= bounds.start {
       return false;
     }
-    // A local field read copied to an enclosing destination at the
-    // end of an arm would otherwise compile straight into that slot.
-    if pc == bounds.start + 1
-      && pc + 1 == bounds.end
-      && matches!(self.ins(pc - 1), Some((6, into, table, key, _))
-        if into == source && table < source && key >= 256)
-      && !self.has_external_entry(pc - 1, pc + 1)
-    {
+    // A field read or concatenation copied to an enclosing local at
+    // the end of an arm would otherwise write to it directly. CONCAT
+    // also identifies its first operand, which must be the copied slot.
+    let copied = match self.ins(pc - 1) {
+      Some((6, into, table, key, _)) => {
+        pc == bounds.start + 1 && into == source && table < source && key >= 256
+      }
+      Some((21, into, first, ..)) => into == source && first == source,
+      _ => false,
+    };
+    if copied && pc + 1 == bounds.end && !self.has_external_entry(pc - 1, pc + 1) {
       return true;
     }
     // The next operand begins above a dead result. Folding the copy

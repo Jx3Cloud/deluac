@@ -171,6 +171,29 @@ impl AnalyzeStoredValueOrder {
   }
 }
 
+// Reading a field of a retained local establishes that the table was
+// already bound before the RHS constructed its own tables. Stop when
+// the slot changes owners, using the same window as remaining_record_fields.
+fn reads_bound_table(body: &[Stmt], table: usize) -> bool {
+  for stmt in body.iter().rev().take(64) {
+    let Stmt::Set(targets, values) = stmt else {
+      continue;
+    };
+    if targets
+      .iter()
+      .any(|target| matches!(target, Expr::Reg(slot) | Expr::RetainedLocal(slot) if *slot == table))
+    {
+      break;
+    }
+    if matches!(values.as_slice(), [Expr::Field(receiver, _)]
+      if matches!(receiver.as_ref(), Expr::RetainedLocal(slot) if *slot == table))
+    {
+      return true;
+    }
+  }
+  false
+}
+
 impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
   type Facts = Option<usize>;
 
@@ -205,7 +228,7 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
       Store::Field { table, .. } => match remaining_record_fields(body, table) {
         Some(0) => true,
         Some(_) => return None,
-        None => table < usize::from(lift.f.signature[1]),
+        None => table < usize::from(lift.f.signature[1]) || reads_bound_table(body, table),
       },
       _ => true,
     };

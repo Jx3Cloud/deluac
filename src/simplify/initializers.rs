@@ -159,6 +159,22 @@ fn test_frame(statement: &Stmt) -> Option<usize> {
     })
 }
 
+fn mark_recursive_local(statement: &mut Stmt, slot: usize) {
+  if statement.closure_initializer() != Some(slot) {
+    return;
+  }
+  if let Stmt::Set(_, values) = statement {
+    if let Closure {
+      captures,
+      recursive_declaration,
+      ..
+    } = &mut values[0]
+    {
+      *recursive_declaration |= captures.contains(&crate::ir::Capture::Local(slot));
+    }
+  }
+}
+
 pub(crate) fn scope_initializers(
   body: &mut Vec<Stmt>,
   mut earlier: Live,
@@ -169,8 +185,19 @@ pub(crate) fn scope_initializers(
   // Track fresh initializers whose slots can be reused by a later
   // guard. An assignment to an existing local cannot start such a scope.
   let mut declared = Live::EMPTY;
+  let mut guard_base = None;
   for (statement, after) in body.iter_mut().zip(suffix.into_iter().rev()) {
     if reservations.keep_nil_declarations {
+      // A call in the preceding guard occupied the first free slot.
+      // If a closure now captures itself there, it starts a new binding
+      // even if an arm also declared a local at the same register.
+      if let Some(slot) = guard_base {
+        mark_recursive_local(statement, slot);
+      }
+      guard_base = match statement {
+        Stmt::If(test, ..) => guard_call_base(first_test(test)),
+        _ => None,
+      };
       if let Some(base) = test_frame(statement).filter(|&base| declared.contains(base)) {
         // Keep enclosing bindings and values live past the conditional.
         // The remaining slots can be declared again inside either arm.

@@ -11,7 +11,6 @@
     "prototypes": ["main.8"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "fidget.nvim/lua/fidget/poll.lua",
       "gitsigns.nvim/lua/gitsigns/hunks.lua"
     ]
   },
@@ -96,13 +95,6 @@
     ]
   },
   {
-    "prototypes": ["main.37"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "lua-resty-healthcheck/lib/resty/healthcheck.lua"
-    ]
-  },
-  {
     "prototypes": ["main.39.0"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -117,31 +109,10 @@
     ]
   },
   {
-    "prototypes": ["main.16"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "neogit/lua/neogit/popups/branch/actions.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.6.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "nvim-window-picker/lua/window-picker/utf-8.lua"
-    ]
-  },
-  {
     "prototypes": ["main.1.1"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "overseer.nvim/lua/overseer/component/open_output.lua"
-    ]
-  },
-  {
-    "prototypes": ["main","main.40"],
-    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "pgmoon/pgmoon/init.lua"
     ]
   },
   {

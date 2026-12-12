@@ -2774,6 +2774,17 @@ fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
 }
 
 #[test]
+fn keeps_local_slots_across_comparisons_and_separate_field_assignments() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/bound_values.lua"),
+    concat!(
+      include_str!("roundtrip/bound_values_checks.lua"),
+      "\nreturn tostring(row.tag)"
+    ),
+  )
+}
+
+#[test]
 fn distinguishes_nested_arm_exits_and_loop_variables_sharing_a_close() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/threaded_branch_closes.lua"),

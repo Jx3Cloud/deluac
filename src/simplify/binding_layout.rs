@@ -228,9 +228,14 @@ fn keeps_expression_setup(
         | RetainedLocal(_)
         | Binary("and" | "or", ..)
     ) || value.is_boolean())
-    && matches!(next, Stmt::Set(to, from)
-      if matches!((to.as_slice(), from.as_slice()), ([Reg(dst)], [choice @ Binary("and" | "or", ..)])
-        if *dst == *r + 1 && choice_tests_register(choice, *r)));
+    && matches!(single_store(next), Some((Reg(dst), choice)) if *dst == *r + 1 && {
+      // A surrounding NOT reverses the tests but keeps the result slot.
+      let choice = match choice {
+        Unary(UnaryOp::Not, inner) => inner.as_ref(),
+        value => value,
+      };
+      matches!(choice, Binary("and" | "or", ..)) && choice_tests_register(choice, *r)
+    });
   // Lua skips a literal false or nil on the left of "or", and a truthy
   // literal on the left of "and". Keep the preceding write and its test.
   // Consecutive updates of the same slot also have distinct tests.
@@ -298,13 +303,15 @@ fn keeps_branch_slot(r: &usize, value: &Expr, next: &Stmt, settings: &Simplifica
   // Field stores can precede a call without declaring a local.
   // Use the original call base to keep the guard's slot reserved.
   let before_branch_call = keep_unused_initializers
-    && guard_local
+    && (guard_local || matches!(value, RetainedLocal(_)))
     && matches!(next, Stmt::If(test, yes, no) if test.reads().contains(*r)
     && [yes, no].into_iter().any(|arm| {
       let first = arm.iter().find(|stmt| !matches!(stmt, Stmt::Set(to, _)
         if to.iter().all(|target| matches!(target, Field(..)))
           && !stmt.free_registers().contains(*r)));
       matches!(first, Some(Stmt::Call { base, .. }) if *base == *r + 1)
+        || matches!(value, RetainedLocal(_))
+          && matches!(first, Some(Stmt::Return { base: Some(base), .. }) if *base == *r + 1)
     }));
   let before_branch_allocation = try_register_lifetimes
     && guard_local

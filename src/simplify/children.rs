@@ -166,6 +166,14 @@ pub(super) fn simplify_children(
             }
           }
         }
+        // The last upvalue load can disappear into a comparison. Its
+        // temporary still lies above the locals visible at "until".
+        let tested_upvalue = match b.last().and_then(super::assignments::single_store) {
+          Some((Reg(temp), Up(up))) if super::allocation::choice_tests_register(c, *temp) => {
+            Some((*temp, *up))
+          }
+          _ => None,
+        };
         b.push(Stmt::If(std::mem::replace(c, Nil), vec![], vec![]));
         simplify(b, across | live, live, pins, settings);
         let Some(Stmt::If(value, _, _)) = b.pop() else {
@@ -180,6 +188,16 @@ pub(super) fn simplify_children(
             // The until call is prepared while the iteration's local
             // declarations are still in scope.
             *base = Some(*call_base);
+          } else if let (
+            Some((slot, up)),
+            Binary("==" | "~=" | "<" | ">" | ">=" | "<=", left, right, _),
+          ) = (tested_upvalue, operand)
+          {
+            if matches!((left.as_ref(), right.as_ref()),
+              (Up(u), other) | (other, Up(u)) if *u == up && super::allocation::lower_rk(other, slot, cells))
+            {
+              *base = Some(slot);
+            }
           }
         }
         *c = value;
