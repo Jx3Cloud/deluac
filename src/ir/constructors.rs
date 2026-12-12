@@ -44,6 +44,20 @@ impl Transform<ConstructorInput<'_, '_>> for LiftConstructor {
         target,
         record_capacity,
       } => {
+        let copied_to = end.checked_sub(1).and_then(|last| {
+          if lift.optimization != OptimizationLevel::Roundtrip
+            || lift.plain_jump_target(end)? <= end
+          {
+            return None;
+          }
+          match lift.graph.lift(last).ok()?.operation {
+            Operation::Load {
+              destination,
+              value: RegisterValue::Copy(source),
+            } if source == target && destination < target => Some(destination),
+            _ => None,
+          }
+        });
         let follows_nil_operands = lift.optimization == OptimizationLevel::Roundtrip
           && matches!(body.last(), Some(Stmt::Set(_, values)) if matches!(values.as_slice(), [Expr::Nil]));
         let starts_constructor = (follows_nil_operands
@@ -56,6 +70,7 @@ impl Transform<ConstructorInput<'_, '_>> for LiftConstructor {
               base: target,
               fields: Vec::new(),
               remaining_records: record_capacity,
+              copied_to,
             }],
           ),
           replaced_prefix: None,

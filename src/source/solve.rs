@@ -519,10 +519,13 @@ mod tests {
   #[test]
   fn a_layout_site_selects_the_same_statement_in_an_independent_lift() -> Result<()> {
     let lua = Lua::new();
+    // Give each prototype the same signed-zero choice, independent of
+    // whether the guard already has an exact rendering.
     let bytes = lua
       .load(
         r#"
       function Select(source, text)
+        if source == nil then return -0.0 end
         local result = false
         if not source or not text or text == "" then
           result = true
@@ -532,6 +535,7 @@ mod tests {
         return result
       end
       function Other(source, text)
+        if source == nil then return -0.0 end
         local result = false
         if not source or not text or text == "" then
           result = true

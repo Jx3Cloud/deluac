@@ -66,6 +66,9 @@ impl Lift<'_> {
         }
       }
       RegisterValue::Constant(index) => K(index),
+      RegisterValue::Boolean(value) if self.literal_boolean_arm(pc, bounds) => {
+        Expr::RetainedInitializer(Box::new(Expr::Bool(value)))
+      }
       RegisterValue::Boolean(value) => Expr::Bool(value),
       RegisterValue::Upvalue(index) => Expr::Up(index),
       RegisterValue::UpvalueField { index, key } => field(
@@ -108,6 +111,31 @@ impl Lift<'_> {
       RegisterValue::Concat { .. } => return None,
     };
     Some(Stmt::Set(vec![Reg(destination)], vec![value]))
+  }
+
+  fn literal_boolean_arm(&self, pc: usize, bounds: &RegionBounds) -> bool {
+    // A single LOADBOOL can be an explicit arm assignment. Skip the
+    // adjacent LOADBOOL pair used to turn a comparison into a value.
+    if self.optimization != OptimizationLevel::Roundtrip
+      || pc != bounds.start
+      || pc + 1 != bounds.end
+      || !matches!(self.ins(pc), Some((2, _, _, 0, _)))
+      || matches!(
+        pc.checked_sub(1).and_then(|prev| self.ins(prev)),
+        Some((2, _, _, 1, _))
+      )
+    {
+      return false;
+    }
+    // Require a jump over the other arm. A test followed by its jump
+    // can also skip a single assignment in an if without an else.
+    self
+      .plain_jump_target(pc + 1)
+      .is_some_and(|end| end > pc + 2)
+      || pc.checked_sub(2).is_some_and(|previous| {
+        !matches!(self.ins(previous), Some((23..=27 | 33, ..)))
+          && self.plain_jump_target(pc - 1) == Some(pc + 1)
+      })
   }
 
   fn load_field(&self, pc: usize, bounds: &RegionBounds, a: usize, b: usize, key: Operand) -> Expr {

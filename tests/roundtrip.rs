@@ -1668,7 +1668,7 @@ fn solver_keeps_arithmetic_operands_reserved_before_later_calls() -> Result<()> 
 }
 
 #[test]
-fn solver_groups_boolean_guards_that_store_the_same_value() -> Result<()> {
+fn groups_boolean_guards_that_store_the_same_value_without_search() -> Result<()> {
   let sample = r#"
     function Select(source, text)
       local result = false
@@ -1694,18 +1694,7 @@ fn solver_groups_boolean_guards_that_store_the_same_value() -> Result<()> {
     assert(value == 0 and extra == nil and calls == 1)
     return tostring(calls)
   "#;
-  check(sample, exercise, &[])?;
-  let lua = Lua::new();
-  let original = lua.load(sample).into_function()?.dump(true);
-  let chunk = Chunk::decode(&original)?;
-  let solved = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
-  let source = String::from_utf8(solved.source)?;
-  assert!(solved.solved, "{source}");
-  compare_executable(&chunk.main, &solved.compiled.main, &source);
-  assert_eq!(run(source.as_bytes(), exercise)?, run(&original, exercise)?);
-  Ok(())
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -1713,6 +1702,7 @@ fn solver_compiles_each_rendered_guard_once() -> Result<()> {
   let lua = Lua::new();
   let sample = r#"
     function Select(source, text)
+      if source == nil then return -0.0 end
       local result = false
       if not source or not text or text == "" then
         result = true
@@ -1721,9 +1711,14 @@ fn solver_compiles_each_rendered_guard_once() -> Result<()> {
       end
       return result
     end
+    function Fallback(value)
+      if value then return value end
+      return -0.0
+    end
   "#;
   let mut chunk = Chunk::decode(&lua.load(sample).into_function()?.dump(true))?;
-  // Exhaust the layout choices even after finding the original guard.
+  // Exhaust the alternatives for the first guard. The signed zero in
+  // each prototype still requires a choice when the guard is exact.
   chunk.main.children[0]
     .constants
     .push(Constant::String(b"unused constant".to_vec()));
@@ -10113,7 +10108,7 @@ fn keeps_an_assigned_call_result_as_the_following_field_receiver() -> Result<()>
 }
 
 #[test]
-fn solves_materialized_lookups_and_explicit_value_branches() -> Result<()> {
+fn recovers_materialized_lookups_and_explicit_value_branches_without_search() -> Result<()> {
   let sample = r#"
     function Lookup(obj, key, probe, seed)
       local selected = seed
@@ -10172,18 +10167,7 @@ fn solves_materialized_lookups_and_explicit_value_branches() -> Result<()> {
     assert(order == "enabled,get:lookup,get:key,get:other,enabled,get:lookup,get:key,enabled,value,enabled,fallback,last,enabled,get:key,enabled")
     return order
   "#;
-  check(sample, exercise, &[])?;
-  let lua = Lua::new();
-  let original = lua.load(sample).into_function()?.dump(true);
-  let chunk = Chunk::decode(&original)?;
-  let solved = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
-  let source = String::from_utf8(solved.source)?;
-  assert!(solved.solved, "{source}");
-  compare_executable(&chunk.main, &solved.compiled.main, &source);
-  assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
-  Ok(())
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -11258,7 +11242,7 @@ fn solves_register_placement_of_returned_and_assigned_values() -> Result<()> {
 }
 
 #[test]
-fn solves_separate_logical_assignments_and_guards_before_else() -> Result<()> {
+fn keeps_separate_logical_assignments_and_guards_before_else_without_search() -> Result<()> {
   let sample = r#"
     function Initialize(mode, obj)
       local selected = obj.first or obj.second
@@ -11298,18 +11282,7 @@ fn solves_separate_logical_assignments_and_guards_before_else() -> Result<()> {
     assert(log == "first,second,first,second,third,first,other")
     return log
   "#;
-  check(sample, exercise, &[])?;
-  let lua = Lua::new();
-  let original = lua.load(sample).into_function()?.dump(true);
-  let chunk = Chunk::decode(&original)?;
-  let solved = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
-  let source = String::from_utf8(solved.source)?;
-  assert!(solved.solved && solved.attempts >= 2, "{source}");
-  compare_executable(&chunk.main, &solved.compiled.main, &source);
-  assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
-  Ok(())
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -18323,6 +18296,39 @@ fn recovers_parallel_field_results_across_lower_register_writes() -> Result<()> 
     return 'checked'
     "#;
   check_without_search(&sample, exercise)
+}
+
+#[test]
+fn distinguishes_explicit_branch_assignments_from_short_circuit_values() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/explicit_choices.lua"),
+    r#"
+      assert(SetFlag(true))
+      assert(SetFlag(false, {left=4,right=4}))
+      assert(not SetFlag(false, {left=4,right=5}))
+      assert(TestFlag(false, error) == false)
+      assert(TestFlag(true, function() return nil, 1 end) == nil)
+      assert(MakeList(false, 0, error) == nil)
+      local list = MakeList(true, 1, function() return 2, 3 end)
+      assert(table.concat(list, ",") == "1,2,3")
+      local opts = {}
+      assert(Options(opts) == opts and Options(0).count == 0 and next(Options()) == nil)
+      local reads = {}
+      local row = setmetatable({key="tag"}, { __index = function(_, key)
+        reads[#reads + 1] = key
+      end })
+      assert(Separate(row, "default") == "default")
+      row.first = 0
+      assert(Separate(row, "default") == 0)
+      assert(Lookup(row, {tag=false}, "missing") == "missing")
+      assert(Lookup(nil, {}, "missing") == false)
+      assert(Wrapped(row, {}) == "emptytag")
+      local found, last = CheckLimit(5, 7)
+      assert(found and last == 7 and not CheckLimit(1, 5))
+      assert(table.concat(reads, ",") == "first,second")
+      return table.concat(reads, ",")
+    "#,
+  )
 }
 
 #[test]
@@ -25818,7 +25824,14 @@ fn boolean_arms_method_receivers_and_legacy_varargs() -> Result<()> {
     assert(empty.n == 0 and empty ~= args)
     return table.concat(trace, ",")
   "#,
-    &[" and ", " or ", ":ready(", "while ", "function LegacyArgs("],
+    &[
+      " and ",
+      " = true\n  else",
+      " = false\n  else",
+      ":ready(",
+      "while ",
+      "function LegacyArgs(",
+    ],
   )
 }
 

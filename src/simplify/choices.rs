@@ -126,13 +126,7 @@ impl Plan<(&Expr, &[Stmt], &[Stmt])> for PlanAssignedChoice {
         return None;
       }
       if optimization == OptimizationLevel::Roundtrip
-        && matches!(yes, Table { base, .. } if *base > dst)
-        && (matches!(no, Table { base, .. } if *base > dst)
-          || matches!(no, Field(table, key)
-            if matches!(table.as_ref(), Reg(_) | RetainedLocal(_))
-              && (matches!(key.as_ref(), Reg(_) | RetainedLocal(_))
-                || matches!(key.as_ref(), K(index) if *index < 256))
-              && no.reads() & !Live::below(dst) == Live::EMPTY))
+        && matches!(yes, Table { copied_to: Some(slot), .. } if *slot == dst)
       {
         // Folding these assignments introduces a truth test for the
         // constructor instead of copying its value directly into the local.

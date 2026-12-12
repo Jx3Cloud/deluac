@@ -29,7 +29,7 @@ pub(crate) enum Expr {
   Nil,
   // An assignment evaluates nil in a temporary and pads its remaining values.
   PaddedNil,
-  // The following computation allocates its operands above this original write.
+  // Preserve a literal write that anchors a local or a branch assignment.
   RetainedInitializer(Box<Expr>),
   Field(Box<Expr>, Box<Expr>),
   Unary(UnaryOp, Box<Expr>),
@@ -47,6 +47,8 @@ pub(crate) enum Expr {
     base: usize,
     fields: Vec<(Option<Expr>, Expr)>,
     remaining_records: u64,
+    // A MOVE at the end of a branch copied the constructed table.
+    copied_to: Option<usize>,
   },
   Closure {
     // Retain the allocation slot when a store consumes this closure.

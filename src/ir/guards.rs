@@ -1467,6 +1467,7 @@ impl Lift<'_> {
         }
         let value = if self.retains_truth_operand(pc, source, jump_on_truthy)
           || self.fallback_copies_into_stored_choice(pc, source)
+          || self.tests_local_update(pc, source, jump_on_truthy)
         {
           Expr::RetainedLocal(source)
         } else {
@@ -1494,6 +1495,41 @@ impl Lift<'_> {
       && self.target(test + 4) == self.target(test + 1)
       && self.graph.value_destination(test + 2) == Some(fallback.copy.source)
       && self.test_reads_stored_choice(test, register)
+  }
+
+  fn tests_local_update(&self, pc: usize, register: usize, truthy: bool) -> bool {
+    if self.optimization != OptimizationLevel::Roundtrip
+      || pc == 0
+      || self.plain_jump_target(pc + 1) != Some(pc + 3)
+      || !matches!(self.graph.lift(pc + 2).map(|ins| ins.operation),
+        Ok(Operation::Load { destination, .. }) if destination == register)
+    {
+      return false;
+    }
+
+    // A key above the destination, or a preceding result copied down
+    // across it, can identify a field written into an existing local.
+    // Inlining the field would introduce a TESTSET from a higher slot.
+    if let Some((6, dst, table, key, _)) = self.ins(pc - 1) {
+      let high_key = key < 256 && key > register;
+      let copied_result = pc.checked_sub(2).is_some_and(|prior| {
+        matches!(self.ins(prior), Some((0, dst, source, ..))
+          if dst < register && source == register + 1)
+      });
+      if dst == register && table < register && (high_key || copied_result) {
+        return true;
+      }
+    }
+
+    // The previous short-circuit expression joins at this test.
+    // Preserve the assignment between the two jumps.
+    pc.checked_sub(3).is_some_and(|earlier| {
+      matches!(self.ins(earlier), Some((26, first, _, sense, _))
+        if first == register && sense == usize::from(truthy))
+        && self.plain_jump_target(earlier + 1) == Some(pc)
+        && self.graph.value_destination(pc - 1) == Some(register)
+        && !self.has_external_entry(earlier, pc + 1)
+    })
   }
 
   fn retains_truth_operand(&self, pc: usize, register: usize, jump_on_truthy: bool) -> bool {

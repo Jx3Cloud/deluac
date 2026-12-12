@@ -274,6 +274,20 @@ print(step(true), step(false))"#,
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/explicit_choices.lua"),
+        r#"
+print(SetFlag(true), SetFlag(false, {left=1,right=2}))
+print(TestFlag(false, error), TestFlag(true, function() return nil, 2 end))
+print(table.concat(MakeList(true, "a", function() return "b", "c" end), ","))
+print(MakeList(false, 0, error))
+print(Options(0).count, Separate({first=false}, "fallback"))
+print(Lookup({key="a"}, {a=false}, "missing"))
+print(Wrapped({key="a"}, {}), CheckLimit(1, 3))"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/guarded_exits.lua"),
         r#"
 local reads = 0
