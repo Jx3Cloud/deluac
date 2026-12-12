@@ -1566,7 +1566,7 @@ fn solver_keeps_field_receivers_reserved_before_calls_and_iterators() -> Result<
 }
 
 #[test]
-fn solver_keeps_guard_locals_before_calls_in_nested_branches() -> Result<()> {
+fn keeps_guard_locals_before_calls_in_nested_branches_without_search() -> Result<()> {
   let sample = r#"
     function Dispatch(entries, notifications, emit)
       local count = 0
@@ -1609,7 +1609,7 @@ fn solver_keeps_guard_locals_before_calls_in_nested_branches() -> Result<()> {
     assert(actual == 'read:first,first:one,check:first,first:1,read:second,second:other,check:second,read:third,check:third,third:2')
     return actual
   "#;
-  check_solved_roundtrip(sample, exercise)
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -10430,7 +10430,7 @@ fn solves_locals_that_end_before_register_reuse() -> Result<()> {
 }
 
 #[test]
-fn solves_branch_initializers_without_reserving_slots_early() -> Result<()> {
+fn recovers_branch_initializers_without_reserving_slots_early() -> Result<()> {
   let sample = r#"
     function Rank(provider, id)
       local input = provider.open(id)
@@ -10533,18 +10533,7 @@ fn solves_branch_initializers_without_reserving_slots_early() -> Result<()> {
     assert(result == "level:1,rank:10,level:2,rank:20,expand,update:14:3,begin:5:2,first:8:2,second:8:3")
     return result
   "#;
-  check(sample, exercise, &[])?;
-  let lua = Lua::new();
-  let original = lua.load(sample).into_function()?.dump(true);
-  let chunk = Chunk::decode(&original)?;
-  let result = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
-  let source = String::from_utf8(result.source)?;
-  assert!(result.solved, "{source}");
-  compare_executable(&chunk.main, &result.compiled.main, &source);
-  assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
-  Ok(())
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -11011,7 +11000,7 @@ fn solves_fallback_slots_before_comparison_arithmetic_and_store() -> Result<()> 
 }
 
 #[test]
-fn solves_locals_retained_across_guard_conditions() -> Result<()> {
+fn keeps_locals_across_guard_conditions_in_foreign_layouts_without_search() -> Result<()> {
   let sample = r#"
     function Scan(reader)
       for i = 1, 4 do
@@ -11095,7 +11084,7 @@ fn solves_locals_retained_across_guard_conditions() -> Result<()> {
     assert(result == "row:1,count:0,hide,row:2,count:1,id,id,hide node,current,visit:3,visible,applyStyle,tail")
     return result
   "#;
-  check(sample, exercise, &[])?;
+  check_without_search(sample, exercise)?;
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
@@ -11111,7 +11100,7 @@ fn solves_locals_retained_across_guard_conditions() -> Result<()> {
     Chunk::decode(&lua.load(source).into_function()?.dump(true))
   })?;
   let source = String::from_utf8(solved.source)?;
-  assert!(solved.solved, "{source}");
+  assert!(!solved.solved && solved.attempts == 0, "{source}");
   compare_executable(&input.main, &solved.compiled.main, &source);
   assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
   Ok(())
@@ -18296,6 +18285,38 @@ fn recovers_parallel_field_results_across_lower_register_writes() -> Result<()> 
     return 'checked'
     "#;
   check_without_search(&sample, exercise)
+}
+
+#[test]
+fn distinguishes_tested_locals_from_branch_temporaries() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/tested_locals.lua"),
+    r#"
+      local trace = {}
+      local function log(x) trace[#trace+1] = tostring(x) end
+      local function read() log("read") return 5, 9 end
+      assert(Classify(read) == "low")
+      assert(Classify(function() return 6 end) == "high")
+      local row = setmetatable({}, {__index=function(_, k) log(k) return 7 end})
+      Report(row, {minimum=7}, log)
+      Report(row, {minimum=8}, log)
+      Collect({{size=2}, {size=0}, {size=3}}, function(item) log(item.size) end)
+      Continue({state={paused=true}}, error)
+      Continue({state={}, current="ok", count=2}, function(x, n) log(x .. n) end)
+      local stream = {}
+      function stream:poll() log("poll") return 2 end
+      function stream:read() assert(self == stream) return "a", "b" end
+      assert(MakeReader(stream, {value=3}) == nil)
+      local reader = MakeReader(stream, {value=2})
+      assert(reader and select(2, reader()) == "b")
+      Dispatch(function() return false end, false, log)
+      Dispatch(read, false, log)
+      Temporary(read, log)
+      local result = table.concat(trace, ",")
+      assert(result == "read,score,true,score,false,2,ok2,poll,poll,done,read,pass,done,read,active,done")
+      return result
+    "#,
+  )
 }
 
 #[test]

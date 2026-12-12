@@ -9,6 +9,8 @@ pub(super) struct AnalyzeOperandFramePaths;
 
 pub(super) enum FramePathStep {
   Follow,
+  // A predicate and its jump are one decision in the path budget.
+  Guard { jump: usize, skipped: usize },
   Allocate(usize),
   Exit,
 }
@@ -35,6 +37,12 @@ where
             }
             pending.insert(next);
           }
+        }
+        FramePathStep::Guard { jump, skipped } => {
+          if jump <= pc || skipped <= pc {
+            return None;
+          }
+          pending.extend([jump, skipped]);
         }
         FramePathStep::Allocate(base) => bases |= slot(base),
         FramePathStep::Exit => {}

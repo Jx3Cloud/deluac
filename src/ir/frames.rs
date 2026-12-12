@@ -15,6 +15,7 @@ use crate::registers::{range, Registers};
 use crate::source::OptimizationLevel;
 use crate::structure::{AnalyzeBranchRegion, BranchElse, BranchRegion, IteratorKind, LoopRegion};
 use branch::AnalyzeNilBranchFrame;
+pub(super) use branch::AnalyzeTestedLocalFrame;
 pub(super) use initializers::{
   AnalyzeAdjacentValueFrames, AnalyzeConditionOperandFrame, AnalyzeReassignedInitializerFrame,
 };

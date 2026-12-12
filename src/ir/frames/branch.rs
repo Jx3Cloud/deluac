@@ -1,9 +1,11 @@
-//! Find operand frames that hold a nil declaration across a branch.
+//! Find operand frames that keep locals allocated across a branch.
 
-use super::Lift;
-use crate::bytecode::{Arity, BlockInstruction, Exit, Operation};
+use super::{AnalyzeOperandFramePaths, FramePathStep, Lift};
+use crate::bytecode::{Arity, BlockInstruction, Exit, Operation, RegisterValue};
+use crate::ir::guards::MAX_GUARD_SETUP;
 use crate::pass::Analyze;
-use crate::registers::Registers;
+use crate::registers::{slot, Registers};
+use crate::source::OptimizationLevel;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -145,4 +147,141 @@ fn branch_assignment_end(
     }
   }
   None
+}
+
+/// Find an operand whose last read can precede the end of its local scope.
+pub(in crate::ir) struct AnalyzeTestedLocalFrame {
+  pub base: usize,
+}
+
+impl Analyze<(&Lift<'_>, usize)> for AnalyzeTestedLocalFrame {
+  type Facts = Option<usize>;
+
+  fn analyze(&self, (lift, test): (&Lift<'_>, usize)) -> Self::Facts {
+    if lift.optimization != OptimizationLevel::Roundtrip
+      || !matches!(lift.graph.lift(test).ok()?.operation, Operation::Test(_))
+    {
+      return None;
+    }
+    let jump = lift.plain_jump_target(test + 1)?;
+    let fall = test + 2;
+    if jump < fall {
+      return None;
+    }
+    let minimum = self.base.max(usize::from(lift.f.signature[1]));
+    let tested = lift.graph.at(test)?.flow.reads & !Registers::below(minimum);
+    tested.iter().find_map(|dst| {
+      if !prepared_operand(lift, test, dst) {
+        return None;
+      }
+      // A call or lookup initializes the result before both branches
+      // overwrite it. Inlining it would require an extra nil declaration.
+      let replaced = jump == fall + 2
+        && lift.plain_jump_target(fall + 1) == Some(jump + 1)
+        && lift.graph.value_destination(fall) == Some(dst)
+        && lift.graph.value_destination(jump) == Some(dst)
+        && lift.live_at(jump + 1).contains(dst);
+      // A conditional update of a lower local can feed the next test.
+      // Its body still allocates above the original operand, even when
+      // the other edge leaves the scope and reuses the slot.
+      let update = jump == fall + 1
+        && lift.graph.value_destination(fall).is_some_and(|r| {
+          r < dst
+            && lift
+              .graph
+              .at(jump)
+              .is_some_and(|t| t.flow.reads.contains(r))
+        })
+        && lift
+          .graph
+          .lift(jump)
+          .is_ok_and(|t| matches!(t.operation, Operation::Test(_)))
+        && lift.plain_jump_target(jump + 1).is_some()
+        && lift.graph.value_destination(jump + 2) == Some(dst + 1);
+      (replaced || update || reserved_on_paths(lift, &[fall, jump], dst)).then_some(dst + 1)
+    })
+  }
+}
+
+// Only retain an actual input of the test. A comparison can prepare
+// another operand above it after the local's own initializer.
+fn prepared_operand(lift: &Lift<'_>, test: usize, dst: usize) -> bool {
+  for pc in (test.saturating_sub(MAX_GUARD_SETUP)..test).rev() {
+    let Ok(step) = lift.graph.lift(pc) else {
+      return false;
+    };
+    let (written, eligible) = match step.operation {
+      Operation::Load { destination, value } if step.exit == Exit::Next => (
+        destination,
+        matches!(
+          value,
+          RegisterValue::Field { .. }
+            | RegisterValue::Global(_)
+            | RegisterValue::Upvalue(_)
+            | RegisterValue::UpvalueField { .. }
+        ),
+      ),
+      Operation::Call {
+        callee,
+        results: Arity::Fixed(1),
+        ..
+      } => (callee, true),
+      Operation::Method { destination, .. } => (destination, false),
+      _ => return false,
+    };
+    if written <= dst {
+      return written == dst && eligible;
+    }
+  }
+  false
+}
+
+fn reserved_on_paths(lift: &Lift<'_>, entries: &[usize], dst: usize) -> bool {
+  let higher = !Registers::below(dst + 1);
+  let bases = AnalyzeOperandFramePaths.analyze((lift, entries, |pc| {
+    let step = lift.graph.lift(pc).ok()?;
+    if lift.graph.at(pc)?.flow.reads & higher != Registers::EMPTY {
+      return None;
+    }
+    match (step.operation, step.exit) {
+      (
+        Operation::Return(_)
+        | Operation::ForStep(_)
+        | Operation::IteratorStep { .. }
+        | Operation::Close(_),
+        _,
+      ) => Some(FramePathStep::Exit),
+      // A break skips the loop's latch. Allocations after the loop
+      // belong to a different scope.
+      (Operation::Jump, Exit::Jump(target))
+        if target <= pc
+          || lift.graph.lift(target - 1).is_ok_and(|latch| {
+            matches!(latch.operation, Operation::ForStep(_))
+              && latch.exit.jump().is_some_and(|head| head <= pc)
+          }) =>
+      {
+        Some(FramePathStep::Exit)
+      }
+      (Operation::Test(_), Exit::Branch { taken, skipped }) => Some(FramePathStep::Guard {
+        jump: lift.plain_jump_target(taken)?,
+        skipped,
+      }),
+      (Operation::Jump, Exit::Jump(_)) | (Operation::Store(_), Exit::Next) => {
+        Some(FramePathStep::Follow)
+      }
+      (Operation::Load { destination, .. }, Exit::Next) if destination < dst => {
+        Some(FramePathStep::Follow)
+      }
+      _ => {
+        let base = match step.operation {
+          Operation::Closure { target, .. } => target,
+          _ => step.value_destination()?,
+        };
+        (base == dst + 1).then_some(FramePathStep::Allocate(base))
+      }
+    }
+  }));
+  // Require positive evidence on at least one path. An exit alone
+  // cannot distinguish a temporary from a local.
+  bases == Some(slot(dst + 1)) && dst + 1 < usize::from(lift.f.signature[3])
 }

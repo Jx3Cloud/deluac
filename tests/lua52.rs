@@ -274,6 +274,22 @@ print(step(true), step(false))"#,
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/tested_locals.lua"),
+        r#"
+local function read() return 5, 6 end
+print(Classify(read))
+Report({score=5}, {minimum=6}, print)
+Collect({{size=2}, {size=0}, {size=3}}, function(x) print(x.size) end)
+Continue({state={}, current="ok", count=2}, print)
+local stream = {poll=read, read=read}
+print(MakeReader(stream, {value=5})())
+Dispatch(read, false, print)
+Temporary(read, print)"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/explicit_choices.lua"),
         r#"
 print(SetFlag(true), SetFlag(false, {left=1,right=2}))

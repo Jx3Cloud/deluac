@@ -637,7 +637,12 @@ impl Lift<'_> {
     // the individual tests to avoid materializing a NOT before the last
     // branch of a compound break condition.
     let condition = if self.f.version() == LuaVersion::Lua52 {
-      super::invert_guard(test.predicate)
+      let predicate = if test.is_single() {
+        self.branch_predicate(test.last)?
+      } else {
+        test.predicate
+      };
+      super::invert_guard(predicate)
     } else {
       negate(test.predicate)
     };

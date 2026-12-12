@@ -5,7 +5,9 @@ pub(super) mod bindings;
 pub(super) mod loop_break;
 mod operands;
 
-use super::frames::{AnalyzeFrameFrontier, AnalyzeInitializerFrame, AnalyzeStoreRun};
+use super::frames::{
+  AnalyzeFrameFrontier, AnalyzeInitializerFrame, AnalyzeStoreRun, AnalyzeTestedLocalFrame,
+};
 use super::lowering::{LowerOperandRegion, RegionInput};
 use super::{binary, negate, Constant, Expr, Lift, OptimizationLevel, Stmt};
 use crate::bytecode::{Arity, Comparison, Exit, Operand, Operation, RegisterValue, Store, Test};
@@ -274,7 +276,9 @@ impl Lift<'_> {
           .or_else(|| self.branch_value_base(pc))
           .or_else(|| self.frame_after_control_flow(pc))
       });
-    self.predicate_with_base(pc, base.unwrap_or(0))
+    let base = base.unwrap_or(0);
+    let frame = AnalyzeTestedLocalFrame { base }.analyze((self, pc));
+    self.predicate_with_base(pc, frame.unwrap_or(base))
   }
 
   fn released_field_comparison(&self, test: usize) -> Option<(usize, usize)> {
