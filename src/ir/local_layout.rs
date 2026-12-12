@@ -172,31 +172,29 @@ impl AnalyzeStoredBinding {
     let choice =
       AnalyzeValueRegion::new(&lift.graph, lift.blocks.as_ref()).analyze(start..self.end)?;
     let fallback = lift.graph.lift(choice.fallback.start).ok()?;
-    // The fallback prepares its receiver in the result slot before the
-    // field read. That slot must be free when the choice begins.
-    if choice.result != base
-      || !matches!(fallback.operation, Operation::Load {
-        destination, value: RegisterValue::Upvalue(_) | RegisterValue::Global(_),
-      } if destination == base)
-      || !matches!(lift.graph.lift(fallback.end).ok()?.operation, Operation::Load {
-        destination, value: RegisterValue::Field { table, .. },
-      } if destination == base && table == base)
-    {
+    // Lua 5.1 loads a receiver and then its field. Lua 5.2 can read
+    // the field of a captured table directly into the choice slot.
+    let Operation::Load { destination, value } = fallback.operation else {
+      return None;
+    };
+    if choice.result != base || destination != base {
       return None;
     }
+    match value {
+      RegisterValue::Upvalue(_) | RegisterValue::Global(_)
+        if matches!(lift.graph.lift(fallback.end).ok()?.operation, Operation::Load {
+        destination, value: RegisterValue::Field { table, .. },
+      } if destination == base && table == base) => {}
+      RegisterValue::UpvalueField { key, .. }
+        if key.encoded() < base || key.constant().is_some() => {}
+      _ => return None,
+    }
     let store = lift.graph.lift(choice.continuation).ok()?;
-    let consumed = match store.operation {
-      Operation::Store(Store::Upvalue { source, .. } | Store::Global { source, .. }) => {
-        source == base
-      }
-      Operation::Store(Store::Field {
-        table,
-        key,
-        value: Operand::Register(source),
-      }) => source == base && table < base && (key.encoded() < base || key.constant().is_some()),
-      _ => false,
-    };
-    (consumed && !lift.has_external_entry(start, store.end)).then_some(base)
+    if !matches!(store.operation, Operation::Store(_)) {
+      return None;
+    }
+    let stored = super::frames::staged_store(store.operation)?;
+    (stored.source == base && !lift.has_external_entry(start, store.end)).then_some(base)
   }
 
   pub(super) fn retains_receiver(&self, lift: &Lift<'_>, prefix: &[Stmt], receiver: usize) -> bool {

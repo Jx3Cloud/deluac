@@ -47,6 +47,9 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeStoreRun {
           Store::Field {
             value: Operand::Constant(_),
             ..
+          } | Store::UpvalueField {
+            value: Operand::Constant(_),
+            ..
           }
         );
       }
@@ -91,6 +94,15 @@ pub(in crate::ir) fn staged_store(operation: Operation<'_>) -> Option<StagedStor
     Operation::Store(Store::Global { source, .. } | Store::Upvalue { source, .. }) => {
       (source, Registers::EMPTY)
     }
+    Operation::Store(Store::UpvalueField {
+      key,
+      value: Operand::Register(source),
+      ..
+    }) => match key {
+      Operand::Register(index) if index < source => (source, slot(index)),
+      Operand::Constant(_) => (source, Registers::EMPTY),
+      _ => return None,
+    },
     Operation::Store(Store::Field {
       table,
       key,

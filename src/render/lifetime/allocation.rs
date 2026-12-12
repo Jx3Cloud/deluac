@@ -75,9 +75,15 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
     _ => return None,
   }
   match from.as_slice() {
-    // CLOSURE can write directly into an existing local. A store to
-    // a table or upvalue always needs a temporary for the function.
-    [Expr::Closure { base, .. }] if !matches!(to.as_slice(), [Expr::Reg(_)]) => Some(*base),
+    // Lua 5.2 fixes CLOSURE at the next free register. In 5.1 it can
+    // write directly to an existing local, but storing the function
+    // in a table or upvalue still requires a temporary.
+    [Expr::Closure { base, .. }]
+      if n.f.version() == crate::func::LuaVersion::Lua52
+        || !matches!(to.as_slice(), [Expr::Reg(_)]) =>
+    {
+      Some(*base)
+    }
     [Expr::Binary("..", _, _, Some(base))] => Some(*base),
     _ => operand_frame_base(stmt),
   }

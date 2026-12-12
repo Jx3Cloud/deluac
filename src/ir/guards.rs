@@ -10,6 +10,7 @@ use super::frames::{
 };
 use super::lowering::{LowerOperandRegion, RegionInput};
 use super::{binary, negate, Constant, Expr, Lift, OptimizationLevel, Stmt};
+use crate::bytecode::lua52::GETTABUP;
 use crate::bytecode::{Arity, Comparison, Exit, Operand, Operation, RegisterValue, Store, Test};
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
@@ -692,7 +693,7 @@ impl Lift<'_> {
     };
     let load = receiver == Some(result)
       && begin > start
-      && matches!(self.ins(begin - 1), Some((4 | 5, dst, ..)) if dst == result);
+      && matches!(self.ins(begin - 1), Some((4 | 5 | GETTABUP, dst, ..)) if dst == result);
     let begin = begin - usize::from(load);
     let statements = statements + usize::from(load);
     if begin < start || body.len() < statements || self.enters_span_after_start(begin, test) {
@@ -1264,7 +1265,7 @@ impl Lift<'_> {
         continue;
       }
       let (op, dest, count, other, _) = self.ins(pc)?;
-      let call = matches!(first, 0 | 4..=6 | 11) && matches!(op, 28 | 29);
+      let call = matches!(first, 0 | 4..=6 | 11 | GETTABUP) && matches!(op, 28 | 29);
       let computed_return = op == 30 && count != 1;
       let store = matches!(op, 7..=9);
       // A comparison or indexed store can use two operands prepared after
@@ -1274,14 +1275,14 @@ impl Lift<'_> {
       let nested_comparison = roundtrip && matches!(op, 23..=25) && uses_base;
       // A value loaded for a test, or arithmetic prepared for a comparison,
       // can start above the local used by an earlier guard.
-      let loaded_value = matches!(first, 5 | 6) || roundtrip && first == 4;
+      let loaded_value = matches!(first, 5 | 6 | GETTABUP) || roundtrip && first == 4;
       let tested = (loaded_value && op == 26 && dest == base
         || nested_comparison && (loaded_value || computes_value))
         && matches!(self.ins(pc + 1), Some((22, ..)));
       let indexed_store = roundtrip && op == 9 && dest < base && uses_base;
       // TESTSET can pass the prepared operand directly to a lower local.
       let copied_choice = roundtrip
-        && matches!(first, 0 | 4..=6)
+        && matches!(first, 0 | 4..=6 | GETTABUP)
         && op == 27
         && count == base
         && dest < base

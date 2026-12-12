@@ -594,7 +594,7 @@ impl Lift<'_> {
   fn terminal_assignment_base(&self, pc: usize, next: usize, end: usize) -> Option<usize> {
     let base = match self.ins(pc)? {
       (0, dst, source, ..) if dst < source => source,
-      (9, _, _, source, _) if source < 256 => source,
+      (9 | crate::bytecode::lua52::SETTABUP, _, _, source, _) if source < 256 => source,
       (7 | 8, source, ..) => source,
       _ => return None,
     };

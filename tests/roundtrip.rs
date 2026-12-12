@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn keeps_upvalue_fields_and_closure_slots_across_branches() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/upvalue_fields.lua"),
+    concat!(
+      include_str!("roundtrip/upvalue_fields_checks.lua"),
+      "\nreturn tostring(out.size)"
+    ),
+  )
+}
+
+#[test]
 fn preserves_recursive_bindings_and_the_order_of_captured_reads() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/captured_bindings.lua"),

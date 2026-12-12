@@ -597,6 +597,14 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/upvalue_fields.lua"),
+        include_str!("roundtrip/upvalue_fields_checks.lua"),
+        "\nprint(out.size)"
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/captured_bindings.lua"),
         include_str!("roundtrip/captured_bindings_checks.lua"),
         "\nprint(out.sum(5))"

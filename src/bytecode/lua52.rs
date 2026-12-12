@@ -171,12 +171,10 @@ enum ArmExit {
 fn arm_closes(words: &[u32], loops: &BTreeMap<usize, LoopClose>) -> BTreeMap<usize, ArmExit> {
   // The last test that skips an arm identifies its first instruction.
   let mut arms = BTreeMap::new();
-  if !loops.is_empty() {
-    for (pc, &word) in words.iter().enumerate().skip(1) {
-      if word & 63 == 23 && matches!(words[pc - 1] & 63, 24..=28) {
-        if let Some(target) = jump_target(words, pc).filter(|&t| t > pc + 1) {
-          arms.insert(target, pc + 1);
-        }
+  for (pc, &word) in words.iter().enumerate().skip(1) {
+    if word & 63 == 23 && matches!(words[pc - 1] & 63, 24..=28) {
+      if let Some(target) = jump_target(words, pc).filter(|&t| t > pc + 1) {
+        arms.insert(target, pc + 1);
       }
     }
   }
@@ -204,7 +202,10 @@ fn arm_closes(words: &[u32], loops: &BTreeMap<usize, LoopClose>) -> BTreeMap<usi
     }
     match words.get(pc + 1).copied().map(fields) {
       Some((23, 0, ..)) => {
-        exits.insert(key, (None, pc));
+        // The instruction after the plain jump starts the else arm.
+        // Any branch inside the skipped region can share the close,
+        // including a plain jump after an assignment or a call.
+        exits.insert(key, (arms.get(&(pc + 2)).copied(), pc));
       }
       Some((23, other, ..)) if base == other && target > pc + 3 => {
         if let (Some(&first), Some(scope)) = (arms.get(&(pc + 2)), loops.get(&target)) {

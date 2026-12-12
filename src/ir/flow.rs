@@ -86,7 +86,11 @@ impl Lift<'_> {
         36 => pc + 1 + usize::from(self.f.children.get(bx)?.signature[0]),
         // Count straight-line runs as one step. Stop at the other pending
         // path even if its entry lies in the middle of this run.
-        0..=37 => self.next_control()[pc + 1].min(*pending.first()?),
+        // Reading or writing an upvalue field also falls through. Only
+        // LOADKX in the extended instruction set carries an extra word.
+        0..=37 | crate::bytecode::lua52::GETTABUP | crate::bytecode::lua52::SETTABUP => {
+          self.next_control()[pc + 1].min(*pending.first()?)
+        }
         _ => return None,
       };
       if Some(next) == loop_exit {
@@ -106,7 +110,7 @@ impl Lift<'_> {
       let mut next = vec![end; end + 1];
       for pc in (0..end).rev() {
         let (op, _, _, c, _) = fields(self.f.code[pc]);
-        next[pc] = if matches!(op, 22..=27 | 29..=33 | 36 | 38..)
+        next[pc] = if matches!(op, 22..=27 | 29..=33 | 36 | crate::bytecode::lua52::LOADKX..)
           || (op == 2 && c != 0)
           || (op == 34 && c == 0)
         {
