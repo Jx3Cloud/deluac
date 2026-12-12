@@ -356,6 +356,7 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
         }
         let (jump, base) = match op {
           23 => {
+            let mut level = 0;
             if let Some(&exit) = arms.get(&pc) {
               match exit {
                 ArmExit::Jump(close) => target = close,
@@ -379,9 +380,16 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
                 pc += 1;
                 continue;
               };
+              // A TEST that already closes locals can share the next
+              // CLOSE. Keep its jump level so value recovery can tell
+              // it apart from a plain jump to the closing instruction.
+              if pc > 0 && words[pc - 1] & 63 == 27 && destination > pc && destination + 1 == target
+              {
+                level = a;
+              }
               target = destination;
             }
-            (22, 0)
+            (22, level)
           }
           35 => {
             ensure!(

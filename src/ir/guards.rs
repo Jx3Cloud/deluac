@@ -480,7 +480,7 @@ impl Lift<'_> {
           .or_else(|| self.branch_base_after_writes(test, start, jump))
           .or_else(|| self.branch_base_after_nested_tests(test, start, jump))
           .or_else(|| self.branch_base_before_field_local(start, jump))
-          .or_else(|| self.boolean_choice_base(test, start, jump));
+          .or_else(|| self.literal_choice_base(test, start, jump));
       }
 
       // A direct return can use values already in registers. Look for the
@@ -762,7 +762,7 @@ impl Lift<'_> {
     Some(())
   }
 
-  pub(super) fn boolean_choice_base(
+  pub(super) fn literal_choice_base(
     &self,
     test: usize,
     start: usize,
@@ -797,6 +797,16 @@ impl Lift<'_> {
       }
       _ => return None,
     };
+    // Selecting between two constants tests the first in the same
+    // slot that supplies the final store.
+    if join == fallback + 1
+      && fallback == start + 3
+      && matches!(self.ins(start), Some((1, slot, ..)) if slot == result)
+      && matches!(self.ins(start + 1), Some((26, slot, _, 1, _)) if slot == result)
+      && matches!(self.ins(fallback), Some((1, slot, ..)) if slot == result)
+    {
+      return Some(result);
+    }
     (join == fallback + 2
       && matches!(self.ins(fallback), Some((2, dest, 0, 1, _)) if dest == result)
       && matches!(self.ins(fallback + 1), Some((2, dest, 1, 0, _)) if dest == result)

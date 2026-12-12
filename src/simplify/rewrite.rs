@@ -4,6 +4,7 @@ use super::assignments::{recover_final_field_assignment, PlanStagedAssignment};
 use super::bindings::{
   BindingWindow, FoldCalleeAlias, NilGroupChange, RewriteScalar, ScalarChange, TrimNilGroup,
 };
+use super::choices::FoldNilArgumentGuard;
 use super::constructors::{fold_adjacent_fields, fold_list_literals, PlanStagedConstructor};
 use super::iterator_setup::FoldIteratorSetup;
 use super::suffix::AnalyzedSuffix;
@@ -99,7 +100,10 @@ impl Sweep<'_, '_> {
       plan.apply((&mut statement, following));
       self.changed = true;
     }
-    if (FoldIteratorSetup { pins }).apply((&statement, self.suffix.edit_consumer())) {
+    if (FoldIteratorSetup { pins }).apply((&statement, self.suffix.edit_consumer()))
+      || self.settings.optimization == crate::source::OptimizationLevel::Roundtrip
+        && FoldNilArgumentGuard.apply((&statement, self.suffix.edit_consumer()))
+    {
       self.suffix.refresh_entry();
       self.changed = true;
       return;

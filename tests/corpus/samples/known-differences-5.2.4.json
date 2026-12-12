@@ -56,24 +56,10 @@
     ]
   },
   {
-    "prototypes": ["main.8"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "kulala.nvim/lua/kulala/ui/env_manager.lua"
-    ]
-  },
-  {
     "prototypes": ["main.0","main.0.0","main.0.1"],
     "counts": {"signature":3,"instructions":2,"constants":1,"child_count":1},
     "samples": [
       "avante.nvim/lua/avante/libs/ReAct_parser2.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.40.0"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "avante.nvim/lua/avante/libs/acp_client.lua"
     ]
   },
   {
@@ -130,7 +116,6 @@
     "samples": [
       "lapis/lapis/db/sqlite.lua",
       "lua-resty-aws/src/resty/aws/request/build.lua",
-      "mini.nvim/lua/mini/comment.lua",
       "snacks.nvim/lua/snacks/image/inline.lua"
     ]
   },
@@ -232,13 +217,6 @@
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "kulala.nvim/lua/kulala/cmd/websocket.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.38"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "kulala.nvim/lua/kulala/utils/fs.lua"
     ]
   },
   {
@@ -399,13 +377,6 @@
     ]
   },
   {
-    "prototypes": ["main.24"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "mini.nvim/lua/mini/hipatterns.lua"
-    ]
-  },
-  {
     "prototypes": ["main.8","main.64"],
     "counts": {"signature":0,"instructions":2,"constants":1,"child_count":0},
     "samples": [
@@ -515,13 +486,6 @@
     "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
     "samples": [
       "plenary.nvim/lua/plenary/popup/init.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.20.0"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "snacks.nvim/lua/snacks/explorer/tree.lua"
     ]
   },
   {

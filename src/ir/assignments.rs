@@ -572,7 +572,7 @@ impl Lift<'_> {
     let base = self
       .assignment_reuse_base(start, stop, false)
       .or_else(|| self.prepared_assignment_base(start, stop))
-      .or_else(|| self.boolean_choice_base(pc, start, stop))?;
+      .or_else(|| self.literal_choice_base(pc, start, stop))?;
     let existing = |operand| operand < base || operand >= 256;
     (if op == 26 {
       tested < base

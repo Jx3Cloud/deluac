@@ -153,15 +153,18 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
         ..
       }]
     );
-    // A short-circuit assignment patches its jump to the end of the
-    // arm. An if statement would thread that jump past the sibling arm.
+    // An in-place choice jumps to the end of the arm. An explicit if
+    // threads its jump through the next jump or closes locals itself.
     let direct_arm_join = single_test_in_place
       && !region.has_boolean_tail
       && lift.optimization == OptimizationLevel::Roundtrip
-      && join == end
-      && lift
-        .plain_jump_target(join)
-        .is_some_and(|after| after > join + 1);
+      && (join == end
+        && lift
+          .plain_jump_target(join)
+          .is_some_and(|after| after > join + 1 || after <= first)
+        || matches!(lift.ins(join), Some((35, close, ..)) if close > dst)
+          && lift.f.version() == crate::func::LuaVersion::Lua52
+          && lift.plain_jump_target(first + 1) == Some(join));
     // A short-circuit expression can be the last RHS. Lua may pad it
     // with nil before storing the prepared values from highest to lowest.
     let staged_store = single_test_in_place && {

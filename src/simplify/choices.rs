@@ -1,4 +1,5 @@
 //! Fold branches into value expressions when the selected value and return arity are preserved.
+use super::suffix::SuffixEdit;
 use crate::ir::results::AnalyzeRegisterResult;
 use crate::ir::{binary, boolean, invert_guard, negate, shared_choice, Expr, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan, Transform};
@@ -128,6 +129,52 @@ impl PlanChoiceArm<'_> {
       vec![Reg(dst)],
       vec![shared_choice(test, &full, &right, true)?],
     ))
+  }
+}
+
+// In f(x, test and nil or value), both outcomes lead straight to
+// the fallback. The compiler still tests the operand after preparing
+// the callee and the first argument. Keep that evaluation in the call.
+pub(super) struct FoldNilArgumentGuard;
+
+impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldNilArgumentGuard {
+  type Output = bool;
+
+  fn apply(&self, (statement, mut suffix): (&Stmt, SuffixEdit<'_>)) -> bool {
+    let Stmt::If(test, yes, no) = statement else {
+      return false;
+    };
+    if !yes.is_empty() || !no.is_empty() {
+      return false;
+    }
+    let Some(consumer) = suffix.consumer() else {
+      return false;
+    };
+    let Stmt::Call {
+      expression: Call(callee, args, base),
+      ..
+    } = consumer.statement
+    else {
+      return false;
+    };
+    if !matches!(callee.as_ref(), Reg(r) if r == base) {
+      return false;
+    }
+    // Earlier operands still refer to their respective argument slots.
+    // A trailing spread must keep its original result count.
+    let Some((_, value)) = args
+      .iter_mut()
+      .enumerate()
+      .find(|(i, arg)| !matches!(arg, Reg(r) if *r == *base + 1 + *i))
+    else {
+      return false;
+    };
+    if matches!(value, Spread(_)) {
+      return false;
+    }
+    let guard = binary("and", test.clone(), Nil);
+    *value = binary("or", guard, std::mem::replace(value, Nil));
+    true
   }
 }
 

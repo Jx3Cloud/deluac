@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn keeps_lazy_arguments_and_distinguishes_loop_jumps_from_in_place_updates() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/short_circuit_call_arguments.lua"),
+    concat!(
+      include_str!("roundtrip/short_circuit_call_arguments_checks.lua"),
+      "\nreturn tostring(calls)"
+    ),
+  )
+}
+
+#[test]
 fn keeps_parallel_declarations_inside_nested_branches() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/branch_result_groups.lua"),

@@ -695,7 +695,9 @@ impl Lift<'_> {
       // the closing jump itself.
       if self.optimization == OptimizationLevel::Roundtrip
         && test.jump > fall
-        && ((test.raw_jump < test.first && test.jump == fall + 1)
+        && ((test.raw_jump < test.first
+          && (test.jump == fall + 1
+            || self.unconditional_back_edge(test.jump) == Some(test.raw_jump)))
           || (test.raw_jump > test.jump
             && self.plain_jump_target(test.jump) == Some(test.raw_jump)))
       {

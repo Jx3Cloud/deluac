@@ -379,6 +379,11 @@ impl Allocation {
           [test @ Expr::Binary("and" | "or", left, ..)],
         ) => {
           let confirmed = match target {
+            // Updating a name from its own previous value tests that
+            // name in the first temporary before storing the result.
+            Expr::Up(_) | Expr::Global(_) if target == first_choice_operand(test) => {
+              tested_temporary(target, &n.f.code)
+            }
             Expr::Reg(dst) if matches!(left.as_ref(), Expr::Up(_) | Expr::Global(_)) => Some(*dst),
             _ => None,
           };
