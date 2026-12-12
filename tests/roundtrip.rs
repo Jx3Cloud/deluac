@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn retains_existing_locals_across_arithmetic_updates_and_callback_arguments() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/arithmetic_operand_slots.lua"),
+    concat!(
+      include_str!("roundtrip/arithmetic_operand_slots_checks.lua"),
+      "\nreturn tostring(out.pos)"
+    ),
+  )
+}
+
+#[test]
 fn keeps_lazy_arguments_and_distinguishes_loop_jumps_from_in_place_updates() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/short_circuit_call_arguments.lua"),

@@ -57,6 +57,21 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeTestSetBinding {
         value: Operand::Register(input),
         ..
       }) => table < source && input == dst,
+      // An argument can select an earlier local. Inlining its producer
+      // here would move it above the callee and lose the TESTSET copy.
+      Operation::Call {
+        callee, arguments, ..
+      }
+      | Operation::TailCall { callee, arguments } => {
+        let Values {
+          first,
+          count: Arity::Fixed(count),
+        } = arguments
+        else {
+          return None;
+        };
+        source < callee && (first..first + count).contains(&dst)
+      }
       Operation::List(batch) => source < batch.table && batch.reads_fixed_operand(dst),
       Operation::Load {
         destination,

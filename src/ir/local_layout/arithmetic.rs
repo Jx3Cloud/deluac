@@ -9,9 +9,16 @@ use crate::source::OptimizationLevel;
 
 impl Lift<'_> {
   pub(in crate::ir) fn local_arithmetic_reassignment(&self, pc: usize) -> Option<usize> {
-    let (12..=17, local, temporary, constant, _) = self.ins(pc)? else {
+    let (12..=17, local, left, right, _) = self.ins(pc)? else {
       return None;
     };
+    // If the other operand is above the next slot, there is a local
+    // between the inputs. The lower input cannot be a free temporary.
+    let higher = local + 2..256;
+    if local == left && higher.contains(&right) || local == right && higher.contains(&left) {
+      return Some(local);
+    }
+    let (temporary, constant) = (left, right);
     let producer = pc.checked_sub(1)?;
     // A higher temporary reads the old value before arithmetic writes
     // back into its slot.
@@ -35,7 +42,7 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeArithmeticOperandBinding {
 
   fn analyze(&self, (lift, target, operand): (&Lift<'_>, usize, usize)) -> bool {
     if lift.optimization != OptimizationLevel::Roundtrip
-      || operand <= target
+      || operand < target
       || operand >= usize::from(lift.f.signature[3])
     {
       return false;
@@ -44,6 +51,15 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeArithmeticOperandBinding {
       start: self.start.max(self.pc.saturating_sub(16)),
       consumer: self.pc,
     };
+    if target == operand {
+      // A second update can have its own setup, including calls.
+      // Look through it to the preceding write to this same local.
+      return setup.analyze((lift, operand)).is_some_and(|producer| {
+        let previous = producer.instruction.pc;
+        lift.local_arithmetic_reassignment(previous) == Some(operand)
+          && !lift.has_external_entry(previous, self.pc + 1)
+      });
+    }
     let Some(producer) = setup
       .analyze((lift, operand))
       .filter(|p| p.only_higher_loads)

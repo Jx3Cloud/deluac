@@ -597,6 +597,14 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/arithmetic_operand_slots.lua"),
+        include_str!("roundtrip/arithmetic_operand_slots_checks.lua"),
+        "\nprint(out.pos)"
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/short_circuit_call_arguments.lua"),
         include_str!("roundtrip/short_circuit_call_arguments_checks.lua"),
         "\nprint(calls)"
