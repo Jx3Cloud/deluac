@@ -31,7 +31,10 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
       prefix,
     } = *plan;
     let exit = bounds.loop_exit?;
-    if bounds.target(lift.target(first + 1)?) != exit {
+    // In (a and b) or c the first jump can lead to c. Require a
+    // short-circuit edge to the loop exit before the final break.
+    let target = bounds.target(lift.target(first + 1)?);
+    if target != exit && (target <= first + 2 || target >= bounds.end) {
       return None;
     }
 
@@ -50,6 +53,7 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
       return None;
     }
 
+    let mut exits_early = false;
     let mut test = first;
     for _ in 1..24 {
       let break_jump = test + 2;
@@ -65,7 +69,8 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
         .flatten()
         .filter(|&head| head == raw_jump && head <= first);
       let skips_break = bounds.target(raw_jump) == continuation;
-      if (skips_break || threaded_head.is_some())
+      if exits_early
+        && (skips_break || threaded_head.is_some())
         && continuation <= bounds.end
         && matches!(lift.ins(break_jump), Some((22, ..)))
         && bounds.target(lift.target(break_jump)?) == exit
@@ -79,6 +84,7 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
           threaded_head,
         });
       }
+      exits_early |= bounds.target(raw_jump) == exit;
       test = lift.next_guard_test(break_jump, bounds.end)?;
     }
     None

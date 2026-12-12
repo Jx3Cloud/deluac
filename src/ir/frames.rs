@@ -667,6 +667,13 @@ fn first_frame(
       {
         Some(FramePathStep::Exit)
       }
+      // A guard can skip directly to its arm's final CLOSE. The exit
+      // releases the local without allocating any temporary above it.
+      (Operation::Close(base), Exit::Next)
+        if guard.is_some() && base < minimum_base && instruction.end == end =>
+      {
+        Some(FramePathStep::Exit)
+      }
       (Operation::Jump, Exit::Jump(target)) if target > pc => Some(FramePathStep::Follow),
       (Operation::Test(_), Exit::Branch { taken, .. })
         if flow.reads & higher == Registers::EMPTY

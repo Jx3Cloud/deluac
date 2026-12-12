@@ -1,4 +1,4 @@
-use super::{BytecodeExpectation::Exact, Fixtures};
+use super::Fixtures;
 use anyhow::{bail, ensure, Context, Result};
 use mlua::Lua;
 
@@ -89,7 +89,7 @@ pub(super) fn fixtures() -> Result<Fixtures> {
       let preparation = fragment(PREPARATIONS, preparation)?;
       let source = format!("{PROLOGUE}\n{target} = {rhs}\n{preparation}\n{continuation}\nend");
       ensure!(
-        fixtures.insert(source, Exact).is_none(),
+        fixtures.insert(source),
         "duplicate operand replay case {row}"
       );
     }
@@ -98,7 +98,7 @@ pub(super) fn fixtures() -> Result<Fixtures> {
   for &(_, rhs) in VALUES {
     for &(_, continuation) in CONTINUATIONS {
       let source = format!("{PROLOGUE}\nlocal first, second = {rhs}\nout.second = second\nout.first = first\nif active then notify(out, first, second) end\n{continuation}\nend");
-      fixtures.insert(source, Exact);
+      fixtures.insert(source);
     }
   }
   ensure!(

@@ -1263,8 +1263,8 @@
     ]
   },
   {
-    "prototypes": ["main.8","main.65","main.76","main.99","main.172"],
-    "counts": {"signature":2,"instructions":5,"constants":3,"child_count":0},
+    "prototypes": ["main.8","main.65","main.99","main.172"],
+    "counts": {"signature":2,"instructions":4,"constants":3,"child_count":0},
     "samples": [
       "mini.nvim/lua/mini/pick.lua"
     ]

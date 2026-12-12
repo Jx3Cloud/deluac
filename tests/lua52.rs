@@ -241,6 +241,38 @@ fn stock_compiler_and_vm_preserve_evaluation_order_and_scope() -> Result<()> {
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
     (
+      r#"local function choose(outer, first, second, emit)
+  if outer then
+    local spare = 0
+    if first and second then
+      emit(first)
+      spare = second
+      return function() return spare end
+    end
+  else
+    emit(outer)
+  end
+end
+print(choose(true, 2, 3, print)())
+choose(false, 2, 3, print)
+choose(true, false, 3, print)
+choose(true, 2, false, print)"#,
+      true,
+    ),
+    (
+      r#"local function step(active)
+  local i = 0
+  while i < 4 do
+    i = i + 1
+    if (active and i == 1) or i == 3 then break end
+    print(i)
+  end
+  return i
+end
+print(step(true), step(false))"#,
+      true,
+    ),
+    (
       concat!(
         include_str!("corpus/fixtures/parallel_results.lua"),
         r#"

@@ -1,9 +1,9 @@
 use super::{check_with_runner, compare_executable, run};
 use anyhow::{ensure, Context, Result};
-use deluac::func::{Chunk, Function};
+use deluac::func::Chunk;
 use deluac::source::{render_source, solve_roundtrip, OptimizationLevel};
 use mlua::Lua;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[path = "repeated_patterns.rs"]
 mod repeated;
@@ -13,8 +13,6 @@ mod replay;
 const ASSIGNMENT_EXERCISE: &str = include_str!("../corpus/fixtures/assignment_operand_windows.lua");
 const BRANCH_EXERCISE: &str = include_str!("../corpus/fixtures/branch_operand_frames.lua");
 const REPEATED_EXERCISE: &str = include_str!("../corpus/fixtures/repeated_operand_patterns.lua");
-const REPEATED_DIFFERENCES: &str =
-  include_str!("../corpus/fixtures/repeated_operand_pattern_differences.txt");
 
 const TAIL_CALL: &str = "return notify(out, slot, key)";
 const EARLY_RETURN: &str = "if not active then return out, slot end\nreturn notify(out, slot, key)";
@@ -23,50 +21,10 @@ const GUARDED_CALL: &str =
 const CAPTURE_ASSIGNMENT: &str = "return function() return notify(out, slot, key) end";
 const CAPTURE_BRANCH: &str = "spare = delta\nreturn function() return emit(spare) end";
 
-#[derive(Clone, Copy)]
-enum BytecodeExpectation {
-  Exact,
-  KnownDifference,
-}
-
-use BytecodeExpectation::{Exact, KnownDifference};
-
-type Fixtures = BTreeMap<String, BytecodeExpectation>;
+type Fixtures = BTreeSet<String>;
 type FixtureRunner = fn(&[u8], &str) -> Result<String>;
 
-#[derive(Default)]
-struct BytecodeTotals {
-  fixtures: usize,
-  plain: usize,
-  solved: usize,
-}
-
-impl BytecodeTotals {
-  fn add(&mut self, other: Self) {
-    self.fixtures += other.fixtures;
-    self.plain += other.plain;
-    self.solved += other.solved;
-  }
-}
-
-fn executable_matches(original: &Function, rebuilt: &Function) -> bool {
-  original.signature == rebuilt.signature
-    && original.code == rebuilt.code
-    && original.constants == rebuilt.constants
-    && original.children.len() == rebuilt.children.len()
-    && original
-      .children
-      .iter()
-      .zip(&rebuilt.children)
-      .all(|(a, b)| executable_matches(a, b))
-}
-
-fn check_bytecode(
-  sample: &str,
-  exercise: &str,
-  expectation: BytecodeExpectation,
-  run: FixtureRunner,
-) -> Result<(bool, bool)> {
+fn check_bytecode(sample: &str, exercise: &str, run: FixtureRunner) -> Result<()> {
   let lua = Lua::new();
   let original_bytes = lua.load(sample).into_function()?.dump(true);
   let original = Chunk::decode(&original_bytes)?;
@@ -74,30 +32,23 @@ fn check_bytecode(
   let mut source = Vec::new();
   render_source(&original, &mut source, OptimizationLevel::Roundtrip)?;
   let plain = compile(&source)?;
-  let plain_exact = executable_matches(&original.main, &plain.main);
-  if matches!(expectation, Exact) && !plain_exact {
-    compare_executable(
-      &original.main,
-      &plain.main,
-      &String::from_utf8_lossy(&source),
-    );
-  }
-
+  compare_executable(
+    &original.main,
+    &plain.main,
+    &String::from_utf8_lossy(&source),
+  );
   let solved = solve_roundtrip(&original, compile)?;
-  let solved_exact = executable_matches(&original.main, &solved.compiled.main);
-  if matches!(expectation, Exact) && !solved_exact {
-    compare_executable(
-      &original.main,
-      &solved.compiled.main,
-      &String::from_utf8_lossy(&solved.source),
-    );
-  }
+  compare_executable(
+    &original.main,
+    &solved.compiled.main,
+    &String::from_utf8_lossy(&solved.source),
+  );
   assert_eq!(
     run(&original_bytes, exercise)?,
     run(&solved.source, exercise)?,
     "solver changed runtime behavior for\n{sample}"
   );
-  Ok((plain_exact, solved_exact))
+  Ok(())
 }
 
 fn check_fixtures(
@@ -105,56 +56,29 @@ fn check_fixtures(
   fixtures: Fixtures,
   exercise: &str,
   run: FixtureRunner,
-) -> Result<BytecodeTotals> {
-  let mut counts = BytecodeTotals {
-    fixtures: fixtures.len(),
-    ..BytecodeTotals::default()
-  };
-  for (sample, expectation) in fixtures {
+) -> Result<usize> {
+  let count = fixtures.len();
+  for sample in fixtures {
     check_with_runner(&sample, exercise, &[], run).with_context(|| sample.clone())?;
-    let (plain, solved) =
-      check_bytecode(&sample, exercise, expectation, run).with_context(|| sample.clone())?;
-    counts.plain += usize::from(plain);
-    counts.solved += usize::from(solved);
+    check_bytecode(&sample, exercise, run).with_context(|| sample.clone())?;
   }
-  println!(
-    "{name} checked {} fixtures with {} exact at -O0 and {} exact with --solve.",
-    counts.fixtures, counts.plain, counts.solved
-  );
-  Ok(counts)
+  println!("{name} checked {count} fixtures with exact bytecode at -O0 and with --solve.");
+  Ok(count)
 }
 
-fn check_repeated_patterns() -> Result<BytecodeTotals> {
-  let mut known: BTreeSet<_> = REPEATED_DIFFERENCES
-    .lines()
-    .filter(|line| !line.is_empty() && !line.starts_with('#'))
-    .collect();
-  let mut total = BytecodeTotals::default();
+fn check_repeated_patterns() -> Result<usize> {
+  let mut total = 0;
   for family in repeated::families() {
     let mut fixtures = Fixtures::new();
     for (name, sample) in family.cases {
-      let expectation = if known.remove(name.as_str()) {
-        KnownDifference
-      } else {
-        Exact
-      };
       ensure!(
-        fixtures.insert(sample, expectation).is_none(),
-        "duplicate fixture in {}",
+        fixtures.insert(sample),
+        "duplicate fixture {name} in {}",
         family.name
       );
     }
-    total.add(check_fixtures(
-      family.name,
-      fixtures,
-      REPEATED_EXERCISE,
-      run,
-    )?);
+    total += check_fixtures(family.name, fixtures, REPEATED_EXERCISE, run)?;
   }
-  ensure!(
-    known.is_empty(),
-    "unknown repeated pattern fixtures {known:?}"
-  );
   Ok(total)
 }
 
@@ -197,7 +121,7 @@ fn assignment_fixtures() -> Fixtures {
       ] {
         let assignment = format!("{targets} = {rhs}");
         let sample = assignment_sample(&assignment, lower_write, continuation);
-        fixtures.insert(sample, Exact);
+        fixtures.insert(sample);
       }
     }
   }
@@ -213,7 +137,7 @@ fn assignment_fixtures() -> Fixtures {
     "return function() return notify(out, first, second) end",
   ] {
     let sample = assignment_sample(assignment, "slot = input.replacement", continuation);
-    fixtures.insert(sample, Exact);
+    fixtures.insert(sample);
   }
 
   // Include the previously pinned solver layouts in the same fixture set.
@@ -231,7 +155,7 @@ fn assignment_fixtures() -> Fixtures {
     ),
   ] {
     let sample = assignment_sample(&format!("out[key], key = {rhs}"), lower_write, continuation);
-    fixtures.insert(sample, Exact);
+    fixtures.insert(sample);
   }
   for rhs in [
     "read(input), input.fallback",
@@ -247,7 +171,7 @@ fn assignment_fixtures() -> Fixtures {
         "slot = input.replacement",
         continuation,
       );
-      fixtures.insert(sample, Exact);
+      fixtures.insert(sample);
     }
   }
   fixtures
@@ -289,10 +213,7 @@ fn branch_fixtures() -> Fixtures {
       ] {
         for continuation in ["", "return state.value, spare"] {
           let sample = branch_sample(declaration, guard, guarded, continuation);
-          let closure_exit = declaration == "local spare = 0"
-            && guarded == CAPTURE_BRANCH
-            && continuation.is_empty();
-          fixtures.insert(sample, if closure_exit { KnownDifference } else { Exact });
+          fixtures.insert(sample);
         }
       }
     }
@@ -302,28 +223,26 @@ fn branch_fixtures() -> Fixtures {
 
 #[test]
 fn generated_operand_frames_check_runtime_and_bytecode() -> Result<()> {
-  let mut totals = check_fixtures(
+  let mut total = check_fixtures(
     "Assignment operand windows",
     assignment_fixtures(),
     ASSIGNMENT_EXERCISE,
     run,
   )?;
-  totals.add(check_fixtures(
+  total += check_fixtures(
     "Branch operand frames",
     branch_fixtures(),
     BRANCH_EXERCISE,
     run,
-  )?);
-  totals.add(check_fixtures(
+  )?;
+  total += check_fixtures(
     "Operand frame replay",
     replay::fixtures()?,
     replay::EXERCISE,
     replay::run,
-  )?);
-  totals.add(check_repeated_patterns()?);
-  println!(
-    "Combined fixture suite checked {} fixtures with {} exact at -O0 and {} exact with --solve.",
-    totals.fixtures, totals.plain, totals.solved
-  );
+  )?;
+  total += check_repeated_patterns()?;
+  assert_eq!(total, 1_139);
+  println!("Combined fixture suite checked {total} fixtures with {total} exact at -O0 and {total} exact with --solve.");
   Ok(())
 }

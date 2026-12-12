@@ -78,6 +78,35 @@ fn loop_closes(f: &Function, words: &[u32]) -> BTreeMap<usize, LoopClose> {
   closes
 }
 
+// A guard may bypass the rest of its arm by closing the same locals
+// and jumping to the same join as the arm's closing JMP. Redirect it
+// to the latter before lowering, so the tests retain their shared exit.
+fn arm_closes(words: &[u32]) -> BTreeMap<usize, usize> {
+  let mut exits = BTreeMap::new();
+  let mut shared = BTreeMap::new();
+  for (pc, &word) in words.iter().enumerate().rev() {
+    let (23, base, ..) = fields(word) else {
+      continue;
+    };
+    if base == 0 {
+      continue;
+    }
+    let Some(target) = jump_target(words, pc).filter(|t| *t > pc + 1) else {
+      continue;
+    };
+    if pc > 0 && matches!(words[pc - 1] & 63, 24..=28) {
+      if let Some(&close) = exits.get(&(base, target)) {
+        shared.insert(pc, close);
+      }
+    } else if matches!(words.get(pc + 1).copied().map(fields), Some((23, 0, ..)))
+      && jump_target(words, pc + 1) == Some(target)
+    {
+      exits.insert((base, target), pc);
+    }
+  }
+  shared
+}
+
 // A Lua 5.2 JMP with A > 0 closes registers from A - 1 on the taken
 // edge only. Emit the corresponding CLOSE and return the destination of
 // the following JMP, or None when control can fall through.
@@ -144,6 +173,7 @@ fn emit_close(
 fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
   let words = std::mem::take(&mut f.code);
   let loops = loop_closes(f, &words);
+  let arms = arm_closes(&words);
   // Keep the 5.1 vararg flag convention inside the shared analyses.
   ensure!(f.signature[2] <= 1, "invalid Lua 5.2 vararg flag");
   f.signature[2] *= 2;
@@ -193,7 +223,9 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
         let mut target = jump_target(&words, pc).context("invalid Lua 5.2 jump")?;
         let (jump, base) = match op {
           23 => {
-            if a > 0 {
+            if let Some(&close) = arms.get(&pc) {
+              target = close;
+            } else if a > 0 {
               let Some(destination) = emit_close(
                 &words,
                 pc,
