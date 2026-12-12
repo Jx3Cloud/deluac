@@ -34,6 +34,17 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeTestSetBinding {
     // source to remain a binding during source simplification.
     let next = lift.graph.lift(join).ok()?;
     let reads_choice = match next.operation {
+      // A field or method can consume the choice as its receiver.
+      // Keep the source separate even if the field is stored lower.
+      Operation::Load {
+        destination,
+        value: RegisterValue::Field { table, .. },
+      }
+      | Operation::Method {
+        destination,
+        receiver: table,
+        ..
+      } => destination <= dst && table == dst,
       Operation::Return(Values {
         first,
         count: Arity::Fixed(1),

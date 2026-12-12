@@ -1,8 +1,9 @@
 //! Evidence that a local's position in the register frame should be retained.
 use super::allocation::{
   branch_allocates_at, branch_updates_outer_local_before_call_results, choice_tests_register,
-  field_store_before_guarded_call, first_choice_operand, first_test, following_call_at,
-  following_open_call_at, uses_only_lower_registers,
+  field_store_before_guarded_call, first_arm_frame, first_choice_operand, first_test,
+  following_call_at, following_open_call_at, lower_rk, operand_frame_base,
+  uses_only_lower_registers,
 };
 use super::{is_staged_result, live_in, Simplification};
 use crate::ir::{Expr, Stmt, UnaryOp};
@@ -235,7 +236,10 @@ fn keeps_branch_slot(r: &usize, value: &Expr, next: &Stmt, settings: &Simplifica
   let keep_unused_initializers = settings.optimization == OptimizationLevel::Roundtrip;
   // A branch can reuse a temporary above the guard's local
   // after writing a call result back into an outer local.
-  let guard_local = matches!(value, Call(..) | Method(..)) || value.is_boolean();
+  let guard_local = matches!(
+    value,
+    Call(..) | Method(..) | Unary(UnaryOp::Length, _) | Binary("and" | "or", ..)
+  ) || value.is_boolean();
   let before_branch_slot = keep_unused_initializers
     && guard_local
     && matches!(next, Stmt::If(test, yes, no) if test.reads().contains(*r)
@@ -258,7 +262,7 @@ fn keeps_branch_slot(r: &usize, value: &Expr, next: &Stmt, settings: &Simplifica
       matches!(first, Some(Stmt::Call { base, .. }) if *base == *r + 1)
     }));
   let before_branch_allocation = try_register_lifetimes
-    && (guard_local || matches!(value, Binary("and" | "or", ..)))
+    && guard_local
     && matches!(next, Stmt::If(test, yes, no) if choice_tests_register(test, *r)
     && [yes, no].into_iter().any(|arm| {
       branch_allocates_at(arm, *r + 1, cells)
@@ -376,7 +380,11 @@ fn keeps_slot_for_following_use(
           });
         // The next statement can allocate above the table
         // even when the field store is the table's last read.
-        let table_still_allocated = matches!(value, Table { base, .. } if base == r)
+        let stored_call = matches!(value, Field(..))
+          && matches!(from.as_slice(), [Call(.., base) | Method(.., base)] if *base == *r + 1)
+          && following_stmt.is_some_and(|(stmt, _)| stmt.local_initializer().is_some());
+        let table_still_allocated = (matches!(value, Table { base, .. } if base == r)
+          || stored_call)
           && following_stmt.is_some_and(|(stmt, _)| {
             uses_next_slot(stmt, *r)
               || matches!(stmt, Stmt::Call { base, .. } if *base == *r + 1)
@@ -401,8 +409,13 @@ fn keeps_slot_for_following_use(
     };
   // A comparison or scalar update can be the last use of a
   // calculated local. Its slot is still occupied when a later
-  // call starts immediately above it.
-  let before_arithmetic_use = matches!(value, Binary("+" | "-" | "*" | "/" | "%" | "^", ..))
+  // operand frame starts immediately above it. Only a direct field
+  // lookup can rule out a separate key or receiver temporary.
+  let field = keep_unused_initializers
+    && matches!(value, Field(receiver, key)
+      if lower_rk(receiver, *r, cells) && lower_rk(key, *r, cells));
+  let before_arithmetic_use = (field
+    || matches!(value, Binary("+" | "-" | "*" | "/" | "%" | "^", ..)))
     && match next {
       Stmt::If(test, ..) => try_register_lifetimes && choice_tests_register(test, *r),
       Stmt::Set(to, from) => matches!((to.as_slice(), from.as_slice()),
@@ -415,6 +428,11 @@ fn keeps_slot_for_following_use(
       .rposition(|(stmt, _)| !uses_only_lower_registers(stmt, *r + 1, cells))
       .is_some_and(|index| {
         following_call_at(&following[..=index], *r + 1)
+          || (keep_unused_initializers
+            && match &following[index].0 {
+              Stmt::If(_, yes, no) => first_arm_frame(yes, no) == Some(*r + 1),
+              st => uses_next_slot(st, *r),
+            })
           || matches!(&following[index].0, Stmt::Set(to, from)
             if matches!((to.as_slice(), from.as_slice()),
               ([Reg(dst)], [Call(_, _, base) | Method(_, _, _, base)])
@@ -448,7 +466,46 @@ fn keeps_slot_for_following_use(
       _ => false,
     };
   before_following_slot
+    || keep_unused_initializers && retained_across_update(*r, value, next, following)
     || before_arithmetic_use
     || before_comparison_assignment
     || before_callback_setup
+}
+
+// The value can be read exactly once while assigning into a lower local.
+// A new allocation above it distinguishes its binding from a temporary.
+fn retained_across_update(r: usize, value: &Expr, next: &Stmt, following: &[(Stmt, Live)]) -> bool {
+  let (Stmt::Set(to, from), Some((later, _))) = (next, following.last()) else {
+    return false;
+  };
+  let ([Reg(dst)], [expr]) = (to.as_slice(), from.as_slice()) else {
+    return false;
+  };
+  if *dst >= r {
+    return false;
+  }
+  let adjacent = operand_frame_base(later) == Some(r + 1);
+  match expr {
+    // The first test selects another computed operand before the
+    // fallback. A direct TESTSET into the destination needs no local.
+    Binary("and" | "or", left, ..) => {
+      adjacent
+        && matches!(value, Call(..) | Method(..))
+        && matches!(left.as_ref(), Binary("and" | "or", ..))
+        && matches!(first_test(expr), Reg(source) | RetainedLocal(source) if *source == r)
+    }
+    // A statement call starts at the next free slot. For other
+    // initializers require an intervening local, since adjacent
+    // arithmetic operands can be part of the same expression.
+    Binary("+" | "-" | "*" | "/" | "%" | "^", ..) => {
+      (*dst + 1 < r || matches!(later, Stmt::Call { .. }))
+        && matches!(value, Binary(..))
+        && expr.reads().contains(r)
+        && (adjacent
+          || later
+            .local_initializer()
+            .is_some_and(|slots| slots.iter().next() == Some(r + 1)))
+    }
+    _ => false,
+  }
 }

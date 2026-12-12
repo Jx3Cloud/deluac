@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn keeps_entry_locals_and_used_operands_across_guards() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/guard_bindings.lua"),
+    concat!(
+      include_str!("roundtrip/guard_bindings_checks.lua"),
+      "\nreturn tostring(seen)"
+    ),
+  )
+}
+
+#[test]
 fn preserves_locals_and_staged_stores_across_threaded_loop_exits() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/threaded_branches.lua"),

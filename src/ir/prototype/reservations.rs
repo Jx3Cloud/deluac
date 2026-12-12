@@ -4,6 +4,7 @@ use super::super::frames::{
   AnalyzeEntryBranchFrame, AnalyzeEntryGuardFrame, AnalyzeInitializerFrame,
 };
 use crate::bytecode::{Arity, Exit, Operand, Operation, RegisterValue, Store, Test};
+use crate::func::LuaVersion;
 use crate::ir::{Expr, Lift, LocalScopeEnd, Stmt};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, slot, Registers};
@@ -38,9 +39,34 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
       return entry_nil_after_parameter_copies(lift, parameters)
         .or_else(|| entry_nil_after_parameter_setup(lift, parameters));
     }
+    let first = lift.f.initial_write_base(prefix);
+    if lift.f.version() == LuaVersion::Lua51 {
+      // TESTSET copying the first loaded value down to a lower slot
+      // proves that the destination was already allocated at entry.
+      if let Some(base) = first.filter(|&base| base > parameters) {
+        if lift
+          .test_set_for_lift(prefix + 1)
+          .is_some_and(|test| test.copy.source == base && test.copy.destination < base)
+        {
+          return Some(base);
+        }
+      }
+    }
     entry_nil_before_clear(lift, parameters, prefix)
       .or_else(|| AnalyzeEntryBranchFrame.analyze((lift, 0)))
       .or_else(|| AnalyzeEntryGuardFrame.analyze((lift, 0)))
+      .or_else(|| {
+        if lift.f.version() != LuaVersion::Lua51 {
+          return None;
+        }
+        // Lua 5.1 omits leading nil loads. A path that skips the
+        // initializer can expose more of the prefix by reading a
+        // higher local before its first write.
+        let live = lift.live_at(0).iter().last().map(|slot| slot + 1);
+        first
+          .max(live)
+          .filter(|&base| base > parameters && base <= usize::from(lift.f.signature[3]))
+      })
   }
 }
 

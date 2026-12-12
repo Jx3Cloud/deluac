@@ -198,7 +198,20 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeTestedLocalFrame {
           .is_ok_and(|t| matches!(t.operation, Operation::Test(_)))
         && lift.plain_jump_target(jump + 1).is_some()
         && lift.graph.value_destination(jump + 2) == Some(dst + 1);
-      (replaced || update || reserved_on_paths(lift, &[fall, jump], dst)).then_some(dst + 1)
+      // Only one arm may use the binding. Stop that path at its
+      // lexical end before the next statement reuses the slot.
+      let arm_reserves = || {
+        reserved_on_paths(lift, &[fall], dst, jump)
+          || jump > fall
+            && lift
+              .plain_jump_target(jump - 1)
+              .is_some_and(|join| join > jump && reserved_on_paths(lift, &[jump], dst, join))
+      };
+      (replaced
+        || update
+        || reserved_on_paths(lift, &[fall, jump], dst, lift.f.code.len())
+        || arm_reserves())
+      .then_some(dst + 1)
     })
   }
 }
@@ -216,6 +229,7 @@ fn prepared_operand(lift: &Lift<'_>, test: usize, dst: usize) -> bool {
         matches!(
           value,
           RegisterValue::Field { .. }
+            | RegisterValue::Boolean(_)
             | RegisterValue::Global(_)
             | RegisterValue::Upvalue(_)
             | RegisterValue::UpvalueField { .. }
@@ -236,9 +250,12 @@ fn prepared_operand(lift: &Lift<'_>, test: usize, dst: usize) -> bool {
   false
 }
 
-fn reserved_on_paths(lift: &Lift<'_>, entries: &[usize], dst: usize) -> bool {
+fn reserved_on_paths(lift: &Lift<'_>, entries: &[usize], dst: usize, boundary: usize) -> bool {
   let higher = !Registers::below(dst + 1);
   let bases = AnalyzeOperandFramePaths.analyze((lift, entries, |pc| {
+    if pc >= boundary {
+      return Some(FramePathStep::Exit);
+    }
     let step = lift.graph.lift(pc).ok()?;
     if lift.graph.at(pc)?.flow.reads & higher != Registers::EMPTY {
       return None;
