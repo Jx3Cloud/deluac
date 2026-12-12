@@ -184,6 +184,7 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
             concat_frame(statement)
               .or_else(|| guarded_operand_frame(statement))
               .or_else(|| guarded_return_base(statement))
+              .or_else(|| field_update_frame(statement))
               .or_else(|| {
                 // A field load can open a new local in the first slot
                 // of a group. The next allocation must reuse its second slot.
@@ -234,7 +235,16 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
           }
         }
       }
-      if let Some((base, bindings)) = declaration_slots(statement, occupied) {
+      // NEWTABLE reserves a fresh slot. A later capture of the same
+      // register does not extend an older binding through this allocation.
+      let reserved = if self.roundtrip {
+        statement
+          .table_destination()
+          .map_or(occupied, |dst| occupied & !slot(dst))
+      } else {
+        occupied
+      };
+      if let Some((base, bindings)) = declaration_slots(statement, reserved) {
         declarations[base] = Some(Declaration {
           at: index,
           bindings,
@@ -244,6 +254,17 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
       occupied |= statement.free_registers();
     }
     exits
+  }
+}
+
+fn field_update_frame(statement: &Stmt) -> Option<usize> {
+  match super::assignments::single_store(statement)? {
+    (Expr::Field(..), Expr::Binary("or" | "and", left, _, Some(base)))
+      if matches!(left.as_ref(), Expr::Field(..)) =>
+    {
+      Some(*base)
+    }
+    _ => None,
   }
 }
 

@@ -897,7 +897,16 @@ fn nil_declaration(prefix: &[Stmt], locals: Live, end: usize) -> Option<Prepared
   };
   prefix[start + 1..]
     .iter()
-    .all(|stmt| preserves_declaration_frame(stmt, locals, end, false, true))
+    .enumerate()
+    .all(|(offset, stmt)| {
+      // Lua 5.1 can install a function directly in its forward-declared
+      // slot without allocating a temporary above the declaration.
+      offset == 0
+        && stmt
+          .closure_initializer()
+          .is_some_and(|slot| locals.contains(slot))
+        || preserves_declaration_frame(stmt, locals, end, false, true)
+    })
     .then(|| PreparedDeclarations {
       start,
       end: start + 1,

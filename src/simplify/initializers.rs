@@ -658,12 +658,24 @@ fn private_call_bindings(
   }
   let mut unused = independent;
   let captured = super::captures(body) & reservations.captured;
+  let private = |stmt: &Stmt, available: Live| {
+    stmt
+      .call_initializer()
+      .filter(|&frame| frame & available == frame && frame & captured != Live::EMPTY)
+      .unwrap_or_default()
+  };
   let mut released = Live::EMPTY;
   for statement in body {
-    if let Some(frame) = statement.call_initializer() {
-      if frame & unused == frame && frame & captured != Live::EMPTY {
-        released |= frame;
+    if let Stmt::If(test, yes, no) = statement {
+      // An early return can stage its call results in the same slots
+      // that a later closure captures on the continuing path.
+      for arm in [yes, no] {
+        if let [first, .., Stmt::Return { .. }] = arm.as_slice() {
+          released |= private(first, unused & !test.reads());
+        }
       }
+    } else {
+      released |= private(statement, unused);
     }
     unused &= !statement.free_registers();
   }

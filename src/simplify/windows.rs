@@ -1,8 +1,8 @@
 //! Find block boundaries where the set of open captures changes.
 
 use super::{
-  before, capture_setup_start, closure_destination, live_in, new_captures, operand_captures, reads,
-  simplify, Simplification,
+  before, capture_setup_start, captures, closure_destination, expression_captures, live_in,
+  new_captures, operand_captures, reads, simplify, Simplification,
 };
 use crate::ir::{Expr, Stmt};
 use crate::pass::{Analyze, Transform};
@@ -22,6 +22,42 @@ pub(super) struct WindowPlan {
   cuts: Vec<CaptureWindow>,
   live_out: Live,
   pub split_long_block: bool,
+}
+
+// A closure created in one arm cannot observe temporary writes on a
+// different path that returns. Fold those operands before capture windows
+// reserve the union of both arms' captures. Keep earlier captures pinned.
+pub(super) fn simplify_returning_arms(
+  body: &mut [Stmt],
+  mut open: Live,
+  pending: Live,
+  settings: &Simplification<'_>,
+) {
+  for stmt in body {
+    let fresh = new_captures(stmt) & !open;
+    if let Stmt::If(test, yes, no) = stmt {
+      open |= expression_captures(test);
+      let pending = (fresh | pending) & !open;
+      if pending != Live::EMPTY {
+        for arm in [yes, no] {
+          if captures(arm) & pending != Live::EMPTY {
+            simplify_returning_arms(arm, open, pending, settings);
+          } else if matches!(arm.last(), Some(Stmt::Return { .. }))
+            && arm
+              .iter()
+              .any(|stmt| stmt.free_registers() & pending != Live::EMPTY)
+            && !crate::ir::has_free_break(arm)
+          {
+            simplify(arm, Live::EMPTY, Live::EMPTY, open, settings);
+          }
+        }
+      }
+    }
+    open |= fresh;
+    if let Stmt::Close { slots, .. } = stmt {
+      open &= !*slots;
+    }
+  }
 }
 
 pub(super) struct AnalyzeCaptureWindows;

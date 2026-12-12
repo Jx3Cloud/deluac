@@ -152,7 +152,8 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldNilFallbackGuard {
     let value = match consumer.statement {
       Stmt::Set(to, from) => {
         // A record's value uses the slot immediately above the table.
-        let ([Field(table, key)], [value @ Field(..)]) = (to.as_slice(), from.as_mut_slice())
+        let ([Field(table, key)], [value @ (Field(..) | Binary("or", ..))]) =
+          (to.as_slice(), from.as_mut_slice())
         else {
           return false;
         };

@@ -141,6 +141,7 @@ pub fn block(
   };
   fold_captured_calls(body, Live::EMPTY, Live::EMPTY, &settings);
   if optimization == OptimizationLevel::Roundtrip {
+    windows::simplify_returning_arms(body, Live::EMPTY, Live::EMPTY, &settings);
     if let Some(init @ Stmt::Set(targets, _)) = body.first() {
       if matches!(targets.first(), Some(Reg(first)) if parameters == Live::below(*first)) {
         if let Some(locals) = init.local_initializer() {

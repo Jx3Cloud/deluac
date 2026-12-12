@@ -2774,6 +2774,17 @@ fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
 }
 
 #[test]
+fn keeps_branch_temporaries_separate_from_captured_locals() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/branch_captures.lua"),
+    concat!(
+      include_str!("roundtrip/branch_captures_checks.lua"),
+      "\nreturn tostring(result)"
+    ),
+  )
+}
+
+#[test]
 fn keeps_local_slots_across_comparisons_and_separate_field_assignments() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/bound_values.lua"),

@@ -33,7 +33,7 @@ pub(super) fn simplify_children(
   for index in (0..body.len()).rev() {
     let (preceding, remaining) = body.split_at_mut(index);
     let before_break = keep_unused_initializers && matches!(remaining.get(1), Some(Stmt::Break));
-    let s = &mut remaining[0];
+    let (s, rest) = remaining.split_first_mut().unwrap();
     // These children already saw the same live-out values and captures.
     // A guard at the splice can now see its preceding operand setup.
     if index >= suffix && (index != suffix || !matches!(s, Stmt::If(..))) {
@@ -240,13 +240,16 @@ pub(super) fn simplify_children(
           if matches!((to.as_slice(), from.as_slice()), ([Reg(dst)], [Field(..)])
             if super::allocation::choice_tests_register(test, *dst)));
       if !exits_loop {
-        if let Some(choice) = (PlanAssignedChoice {
+        if let Some(mut choice) = (PlanAssignedChoice {
           pins,
           parameters,
           optimization,
         })
         .plan((test, yes.as_slice(), no.as_slice()))
         {
+          if keep_unused_initializers {
+            retain_field_test_slot(&mut choice, preceding, rest.first());
+          }
           *s = choice;
         }
       }
@@ -276,5 +279,24 @@ fn retain_matching_arm_literals(yes: &mut [Stmt], no: &mut [Stmt], needed: Live)
   // writes so the compiler reconstructs those jumps and local slots.
   for value in [left, right] {
     *value = RetainedInitializer(Box::new(std::mem::replace(value, Nil)));
+  }
+}
+
+// Substituting the lookup into a lazy field update would otherwise
+// discard the register used to test the field before falling back.
+fn retain_field_test_slot(choice: &mut Stmt, before: Option<&Stmt>, after: Option<&Stmt>) {
+  use super::assignments::single_store;
+  let (Some((Reg(dst), Field(..))), Some((Field(..), Reg(src)))) =
+    (before.and_then(single_store), after.and_then(single_store))
+  else {
+    return;
+  };
+  let Stmt::Set(_, values) = choice else {
+    return;
+  };
+  if let [Binary("and" | "or", left, _, base)] = values.as_mut_slice() {
+    if dst == src && matches!(left.as_ref(), Reg(slot) if slot == dst) {
+      *base = Some(*dst);
+    }
   }
 }
