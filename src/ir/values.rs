@@ -434,6 +434,12 @@ impl Lift<'_> {
     self.graph.lift_block(start..end).all(|step| {
       let Ok(step) = step else { return false };
       match step.operation {
+        // The closure and its capture descriptors form one operand.
+        Operation::Closure { target, .. }
+          if target == result && step.pc == start && step.end == end =>
+        {
+          true
+        }
         Operation::NewTable { target, .. } if target >= result => {
           tables |= slot(target);
           true
@@ -506,13 +512,13 @@ impl Lift<'_> {
       return None;
     }
     let (value, written) = self.inline_operand(pc + 2, default - 2, Expr::Reg(tested), depth)?;
-    // On the skipped path the VM has not written dst. Materializing the
-    // choice there is safe only if the default cannot observe its old value.
-    if (written | slot(dst)) & self.captured_at(pc) != Registers::EMPTY
-      || !self.dead_from(vec![
-        (default, written | slot(dst)),
-        (join, written & !slot(dst)),
-      ])
+    // TESTSET copies the selected value only on the jump to the join.
+    // A fallback such as "a and b or c and d or x" can still read the
+    // previous x if none of the setup writes reached its slot.
+    let keeps_dst = self.live_at(default).contains(dst);
+    if (keeps_dst && tested == dst)
+      || (written | slot(dst)) & self.captured_at(pc) != Registers::EMPTY
+      || !self.dead_from(vec![(default, written), (join, written & !slot(dst))])
     {
       return None;
     }
@@ -535,6 +541,10 @@ impl Lift<'_> {
           Stmt::Set(vec![Expr::Reg(dst)], vec![binary(op, selected, right)]),
         ));
       }
+    }
+    // Splitting the expression would overwrite the old value too early.
+    if keeps_dst {
+      return None;
     }
     Some(BranchStep::pair(
       join,

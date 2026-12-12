@@ -212,6 +212,19 @@ impl Plan<(&Expr, &[Stmt], &[Stmt])> for PlanAssignedChoice {
       }
       _ => return None,
     };
+    // When both paths reach the same fallback, the test of a constructor
+    // or closure belongs to the outer "and ... or ..." expression.
+    // Preserve that test exactly once.
+    let yes = match yes {
+      Binary("or", first, second, _)
+        if !keeps_dst
+          && matches!(first.as_ref(), Table { .. } | Closure { .. })
+          && second.as_ref() == no =>
+      {
+        first.as_ref()
+      }
+      _ => yes,
+    };
     // A fallback built above the destination was assigned to an existing local.
     if optimization == OptimizationLevel::Roundtrip
       && keeps_dst

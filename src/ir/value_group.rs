@@ -427,6 +427,9 @@ impl ValueGroupContext<'_> {
       // fallback can use higher registers to compute that list entry.
       && !matches!(lift.graph.lift(join).map(|instruction| instruction.operation),
         Ok(Operation::List(batch)) if batch.reads_fixed_operand(dst))
+      // CONCAT starts its contiguous operand range in the result slot.
+      // The higher registers belong to the same expression.
+      && !matches!(&value, Expr::Binary("..", _, _, Some(base)) if *base == dst)
       && !matches!(value, Expr::Call(..) | Expr::Method(..)
         if matches!(lift.ins(start), Some((0 | 4..=6 | 11, callee, ..)) if callee == dst)
           && matches!(lift.ins(fallback_end - 1), Some((28, callee, _, 2, _)) if callee == dst))

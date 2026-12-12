@@ -91,7 +91,7 @@ impl Sweep<'_, '_> {
     let pins = self.suffix.pins;
     let constants = self.settings.constants;
     operands(&mut statement, |expr| {
-      self.changed |= simplify_expr(expr, pins, constants)
+      self.changed |= simplify_expr(expr, pins, constants, self.settings.optimization)
     });
     if let Some(plan) =
       (PlanStagedConstructor { pins, constants }).plan((&statement, self.suffix.entries()))

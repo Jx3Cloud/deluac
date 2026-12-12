@@ -110,7 +110,7 @@ pub(super) fn simplify_children(
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, b) in arms {
-          simplify_expr(test, pins, constants);
+          simplify_expr(test, pins, constants, optimization);
           simplify_arm(b, Some(test));
         }
         simplify_arm(tail, None);

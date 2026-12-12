@@ -104,6 +104,7 @@ impl Plan<&CallFrameInput<'_, '_>> for PlanCapturedCallFrame {
       live_after: lift.live_at(continuation) & !range(callee, callee + results),
       cells: Registers::EMPTY,
       constants: &lift.f.constants,
+      optimization: lift.optimization,
       require_argument_capture: results == 0 && !reuses_closed_slot && !before_guard_or_exit,
     })?;
     let origin = input.origins.operand_at(start)?;

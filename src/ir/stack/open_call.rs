@@ -54,7 +54,12 @@ impl Plan<CallFrameInput<'_, '_>> for PlanOpenCallFrame {
         unreachable!()
       };
       if matches!(value, Expr::Field(..)) {
-        crate::simplify::simplify_expr(&mut values[0], captured, &lift.f.constants);
+        crate::simplify::simplify_expr(
+          &mut values[0],
+          captured,
+          &lift.f.constants,
+          lift.optimization,
+        );
       }
       inputs = values[0].reads() & !enclosing;
       if inputs == Registers::EMPTY {

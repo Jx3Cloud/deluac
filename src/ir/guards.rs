@@ -1951,7 +1951,12 @@ impl Lift<'_> {
         let Stmt::Return { values, .. } = &mut consumer else {
           unreachable!()
         };
-        crate::simplify::simplify_expr(&mut values[0], captured, &self.f.constants);
+        crate::simplify::simplify_expr(
+          &mut values[0],
+          captured,
+          &self.f.constants,
+          self.optimization,
+        );
       }
       written |= slot(*r);
     }

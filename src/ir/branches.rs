@@ -100,7 +100,8 @@ impl Lift<'_> {
     }
     if self.optimization == OptimizationLevel::Roundtrip {
       if let Some((statement, continuation)) = self
-        .lift_skipped_literal_elseif(pc, bounds)
+        .lift_true_disjunction(pc, bounds)
+        .or_else(|| self.lift_skipped_literal_elseif(pc, bounds))
         .or_else(|| self.lift_threaded_arm(pc, bounds, body, offsets))
       {
         return Some(JumpStep::Arm {
@@ -132,6 +133,40 @@ impl Lift<'_> {
     }
     (self.graph_budget.is_some() && pc < target && target < bounds.end)
       .then_some(JumpStep::Forward(target))
+  }
+
+  // Lua 5.1.2 emits a plain jump for the true operand in
+  // "if true or condition then ...". The skipped predicate still has
+  // a test whose fallthrough is the target of that first jump.
+  fn lift_true_disjunction(&mut self, pc: usize, bounds: &RegionBounds) -> Option<(Stmt, usize)> {
+    let body = self.plain_jump_target(pc)?;
+    if self.f.version() != LuaVersion::Lua51 || body < pc + 3 || body >= bounds.end {
+      return None;
+    }
+    let test = self.next_guard_test(pc + 1, body)?;
+    if test + 2 != body {
+      return None;
+    }
+    let join = self.plain_jump_target(test + 1)?;
+    if join <= body
+      || join > bounds.end
+      || self.has_external_entry(pc, join)
+      || self.cuts_loop(pc, join)
+      || self.plain_jump_target(join - 1).is_some()
+    {
+      return None;
+    }
+    let budget = self.graph_budget;
+    let lifted = (|| {
+      let (right, _) = self.inline_guard_operand(pc + 1, test, bounds.depth)?;
+      let arm = self.region(body, join, bounds.depth + 1, bounds.loop_exit)?;
+      let condition = binary("or", Expr::Bool(true), right);
+      Some((Stmt::If(condition, arm, Vec::new()), join))
+    })();
+    if lifted.is_none() {
+      self.graph_budget = budget;
+    }
+    lifted
   }
 
   fn lift_skipped_literal_elseif(

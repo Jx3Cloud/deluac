@@ -2,6 +2,7 @@
 use crate::func::Constant;
 use crate::ir::{boolean, invert_guard, Expr, UnaryOp};
 use crate::registers::{slot as bit, Registers as Live};
+use crate::source::OptimizationLevel;
 use Expr::*;
 
 impl Expr {
@@ -32,18 +33,25 @@ impl Expr {
   }
 }
 
-pub(crate) fn simplify_expr(e: &mut Expr, pins: Live, constants: &[Constant]) -> bool {
+pub(crate) fn simplify_expr(
+  e: &mut Expr,
+  pins: Live,
+  constants: &[Constant],
+  optimization: OptimizationLevel,
+) -> bool {
   let mut changed = false;
   match e {
     Field(a, b) | Binary(_, a, b, _) => {
-      changed |= simplify_expr(a, pins, constants);
-      changed |= simplify_expr(b, pins, constants)
+      changed |= simplify_expr(a, pins, constants, optimization);
+      changed |= simplify_expr(b, pins, constants, optimization)
     }
-    Unary(_, a) | Spread(a) | SingleResult(a) => changed |= simplify_expr(a, pins, constants),
+    Unary(_, a) | Spread(a) | SingleResult(a) => {
+      changed |= simplify_expr(a, pins, constants, optimization)
+    }
     Call(f, args, _) | Method(f, _, args, _) => {
-      changed |= simplify_expr(f, pins, constants);
+      changed |= simplify_expr(f, pins, constants, optimization);
       for v in args.iter_mut() {
-        changed |= simplify_expr(v, pins, constants)
+        changed |= simplify_expr(v, pins, constants, optimization)
       }
     }
     Table {
@@ -51,16 +59,17 @@ pub(crate) fn simplify_expr(e: &mut Expr, pins: Live, constants: &[Constant]) ->
     } => {
       for (k, v) in entries {
         if let Some(k) = k {
-          changed |= simplify_expr(k, pins, constants)
+          changed |= simplify_expr(k, pins, constants, optimization)
         }
-        changed |= simplify_expr(v, pins, constants)
+        changed |= simplify_expr(v, pins, constants, optimization)
       }
     }
     _ => {}
   }
   if let Binary(op @ ("and" | "or"), left, _, _) = e {
-    // The left operand still executes, including effects in table fields.
-    if left.truth(constants) == Some(*op == "or") {
+    // Lua still emits tests for known values such as a constructor in
+    // "{} or nil". Only readable output may discard the unreachable arm.
+    if optimization == OptimizationLevel::Readable && left.truth(constants) == Some(*op == "or") {
       *e = std::mem::replace(&mut **left, Nil);
       return true;
     }
