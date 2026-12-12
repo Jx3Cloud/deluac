@@ -4,7 +4,7 @@ use super::{
   binary, boolean, negate, regs, retain_local_operand, Expr, Lift, LocalScopeEnd,
   OptimizationLevel, Stmt,
 };
-use crate::bytecode::Operation;
+use crate::bytecode::{Operation, Store};
 use crate::func::boolean::literal_boolean_tail;
 use crate::registers::{range, slot, Registers};
 
@@ -347,7 +347,7 @@ impl Lift<'_> {
       || self.ins(join - 1)?.0 != 22
       || self.target(join - 1)? != join
       || self.has_external_entry(first, join)
-      || !(test + 2..join - 2).all(|pc| self.graph.value_destination(pc).is_some())
+      || !self.choice_value_setup(test + 2, join - 2, src)
     {
       return None;
     }
@@ -368,6 +368,26 @@ impl Lift<'_> {
       )
     };
     Some(Stmt::Set(vec![Expr::Reg(dst)], vec![expression]))
+  }
+
+  // An inline table may be populated by SETTABLE or SETLIST before the
+  // test. Only include writes to a table created inside this operand.
+  fn choice_value_setup(&self, start: usize, end: usize, result: usize) -> bool {
+    let mut constructor = false;
+    self.graph.lift_block(start..end).all(|step| {
+      let Ok(step) = step else { return false };
+      match step.operation {
+        Operation::NewTable { target, .. } if target == result => {
+          constructor = true;
+          true
+        }
+        Operation::Store(Store::Field { table, .. }) => constructor && table == result,
+        Operation::List(batch) => constructor && batch.table == result,
+        _ => step
+          .value_destination()
+          .is_some_and(|r| !constructor || r > result),
+      }
+    })
   }
 
   // In "guard and value or default", the failed guard jumps straight
@@ -413,9 +433,7 @@ impl Lift<'_> {
     }
     // Restrict the candidate to a straight-line calculation of one value.
     // The default can be another choice, a table constructor or a call.
-    if default - pc > 36
-      || !(pc + 2..default - 2).all(|pc| self.graph.value_destination(pc).is_some())
-    {
+    if default - pc > 36 || !self.choice_value_setup(pc + 2, default - 2, tested) {
       return None;
     }
     let (value, written) = self.inline_operand(pc + 2, default - 2, Expr::Reg(tested), depth)?;

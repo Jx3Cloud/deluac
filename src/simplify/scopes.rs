@@ -1209,6 +1209,16 @@ fn analyze_close_scope(
   if let Some((index, _)) = leading {
     start = index;
   }
+  // Wrapping a still-unresolved close would move it into a nested block
+  // and force unrelated captured locals into heap cells. The enclosing
+  // return already closes these bindings.
+  if matches!(kind, CloseKind::ReturnJoin)
+    && prefix[start..]
+      .iter()
+      .any(|stmt| matches!(stmt, Stmt::Close { .. }))
+  {
+    return None;
+  }
   let leaves_scope = if in_iteration {
     let mut captured = Live::EMPTY;
     let occupied_at = |index| {

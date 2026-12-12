@@ -291,7 +291,9 @@ impl<Choose: FnMut(LayoutChoice) -> bool> Plan<(&mut PendingDeclarations, Choose
       (iteration_locals, LayoutChoice::IterationLocals),
     ] {
       if let Some((slots, initializers)) = find(statement, following, plan.slots) {
-        if select(choice) {
+        let call_results =
+          choice == LayoutChoice::ReuseLocals && branch_call_results(statement, slots);
+        if call_results || select(choice) {
           plan.place(slots, initializers);
         }
       }
@@ -329,6 +331,26 @@ fn first_initializers(
       Some(initialized.map(|slots| (std::ptr::from_ref(stmt), slots)))
     })
     .flatten()
+}
+
+// A call producing multiple locals starts at the first result. Hoisting
+// their declarations would allocate the call above its original frame.
+pub(super) fn branch_call_results(stmt: &Stmt, slots: Registers) -> bool {
+  let Stmt::If(_, yes, no) = stmt else {
+    return false;
+  };
+  let Some(Stmt::Set(targets, values)) = yes.first() else {
+    return false;
+  };
+  let [Expr::Call(_, _, base) | Expr::Method(_, _, _, base)] = values.as_slice() else {
+    return false;
+  };
+  no.is_empty()
+    && targets.len() > 1
+    && targets
+      .iter()
+      .enumerate()
+      .all(|(i, target)| matches!(target, Expr::Reg(r) if *r == base + i && slots.contains(*r)))
 }
 
 fn reused_locals(

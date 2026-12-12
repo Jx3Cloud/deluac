@@ -30691,3 +30691,54 @@ fn releases_a_field_guard_before_both_arms_declare_captured_locals() -> Result<(
   "#;
   check_executable_roundtrip(sample)
 }
+
+#[test]
+fn conditional_updates_keep_table_constructors_inside_the_guard() -> Result<()> {
+  let sample = r#"
+    function update(k, v)
+      v = type(v) == "string" and {link = v} or v
+      return k, v
+    end
+    function wrap(k, v)
+      v = k and {v} or v
+      return v
+    end
+  "#;
+  check_executable_roundtrip(sample)?;
+  check(
+    sample,
+    r#"
+    local _, t = update(1, "a")
+    local _, n = update(2, 4)
+    return t.link .. n .. wrap(true, 7)[1] .. wrap(false, 8)
+  "#,
+    &[" and {", " or "],
+  )
+}
+
+#[test]
+fn a_final_scope_can_close_captures_before_returning_an_outer_local() -> Result<()> {
+  for sample in [
+    "local m = {} do local opts = {step=2} function m.new(x) return x+opts.step end end return m",
+    "local m = {} do local x = 1 do local y = 2 function m.a() return x+y end end function m.b() return x end end return m",
+  ] {
+    check_executable_roundtrip(sample)?;
+  }
+  Ok(())
+}
+
+#[test]
+fn a_guarded_call_releases_its_results_before_new_captures() -> Result<()> {
+  check_executable_roundtrip(
+    r#"
+    local x
+    if flag then
+      local ok, result = pcall(get)
+      if ok then x = result end
+    end
+    local a = x and x.a or a
+    local b = x and x.b or b
+    return function() return a, b end
+  "#,
+  )
+}

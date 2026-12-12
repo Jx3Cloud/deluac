@@ -771,13 +771,16 @@ impl Lift<'_> {
       return None;
     }
     let mut kind = CloseKind::Scope(Registers::EMPTY);
-    if let Some((30, _, results, ..)) = self.ins(next) {
-      // A final lexical block can close several live captures before
-      // the function's implicit return. Keep that scope boundary.
-      let closes_final_block = results == 1
-        && next + 1 == end
+    if let Some((30, returned, results, ..)) = self.ins(next) {
+      // A final lexical block can end just before the implicit return
+      // or before returning a local from the enclosing scope.
+      let returns_outer = results == 2
+        && returned < base
+        && next + 2 == end
+        && matches!(self.ins(next + 1), Some((30, _, 1, ..)));
+      let closes_final_block = (returns_outer
+        || results == 1 && next + 1 == end && closes.count() > 1)
         && end == self.f.code.len()
-        && closes.count() > 1
         && !super::prototype::ends_with_nested_closes(self)
         && self.captured_at(pc) & closes != Registers::EMPTY;
       if self.optimization != OptimizationLevel::Roundtrip || next != end && !closes_final_block {
@@ -793,7 +796,10 @@ impl Lift<'_> {
             && body
               .iter()
               .any(|stmt| stmt.table_destination() == Some(base)));
-      if !single_binding && !closes_final_block {
+      if returns_outer && closes_final_block {
+        // If no private scope can be recovered, RETURN itself closes the captures.
+        kind = CloseKind::ReturnJoin;
+      } else if !single_binding && !closes_final_block {
         // Consecutive closes at function exit have their own ordered
         // declaration recovery, with the inner close already available.
         let consecutive_closes =
