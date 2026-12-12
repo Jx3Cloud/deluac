@@ -187,12 +187,12 @@ impl AnalyzeStoredBinding {
   }
 }
 
-pub(super) struct AnalyzeStoredChoiceScope {
+pub(super) struct AnalyzeStoredLocalScope {
   pub next: usize,
   pub end: usize,
 }
 
-impl Analyze<(&Lift<'_>, &[Stmt], &StatementOrigins, &Stmt)> for AnalyzeStoredChoiceScope {
+impl Analyze<(&Lift<'_>, &[Stmt], &StatementOrigins, &Stmt)> for AnalyzeStoredLocalScope {
   type Facts = Option<(usize, Registers)>;
 
   fn analyze(
@@ -203,8 +203,16 @@ impl Analyze<(&Lift<'_>, &[Stmt], &StatementOrigins, &Stmt)> for AnalyzeStoredCh
     else {
       return None;
     };
-    let ([Expr::RetainedLocal(base)], [Expr::Reg(result)], [Expr::Binary("and" | "or", ..)]) =
-      (stored.as_slice(), to.as_slice(), from.as_slice())
+    let (
+      [Expr::RetainedLocal(base)],
+      [Expr::Reg(result)],
+      [Expr::Binary("and" | "or", ..)
+      | Expr::Field(..)
+      | Expr::Global(_)
+      | Expr::Up(_)
+      | Expr::Call(..)
+      | Expr::Method(..)],
+    ) = (stored.as_slice(), to.as_slice(), from.as_slice())
     else {
       return None;
     };
@@ -218,7 +226,7 @@ impl Analyze<(&Lift<'_>, &[Stmt], &StatementOrigins, &Stmt)> for AnalyzeStoredCh
       return None;
     }
     let frame = !Registers::below(*base);
-    // Include the setup of an in-place test before closing the choice's
+    // Include the setup of an in-place test before closing the local's
     // scope. Its first write has no incoming value in the reused frame.
     for start in (0..=leading.len()).rev() {
       let origin = origins.operand_at(start)?.instruction;

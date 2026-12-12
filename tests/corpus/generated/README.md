@@ -8,9 +8,9 @@ The generator produces 4,737 cases that vary short-circuit guards, assignments, 
 
 | Compiler | Exact by default | Exact with `--solve` |
 | --- | ---: | ---: |
-| Lua 5.1.2 | 8,580 | 8,834 |
-| Lua 5.1.5 | 8,580 | 8,834 |
-| Lua 5.2.4 | 8,350 | 8,600 |
+| Lua 5.1.2 | 8,888 | 9,134 |
+| Lua 5.1.5 | 8,888 | 9,134 |
+| Lua 5.2.4 | 8,868 | 9,110 |
 
 [Lua 5.2.4 baseline](known-differences-5.2.4.json)
 All original chunks decode and serialize byte for byte.

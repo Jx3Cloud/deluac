@@ -40,6 +40,17 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
 
   fn apply(&self, (first, last): (usize, usize)) -> Self::Output {
     let count = last.checked_sub(first)? + 1;
+    if count > 1 && self.lift.optimization == OptimizationLevel::Roundtrip {
+      if let Some((continuation, statements)) = self
+        .lift
+        .scoped_field_assignment(self.pc, self.end, first, last)
+      {
+        return Some(NilAssignment::Scoped {
+          statements,
+          continuation,
+        });
+      }
+    }
     // Lua 5.2 emits explicit clears for entry locals. If the following
     // frame starts immediately above the cleared slots, trimming even a
     // never-read slot shifts every local and closure in that frame.
@@ -69,15 +80,6 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
           regs(first, count),
           vec![Expr::RetainedInitializer(Box::new(Expr::Nil))],
         )));
-      }
-      if let Some((continuation, statements)) = self
-        .lift
-        .scoped_field_assignment(self.pc, self.end, first, last)
-      {
-        return Some(NilAssignment::Scoped {
-          statements,
-          continuation,
-        });
       }
       if self.lift.nil_store_reuses_top_slot(self.pc, self.end, last) {
         // The last slot supplies the next store's nil.

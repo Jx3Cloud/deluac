@@ -113,12 +113,16 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
       return None;
     }
     let (base, preceding) = references_before_store(lift, store, self.store_pc)?;
-    if matches!(store, Store::Field { table, .. } if remaining_record_fields(body, table).is_some_and(|fields| fields != 0))
-    {
-      // An enclosing constructor's key can be interned before this field
-      // even though its first instruction reference appears in the value.
-      return None;
-    }
+    // An enclosing constructor's key can be interned before this field
+    // even though its first instruction reference appears in the value.
+    let separate_target = match store {
+      Store::Field { table, .. } => match remaining_record_fields(body, table) {
+        Some(0) => true,
+        Some(_) => return None,
+        None => table < usize::from(lift.f.signature[1]),
+      },
+      _ => true,
+    };
 
     // A short-circuit value can reach the store through a jump from an
     // earlier operand. Check the entire value span for references and entries.
@@ -138,7 +142,17 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
     // Walk back over the value's dependencies for a straight-line producer.
     let mut needed = slot(base);
     for at in (self.start..self.store_pc).rev() {
-      lift.graph.value_destination(at)?;
+      let instruction = lift.graph.lift(at).ok()?;
+      // SETLIST and SETTABLE initialize the table in place. Follow
+      // their operands back to the constants of the constructor too.
+      let fills_table = match instruction.operation {
+        Operation::List(batch) => batch.table == base,
+        Operation::Store(Store::Field { table, .. }) => table == base,
+        _ => false,
+      };
+      if !fills_table || !separate_target {
+        instruction.value_destination()?;
+      }
       let InstructionFlow {
         reads,
         successors: [Some((next, writes)), None],
@@ -151,6 +165,7 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
       }
       let writes = match (lift.graph.open_result(at), lift.graph.open_input(next)) {
         (Some(producer), Some(consumer)) if producer > consumer => range(producer, 256),
+        _ if fills_table => slot(base),
         _ => writes,
       };
       if needed & writes == Registers::EMPTY {

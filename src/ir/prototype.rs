@@ -115,7 +115,7 @@ impl<'a> Node<'a> {
       node.entry_locals = node.entry_nil_slots(
         body,
         returned_local,
-        lift.entry_assignment_base,
+        &lift,
         entry_after_prefix,
         optimization,
       );
@@ -140,7 +140,7 @@ impl<'a> Node<'a> {
     &self,
     body: &[Stmt],
     returned_local: Registers,
-    entry_assignment_base: Option<usize>,
+    lift: &Lift<'_>,
     entry_after_prefix: Option<usize>,
     optimization: OptimizationLevel,
   ) -> Registers {
@@ -150,11 +150,16 @@ impl<'a> Node<'a> {
       Some((36, base, ..))
         if optimization == OptimizationLevel::Roundtrip && self.f.signature[2] & 4 == 0 =>
       {
-        Some(base)
+        // A closure assigned to an earlier local may capture a higher
+        // one. All slots through that capture have already been declared,
+        // including a possible gap between the destination and capture.
+        let last = lift.graph.captures_in(0..1).iter().last();
+        Some(last.filter(|&r| r > base).map_or(base, |r| r + 1))
       }
       _ => None,
     };
-    let first_write = entry_assignment_base
+    let first_write = lift
+      .entry_assignment_base
       .or(entry_after_prefix)
       .or_else(|| self.f.initial_write_base(0))
       .or(closure_base);

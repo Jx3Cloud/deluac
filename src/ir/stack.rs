@@ -6,7 +6,7 @@ mod returned_choice;
 use super::lowering::RegionBounds;
 use super::origins::{OperandGroup, StatementOrigins};
 use super::prototype::entry_local_slots;
-use super::{regs, Expr, Lift, Stmt};
+use super::{regs, Capture, Expr, Lift, Stmt};
 use crate::bytecode::{Arity, BlockInstruction, Exit, Operation, Values};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, Registers};
@@ -246,13 +246,19 @@ impl<'code> Lift<'code> {
 // Keep `return f` after a forward declaration. Returning the closure
 // literal directly would allocate it above the slot reserved for f.
 fn assigned_closure(body: &[Stmt], base: usize) -> bool {
-  let [.., Stmt::Set(slots, initial), Stmt::Set(to, from)] = body else {
+  let Some((Stmt::Set(to, from), prefix)) = body.split_last() else {
     return false;
   };
-  slots.last() == Some(&Reg(base))
-    && matches!(initial.as_slice(), [Expr::RetainedInitializer(v)] if matches!(v.as_ref(), Expr::Nil))
-    && to.as_slice() == [Reg(base)]
-    && matches!(from.as_slice(), [Expr::Closure { .. }])
+  let ([Reg(dst)], [Expr::Closure { captures, .. }]) = (to.as_slice(), from.as_slice()) else {
+    return false;
+  };
+  *dst == base
+    && (captures
+      .iter()
+      .any(|&c| matches!(c, Capture::Local(r) if r > base))
+      || matches!(prefix.last(), Some(Stmt::Set(slots, initial))
+        if slots.last() == Some(&Reg(base))
+          && matches!(initial.as_slice(), [Expr::RetainedInitializer(v)] if matches!(v.as_ref(), Expr::Nil))))
 }
 
 struct PlanCallFrame;

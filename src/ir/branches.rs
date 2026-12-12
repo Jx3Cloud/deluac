@@ -6,7 +6,7 @@ use super::value_group::{
 };
 use super::{binary, has_free_break, negate, retained_repeat_test_base, Expr, Lift, Stmt, UnaryOp};
 use crate::bytecode::{BlockInstruction, Comparison, Operation, RegisterCopy, Test, TestSet};
-use crate::func::Constant;
+use crate::func::{Constant, LuaVersion};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::source::OptimizationLevel;
 use crate::structure::{AnalyzeBranchRegion, AnalyzeValueRegion, BranchElse, BranchRegion};
@@ -635,9 +635,17 @@ impl Lift<'_> {
         [Stmt::If(condition, yes, Vec::new()), Stmt::Break],
       ));
     }
+    // Lua 5.2 jumps straight from each test to the loop exit. Invert
+    // the individual tests to avoid materializing a NOT before the last
+    // branch of a compound break condition.
+    let condition = if self.f.version() == LuaVersion::Lua52 {
+      super::invert_guard(test.predicate)
+    } else {
+      negate(test.predicate)
+    };
     Some(BranchStep::plain(
       fall,
-      Stmt::If(negate(test.predicate), vec![Stmt::Break], Vec::new()),
+      Stmt::If(condition, vec![Stmt::Break], Vec::new()),
     ))
   }
 

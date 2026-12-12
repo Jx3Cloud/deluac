@@ -241,6 +241,64 @@ fn stock_compiler_and_vm_preserve_evaluation_order_and_scope() -> Result<()> {
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
     (
+      r#"function Read(row)
+  local a, b
+  do
+    local t = make(row)
+    a, b = t.a, t.b
+  end
+  local c, d
+  do
+    local t = make(row)
+    c, d = t.c, t.d
+  end
+  return a, b, c, d
+end
+make = function(row) return row end
+print(Read({a = 1, b = 2, c = 3, d = 4}))"#,
+      true,
+    ),
+    (
+      r#"function Read(row)
+  local read, write
+  local value = row.base
+  read = function() return value end
+  write = function(x) value = x end
+  return read()
+end
+print(Read({base = 7}))"#,
+      true,
+    ),
+    (
+      r#"local count = 0
+for _, value in ipairs({{}, {stop = true}, false}) do
+  if not value or value.stop then break end
+  count = count + 1
+end
+print(count)"#,
+      true,
+    ),
+    (
+      r#"function Read(row, ...)
+  local first, second, third = row.value
+  local a, b = ...
+  return function() return a, b, third end
+end
+print(Read({value = 1}, 3, 4)())"#,
+      true,
+    ),
+    (
+      r#"function Read(row)
+  do
+    local v = row.input
+    row.output = v
+  end
+  return row.output
+end
+print(Read({input = 4}))"#,
+      true,
+    ),
+    (
       r#"local emit = print
 local f
 f = function(v) return emit(v) end

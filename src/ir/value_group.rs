@@ -231,9 +231,7 @@ fn tested_store_binding(lift: &Lift<'_>, region: &ValueRegion) -> Option<usize> 
 }
 
 fn tested_choice_reassignment(lift: &Lift<'_>, region: &ValueRegion) -> Option<usize> {
-  let [term] = region.terms.as_slice() else {
-    return None;
-  };
+  let (term, rest) = region.terms.split_first()?;
   let ValueTest::Register {
     source,
     on_jump_copy: None,
@@ -242,11 +240,21 @@ fn tested_choice_reassignment(lift: &Lift<'_>, region: &ValueRegion) -> Option<u
   else {
     return None;
   };
-  (source == region.result
-    && term.taken == region.continuation
-    && term.setup.is_empty()
-    && region.fallback.len() == 1
-    && lift.test_reads_stored_choice(term.setup.end, source))
+  if source != region.result || term.taken != region.continuation || !term.setup.is_empty() {
+    return None;
+  }
+  if rest.is_empty() {
+    return (region.fallback.len() == 1 && lift.test_reads_stored_choice(term.setup.end, source))
+      .then_some(source);
+  }
+  // A fallback copied back from the next slot needs the tested local
+  // to stay allocated. A gap can hold another declaration in the arm.
+  (lift.optimization == OptimizationLevel::Roundtrip
+    && rest.iter().any(|other| {
+      other.taken == region.continuation
+        && matches!(other.test, ValueTest::Register { on_jump_copy: Some(copy), .. }
+          if copy.source == source + 1 && copy.destination == source)
+    }))
   .then_some(source)
 }
 

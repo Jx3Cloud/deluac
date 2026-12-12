@@ -31,13 +31,28 @@ impl Lift<'_> {
     let count = last.checked_sub(first)? + 1;
     let receiver = last + 1;
     let limit = usize::from(self.f.signature[3]);
-    let (op, loaded, index, _, constant) = self.ins(pc + 1)?;
-    let source = match op {
+    let load = pc + usize::from(matches!(self.ins(pc), Some((3, ..))));
+    let (op, loaded, index, _, constant) = self.ins(load)?;
+    let mut source = match op {
       4 if index < usize::from(self.f.signature[0]) => Expr::Up(index),
       5 if constant < self.f.constants.len() => Expr::Global(constant),
       _ => return None,
     };
-    let copies = pc + 2 + count;
+    // A call can produce the temporary receiver. All lookups must
+    // then share its single result before the next frame reuses it.
+    let mut fields = load + 1;
+    if matches!(self.ins(load + 2), Some((28, into, 2, 2, _)) if into == receiver) {
+      let arg = match self.ins(load + 1)? {
+        (1, into, _, _, index) if into == receiver + 1 && index < self.f.constants.len() => {
+          Expr::K(index)
+        }
+        (0, into, from, ..) if into == receiver + 1 && from < first => Expr::RetainedLocal(from),
+        _ => return None,
+      };
+      source = Expr::Call(Box::new(source), vec![arg], receiver);
+      fields += 2;
+    }
+    let copies = fields + count;
     let after = copies + count - 1;
     if count < 2 || loaded != receiver || receiver + count > limit || after > end {
       return None;
@@ -47,7 +62,7 @@ impl Lift<'_> {
     // the last field, which can write directly into its destination.
     let values = (0..count)
       .map(|offset| {
-        let (6, dst, table, key, _) = self.ins(pc + 2 + offset)? else {
+        let (6, dst, table, key, _) = self.ins(fields + offset)? else {
           return None;
         };
         let expected = if offset + 1 == count {
@@ -67,7 +82,7 @@ impl Lift<'_> {
     if !(first..last).rev().enumerate().all(|(offset, dst)| {
       matches!(self.ins(copies + offset), Some((0, to, from, ..))
         if to == dst && from == receiver + 1 + dst - first)
-    }) || self.live_at(after).contains(receiver)
+    }) || self.live_at(after) & range(receiver, receiver + count) != Registers::EMPTY
       || self.captured_at(pc) & range(first, receiver + count) != Registers::EMPTY
       || self.has_external_entry(pc, after)
     {
@@ -373,19 +388,21 @@ impl Lift<'_> {
   // An inline table may be populated by SETTABLE or SETLIST before the
   // test. Only include writes to a table created inside this operand.
   fn choice_value_setup(&self, start: usize, end: usize, result: usize) -> bool {
-    let mut constructor = false;
+    let mut tables = Registers::EMPTY;
     self.graph.lift_block(start..end).all(|step| {
       let Ok(step) = step else { return false };
       match step.operation {
-        Operation::NewTable { target, .. } if target == result => {
-          constructor = true;
+        Operation::NewTable { target, .. } if target >= result => {
+          tables |= slot(target);
           true
         }
-        Operation::Store(Store::Field { table, .. }) => constructor && table == result,
-        Operation::List(batch) => constructor && batch.table == result,
-        _ => step
-          .value_destination()
-          .is_some_and(|r| !constructor || r > result),
+        Operation::Store(Store::Field { table, .. }) => tables.contains(table),
+        Operation::List(batch) => tables.contains(batch.table),
+        _ => step.value_destination().is_some_and(|r| {
+          let valid = !tables.contains(result) || r > result;
+          tables &= !slot(r);
+          valid
+        }),
       }
     })
   }

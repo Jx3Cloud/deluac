@@ -7,7 +7,9 @@ mod reuse;
 mod stores;
 
 use super::{lowering::RegionBounds, Lift};
-use crate::bytecode::{Arity, BlockInstruction, Capture, Exit, Operation, RegisterValue, Store};
+use crate::bytecode::{
+  Arity, BlockInstruction, Capture, Exit, Operand, Operation, RegisterValue, Store, Values,
+};
 use crate::pass::Analyze;
 use crate::registers::{range, Registers};
 use crate::source::OptimizationLevel;
@@ -117,11 +119,62 @@ impl Analyze<(&Lift<'_>, usize, Range<usize>)> for AnalyzeNilStatementFrame {
       }
       _ => None,
     }
+    .or_else(|| nil_group_use(lift, frame, self.end, &slots))
     .or_else(|| {
       (AnalyzeNilBranchFrame { end: self.end }).analyze((lift, frame, slots))
     });
     following.is_some_and(|next| next <= self.end && !lift.has_external_entry(clear, next))
   }
+}
+
+// A copy or capture from a nil group into a higher frame reads a local.
+// Keep the whole declaration, including any padding before that local.
+fn nil_group_use(
+  lift: &Lift<'_>,
+  frame: BlockInstruction<'_>,
+  end: usize,
+  slots: &Range<usize>,
+) -> Option<usize> {
+  let base = slots.end;
+  let cleared = range(slots.start, base);
+  let varargs = matches!(frame.operation, Operation::Vararg(Values {
+    first, count: Arity::Fixed(2..)
+  }) if first == base);
+  if !varargs
+    && (frame.value_destination() != Some(base)
+      || lift.live_at(frame.pc) & cleared == Registers::EMPTY)
+  {
+    return None;
+  }
+  for step in lift.graph.lift_block(frame.pc..end.min(frame.pc + 32)) {
+    let step = step.ok()?;
+    if step.exit != Exit::Next {
+      return None;
+    }
+    match step.operation {
+      Operation::Closure { target, .. }
+        if target >= base && lift.graph.at(step.pc)?.flow.reads & cleared != Registers::EMPTY =>
+      {
+        return Some(step.end);
+      }
+      Operation::Load {
+        destination,
+        value: RegisterValue::Copy(r),
+      } if destination > base && slots.contains(&r) => return Some(step.end),
+      // Stores of a fixed vararg result use the frame above the
+      // declaration even when every cleared slot is unread.
+      Operation::Store(Store::Field {
+        table,
+        value: Operand::Register(value),
+        ..
+      }) if varargs && table < slots.start && value >= base => return Some(step.end),
+      Operation::Vararg(values) if values.first >= base => {}
+      Operation::Call { callee, .. } if callee >= base => {}
+      _ if step.value_destination().is_some_and(|r| r >= base) => {}
+      _ => return None,
+    }
+  }
+  None
 }
 
 fn nil_frame_before_iterator_limit(

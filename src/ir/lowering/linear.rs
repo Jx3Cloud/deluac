@@ -2,7 +2,7 @@
 
 use super::super::assignments::{LiftNilAssignment, NilAssignment};
 use super::super::constructors::{ConstructorInput, LiftConstructor};
-use super::super::local_layout::AnalyzeStoredChoiceScope;
+use super::super::local_layout::AnalyzeStoredLocalScope;
 use super::super::method::{LiftMethodOperands, MethodCallInput, MethodSetup, PlanMethodCall};
 use super::super::stack::{LiftStackOperation, StackInput, StackOutput};
 use super::super::{Capture, Expr, LocalScopeEnd, Stmt};
@@ -70,6 +70,21 @@ fn lower_statement<'code>(
   let mut completed_constructor = false;
   let statement = match instruction.operation {
     Operation::Load { destination, value } => {
+      if pc == 0
+        && lift.optimization == OptimizationLevel::Roundtrip
+        && lift.f.version() == crate::func::LuaVersion::Lua51
+      {
+        // The initial declarations have no LOADNIL in Lua 5.1.
+        let first = usize::from(lift.f.signature[1]) + usize::from(lift.f.signature[2] & 1);
+        if destination >= first + 2 {
+          if let Some((continuation, [_, scope])) =
+            lift.scoped_field_assignment(pc, bounds.end, first, destination - 1)
+          {
+            state.body.push(scope);
+            return Some(Boundary::Continue(continuation));
+          }
+        }
+      }
       lift.lift_register_load(destination, value, pc, bounds)?
     }
     Operation::Store(store) => {
@@ -81,7 +96,7 @@ fn lower_statement<'code>(
         .map(|origin| origin.instruction);
       let statement = lift.lift_store(store, pc, bounds, &state.body, value_start);
       if lift.optimization == OptimizationLevel::Roundtrip {
-        if let Some((start, bindings)) = (AnalyzeStoredChoiceScope {
+        if let Some((start, bindings)) = (AnalyzeStoredLocalScope {
           next,
           end: bounds.end,
         })

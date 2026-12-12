@@ -153,16 +153,17 @@ fn keeps_existing_local(
   } = *settings;
   let keep_unused_initializers = settings.optimization == OptimizationLevel::Roundtrip;
   let empty_table = matches!(value, Table { fields, .. } if fields.is_empty());
-  // A constructor built in a higher slot and then moved was an
-  // assignment to an existing local. Keep the write before and
-  // after folding the constructor into the assignment.
-  let reassigns_empty_table = keep_unused_initializers
+  // A constructor or closure built in a higher slot and then moved
+  // assigns an existing local. Without the copy, the temporary can
+  // become an extra local that shifts every following allocation.
+  let reassigns_local = keep_unused_initializers
     && match value {
       Table { base, .. } => empty_table && *base > *r,
       Reg(source) if source > r => matches!(remaining.last(), Some(Stmt::Set(to, from))
-        if matches!((to.as_slice(), from.as_slice()),
-          ([Reg(dst)], [Table { base, fields, .. }])
-            if dst == source && base == source && fields.is_empty())),
+        if matches!(to.as_slice(), [Reg(dst)] if dst == source)
+          && (matches!(from.as_slice(), [Table { base, fields, .. }]
+            if base == source && fields.is_empty())
+            || matches!(from.as_slice(), [Closure { base, .. }] if base == source))),
       _ => false,
     };
   // Preserve staged copies until the parallel assignment can be
@@ -192,7 +193,7 @@ fn keeps_existing_local(
         Some(stmt) => live_in(stmt, Live::EMPTY, Live::EMPTY).contains(*r),
         None => guard_slot == Some(*r),
       });
-  reassigns_empty_table || assigned_result || preserve_local_write || clears_local
+  reassigns_local || assigned_result || preserve_local_write || clears_local
 }
 
 fn next_after_method_receiver<'a>(

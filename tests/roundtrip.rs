@@ -30780,3 +30780,87 @@ fn preserve_forward_declarations_before_assigning_a_closure() -> Result<()> {
   }
   Ok(())
 }
+
+#[test]
+fn preserves_implicit_gaps_below_an_entry_capture() -> Result<()> {
+  for result in ["read", "read()", "read, spare"] {
+    let sample = format!(
+      "function make() local read, spare, value read = function() return value end return {result} end"
+    );
+    check_executable_roundtrip(&sample)?;
+  }
+  Ok(())
+}
+
+#[test]
+fn preserves_independent_constructors_and_scoped_field_stores() -> Result<()> {
+  for sample in [
+    "function fill(row) local t = {1, 2} row.items = t return row end",
+    "function fill(row) local t = {x = 1, y = 2} row.items = t return row end",
+    "function fill(row) do local v = row.input row.output = v end return row.output end",
+    "function fill(row) row = type(row) == 'string' and {{row}} or row return row end",
+    "function fill() return {rows = {head = {value = 4}, tail = {value = 6}}} end",
+  ] {
+    check_executable_roundtrip(sample)?;
+  }
+  Ok(())
+}
+
+#[test]
+fn retains_nil_padding_before_varargs_and_captured_results() -> Result<()> {
+  for sample in [
+    "function read(row, ...) local x, y, z = row.value return {x, y, ...} end",
+    "function read(row, ...) local x, y, z = row.value row.first, row.second = ... return row, x end",
+    "function read(row, ...) local x, y, z = row.value local a, b = ... return function() return a, b, z end end",
+  ] {
+    check_executable_roundtrip(sample)?;
+  }
+  Ok(())
+}
+
+#[test]
+fn scopes_each_temporary_receiver_of_parallel_field_reads() -> Result<()> {
+  let sample = r#"
+    function load_fields()
+      local a, b
+      do
+        local source = fetch("one")
+        a, b = source.a, source.b
+      end
+      local c, d
+      do
+        local source = fetch("two")
+        c, d = source.c, source.d
+      end
+      return a, b, c, d
+    end
+  "#;
+  check(
+    sample,
+    r#"
+      local calls = {}
+      function fetch(name)
+        calls[#calls + 1] = name
+        return {a = 1, b = 2, c = 3, d = 4}
+      end
+      assert(table.concat({load_fields()}) == "1234")
+      assert(table.concat(calls, ",") == "one,two")
+      return "ok"
+    "#,
+    &["fetch(\"one\")", "fetch(\"two\")"],
+  )?;
+  check_executable_roundtrip(sample)
+}
+
+#[test]
+fn keeps_the_local_tested_before_a_conditional_fallback() -> Result<()> {
+  check_executable_roundtrip(
+    r#"
+      function choose(row)
+        local x = row.value
+        if not x then x = row.ok and "ok" or "no" end
+        return x
+      end
+    "#,
+  )
+}
