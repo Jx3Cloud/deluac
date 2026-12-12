@@ -2775,6 +2775,27 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
+  let mut sample = String::from("local sink = {}\nlocal data = {\n");
+  for i in 0..138 {
+    sample.push_str(&format!("field{i} = 'entry{i}',\n"));
+  }
+  sample.push_str("}\nsink.large = data\nreturn sink\n");
+  check_executable_roundtrip(&sample)
+}
+
+#[test]
+fn retains_record_key_order_and_conditional_assignment_operands() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/record_assignment_order.lua"),
+    concat!(
+      include_str!("roundtrip/record_assignment_order_checks.lua"),
+      "\nreturn tostring(record.count)"
+    ),
+  )
+}
+
+#[test]
 fn preserves_literal_tests_and_fallbacks_that_read_the_destination() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/short_circuit_literals.lua"),

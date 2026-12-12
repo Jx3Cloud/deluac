@@ -193,6 +193,7 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
         .analyze((&*lift, start))
         .staged_sources
         .is_some_and(|range| *range.end() == top && *range.start() < dst)
+        || lift.choice_before_staged_choice(join, end, dst)
     };
     let ordered_store = single_test_in_place
       && lift.optimization == OptimizationLevel::Roundtrip
@@ -449,6 +450,33 @@ impl ValueGroupContext<'_> {
 }
 
 impl Lift<'_> {
+  // Two adjacent lazy operands can fill consecutive RHS slots.
+  // The stores consume both registers in reverse order.
+  fn choice_before_staged_choice(&self, join: usize, end: usize, dst: usize) -> bool {
+    if self.optimization != OptimizationLevel::Roundtrip || join >= end {
+      return false;
+    }
+    let Ok(next) = self.graph.lift(join) else {
+      return false;
+    };
+    if !self.choice_starts_frame(next, dst) {
+      return false;
+    }
+    let Some(test) = self.next_guard_test(next.end, end) else {
+      return false;
+    };
+    let Some(region) =
+      AnalyzeValueRegion::new(&self.graph, self.blocks.as_ref()).analyze(test..end)
+    else {
+      return false;
+    };
+    region.result == dst + 1
+      && (AnalyzeStoreRun { end })
+        .analyze((self, region.continuation))
+        .staged_sources
+        .is_some_and(|range| *range.end() == dst + 1 && range.contains(&dst))
+  }
+
   pub(super) fn materialized_fallback_binding(&self, test: usize, end: usize) -> Option<usize> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;

@@ -132,12 +132,11 @@ impl PlanChoiceArm<'_> {
   }
 }
 
-// In f(x, test and nil or value), both outcomes lead straight to
-// the fallback. The compiler still tests the operand after preparing
-// the callee and the first argument. Keep that evaluation in the call.
-pub(super) struct FoldNilArgumentGuard;
+// In "test and nil or value", both outcomes lead straight to the
+// fallback. Keep the test with the argument or record that consumes it.
+pub(super) struct FoldNilFallbackGuard;
 
-impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldNilArgumentGuard {
+impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldNilFallbackGuard {
   type Output = bool;
 
   fn apply(&self, (statement, mut suffix): (&Stmt, SuffixEdit<'_>)) -> bool {
@@ -150,25 +149,36 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldNilArgumentGuard {
     let Some(consumer) = suffix.consumer() else {
       return false;
     };
-    let Stmt::Call {
-      expression: Call(callee, args, base),
-      ..
-    } = consumer.statement
-    else {
-      return false;
+    let value = match consumer.statement {
+      Stmt::Set(to, from) => {
+        // A record's value uses the slot immediately above the table.
+        let ([Field(table, key)], [value @ Field(..)]) = (to.as_slice(), from.as_mut_slice())
+        else {
+          return false;
+        };
+        if !matches!((table.as_ref(), key.as_ref(), test), (Reg(owner), K(_), Reg(slot)) if *slot == *owner + 1)
+        {
+          return false;
+        }
+        value
+      }
+      Stmt::Call {
+        expression: Call(callee, args, base),
+        ..
+      } if matches!(callee.as_ref(), Reg(r) if r == base) => {
+        // Earlier operands still refer to their respective argument slots.
+        let Some((_, value)) = args
+          .iter_mut()
+          .enumerate()
+          .find(|(i, arg)| !matches!(arg, Reg(r) if *r == *base + 1 + *i))
+        else {
+          return false;
+        };
+        value
+      }
+      _ => return false,
     };
-    if !matches!(callee.as_ref(), Reg(r) if r == base) {
-      return false;
-    }
-    // Earlier operands still refer to their respective argument slots.
     // A trailing spread must keep its original result count.
-    let Some((_, value)) = args
-      .iter_mut()
-      .enumerate()
-      .find(|(i, arg)| !matches!(arg, Reg(r) if *r == *base + 1 + *i))
-    else {
-      return false;
-    };
     if matches!(value, Spread(_)) {
       return false;
     }

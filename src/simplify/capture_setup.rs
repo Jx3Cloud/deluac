@@ -48,6 +48,18 @@ fn loaded_field_closure_start(
 
   let previous = capture.checked_sub(1)?;
   if let Reg(key) = key.as_ref() {
+    // A computed constructor key runs just before creating the closure.
+    // Keep both in one window before a later capture can reuse the key slot.
+    if *key == receiver + 1
+      && *closure == key + 1
+      && !pins.contains(*key)
+      && matches!(single_store(&body[previous]),
+        Some((Reg(slot), Field(table, name))) if slot == key
+          && matches!(table.as_ref(), Reg(r) | RetainedLocal(r) if r < receiver)
+          && matches!(name.as_ref(), K(_)))
+    {
+      return Some(previous);
+    }
     let local_receiver = pins.contains(*receiver) || value[0].reads().contains(*receiver);
     if (*receiver + 1 < *key || *receiver < *key && local_receiver)
       && *closure == key + 1

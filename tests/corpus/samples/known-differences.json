@@ -37,7 +37,6 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "apioak/apioak/sys/router.lua",
-      "neo-tree.nvim/lua/neo-tree/clipboard/init.lua",
       "pgmoon/pgmoon/hstore.lua"
     ]
   },
@@ -63,7 +62,6 @@
       "lua-resty-ljsonschema/src/resty/ljsonschema/init.lua",
       "lua-resty-openssl/lib/resty/openssl/auxiliary/compat.lua",
       "lua-resty-openssl/lib/resty/openssl/auxiliary/nginx_c.lua",
-      "lua-resty-openssl/lib/resty/openssl/pkey.lua",
       "luarocks/src/luarocks/tools/zip.lua",
       "luaunit/luaunit.lua",
       "neo-tree.nvim/lua/neo-tree/utils/init.lua",
@@ -112,25 +110,10 @@
     ]
   },
   {
-    "prototypes": ["main"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "mason.nvim/lua/mason/settings.lua",
-      "snacks.nvim/lua/snacks/picker/config/defaults.lua"
-    ]
-  },
-  {
     "prototypes": ["main.19"],
     "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
     "samples": [
       "dressing.nvim/lua/dressing/input.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.1","main.4"],
-    "counts": {"signature":0,"instructions":2,"constants":1,"child_count":0},
-    "samples": [
-      "fidget.nvim/lua/fidget/progress/lsp.lua"
     ]
   },
   {
@@ -165,20 +148,6 @@
       "kong/kong/resty/mlcache/ipc.lua",
       "lapis/lapis/db/model/relations.lua",
       "lua-resty-mlcache/lib/resty/mlcache/ipc.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.2","main.3"],
-    "counts": {"signature":0,"instructions":2,"constants":2,"child_count":0},
-    "samples": [
-      "kong/kong/llm/drivers/cohere.lua"
-    ]
-  },
-  {
-    "prototypes": ["main","main.13"],
-    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "kong/kong/runloop/balancer/targets.lua"
     ]
   },
   {
@@ -245,8 +214,8 @@
     ]
   },
   {
-    "prototypes": ["main","main.15"],
-    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
+    "prototypes": ["main.15"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "lua-resty-dns-client/src/resty/dns/balancer/base.lua"
     ]
@@ -260,7 +229,7 @@
   },
   {
     "prototypes": ["main","main.10"],
-    "counts": {"signature":1,"instructions":2,"constants":1,"child_count":0},
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "lpeg_patterns/lpeg_patterns/http.lua"
     ]
@@ -290,8 +259,7 @@
     "prototypes": ["main.22"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "heirline.nvim/lua/heirline/statusline.lua",
-      "obsidian.nvim/lua/obsidian/note.lua"
+      "heirline.nvim/lua/heirline/statusline.lua"
     ]
   },
   {
@@ -318,8 +286,8 @@
     ]
   },
   {
-    "prototypes": ["main.41.2","main.49"],
-    "counts": {"signature":1,"instructions":2,"constants":1,"child_count":0},
+    "prototypes": ["main.41.2"],
+    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "mini.nvim/lua/mini/deps.lua"
     ]
@@ -332,22 +300,8 @@
     ]
   },
   {
-    "prototypes": ["main.52.6"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "mini.nvim/lua/mini/extra.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.8"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "mini.nvim/lua/mini/pick.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.14","main.87","main.98"],
-    "counts": {"signature":1,"instructions":3,"constants":3,"child_count":0},
+    "prototypes": ["main.87"],
+    "counts": {"signature":1,"instructions":1,"constants":1,"child_count":0},
     "samples": [
       "mini.nvim/lua/mini/snippets.lua"
     ]
@@ -426,6 +380,7 @@
     "prototypes": ["main.13"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
+      "kong/kong/runloop/balancer/targets.lua",
       "luarocks/src/luarocks/cmd/write_rockspec.lua"
     ]
   },

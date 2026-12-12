@@ -105,12 +105,68 @@ pub(in crate::ir) fn ordered_store_source(lift: &Lift<'_>, value: Range<usize>) 
     .then_some(source)
 }
 
+impl AnalyzeStoredValueOrder {
+  // A branch can split the setup of a record into several basic blocks.
+  // A key first used inside that record must precede a later store's name.
+  // If larger indices were used earlier, the name might already belong
+  // to an enclosing constructor, so its instruction order is inconclusive.
+  fn record_before_target(&self, lift: &Lift<'_>, base: usize, preceding: &[usize]) -> bool {
+    let Some(last) = self.store_pc.checked_sub(1) else {
+      return false;
+    };
+    let Ok(field) = lift.graph.lift(last) else {
+      return false;
+    };
+    let Operation::Store(Store::Field {
+      table,
+      key: Operand::Constant(key),
+      ..
+    }) = field.operation
+    else {
+      return false;
+    };
+    let Some(&first) = preceding.get(key) else {
+      return false;
+    };
+    if table != base
+      || first <= self.start
+      || first > last
+      || lift.first_constant_references()[preceding.len() + 1..]
+        .iter()
+        .any(|&pc| pc < self.store_pc)
+    {
+      return false;
+    }
+    (self.start..last)
+      .rev()
+      .find(|&pc| lift.graph.value_destination(pc) == Some(base))
+      .is_some_and(|pc| pc < first && matches!(lift.ins(pc), Some((10, ..))))
+  }
+}
+
 impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
   type Facts = Option<usize>;
 
   fn analyze(&self, (lift, store, body): (&Lift<'_>, Store, &[Stmt])) -> Self::Facts {
     if lift.optimization != OptimizationLevel::Roundtrip {
       return None;
+    }
+    // A wide field key loaded above the value just before SETTABLE
+    // came after the value was initialized. Inlining that value would
+    // evaluate the key first and exchange the operand slots.
+    if let Store::Field {
+      table,
+      key: Operand::Register(key),
+      value: Operand::Register(value),
+    } = store
+    {
+      if table < value
+        && key == value + 1
+        && self.store_pc > self.start
+        && matches!(lift.ins(self.store_pc-1), Some((1, dest, _, _, index)) if dest == key && index >= 256)
+      {
+        return Some(value);
+      }
     }
     let (base, preceding) = references_before_store(lift, store, self.store_pc)?;
     // An enclosing constructor's key can be interned before this field
@@ -124,6 +180,9 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
       _ => true,
     };
 
+    if matches!(store, Store::Field { .. }) && self.record_before_target(lift, base, preceding) {
+      return Some(base);
+    }
     // A short-circuit value can reach the store through a jump from an
     // earlier operand. Check the entire value span for references and entries.
     if let Some(first) = self.value_start {

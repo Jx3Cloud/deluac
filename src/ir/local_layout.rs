@@ -34,11 +34,22 @@ impl Lift<'_> {
     source: usize,
     bounds: &RegionBounds,
   ) -> bool {
+    if self.optimization != OptimizationLevel::Roundtrip || pc <= bounds.start {
+      return false;
+    }
+    // A local field read copied to an enclosing destination at the
+    // end of an arm would otherwise compile straight into that slot.
+    if pc == bounds.start + 1
+      && pc + 1 == bounds.end
+      && matches!(self.ins(pc - 1), Some((6, into, table, key, _))
+        if into == source && table < source && key >= 256)
+      && !self.has_external_entry(pc - 1, pc + 1)
+    {
+      return true;
+    }
     // The next operand begins above a dead result. Folding the copy
     // into an assignment would release that result one statement early.
-    if self.optimization != OptimizationLevel::Roundtrip
-      || pc <= bounds.start
-      || pc + 1 >= bounds.end
+    if pc + 1 >= bounds.end
       || self.live_at(pc + 1) & !Registers::below(source) != Registers::EMPTY
       || self.graph.value_destination(pc + 1) != Some(source + 1)
     {

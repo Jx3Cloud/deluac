@@ -647,6 +647,8 @@ fn staged_assignment_values(
         None => true,
         Some(target @ (Field(..) | Global(_) | Up(_))) => match values.first() {
           Some(Field(..) | Global(_) | Up(_) | Table { .. } | Unary(..) | Binary("..", ..)) => true,
+          // Comparisons materialize a boolean in the operand frame.
+          Some(Binary("==" | "~=" | "<" | "<=" | ">" | ">=", ..)) => true,
           Some(Binary("+" | "-" | "*" | "/" | "%" | "^", left, right, _)) => {
             !matches!((&**left, &**right), (K(_), K(_)))
           }

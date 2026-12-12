@@ -597,6 +597,14 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/record_assignment_order.lua"),
+        include_str!("roundtrip/record_assignment_order_checks.lua"),
+        "\nprint(record.count)"
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/short_circuit_literals.lua"),
         include_str!("roundtrip/short_circuit_literals_checks.lua"),
         "\nprint(state.record.count)"
