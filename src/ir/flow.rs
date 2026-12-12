@@ -847,6 +847,10 @@ impl Lift<'_> {
     let (op, base, ..) = self.ins(pc)?;
     if op == 35 {
       flow.reads |= self.captured_at(pc) & range(base, 256);
+    } else if op == 36 {
+      // A recursive function captures the location of its destination,
+      // but the new closure replaces its previous value before use.
+      flow.reads &= !slot(base);
     }
     Some(flow)
   }

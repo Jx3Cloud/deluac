@@ -662,7 +662,13 @@ impl Lift<'_> {
           base: None,
           values: vec![condition.clone()],
         };
-        if !crate::simplify::substitute(&mut branch, result, value, self.captured_at(test)) {
+        if !crate::simplify::substitute_with_cells(
+          &mut branch,
+          result,
+          value,
+          self.captured_at(test),
+          self.possible_cells,
+        ) {
           return None;
         }
         let Stmt::Return { mut values, .. } = branch else {
@@ -1910,7 +1916,16 @@ impl Lift<'_> {
       let ([Expr::Reg(r)], [value]) = (&lhs[..], &rhs[..]) else {
         return None;
       };
-      if !crate::simplify::substitute(&mut consumer, *r, value, captured) {
+      // Native locals used directly by GETTABLE or an RK operation are
+      // read after the other operand has been evaluated. A slot subject
+      // to CLOSE may still need a table cell when scopes are recovered.
+      if !crate::simplify::substitute_with_cells(
+        &mut consumer,
+        *r,
+        value,
+        captured,
+        self.possible_cells,
+      ) {
         return None;
       }
       // SELF saved the receiver for both lookup and the first argument.

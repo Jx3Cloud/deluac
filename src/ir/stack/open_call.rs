@@ -39,7 +39,13 @@ impl Plan<CallFrameInput<'_, '_>> for PlanOpenCallFrame {
         return None;
       };
       if !inputs.contains(*register)
-        || !crate::simplify::substitute(&mut consumer, *register, value, captured)
+        || !crate::simplify::substitute_with_cells(
+          &mut consumer,
+          *register,
+          value,
+          captured,
+          lift.possible_cells,
+        )
       {
         return None;
       }

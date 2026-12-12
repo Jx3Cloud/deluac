@@ -235,7 +235,14 @@ fn inline_argument(
       return None;
     };
     let inert = numeric_expression(value, numeric, &lift.f.constants);
-    if !crate::simplify::substitute_operand(&mut consumer, *slot, value, captured, inert) {
+    if !crate::simplify::substitute_operand(
+      &mut consumer,
+      *slot,
+      value,
+      captured,
+      lift.possible_cells,
+      inert,
+    ) {
       return None;
     }
   }

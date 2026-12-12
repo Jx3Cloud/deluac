@@ -597,6 +597,14 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/captured_bindings.lua"),
+        include_str!("roundtrip/captured_bindings_checks.lua"),
+        "\nprint(out.sum(5))"
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/explicit_writes.lua"),
         r#"
 local function check(x) return x ~= nil, x or "row" end

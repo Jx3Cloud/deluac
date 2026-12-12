@@ -893,17 +893,11 @@ impl Lift<'_> {
         kind = CloseKind::ReturnJoin;
       }
     }
-    let mut live_after = self.live_at(next);
-    if let Some((36, target, ..)) = self.ins(next) {
-      // A recursive closure captures the slot it initializes. It cannot
-      // observe the previous binding after CLOSE has detached it.
-      live_after &= !slot(target);
-    }
     Some(Stmt::Close {
       slots: closes,
       pc,
       base,
-      live_after,
+      live_after: self.live_at(next),
       kind,
     })
   }

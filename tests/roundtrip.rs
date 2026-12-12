@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn preserves_recursive_bindings_and_the_order_of_captured_reads() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/captured_bindings.lua"),
+    concat!(
+      include_str!("roundtrip/captured_bindings_checks.lua"),
+      "\nreturn tostring(out.sum(5))"
+    ),
+  )
+}
+
+#[test]
 fn keeps_explicit_writes_and_reuses_nil_operand_slots() -> Result<()> {
   let exercise = r#"
     local function check(x) return x ~= nil, x or "row" end

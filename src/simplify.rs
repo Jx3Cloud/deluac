@@ -40,8 +40,8 @@ pub(super) use initializers::{
 };
 pub(super) use liveness::before;
 use liveness::{closure_destination, live_in, reads, through};
-use propagation::{operands, substitute_with_cells};
-pub(super) use propagation::{substitute, substitute_operand};
+use propagation::{operands, substitute};
+pub(super) use propagation::{substitute_operand, substitute_with_cells};
 pub(super) use scopes::{restore_retained_initializers, RecoverCloseScopes, ScopeTerminalCaptures};
 
 use crate::func::Constant;
@@ -200,7 +200,23 @@ fn simplify_capture_scope(
       let mut tail = body.split_off(first);
       simplify(&mut tail, exit, on_break, pins, settings);
       let required = before(&tail, exit, on_break);
-      simplify(body, required, on_break, pins & !fresh_captures, settings);
+      // Preserve reads of a forward declaration before its later assignment.
+      // Other literals can still be operands of a larger initializer.
+      let keep = if settings.optimization == OptimizationLevel::Roundtrip
+        && matches!(body.first(), Some(init @ Stmt::Set(_, from))
+          if init.local_initializer() == Some(declared) && matches!(from.as_slice(), [Nil]))
+      {
+        declared
+      } else {
+        Live::EMPTY
+      };
+      simplify(
+        body,
+        required,
+        on_break,
+        (pins & !fresh_captures) | keep,
+        settings,
+      );
       let suffix = body.len();
       body.append(&mut tail);
       simplify_with_prepared_suffix(body, exit, on_break, pins, settings, suffix);

@@ -209,6 +209,7 @@ struct Lift<'a> {
   optimization: OptimizationLevel,
   assignment_windows: AssignmentWindowRecovery,
   all_captures: Registers,
+  possible_cells: Registers,
   open_at: std::cell::OnceCell<Vec<Registers>>,
   loop_headers: std::cell::OnceCell<std::collections::BTreeMap<usize, usize>>,
   loop_regions: std::collections::BTreeMap<usize, Vec<LoopRegion>>,
@@ -225,6 +226,7 @@ impl<'a> Lift<'a> {
     let graph = InstructionGraph::new(f);
     Self {
       f,
+      possible_cells: Registers::EMPTY,
       all_captures: graph.captures_in(0..f.code.len()),
       graph,
       blocks: None,

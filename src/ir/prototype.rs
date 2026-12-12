@@ -68,7 +68,10 @@ impl<'a> Node<'a> {
             ..
           }
           | Operation::Store(Store::Global { name, .. }) => globals.extend(global_name(f, name)),
-          Operation::Close(_) => has_explicit_close = true,
+          Operation::Close(base) => {
+            has_explicit_close = true;
+            lift.possible_cells |= lift.all_captures & !Registers::below(base);
+          }
           _ => {}
         }
       }
@@ -149,20 +152,7 @@ impl<'a> Node<'a> {
     entry_after_prefix: Option<usize>,
     optimization: OptimizationLevel,
   ) -> Registers {
-    // A closure allocated above the incoming parameters can follow
-    // nil declarations that the compiler leaves to the VM at entry.
-    let closure_base = match self.f.code.first().copied().map(fields) {
-      Some((36, base, ..))
-        if optimization == OptimizationLevel::Roundtrip && self.f.signature[2] & 4 == 0 =>
-      {
-        // A closure assigned to an earlier local may capture a higher
-        // one. All slots through that capture have already been declared,
-        // including a possible gap between the destination and capture.
-        let last = lift.graph.captures_in(0..1).iter().last();
-        Some(last.filter(|&r| r > base).map_or(base, |r| r + 1))
-      }
-      _ => None,
-    };
+    let closure_base = entry_closure_base(lift);
     // Lua 5.1 reserves a compatibility slot both with the legacy arg
     // table (7) and when using ... disables that table (3). When unused,
     // the compiler supplies the slot before any implicit nil locals.
@@ -209,8 +199,12 @@ impl<'a> Node<'a> {
     }
     let mut declared = Registers::below(parameters + usize::from(unused_compat_arg));
     // A recovered entry scope already declares its part of the nil prefix.
-    if let Some(Stmt::Locals(slots, _, LocalScopeEnd::Shared)) = body.first() {
-      declared |= *slots;
+    if let Some(Stmt::Locals(slots, scope, end)) = body.first() {
+      if *end == LocalScopeEnd::Shared
+        || matches!(scope.first(), Some(Stmt::Set(_, values)) if matches!(values.as_slice(), [Expr::Nil]))
+      {
+        declared |= *slots;
+      }
     }
     let candidates = Registers::below(end) & !declared;
     if self.cells != Registers::EMPTY || candidates == Registers::EMPTY {
@@ -241,6 +235,23 @@ impl<'a> Node<'a> {
     } else {
       Registers::EMPTY
     }
+  }
+}
+
+fn entry_closure_base(lift: &Lift<'_>) -> Option<usize> {
+  // A closure allocated above the incoming parameters can follow
+  // nil declarations that the compiler leaves to the VM at entry.
+  match lift.ins(0) {
+    Some((36, base, ..))
+      if lift.optimization == OptimizationLevel::Roundtrip && lift.f.signature[2] & 4 == 0 =>
+    {
+      // A closure assigned to an earlier local may capture a higher
+      // one. All slots through that capture have already been declared,
+      // including a possible gap between the destination and capture.
+      let last = lift.graph.captures_in(0..1).iter().last();
+      Some(last.filter(|&r| r > base).map_or(base, |r| r + 1))
+    }
+    _ => None,
   }
 }
 
@@ -329,7 +340,9 @@ impl PrototypeLayout {
         implicit: if f.version() == LuaVersion::Lua51 {
           range(
             self.incoming,
-            f.initial_write_base(0).unwrap_or(self.incoming),
+            f.initial_write_base(0)
+              .or_else(|| entry_closure_base(lift))
+              .unwrap_or(self.incoming),
           )
         } else {
           Registers::EMPTY

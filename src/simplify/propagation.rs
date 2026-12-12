@@ -189,7 +189,7 @@ impl UseSite {
     }
   }
 }
-pub(crate) fn substitute(s: &mut Stmt, reg: usize, value: &Expr, captured: Live) -> bool {
+pub(super) fn substitute(s: &mut Stmt, reg: usize, value: &Expr, captured: Live) -> bool {
   substitute_with_cells(s, reg, value, captured, Live::ALL)
 }
 
@@ -198,6 +198,7 @@ pub(crate) fn substitute_operand(
   reg: usize,
   value: &Expr,
   captured: Live,
+  cells: Live,
   proven_inert: bool,
 ) -> bool {
   let mode = if proven_inert {
@@ -205,10 +206,10 @@ pub(crate) fn substitute_operand(
   } else {
     Substitution::Temporary
   };
-  substitute_in(s, reg, value, captured, Live::ALL, mode)
+  substitute_in(s, reg, value, captured, cells, mode)
 }
 
-pub(super) fn substitute_with_cells(
+pub(crate) fn substitute_with_cells(
   s: &mut Stmt,
   reg: usize,
   value: &Expr,
