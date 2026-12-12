@@ -1,0 +1,38 @@
+function rewrite(row)
+  local a, b = row:read()
+  if a and b then
+    a = a == "x" and "changed" or a
+    row.first = a
+    row.last = b
+  end
+end
+
+function choose(row, items)
+  local name = row.name
+  if items == nil then
+    local ok, value = pcall(row.resolve, name)
+    items = ok and value ~= nil and { value } or { name }
+  end
+  return items
+end
+
+function make_reader(reader)
+  local key
+  return function()
+    local value
+    while true do
+      key, value = reader(key)
+      if type(key) ~= "number" or math.floor(key) ~= key then break end
+    end
+    return key, value
+  end
+end
+
+function advance(it, key)
+  local value = it:first()
+  while value and it:more(value) and not it:seen(value, { key = key }) do
+    value = it:next()
+    if not it:more(value) then return end
+  end
+  return value
+end

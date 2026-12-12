@@ -92,10 +92,10 @@ pub(super) struct FoldConstructorOperand {
   pub captured: Registers,
 }
 
-impl Transform<(&Lift<'_>, Vec<Stmt>, Stmt)> for FoldConstructorOperand {
+impl Transform<(&Lift<'_>, Vec<Stmt>, Expr)> for FoldConstructorOperand {
   type Output = Option<(Expr, Registers)>;
 
-  fn apply(&self, (lift, mut setup, consumer): (&Lift<'_>, Vec<Stmt>, Stmt)) -> Self::Output {
+  fn apply(&self, (lift, mut setup, mut operand): (&Lift<'_>, Vec<Stmt>, Expr)) -> Self::Output {
     if !setup
       .iter()
       .all(|stmt| matches!(stmt, Stmt::Set(..) | Stmt::List(..)))
@@ -114,7 +114,21 @@ impl Transform<(&Lift<'_>, Vec<Stmt>, Stmt)> for FoldConstructorOperand {
     if written & self.captured != Registers::EMPTY {
       return None;
     }
-    setup.push(consumer);
+    // A constructor can be copied from a temporary into a parameter.
+    // The synthetic return only needs the temporary. Leave the original
+    // destination in `written` so a live assignment still prevents folding.
+    if let (Some(Stmt::Set(to, from)), Expr::Reg(output)) = (setup.last(), &mut operand) {
+      if let ([Expr::Reg(dst)], [Expr::Reg(src)]) = (to.as_slice(), from.as_slice()) {
+        if dst == output && src > dst && written.contains(*src) {
+          *output = *src;
+          setup.pop();
+        }
+      }
+    }
+    setup.push(Stmt::Return {
+      base: None,
+      values: vec![operand],
+    });
     crate::simplify::block(
       &mut setup,
       &lift.f.constants,

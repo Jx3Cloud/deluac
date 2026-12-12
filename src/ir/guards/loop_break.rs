@@ -41,13 +41,17 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
     let head = bounds.start;
     // A while header can share its exit with a later body break. If the
     // prefix updates a loop-carried register, it already belongs to the body.
+    // A guard consumes a single result. A multi-result assignment
+    // before the test also places the guard inside the loop body.
     let probing_while_head = lift
       .loop_headers()
       .get(&head)
       .is_some_and(|&latch| lift.unconditional_back_edge(latch) == Some(head))
-      && prefix
-        .iter()
-        .all(|stmt| matches!(stmt, Stmt::Set(..) | Stmt::Call { .. }))
+      && prefix.iter().all(|stmt| match stmt {
+        Stmt::Set(to, _) => to.len() == 1,
+        Stmt::Call { .. } => true,
+        _ => false,
+      })
       && !updates_loop_carried_slot(lift, head, first);
     if probing_while_head {
       return None;

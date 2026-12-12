@@ -99,21 +99,21 @@ fn keeps_result_slot(
         Some(Stmt::Set(to, from)) if matches!((to.as_slice(), from.as_slice()),
           ([Reg(dst)], [initial]) if dst == r && (matches!(initial, K(_) | Bool(_))
             || matches!(initial, Table { fields, .. } if fields.is_empty())))));
+  // In a = test and value or a, the fallback keeps the destination
+  // in place. Inlining the assignment into its next use would make
+  // Lua copy the old value to a temporary on the fallback edge.
+  let retains_fallback = matches!(value, Binary("and" | "or", _, fallback, _)
+    if matches!(fallback.as_ref(), RetainedLocal(dst) if dst == r));
   // A direct return can read a local updated by a choice, or a
   // separate result compiled above its prepared operand.
   let before_choice_return = matches!(next, Stmt::Return { base: Some(base), values }
       if *base == *r && matches!(values.as_slice(), [Reg(dst)] if dst == r))
-    && match value {
-      Binary("and" | "or", _, fallback, _) if matches!(fallback.as_ref(), RetainedLocal(dst) if dst == r) => {
-        true
-      }
-      Binary("and" | "or", ..) if keep_unused_initializers => {
-        value.reads().contains(*r)
+    && (retains_fallback
+      || keep_unused_initializers
+        && matches!(value, Binary("and" | "or", ..))
+        && (value.reads().contains(*r)
           || matches!(remaining.last(), Some(Stmt::Set(to, _))
-          if matches!(to.as_slice(), [Reg(prior)] if *prior + 1 == *r && value.reads().contains(*prior)))
-      }
-      _ => false,
-    };
+          if matches!(to.as_slice(), [Reg(prior)] if *prior + 1 == *r && value.reads().contains(*prior)))));
   // A table and its key in lower locals can use the source register
   // directly. The extra MOVE therefore belongs to a binding of its own.
   let indexed_copy = keep_unused_initializers
@@ -123,6 +123,7 @@ fn keeps_result_slot(
         if v == r && matches!(table.as_ref(), Reg(t) | RetainedLocal(t) if t < r)
         && super::allocation::lower_rk(key, *r, Live::EMPTY)));
   indexed_copy
+    || keep_unused_initializers && retains_fallback
     || assigns_call_result
     || returns_outer_assignment
     || returned_early

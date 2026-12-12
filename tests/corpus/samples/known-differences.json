@@ -3,9 +3,6 @@
     "prototypes": ["main.1"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "aerial.nvim/lua/aerial/backends/asciidoc.lua",
-      "aerial.nvim/lua/aerial/backends/man.lua",
-      "aerial.nvim/lua/aerial/backends/markdown.lua",
       "apisix/apisix/stream/plugins/mqtt-proxy.lua",
       "neogit/lua/neogit/lib/graph/unicode.lua",
       "nvim-cmp/lua/cmp/matcher.lua"
@@ -15,7 +12,6 @@
     "prototypes": ["main.3.0"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "aerial.nvim/lua/aerial/backends/lsp/callbacks.lua",
       "luassert/matchers/core.lua"
     ]
   },
@@ -327,15 +323,7 @@
     "prototypes": ["main.19"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "mason.nvim/lua/mason/ui/instance.lua",
       "snacks.nvim/lua/snacks/picker/util/highlight.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.10.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "penlight/utils.lua"
     ]
   },
   {
@@ -397,13 +385,6 @@
     ]
   },
   {
-    "prototypes": ["main.32"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "mini.nvim/lua/mini/ai.lua"
-    ]
-  },
-  {
     "prototypes": ["main.30.0"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -439,17 +420,10 @@
     ]
   },
   {
-    "prototypes": ["main.14","main.87","main.91","main.98"],
-    "counts": {"signature":1,"instructions":4,"constants":3,"child_count":0},
+    "prototypes": ["main.14","main.87","main.98"],
+    "counts": {"signature":1,"instructions":3,"constants":3,"child_count":0},
     "samples": [
       "mini.nvim/lua/mini/snippets.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.41"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "mini.nvim/lua/mini/surround.lua"
     ]
   },
   {
@@ -460,16 +434,8 @@
     ]
   },
   {
-    "prototypes": ["main.91"],
+    "prototypes": ["main.29"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "moses/moses.lua",
-      "moses/moses_min.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.29","main.83"],
-    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "neo-tree.nvim/lua/neo-tree/sources/common/commands.lua"
     ]
@@ -500,13 +466,6 @@
     "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
     "samples": [
       "neogit/lua/neogit/popups/branch/actions.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.13.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "neotest/lua/neotest/client/init.lua"
     ]
   },
   {
@@ -577,13 +536,6 @@
     "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "snacks.nvim/lua/snacks/picker/format.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.4","main.6"],
-    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "snacks.nvim/lua/snacks/profiler/loc.lua"
     ]
   },
   {

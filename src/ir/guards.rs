@@ -1810,10 +1810,10 @@ impl Lift<'_> {
         tables &= !slot(dst);
         pc += 1 + usize::from(self.f.children.get(prototype)?.signature[0]);
       } else if self.optimization == OptimizationLevel::Roundtrip
-        && op == 34
+        && matches!(op, 9 | 34)
         && tables.contains(dst)
       {
-        // A list batch can complete a table argument in a guard setup.
+        // Field writes and list batches can both complete a table argument.
         pc = self.graph.lift(pc).ok()?.end;
       } else if let Some(destination) = self.graph.value_destination(pc) {
         tables &= !slot(destination);
@@ -1894,11 +1894,6 @@ impl Lift<'_> {
     setup: Vec<Stmt>,
     operand: Expr,
   ) -> Option<(Expr, Registers)> {
-    let mut consumer = Stmt::Return {
-      base: None,
-      values: vec![operand],
-    };
-    let mut written = Registers::EMPTY;
     let captured = self.captured_at(start);
     if setup.iter().any(|stmt| {
       matches!(stmt, Stmt::List(..))
@@ -1908,8 +1903,13 @@ impl Lift<'_> {
         instructions: start..end,
         captured,
       })
-      .apply((self, setup, consumer));
+      .apply((self, setup, operand));
     }
+    let mut consumer = Stmt::Return {
+      base: None,
+      values: vec![operand],
+    };
+    let mut written = Registers::EMPTY;
     for stmt in setup.into_iter().rev() {
       let Stmt::Set(lhs, rhs) = stmt else {
         return None;

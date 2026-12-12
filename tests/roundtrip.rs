@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn preserves_short_circuit_assignments_and_loop_guard_operands() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/guard_operands.lua"),
+    concat!(
+      include_str!("roundtrip/guard_operands_checks.lua"),
+      "\nreturn tostring(visits)"
+    ),
+  )
+}
+
+#[test]
 fn recovers_ordered_stores_after_constructor_and_closure_operands() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/ordered_store_frames.lua"),
