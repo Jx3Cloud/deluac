@@ -456,6 +456,20 @@ fn reused_locals(
   let available = needed & !(header | crate::simplify::captures(std::slice::from_ref(stmt)));
   let rebound = first_initializers(following, available)
     .fold(Registers::EMPTY, |rebound, (_, slots)| rebound | slots);
+  // A later declaration can reuse just one result of a parallel
+  // initializer. Include the other results if no following path reads
+  // them, and require each arm to introduce all the slots it uses.
+  if rebound != Registers::EMPTY && matches!(stmt, Stmt::If(..) | Stmt::ElseIf(..)) {
+    let slots = if available == rebound {
+      rebound
+    } else {
+      available & !crate::simplify::before(following, Registers::EMPTY, Registers::ALL)
+    };
+    let mut sites = Vec::new();
+    if branch_initializer_sites(stmt, slots, &mut sites) && !sites.is_empty() {
+      return Some((slots, sites));
+    }
+  }
   scoped_initializers(blocks, rebound)
 }
 
@@ -686,27 +700,39 @@ fn branch_initializer_sites(stmt: &Stmt, binding: Registers, sites: &mut Vec<*co
       .into_iter()
       .map(|(_, arm)| arm)
       .chain([tail])
-      .all(|arm| lexical_initializer_sites(arm, binding, sites))
+      .all(|arm| lexical_initializer_sites(arm, binding, Registers::EMPTY, sites))
 }
 
 fn lexical_initializer_sites(
   body: &[Stmt],
-  binding: Registers,
+  mut pending: Registers,
+  nested: Registers,
   sites: &mut Vec<*const Stmt>,
 ) -> bool {
   for stmt in body {
-    if stmt.free_registers() & binding == Registers::EMPTY {
+    let used = stmt.free_registers() & pending;
+    let Some(first) = used.iter().next() else {
       continue;
-    }
-    if stmt.local_initializer() == Some(binding) {
+    };
+    // Keep parallel declarations intact. A call can reuse lower slots
+    // only when they belong to an earlier scope inside this same arm.
+    let reuses_nested = nested != Registers::EMPTY
+      && stmt.call_initializer().is_some_and(|slots| {
+        slots & !Registers::below(first) == used && slots & !(nested | used) == Registers::EMPTY
+      });
+    if stmt.local_initializer() == Some(used) || reuses_nested {
       sites.push(std::ptr::from_ref(stmt));
-      return true;
+      pending &= !used;
+      if pending == Registers::EMPTY {
+        return true;
+      }
+      continue;
     }
     // A conditional can use its own local. Another use after that
     // conditional must initialize a new binding before reading it.
     let initialized = match stmt {
-      Stmt::Locals(_, body, _) => lexical_initializer_sites(body, binding, sites),
-      _ => branch_initializer_sites(stmt, binding, sites),
+      Stmt::Locals(slots, body, _) => lexical_initializer_sites(body, used, nested | *slots, sites),
+      _ => branch_initializer_sites(stmt, used, sites),
     };
     if !initialized {
       return false;
@@ -773,7 +799,9 @@ fn scope_rebindings(body: &[Stmt], candidates: Registers) -> Option<(Registers, 
   for register in (0..256).filter(|&register| candidates.contains(register)) {
     let binding = slot(register);
     let start = initializers.len();
-    if lexical_initializer_sites(body, binding, &mut initializers) && initializers.len() > start {
+    if lexical_initializer_sites(body, binding, Registers::EMPTY, &mut initializers)
+      && initializers.len() > start
+    {
       bindings |= binding;
     } else {
       initializers.truncate(start);

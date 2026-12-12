@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn keeps_parallel_declarations_inside_nested_branches() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/branch_result_groups.lua"),
+    concat!(
+      include_str!("roundtrip/branch_result_groups_checks.lua"),
+      "\nreturn tostring(root.data)"
+    ),
+  )
+}
+
+#[test]
 fn recovers_field_tests_on_short_circuit_values_and_break_scope_exits() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/choice_field_tests.lua"),

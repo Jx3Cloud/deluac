@@ -597,6 +597,14 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/branch_result_groups.lua"),
+        include_str!("roundtrip/branch_result_groups_checks.lua"),
+        "\nprint(root.data)"
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/choice_field_tests.lua"),
         include_str!("roundtrip/choice_field_tests_checks.lua"),
         "\nprint(b)"
