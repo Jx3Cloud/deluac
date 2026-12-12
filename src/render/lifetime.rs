@@ -148,10 +148,11 @@ fn select_exits<'a>(
   for end in 0..steps.len() {
     if let Some(anchor) = steps[end].statement {
       let available = bound & !outer & stack;
+      let next = steps.get(end + 1).and_then(|step| step.statement);
       let Allocation {
         candidates,
         confirmed,
-      } = Allocation::at(anchor, n, available, choose.is_some());
+      } = Allocation::at(anchor, next, n, available, choose.is_some());
       for base in candidates.iter() {
         let released = bound & !Registers::below(base);
         if released & outer != Registers::EMPTY {

@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn recovers_field_tests_on_short_circuit_values_and_break_scope_exits() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/choice_field_tests.lua"),
+    concat!(
+      include_str!("roundtrip/choice_field_tests_checks.lua"),
+      "\nreturn tostring(b)"
+    ),
+  )
+}
+
+#[test]
 fn preserves_short_circuit_assignments_and_loop_guard_operands() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/guard_operands.lua"),

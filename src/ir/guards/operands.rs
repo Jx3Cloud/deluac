@@ -58,32 +58,36 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeBooleanCallArgument {
   }
 }
 
-pub(super) struct AnalyzeComparisonOperand {
+pub(super) struct AnalyzeChoiceOperand {
   pub stop: usize,
 }
 
-impl Analyze<(&Lift<'_>, usize)> for AnalyzeComparisonOperand {
+impl Analyze<(&Lift<'_>, usize)> for AnalyzeChoiceOperand {
   type Facts = Option<usize>;
 
   fn analyze(&self, (lift, test): (&Lift<'_>, usize)) -> Self::Facts {
     let value =
       AnalyzeValueRegion::new(&lift.graph, lift.blocks.as_ref()).analyze(test..self.stop)?;
-    let comparison = value.continuation;
-    let consumer = lift.graph.at(comparison)?;
-    // The short-circuit tests feed a value into the comparison. Keep
-    // their instructions in the setup so operand lifting can fold them.
-    (comparison < self.stop
+    let join = value.continuation;
+    // Keep the short-circuit jumps in the setup of the consuming test.
+    let consumer = if lift.tests_choice_field(join, value.result) {
+      join + 1
+    } else if matches!(
+      lift.graph.lift(join).ok()?.operation,
+      Operation::Test(Test::Compare { .. })
+    ) && lift.graph.at(join)?.flow.reads.contains(value.result)
+    {
+      join
+    } else {
+      return None;
+    };
+    (consumer < self.stop
       && matches!(
-        lift.graph.lift(comparison).ok()?.operation,
-        Operation::Test(Test::Compare { .. })
-      )
-      && matches!(
-        lift.graph.lift(comparison + 1).ok()?.operation,
+        lift.graph.lift(consumer + 1).ok()?.operation,
         Operation::Jump
       )
-      && consumer.flow.reads.contains(value.result)
-      && !lift.has_external_entry(test, comparison + 1))
-    .then_some(comparison)
+      && !lift.has_external_entry(test, consumer + 1))
+    .then_some(consumer)
   }
 }
 

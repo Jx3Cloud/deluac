@@ -252,6 +252,37 @@ fn store_allocations(target: &Expr, value: &Expr, code: &[u32]) -> Registers {
   }
 }
 
+// The break arm and the following call assign the same outer locals.
+// The call's frame starts above them. Slots used to stage the parallel
+// assignment on the break path must be available before the branch.
+fn result_frame_after_break(stmt: &Stmt, next: &Stmt) -> Option<usize> {
+  let (Stmt::If(_, yes, no), Stmt::Set(to, values)) = (stmt, next) else {
+    return None;
+  };
+  let ([Stmt::Set(other, _), Stmt::Break], [], [value]) =
+    (yes.as_slice(), no.as_slice(), values.as_slice())
+  else {
+    return None;
+  };
+  let call = if let Expr::Spread(call) = value {
+    call.as_ref()
+  } else {
+    value
+  };
+  let (Expr::Call(.., base) | Expr::Method(.., base)) = call else {
+    return None;
+  };
+  let same_local = |(a, b)| match (register_or_constant(a), register_or_constant(b)) {
+    (Some(r), Some(s)) => r == s && r < *base,
+    _ => false,
+  };
+  (to.len() > 1
+    && to.len() == other.len()
+    && to.iter().zip(other).all(same_local)
+    && stmt.free_registers() & !Registers::below(*base) == Registers::EMPTY)
+    .then_some(*base)
+}
+
 // A search can try alternative allocations. Direct reconstruction
 // requires a frame tied to this statement.
 #[derive(Default)]
@@ -261,11 +292,17 @@ pub(super) struct Allocation {
 }
 
 impl Allocation {
-  pub fn at(stmt: &Stmt, n: &Node, available: Registers, search: bool) -> Self {
+  pub fn at(
+    stmt: &Stmt,
+    next: Option<&Stmt>,
+    n: &Node,
+    available: Registers,
+    search: bool,
+  ) -> Self {
     if available == Registers::EMPTY {
       return Self::default();
     }
-    let mut evidence = Self::analyze(stmt, n, available, search);
+    let mut evidence = Self::analyze(stmt, next, n, available, search);
     evidence.candidates &= available;
     if !search {
       evidence.candidates &= evidence.confirmed.map_or(Registers::EMPTY, slot);
@@ -273,8 +310,18 @@ impl Allocation {
     evidence
   }
 
-  fn analyze(stmt: &Stmt, n: &Node, available: Registers, search: bool) -> Self {
-    if let Some(base) = direct_frame(stmt, n, available) {
+  fn analyze(
+    stmt: &Stmt,
+    next: Option<&Stmt>,
+    n: &Node,
+    available: Registers,
+    search: bool,
+  ) -> Self {
+    if let Some(base) = direct_frame(stmt, n, available).or_else(|| {
+      next
+        .and_then(|next| result_frame_after_break(stmt, next))
+        .filter(|&r| available.contains(r))
+    }) {
       return Allocation {
         candidates: slot(base),
         confirmed: Some(base),

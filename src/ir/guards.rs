@@ -1787,6 +1787,13 @@ impl Lift<'_> {
     body
   }
 
+  // A choice used as a table receiver, as in (a or b)[key], joins at
+  // GETTABLE. The following test consumes the field in the same slot.
+  pub(super) fn tests_choice_field(&self, join: usize, slot: usize) -> bool {
+    matches!(self.ins(join), Some((6, dst, table, ..)) if dst == slot && table == slot)
+      && matches!(self.ins(join + 1), Some((26, tested, ..)) if tested == slot)
+  }
+
   pub(super) fn next_guard_test(&self, start: usize, end: usize) -> Option<usize> {
     let stop = end.saturating_sub(1).min(start + MAX_GUARD_SETUP);
     let mut pc = start;
@@ -1798,9 +1805,8 @@ impl Lift<'_> {
           pc = call;
           continue;
         }
-        if let Some(comparison) = (operands::AnalyzeComparisonOperand { stop }).analyze((self, pc))
-        {
-          return Some(comparison);
+        if let Some(consumer) = (operands::AnalyzeChoiceOperand { stop }).analyze((self, pc)) {
+          return Some(consumer);
         }
         return (op != 27 && self.ins(pc + 1)?.0 == 22).then_some(pc);
       }

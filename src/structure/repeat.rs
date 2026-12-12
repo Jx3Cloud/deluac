@@ -1,7 +1,7 @@
 //! Recover post-test loops and the paths that end each iteration.
 use super::cfg::{BlockId, ControlFlowGraph};
 use super::loops::{LoopAnalysis, LoopSpan};
-use super::short_circuit::{GuardExpr, GuardReducer, MAX_GUARD_TERMS};
+use super::short_circuit::{GuardExpr, GuardReducer, ShortCircuit, MAX_GUARD_TERMS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RepeatExit {
@@ -49,17 +49,68 @@ fn repeat_regions(graph: &ControlFlowGraph, spans: &[LoopSpan]) -> Vec<RepeatReg
       // hide its locals from the remaining tests. Leave the group intact.
       return Vec::new();
     }
-    regions.extend((tests.first..=tests.last).step_by(2).filter_map(|start| {
-      let condition = closing_guard(graph, start, tests.done, tests.restart)?;
-      Some(RepeatRegion {
-        entry: graph.blocks[span.header].words.start,
-        condition,
-        exit: tests.exit,
-        continuation: graph.blocks[span.continuation].words.start,
-      })
+    let conditions = closing_value_guard(graph, span.header, &tests)
+      .into_iter()
+      .chain(
+        (tests.first..=tests.last)
+          .step_by(2)
+          .filter_map(|start| closing_guard(graph, start, tests.done, tests.restart)),
+      );
+    regions.extend(conditions.map(|condition| RepeatRegion {
+      entry: graph.blocks[span.header].words.start,
+      condition,
+      exit: tests.exit,
+      continuation: graph.blocks[span.continuation].words.start,
     }));
   }
   regions
+}
+
+// A short-circuit operand can join before the final test, interrupting
+// the adjacent pairs recognized by closing_tests. Try the entire region
+// between the early exit and the latch as one operand. Its lowering must
+// consume every instruction and leave no live writes on either edge.
+fn closing_value_guard(
+  graph: &ControlFlowGraph,
+  header: BlockId,
+  tests: &ClosingTests,
+) -> Option<GuardExpr> {
+  let last = &graph.blocks[tests.last];
+  if tests.first != tests.last || last.predecessors.len() < 2 {
+    return None;
+  }
+  let first = graph.blocks[tests.done]
+    .predecessors
+    .iter()
+    .rev()
+    .find_map(|&jump| {
+      let test = jump.checked_sub(1)?;
+      let (_, next, target) = graph.test_pair(test)?;
+      (test >= header && next < tests.last && target == tests.done).then_some(test)
+    })?;
+  if (tests.last - first) / 2 >= MAX_GUARD_TERMS {
+    return None;
+  }
+  let start = first + 2;
+  if (start..=tests.last).any(|id| {
+    graph.blocks[id]
+      .predecessors
+      .iter()
+      .any(|pred| !(first..id).contains(pred))
+  }) {
+    return None;
+  }
+  Some(GuardExpr::join(
+    ShortCircuit::Or,
+    GuardExpr::Test {
+      start: graph.blocks[first].words.start,
+      test: graph.blocks[first].terminator,
+    },
+    GuardExpr::Test {
+      start: graph.blocks[start].words.start,
+      test: last.terminator,
+    },
+  ))
 }
 
 fn closing_tests(graph: &ControlFlowGraph, span: LoopSpan) -> Option<ClosingTests> {

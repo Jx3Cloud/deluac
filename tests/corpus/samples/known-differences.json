@@ -9,13 +9,6 @@
     ]
   },
   {
-    "prototypes": ["main.3.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "luassert/matchers/core.lua"
-    ]
-  },
-  {
     "prototypes": ["main.20"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -45,7 +38,6 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "apioak/apioak/sys/router.lua",
-      "kong/kong/runloop/balancer/least_connections.lua",
       "lua-resty-openssl/lib/resty/openssl/asn1.lua",
       "neo-tree.nvim/lua/neo-tree/clipboard/init.lua",
       "pgmoon/pgmoon/hstore.lua",
@@ -216,7 +208,6 @@
       "kong/kong/conf_loader/init.lua",
       "kong/kong/resty/mlcache/ipc.lua",
       "lapis/lapis/db/model/relations.lua",
-      "lua-resty-dns-client/src/resty/dns/balancer/least_connections.lua",
       "lua-resty-mlcache/lib/resty/mlcache/ipc.lua",
       "snacks.nvim/lua/snacks/picker/preview.lua"
     ]
