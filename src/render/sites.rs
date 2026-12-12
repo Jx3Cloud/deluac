@@ -129,8 +129,6 @@ fn index_block(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LayoutChoice {
   ArithmeticPrefix(usize),
-  BooleanCallArgument,
-  BooleanReturn,
   BranchLocals,
   EntryReturnLocals,
   FalseFallback(usize),

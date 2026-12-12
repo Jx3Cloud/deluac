@@ -1606,10 +1606,6 @@ impl Render<'_> {
         }
         self.line(level, &format!("return {{ {} }}", names.join(", ")));
       }
-      value::ReturnPlan::Value(value) => {
-        let value = self.expr(&value, n, s, id, level)?;
-        self.line(level, &format!("return {value}"));
-      }
       value::ReturnPlan::Local {
         target,
         value,
@@ -1819,16 +1815,7 @@ impl Render<'_> {
           if local { "local " } else { "" }
         )
       }
-      Stmt::Call { expression, .. } => {
-        let call = if self.optimization == OptimizationLevel::Roundtrip {
-          value::call(expression, &n.f.code, |choice| {
-            self.choose(stmt, choice).is_some()
-          })
-        } else {
-          None
-        };
-        self.expr(call.as_ref().unwrap_or(expression), n, s, id, d)?
-      }
+      Stmt::Call { expression, .. } => self.expr(expression, n, s, id, d)?,
       Stmt::Break => "break".into(),
       Stmt::Empty => return Ok(()),
       Stmt::Locals(..) => {
@@ -1852,9 +1839,7 @@ impl Render<'_> {
       Stmt::Return { values, .. } => {
         let frame = s.register_frame();
         if self.optimization == OptimizationLevel::Roundtrip {
-          if let Some(plan) = value::returned_boolean(stmt, n, &frame, |choice| {
-            self.choose(stmt, choice).is_some()
-          }) {
+          if let Some(plan) = value::assigned_boolean(stmt, n, &frame) {
             return self.write_return_plan(plan, n, s, id, d);
           }
         }

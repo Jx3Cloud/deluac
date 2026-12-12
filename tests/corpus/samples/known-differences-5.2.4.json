@@ -8,7 +8,6 @@
       "apioak/apioak/sys/plugin.lua",
       "apisix/apisix/stream/plugins/mqtt-proxy.lua",
       "blink.cmp/lua/blink/cmp/lib/cmdline_events.lua",
-      "copilot.lua/lua/copilot/client/utils.lua",
       "grug-far.nvim/lua/grug-far/engine/ripgrep/parseResults.lua",
       "kong/kong/api/routes/certificates.lua",
       "kulala.nvim/lua/kulala/graphql/init.lua",
@@ -292,7 +291,6 @@
       "kulala.nvim/lua/kulala/ui/winbar.lua",
       "lua-resty-openssl/lib/resty/openssl.lua",
       "lua_cliargs/src/cliargs/core.lua",
-      "luarocks/src/luarocks/cmd/make.lua",
       "luarocks/src/luarocks/cmd/new_version.lua",
       "mason.nvim/lua/mason-vendor/zzlib/inflate-bit32.lua",
       "neo-tree.nvim/lua/neo-tree/git/parser.lua",
@@ -450,7 +448,6 @@
       "kong/kong/runloop/balancer/least_connections.lua",
       "kong/kong/tools/uri.lua",
       "lua-resty-openssl/lib/resty/openssl/asn1.lua",
-      "luarocks/src/luarocks/cmd/build.lua",
       "neo-tree.nvim/lua/neo-tree/clipboard/init.lua",
       "obsidian.nvim/lua/obsidian/yaml/parser.lua",
       "orgmode/lua/orgmode/colors/highlighter/foldtext.lua",
@@ -1437,13 +1434,6 @@
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "neogit/lua/neogit/lib/finder.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.35.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "neogit/lua/neogit/lib/git/cli.lua"
     ]
   },
   {

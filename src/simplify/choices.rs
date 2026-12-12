@@ -1,6 +1,6 @@
 //! Fold branches into value expressions when the selected value and return arity are preserved.
 use crate::ir::results::AnalyzeRegisterResult;
-use crate::ir::{binary, boolean, negate, shared_choice, Expr, Stmt, UnaryOp};
+use crate::ir::{binary, boolean, invert_guard, negate, shared_choice, Expr, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{slot as bit, Registers as Live};
 use crate::source::OptimizationLevel;
@@ -175,7 +175,26 @@ fn boolean_choice(test: &Expr, yes: &Expr, no: &Expr) -> Option<Expr> {
       negate(test.clone())
     })
   };
-  let choose = |op, positive, value: &Expr| binary(op, condition(positive), value.clone());
+  let choose = |op, positive, value: &Expr| {
+    // Two NOTs on the final value and a boolean on the bypass edge
+    // can express one conversion around the entire logical expression.
+    // Preserve any earlier NOT that the VM executed before its test.
+    if let Unary(UnaryOp::MaterializedNot, inner) = value {
+      if let Unary(UnaryOp::MaterializedNot, operand) = inner.as_ref() {
+        let guard = if positive {
+          test.clone()
+        } else {
+          invert_guard(test.clone())
+        };
+        let expression = binary(op, guard, operand.as_ref().clone());
+        return Unary(
+          UnaryOp::MaterializedNot,
+          Box::new(Unary(UnaryOp::MaterializedNot, Box::new(expression))),
+        );
+      }
+    }
+    binary(op, condition(positive), value.clone())
+  };
   Some(match (yes, no) {
     (Bool(a), Bool(b)) if a != b => condition(*a),
     (Bool(_), Bool(_)) => return None,

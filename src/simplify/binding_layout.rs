@@ -1,8 +1,9 @@
 //! Evidence that a local's position in the register frame should be retained.
 use super::allocation::{
   branch_allocates_at, branch_updates_outer_local_before_call_results, choice_tests_register,
-  field_store_before_guarded_call, first_test, following_call_at, following_open_call_at,
-  guard_keeps_initializer, locals_below_test_call, lower_rk, uses_only_lower_registers,
+  field_store_before_guarded_call, first_choice_operand, first_test, following_call_at,
+  following_open_call_at, guard_keeps_initializer, locals_below_test_call, lower_rk,
+  uses_only_lower_registers,
 };
 use super::{closure_destination, is_staged_result, live_in, reads, single_store, Simplification};
 use crate::ir::{Expr, Stmt, UnaryOp};
@@ -732,14 +733,14 @@ fn keeps_expression_setup(
         ([Reg(dst)], [Binary("or" | "and", left, right, _)])
           if dst == r && matches!(&**left, Call(..) | Method(..))
             && matches!(&**right, Reg(fallback) if fallback == r)));
-  // Reusing the slot tests the value written by an actual NOT instruction.
-  // Inline syntax lets Lua absorb that instruction into the truth test.
+  // A direct test can absorb a preceding NOT. When the first operand
+  // is itself negated, inlining still emits the original instruction.
   let before_negated_choice_reassignment = keep_unused_initializers
     && matches!(value, Unary(UnaryOp::MaterializedNot, _))
     && matches!(next, Stmt::Set(to, from)
       if matches!((to.as_slice(), from.as_slice()),
         ([Reg(dst)], [choice @ Binary("and" | "or", ..)])
-          if dst == r && matches!(first_test(choice), Reg(tested) | RetainedLocal(tested) if tested == r)));
+          if dst == r && matches!(first_choice_operand(choice), Reg(tested) | RetainedLocal(tested) if tested == r)));
   before_choice
     || before_call_choice_reassignment
     || before_negated_choice_reassignment

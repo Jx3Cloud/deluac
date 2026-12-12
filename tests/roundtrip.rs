@@ -1443,6 +1443,39 @@ fn places_nil_locals_before_guarded_returns() -> Result<()> {
 }
 
 #[test]
+fn preserves_boolean_conversion_in_tables_stores_calls_and_returns() -> Result<()> {
+  let mut samples = Vec::new();
+  for first in ["and", "or"] {
+    for second in ["and", "or"] {
+      for a in ["a", "test(a)", "not not a", "not a"] {
+        for b in ["b", "test(b)", "not not b", "not b"] {
+          for value in [
+            format!("not not ({a} {first} {b} {second} test(c))"),
+            format!("{a} {first} {b} {second} not not test(c)"),
+          ] {
+            samples.push(format!("return {value}"));
+            samples.push(format!("emit({value})"));
+            samples.push(format!("return ({{active = {value}}}).active"));
+            samples.push(format!("local t = {{}} t.active = {value} return t.active"));
+          }
+        }
+      }
+    }
+  }
+  // Keep the global names within the constant range of an RK operand.
+  for group in samples.chunks(32) {
+    let source = group
+      .iter()
+      .enumerate()
+      .map(|(i, statement)| format!("function Choose{i}(a,b,c,test,emit) {statement} end"))
+      .collect::<Vec<_>>()
+      .join("\n");
+    check_executable_roundtrip(&source)?;
+  }
+  Ok(())
+}
+
+#[test]
 fn recovers_boolean_conversion_after_short_circuiting_without_search() -> Result<()> {
   let sample = r#"
     function Includes(class, mixin)
@@ -10595,8 +10628,11 @@ fn solves_setters_with_locals_live_after_the_store() -> Result<()> {
 #[test]
 fn keeps_verified_source_when_an_earlier_prototype_cannot_roundtrip() -> Result<()> {
   let lua = Lua::new();
+  // Signed zero gives the solver a layout choice in both the unsatisfiable
+  // prototype and a later one, independently of boolean simplification.
   let sample = r#"
     function First(receiver, key)
+      if not receiver then return -0.0 end
       Check(receiver)
       return not not (receiver.cache[key] or receiver.parent and receiver.parent:Find(key))
     end
@@ -10607,6 +10643,10 @@ fn keeps_verified_source_when_an_earlier_prototype_cannot_roundtrip() -> Result<
       local receiver = destination[row.group] or {}
       receiver[row.slot] = row.value
       callback(row, row.slot)
+    end
+    function ReadZero(negative)
+      if negative then return -0.0 end
+      return 0
     end
     function Done()
       return true

@@ -94,13 +94,19 @@ pub(super) fn branch_allocates_at(body: &[Stmt], base: usize, cells: Live) -> bo
   }
 }
 
-pub(super) fn first_test(mut expression: &Expr) -> &Expr {
-  while let Binary("and" | "or", first, _, _)
-  | Unary(UnaryOp::Not | UnaryOp::MaterializedNot, first) = expression
-  {
+pub(super) fn first_choice_operand(mut expression: &Expr) -> &Expr {
+  while let Binary("and" | "or", first, _, _) = expression {
     expression = first;
   }
   expression
+}
+
+pub(super) fn first_test(expression: &Expr) -> &Expr {
+  let mut operand = first_choice_operand(expression);
+  while let Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) = operand {
+    operand = first_choice_operand(inner);
+  }
+  operand
 }
 
 // Look for the register in the first test of the choice. A register used
