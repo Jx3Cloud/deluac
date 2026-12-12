@@ -776,19 +776,33 @@ fn scope_repeat(
   outside: Live,
   reservations: ScopeReservations,
 ) {
-  // The first declaration is in scope for the until expression, even
-  // when it compares the private binding with a value from outside.
+  // A local declared in a repeat body stays visible in the until
+  // expression, which can compare it with a value from outside.
   if base.is_none() && (reservations.keep_nil_declarations || matches!(test, Reg(_))) {
     let reserved = outside | reservations.nil | reservations.captured;
     let tested = test.reads() & !reserved;
-    if let Some(init) = body.first().and_then(Stmt::local_initializer) {
-      if tested != Live::EMPTY
-        && tested & !init == Live::EMPTY
-        && init & reserved == Live::EMPTY
-        && (reservations.keep_nil_declarations || init == tested)
-      {
-        *base = init.iter().last().map(|r| r + 1);
+    let mut earlier = reserved;
+    for (index, stmt) in body.iter().enumerate() {
+      if tested == Live::EMPTY || earlier & tested != Live::EMPTY {
+        break;
       }
+      if let Some(init) = stmt.local_initializer() {
+        let end = init.iter().last().map(|r| r + 1);
+        // A break guard can precede the local read by "until". The
+        // next allocation just above it confirms the declaration.
+        let fresh = reservations.keep_nil_declarations
+          && end.is_some()
+          && body.get(index + 1).and_then(super::operand_frame_base) == end;
+        if (index == 0 || fresh)
+          && tested & !init == Live::EMPTY
+          && init & earlier == Live::EMPTY
+          && (reservations.keep_nil_declarations || init == tested)
+        {
+          *base = end;
+          break;
+        }
+      }
+      earlier |= stmt.free_registers();
     }
   }
   let inputs = test.reads() & !base.map_or(Live::EMPTY, Live::below);

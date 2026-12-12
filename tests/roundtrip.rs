@@ -2774,6 +2774,17 @@ fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
 }
 
 #[test]
+fn keeps_loop_locals_live_through_their_last_test_and_reuses_their_slots() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/loop_lifetimes.lua"),
+    concat!(
+      include_str!("roundtrip/loop_lifetimes_checks.lua"),
+      "\nreturn tostring(sum)"
+    ),
+  )
+}
+
+#[test]
 fn preserves_table_frames_across_constant_jumps_and_nested_closes() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/branch_tables.lua"),
@@ -24419,6 +24430,23 @@ fn keeps_a_guard_slot_below_loop_control_registers() -> Result<()> {
     &[],
   )?;
   check_executable_roundtrip(sample)
+}
+
+#[test]
+fn distinguishes_a_spilled_table_key_from_a_local_guard() -> Result<()> {
+  for count in [255, 256, 257] {
+    let values = (1..=count)
+      .map(|n| n.to_string())
+      .collect::<Vec<_>>()
+      .join(",");
+    for guard in ["if check() == 1", "local result = check()\nif result == 1"] {
+      let sample = format!(
+        "function Choose(t, check)\nlocal values = {{{values}}}\n{guard} then t.options = {{item = values[1]}} end\nreturn t\nend"
+      );
+      check_executable_roundtrip(&sample)?;
+    }
+  }
+  Ok(())
 }
 
 #[test]

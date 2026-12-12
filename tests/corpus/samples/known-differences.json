@@ -15,13 +15,6 @@
     ]
   },
   {
-    "prototypes": ["main"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "onedark.nvim/lua/onedark/highlights.lua"
-    ]
-  },
-  {
     "prototypes": ["main.2"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -46,9 +39,7 @@
     "prototypes": ["main.6"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "kong/kong/conf_loader/init.lua",
-      "lapis/lapis/db/model/relations.lua",
-      "lua-resty-mlcache/lib/resty/mlcache/ipc.lua"
+      "lapis/lapis/db/model/relations.lua"
     ]
   },
   {
@@ -63,13 +54,6 @@
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "mini.nvim/lua/mini/doc.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.7","main.12"],
-    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "neo-tree.nvim/lua/neo-tree/sources/filesystem/lib/fs_scan.lua"
     ]
   },
   {

@@ -154,6 +154,7 @@ fn select_exits<'a>(
         candidates,
         confirmed,
       } = Allocation::at(anchor, next, n, available, choose.is_some());
+      let mut binds_in_arm = false;
       for base in candidates.iter() {
         let released = bound & !Registers::below(base);
         if released & outer != Registers::EMPTY {
@@ -162,7 +163,20 @@ fn select_exits<'a>(
         let Some(offset) = scope_start(&steps[last_end..end], released) else {
           continue;
         };
-        if !rebound_before_read(&steps[end..], released | retired) {
+        // A field test can reuse the old frame before either arm
+        // declares its own locals. Keep those declarations in their
+        // arms and check the continuation for reads of the old slots.
+        let mut sites = Vec::new();
+        let opens_branch = confirmed == Some(base)
+          && matches!(anchor, Stmt::If(Expr::Field(..), ..))
+          && branch_initializer_sites(anchor, released | retired, &mut sites)
+          && !sites.is_empty();
+        let rest = if opens_branch {
+          &steps[end + 1..]
+        } else {
+          &steps[end..]
+        };
+        if !rebound_before_read(rest, released | retired) {
           continue;
         }
         let start = last_end + offset;
@@ -186,12 +200,16 @@ fn select_exits<'a>(
           // An earlier binding cannot move inside a later, disjoint scope.
           outer = bound;
           retired |= released;
+          if opens_branch {
+            binds_in_arm = true;
+            steps[end].initializers.extend(sites);
+          }
           break;
         }
       }
       // Rebind each retired slot at the initializer proven above. It can
       // now start another scope even when several locals share a slot.
-      if retired != Registers::EMPTY {
+      if retired != Registers::EMPTY && !binds_in_arm {
         steps[end].bindings |= anchor.free_registers() & retired;
       }
     }

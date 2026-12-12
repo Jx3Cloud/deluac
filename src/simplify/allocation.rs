@@ -46,10 +46,40 @@ pub(super) fn branch_local_frame(test: &Expr, yes: &[Stmt], no: &[Stmt]) -> Opti
   lower_test(test, base, Live::EMPTY).then_some(base)
 }
 
+// A returning arm can declare the control variables of a while loop in
+// the slots of a preceding block. The return frame fixes their upper
+// bound, and the first test must consume the freshly written values.
+fn while_local_frame(arm: &[Stmt]) -> Option<usize> {
+  let [first, .., ret @ Stmt::Return { .. }] = arm else {
+    return None;
+  };
+  let top = operand_frame_base(ret)?;
+  let start = first.local_initializer()?.iter().next()?;
+  let count = top.checked_sub(start)?;
+  let (initializers, rest) = arm.split_at_checked(count)?;
+  let [Stmt::While(setup, test, ..), ..] = rest else {
+    return None;
+  };
+  let tested = test.reads();
+  (count > 0
+    && setup.is_empty()
+    && initializers
+      .iter()
+      .zip(start..top)
+      .all(|(stmt, slot)| stmt.local_initializer() == Some(bit(slot)) && tested.contains(slot))
+    && super::before(arm, Live::EMPTY, Live::ALL) & !Live::below(start) == Live::EMPTY)
+    .then_some(start)
+}
+
 fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usize> {
   let mut arms = [yes, no].into_iter().filter_map(|mut arm| {
     while let [Stmt::Locals(_, body, _), ..] = arm {
       arm = body;
+    }
+    if infer_locals {
+      if let Some(base) = while_local_frame(arm) {
+        return Some(base);
+      }
     }
     let (first, tail) = arm.split_first()?;
     if let Stmt::If(guard, yes, no) = first {
