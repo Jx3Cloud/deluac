@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn separates_local_declarations_between_conditional_arms() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/branch_slots.lua"),
+    concat!(
+      include_str!("roundtrip/branch_slots_checks.lua"),
+      "\nreturn tostring(w)"
+    ),
+  )
+}
+
+#[test]
 fn tracks_result_slots_across_mixed_assignments_and_guards() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/result_slots.lua"),

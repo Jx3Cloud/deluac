@@ -2,6 +2,7 @@
 
 mod captures;
 
+use super::allocation::{first_arm_frame, first_test, guard_call_base};
 use super::frame_scopes::RecoverFrameScopes;
 use super::liveness::{before, live_in, reads};
 use super::scopes::{scope_before_slot_reuse, scope_reused_loop_slots};
@@ -144,6 +145,18 @@ impl Transform<&mut Vec<Stmt>> for ReleaseGuardTemporaries {
   }
 }
 
+fn test_frame(statement: &Stmt) -> Option<usize> {
+  let Stmt::If(test, yes, no) = statement else {
+    return None;
+  };
+  match first_test(test) {
+    Reg(_) | RetainedLocal(_) => {
+      first_arm_frame(yes, no).filter(|&base| test.reads() & !Live::below(base) == Live::EMPTY)
+    }
+    first => guard_call_base(first),
+  }
+}
+
 pub(crate) fn scope_initializers(
   body: &mut Vec<Stmt>,
   mut earlier: Live,
@@ -151,7 +164,31 @@ pub(crate) fn scope_initializers(
 ) {
   let occupied = earlier | reservations.captured;
   let suffix = SuffixFacts::analyze(body, reservations.nil & !reservations.entry);
+  // Track fresh initializers whose slots can be reused by a later
+  // guard. An assignment to an existing local cannot start such a scope.
+  let mut declared = Live::EMPTY;
   for (statement, after) in body.iter_mut().zip(suffix.into_iter().rev()) {
+    if reservations.keep_nil_declarations {
+      if let Some(base) = test_frame(statement).filter(|&base| declared.contains(base)) {
+        // Keep enclosing bindings and values live past the conditional.
+        // The remaining slots can be declared again inside either arm.
+        earlier &= Live::below(base) | occupied | after.live;
+        declared &= Live::below(base);
+      }
+      if let Stmt::Set(_, from) = &*statement {
+        if matches!(
+          from.as_slice(),
+          [Call(..) | Method(..) | Field(..) | Table { .. }]
+        ) {
+          if let Some(slots) = statement
+            .local_initializer()
+            .filter(|&slots| slots & earlier == Live::EMPTY)
+          {
+            declared |= slots;
+          }
+        }
+      }
+    }
     scope_statement(statement, earlier, after, reservations);
     if reservations.keep_nil_declarations {
       if let Some(plan) = (PlanDeferredCapture {
@@ -691,7 +728,13 @@ fn scope_while(
   let mut iteration = std::mem::take(setup);
   let condition = std::mem::replace(test, Bool(true));
   if !matches!(condition, Bool(true)) {
-    iteration.push(Stmt::If(negate(condition), vec![Stmt::Break], vec![]));
+    // Restore the original break condition, including short-circuit
+    // tests whose individual branches were inverted during lifting.
+    iteration.push(Stmt::If(
+      crate::ir::invert_guard(condition),
+      vec![Stmt::Break],
+      vec![],
+    ));
   }
   iteration.append(body);
   apply_declarations(&mut iteration, declarations);

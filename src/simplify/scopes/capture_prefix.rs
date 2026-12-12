@@ -95,10 +95,13 @@ impl Analyze<&[Stmt]> for AnalyzePrivateCaptureSetup {
           )
         });
       }
-      if !matches!(statement, Stmt::Set(..) | Stmt::Call { .. })
-        && !(self.allow_branches
-          && opened == Registers::EMPTY
-          && matches!(statement, Stmt::If(..) | Stmt::ElseIf(..)))
+      // SETLIST can finish a table argument before the closure argument.
+      if !matches!(
+        statement,
+        Stmt::Set(..) | Stmt::Call { .. } | Stmt::List(..)
+      ) && !(self.allow_branches
+        && opened == Registers::EMPTY
+        && matches!(statement, Stmt::If(..) | Stmt::ElseIf(..)))
       {
         break;
       }

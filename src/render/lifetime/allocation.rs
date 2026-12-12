@@ -4,7 +4,7 @@ use crate::bytecode::fields;
 use crate::ir::{Expr, Node, Stmt, UnaryOp};
 use crate::registers::{slot, Registers};
 use crate::render::{guard, register_or_constant};
-use crate::simplify::{first_choice_operand, operand_frame_base};
+use crate::simplify::{first_arm_frame, first_choice_operand, operand_frame_base};
 
 // Match the full receiver chain. A key can occur in unrelated lookups.
 fn loaded_receiver(value: &Expr, dst: usize, code: &[u32]) -> bool {
@@ -206,12 +206,7 @@ impl Allocation {
         };
         let confirmed = match operand {
           Expr::Call(.., base) | Expr::Method(.., base) => Some(*base),
-          _ => {
-            let mut arms = [yes, no]
-              .into_iter()
-              .filter_map(|arm| arm.first().and_then(operand_frame_base));
-            arms.next().filter(|&base| arms.all(|r| r == base))
-          }
+          _ => first_arm_frame(yes, no),
         };
         if !search && !confirmed.is_some_and(|r| available.contains(r)) {
           return Self::default();

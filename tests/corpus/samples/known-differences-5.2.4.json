@@ -16,9 +16,7 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "kong/kong/globalpatches.lua",
-      "lazy.nvim/lua/lazy/view/commands.lua",
-      "lua-resty-session/lib/resty/session/redis.lua",
-      "nvim-lspconfig/lua/lspconfig/configs/leanls.lua"
+      "lazy.nvim/lua/lazy/view/commands.lua"
     ]
   },
   {
@@ -174,13 +172,6 @@
     ]
   },
   {
-    "prototypes": ["main.0","main.1","main.1.0"],
-    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "gitsigns.nvim/lua/gitsigns/actions/show_commit.lua"
-    ]
-  },
-  {
     "prototypes": ["main.4","main.4.0"],
     "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
     "samples": [
@@ -231,7 +222,6 @@
       "kong/kong/conf_loader/init.lua",
       "kong/kong/resty/mlcache/ipc.lua",
       "lapis/lapis/db/model/relations.lua",
-      "lua-resty-aws/src/resty/aws/utils.lua",
       "lua-resty-dns-client/src/resty/dns/balancer/least_connections.lua",
       "lua-resty-mlcache/lib/resty/mlcache/ipc.lua",
       "snacks.nvim/lua/snacks/picker/preview.lua"
@@ -265,20 +255,6 @@
     "counts": {"signature":2,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "kong/kong/observability/otlp/init.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.0.20"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "kong/kong/pdk/request.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.3.4"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "kong/kong/pdk/service/response.lua"
     ]
   },
   {
@@ -407,7 +383,6 @@
     "prototypes": ["main.19"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "lazy.nvim/lua/lazy/core/loader.lua",
       "mason.nvim/lua/mason/ui/instance.lua",
       "snacks.nvim/lua/snacks/picker/util/highlight.lua"
     ]
@@ -687,13 +662,6 @@
     "counts": {"signature":15,"instructions":15,"constants":15,"child_count":8},
     "samples": [
       "neotest/lua/neotest/lib/positions/init.lua"
-    ]
-  },
-  {
-    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9"],
-    "counts": {"signature":11,"instructions":10,"constants":11,"child_count":3},
-    "samples": [
-      "nvim-cmp/lua/cmp/config.lua"
     ]
   },
   {

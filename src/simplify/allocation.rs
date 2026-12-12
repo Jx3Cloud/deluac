@@ -32,6 +32,20 @@ pub(crate) fn operand_frame_base(statement: &Stmt) -> Option<usize> {
   }
 }
 
+// The first allocation in an arm can also identify the frame used
+// to test a local. Ignore arms without evidence, and reject conflicting
+// bases. Scope recovery may already have wrapped the first statement.
+pub(crate) fn first_arm_frame(yes: &[Stmt], no: &[Stmt]) -> Option<usize> {
+  let mut arms = [yes, no].into_iter().filter_map(|arm| {
+    let mut first = arm.first()?;
+    while let Stmt::Locals(_, body, _) = first {
+      first = body.first()?;
+    }
+    operand_frame_base(first)
+  });
+  arms.next().filter(|&base| arms.all(|r| r == base))
+}
+
 pub(super) fn lower_rk(operand: &Expr, limit: usize, cells: Live) -> bool {
   match operand {
     Reg(r) | RetainedLocal(r) => *r < limit && !cells.contains(*r),
@@ -123,14 +137,19 @@ pub(super) fn choice_tests_register(expression: &Expr, register: usize) -> bool 
 }
 
 pub(super) fn guard_call_at(test: &Expr, slot: usize) -> bool {
-  let call =
-    |value: &Expr| matches!(value, Call(_, _, base) | Method(_, _, _, base) if *base == slot);
-  let existing = |value: &Expr| lower_rk(value, slot, Live::EMPTY);
+  guard_call_base(test) == Some(slot)
+}
+
+pub(super) fn guard_call_base(test: &Expr) -> Option<usize> {
+  let call = |value: &Expr| match value {
+    Call(.., base) | Method(.., base) => Some(*base),
+    _ => None,
+  };
   match test {
-    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, test) => guard_call_at(test, slot),
-    Binary("==" | "~=" | "<" | "<=" | ">" | ">=", left, right, _) => {
-      (call(left) && existing(right)) || (existing(left) && call(right))
-    }
+    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, test) => guard_call_base(test),
+    Binary("==" | "~=" | "<" | "<=" | ">" | ">=", left, right, _) => call(left)
+      .filter(|&base| lower_rk(right, base, Live::EMPTY))
+      .or_else(|| call(right).filter(|&base| lower_rk(left, base, Live::EMPTY))),
     _ => call(test),
   }
 }

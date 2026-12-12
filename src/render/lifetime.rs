@@ -857,10 +857,9 @@ fn rebound_before_read(body: &[Step<'_>], mut released: Registers) -> bool {
     let Some(stmt) = step.statement else { continue };
     let used = stmt.free_registers() & released;
     if used != Registers::EMPTY {
-      // A fresh declaration can reuse a released slot. Only an entire
-      // initializer can become local, since Lua cannot declare part of
-      // a parallel assignment.
-      if step.bindings != Registers::EMPTY || stmt.local_initializer() != Some(used) {
+      // A declaration can combine released slots with fresh bindings,
+      // provided they account for every target of the initializer.
+      if stmt.local_initializer() != Some(used | step.bindings) {
         return false;
       }
       released &= !used;

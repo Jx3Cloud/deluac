@@ -183,6 +183,16 @@ impl Transform<&mut [Stmt]> for ScopeTerminalCaptures<'_> {
   }
 }
 
+// An elseif can still contain the writes that prepare its condition.
+// Descend past them only when neither arm consumes the temporary.
+fn prepares_terminal_guard(prefix: &[Stmt], test: &Expr, yes: &[Stmt], no: &[Stmt]) -> bool {
+  let tested = test.reads();
+  prefix.iter().all(|stmt| {
+    matches!(stmt, Stmt::Set(to, _) if matches!(to.as_slice(), [Reg(r)] if tested.contains(*r)))
+  }) && captures(prefix) == Live::EMPTY
+    && (before(yes, Live::EMPTY, Live::ALL) | before(no, Live::EMPTY, Live::ALL)) & tested == Live::EMPTY
+}
+
 fn scope_terminal_arm(
   arm: &mut Vec<Stmt>,
   incoming: Live,
@@ -191,9 +201,14 @@ fn scope_terminal_arm(
   ends_function: bool,
 ) -> Live {
   match arm.as_mut_slice() {
-    [Stmt::If(test, yes, no)] => {
+    [prefix @ .., Stmt::If(test, yes, no)]
+      if prefix.is_empty()
+        || (optimization == OptimizationLevel::Roundtrip
+          && ends_function
+          && prepares_terminal_guard(prefix, test, yes, no)) =>
+    {
       // An elseif is still a nested if here. Each arm can end independently.
-      let incoming = incoming | test.reads();
+      let incoming = incoming | before(prefix, test.reads(), Live::ALL);
       return scope_terminal_arm(yes, incoming, constants, optimization, ends_function)
         | scope_terminal_arm(no, incoming, constants, optimization, ends_function);
     }
@@ -224,9 +239,24 @@ fn scope_terminal_arm(
   if captured == Live::EMPTY {
     return Live::EMPTY;
   }
+  // A frame in the initial straight-line code can overwrite temporaries
+  // from the guard. Release them only while folding the setup. Binding
+  // recovery still needs to know which slots existed before the arm.
+  let prepare_incoming = if optimization == OptimizationLevel::Roundtrip {
+    let base = arm
+      .iter()
+      .take_while(|s| matches!(s, Stmt::Set(..) | Stmt::Call { .. } | Stmt::List(..)))
+      .filter_map(operand_frame_base)
+      .min();
+    base.map_or(incoming, |base| {
+      incoming & (Live::below(base) | before(arm, Live::EMPTY, Live::ALL))
+    })
+  } else {
+    incoming
+  };
   fold_terminal_call_setups(arm, incoming, captured, constants, optimization);
   capture_prefix::FoldPrivateCaptureSetup {
-    incoming,
+    incoming: prepare_incoming,
     captured,
     constants,
     optimization,
