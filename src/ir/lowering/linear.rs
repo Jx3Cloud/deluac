@@ -8,7 +8,7 @@ use super::super::stack::{LiftStackOperation, StackInput, StackOutput};
 use super::super::{Capture, Expr, LocalScopeEnd, Stmt};
 use super::schedule::ScheduledInstruction;
 use super::{spend_step, Boundary, GroupInput, PublishStatement, StatementEdit};
-use crate::bytecode::{Operand, Operation};
+use crate::bytecode::{Operand, Operation, Test};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::source::OptimizationLevel;
 
@@ -245,6 +245,11 @@ fn lower_statement<'code>(
           prototype,
           captures,
           recursive_declaration: false,
+          tested: lift.graph.lift(next).is_ok_and(|i| match i.operation {
+            Operation::Test(Test::Truth { register, .. }) => register == target,
+            Operation::TestSet(test) => test.copy.source == target,
+            _ => false,
+          }),
         }],
       )
     }

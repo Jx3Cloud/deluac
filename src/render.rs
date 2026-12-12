@@ -1820,7 +1820,7 @@ impl Render<'_> {
         )
       }
       Stmt::Call { expression, .. } => {
-        let call = if self.choices.is_some() {
+        let call = if self.optimization == OptimizationLevel::Roundtrip {
           value::call(expression, &n.f.code, |choice| {
             self.choose(stmt, choice).is_some()
           })
@@ -1852,7 +1852,9 @@ impl Render<'_> {
       Stmt::Return { values, .. } => {
         let frame = s.register_frame();
         if self.optimization == OptimizationLevel::Roundtrip {
-          if let Some(plan) = value::assigned_boolean(stmt, n, &frame) {
+          if let Some(plan) = value::returned_boolean(stmt, n, &frame, |choice| {
+            self.choose(stmt, choice).is_some()
+          }) {
             return self.write_return_plan(plan, n, s, id, d);
           }
         }

@@ -45,8 +45,11 @@ impl Transform<LoopEntryInput<'_, '_>> for LiftLoopEntry {
       waiting_for_open_values,
     } = input;
     let RegionBounds { end, depth, .. } = *bounds;
+    // A branch can jump directly to the enclosing while header. Keep
+    // its return in the same iteration and in scope of the same locals.
+    let threaded = head == bounds.start && bounds.target(head) == end && lift.ends_in_return(end);
     if !waiting_for_open_values {
-      if let Some((statement, continuation)) = lift.raise_loop_at(head, end, depth + 1) {
+      if let Some((statement, continuation)) = lift.raise_loop_at(head, end, depth + 1, threaded) {
         return Some(LoopEntry::Lifted {
           statement,
           continuation,
@@ -74,7 +77,7 @@ impl Transform<LoopEntryInput<'_, '_>> for LiftLoopEntry {
       }
     }
     Some(LoopEntry::Walk {
-      remember_head: latch.is_some(),
+      remember_head: !threaded && latch.is_some(),
     })
   }
 }
@@ -271,7 +274,13 @@ impl Lift<'_> {
     })
   }
 
-  fn raise_loop_at(&mut self, entry: usize, end: usize, depth: usize) -> Option<(Stmt, usize)> {
+  fn raise_loop_at(
+    &mut self,
+    entry: usize,
+    end: usize,
+    depth: usize,
+    threaded: bool,
+  ) -> Option<(Stmt, usize)> {
     if let Some(latch) = self.retained_while_latch(entry, end) {
       if let Some(stmt) = self.try_lift_loop(|lift| lift.lift_while_latch(entry, latch, depth)) {
         return Some((stmt, latch + 1));
@@ -281,6 +290,18 @@ impl Lift<'_> {
     for index in 0..count {
       let plan = &self.loop_regions[&entry][index];
       let continuation = plan.continuation();
+      // A genuine inner repeat may share the outer header. A separate
+      // break edge into the code after its test identifies that exit.
+      if threaded
+        && !(matches!(plan, LoopRegion::Repeat(_))
+          && continuation < end
+          && self.has_edge(
+            entry..continuation.saturating_sub(2),
+            continuation..continuation + 1,
+          ))
+      {
+        continue;
+      }
       if continuation <= end {
         let plan = plan.clone();
         if let Some(stmt) = LiftLoopRegion.apply((self, plan, depth)) {
@@ -291,19 +312,37 @@ impl Lift<'_> {
     None
   }
 
+  fn ends_in_return(&self, end: usize) -> bool {
+    self.optimization == OptimizationLevel::Roundtrip
+      && end.checked_sub(1).is_some_and(|pc| {
+        self
+          .graph
+          .lift(pc)
+          .is_ok_and(|i| matches!(i.operation, Operation::Return(_)))
+      })
+  }
+
+  pub(super) fn threaded_return(&self, head: usize, latch: usize) -> bool {
+    self.ends_in_return(latch)
+      && (head + 1..latch - 1)
+        .rev()
+        .any(|jump| self.target(jump) == Some(head) && self.is_jump(jump))
+  }
+
   fn retained_while_latch(&self, head: usize, end: usize) -> Option<usize> {
-    // Lua threads the failed break test back to the loop head and keeps
-    // the unconditional latch after the break, even with no incoming edge.
+    // Lua can thread a failed break or return test back to the loop head
+    // and keep an unreachable unconditional latch after the exit.
     let latch = *self.loop_headers().get(&head)?;
     let test_jump = latch.checked_sub(2)?;
     (self.optimization == OptimizationLevel::Roundtrip
       && latch < end
       && head < test_jump
       && self.unconditional_back_edge(latch) == Some(head)
-      && self.has_latch_test(test_jump)
-      && self.target(test_jump) == Some(head)
-      && self.is_jump(latch - 1)
-      && self.target(latch - 1) == Some(latch + 1)
+      && ((self.has_latch_test(test_jump)
+        && self.target(test_jump) == Some(head)
+        && self.is_jump(latch - 1)
+        && self.target(latch - 1) == Some(latch + 1))
+        || self.threaded_return(head, latch))
       && !self.has_external_entry(head, latch + 1))
     .then_some(latch)
   }

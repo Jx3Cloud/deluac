@@ -117,6 +117,14 @@ impl Plan<(&Expr, &[Stmt], &[Stmt])> for PlanAssignedChoice {
     } else if let Some(value) = boolean_choice(test, yes, no) {
       value
     } else if matches!(yes, Table { .. } | Closure { .. }) {
+      // In "condition and function() ... end or fallback", Lua tests
+      // the closure even though the result is always truthy. A direct
+      // branch assignment has no such test.
+      if optimization == OptimizationLevel::Roundtrip
+        && matches!(yes, Closure { tested: false, .. })
+      {
+        return None;
+      }
       if optimization == OptimizationLevel::Roundtrip
         && matches!(yes, Table { base, .. } if *base > dst)
         && (matches!(no, Table { base, .. } if *base > dst)

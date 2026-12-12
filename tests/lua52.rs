@@ -274,6 +274,32 @@ print(step(true), step(false))"#,
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/guarded_exits.lua"),
+        r#"
+local reads = 0
+local function read()
+  reads = reads + 1
+  assert(reads <= 3)
+  if reads == 1 then return "x" end
+end
+local function check(value)
+  print(value)
+  return reads == 3
+end
+print(Retry(check, read))
+print(Drain(function() return nil, "lost" end))
+print(Scan(" @@ x", 1))
+print(Factory(false, "tag")(), Choose(true)("ok"))
+print(Converted(nil, "x"), Separate(false, ""))
+function Settings() return { key = "id" } end
+function Read(key) return key end
+function Finish(value) return value .. "!" end
+print(Fetch(), Updated(Settings, Read, Finish))"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/guard_registers.lua"),
         r#"
 local function record(key) print(key) return key end

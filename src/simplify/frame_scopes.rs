@@ -179,7 +179,7 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
         .or_else(|| {
           if self.roundtrip && self.captured_reuse.is_none() {
             concat_frame(statement)
-              .or_else(|| guarded_call_frame(statement))
+              .or_else(|| guarded_operand_frame(statement))
               .or_else(|| guarded_return_base(statement))
               .or_else(|| {
                 // A field load can open a new local in the first slot
@@ -250,7 +250,7 @@ fn concat_frame(statement: &Stmt) -> Option<usize> {
   }
 }
 
-fn guarded_call_frame(statement: &Stmt) -> Option<usize> {
+fn guarded_operand_frame(statement: &Stmt) -> Option<usize> {
   let Stmt::If(
     test @ (Expr::Reg(_) | Expr::RetainedLocal(_) | Expr::Binary("and" | "or", ..)),
     yes,
@@ -259,12 +259,17 @@ fn guarded_call_frame(statement: &Stmt) -> Option<usize> {
   else {
     return None;
   };
-  let ([Stmt::Call { base, .. }], []) = (yes.as_slice(), no.as_slice()) else {
+  let [guarded] = yes.as_slice() else {
     return None;
   };
-  // The guard can use temporary operands. If it reads only lower
-  // locals, the guarded call still identifies the first free slot.
-  (test.reads() & !Live::below(*base) == Live::EMPTY).then_some(*base)
+  let base = operand_frame_base(guarded)?;
+  if !no.is_empty() && !matches!(no.as_slice(), [other] if operand_frame_base(other) == Some(base))
+  {
+    return None;
+  }
+  // Each nonempty arm must allocate at the same base, and the guard
+  // can only read locals that remain in scope below it.
+  (test.reads() & !Live::below(base) == Live::EMPTY).then_some(base)
 }
 
 impl PlanFrameScopes {
@@ -279,7 +284,11 @@ impl PlanFrameScopes {
     let span = declaration.at..end;
     let reused = !Live::below(base);
     let enclosing = live & !declaration.occupied_before;
-    if live & reused != Live::EMPTY || self.roundtrip && enclosing != Live::EMPTY {
+    // At entry, Lua can omit LOADNIL for every local below the first
+    // allocation. The renderer declares these slots before the block.
+    let entry_slots =
+      span.start == 0 && declaration.occupied_before | enclosing == Live::below(base);
+    if live & reused != Live::EMPTY || self.roundtrip && enclosing != Live::EMPTY && !entry_slots {
       return None;
     }
     let [Stmt::Set(_, values), uses @ ..] = &body[span.clone()] else {
@@ -338,7 +347,11 @@ impl PlanFrameScopes {
     let nested_declarations = self.roundtrip
       && matches!(values.as_slice(), [Expr::Table { .. }])
       && uses.first().and_then(Stmt::local_initializer) == Some(slot(top));
-    let later_bindings = if computed_frame || self.captured_reuse.is_some() || nested_declarations {
+    let later_bindings = if computed_frame
+      || self.captured_reuse.is_some()
+      || nested_declarations
+      || self.roundtrip && enclosing != Live::EMPTY
+    {
       let declarations = frame_declarations(declaration, top, uses)?;
       // Computed initializers can occupy registers that look like
       // temporary writes. Require an allocation above all the inferred
@@ -364,7 +377,11 @@ impl PlanFrameScopes {
     Some(FrameScopeExit {
       span,
       bindings: declaration.bindings,
-      enclosing,
+      enclosing: if self.roundtrip {
+        Live::EMPTY
+      } else {
+        enclosing
+      },
       later_bindings,
     })
   }

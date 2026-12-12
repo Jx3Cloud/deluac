@@ -1443,7 +1443,7 @@ fn places_nil_locals_before_guarded_returns() -> Result<()> {
 }
 
 #[test]
-fn solver_recovers_boolean_conversion_after_short_circuiting() -> Result<()> {
+fn recovers_boolean_conversion_after_short_circuiting_without_search() -> Result<()> {
   let sample = r#"
     function Includes(class, mixin)
       CheckClass(class)
@@ -1481,18 +1481,7 @@ fn solver_recovers_boolean_conversion_after_short_circuiting() -> Result<()> {
     assert(result == "check,check,super,super,empty,check,super,super,missing,check,false,true")
     return result
   "#;
-  check(sample, exercise, &[])?;
-  let lua = Lua::new();
-  let original = lua.load(sample).into_function()?.dump(true);
-  let chunk = Chunk::decode(&original)?;
-  let solved = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
-  let source = String::from_utf8(solved.source)?;
-  assert!(solved.solved, "{source}");
-  compare_executable(&chunk.main, &solved.compiled.main, &source);
-  assert_eq!(run(source.as_bytes(), exercise)?, run(&original, exercise)?);
-  Ok(())
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -2493,7 +2482,7 @@ fn retains_the_first_assigned_call_result_for_a_following_guard() -> Result<()> 
 }
 
 #[test]
-fn solver_declares_a_fresh_local_for_alternative_closures() -> Result<()> {
+fn declares_a_fresh_local_for_alternative_closures_without_search() -> Result<()> {
   let sample = r#"
     function MakeFormatter(prefix, force)
       local format
@@ -2518,7 +2507,7 @@ fn solver_declares_a_fresh_local_for_alternative_closures() -> Result<()> {
     assert(modern("two") == "M[two]" and forced("three") == "F[three]")
     return legacy("left") .. modern("right")
   "#;
-  check_solved_roundtrip(sample, exercise)
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -10614,6 +10603,11 @@ fn keeps_verified_source_when_an_earlier_prototype_cannot_roundtrip() -> Result<
     function Second(view, allowed, active)
       view:Show(not not (allowed and active))
     end
+    function Apply(row, destination, callback)
+      local receiver = destination[row.group] or {}
+      receiver[row.slot] = row.value
+      callback(row, row.slot)
+    end
     function Done()
       return true
     end
@@ -10629,7 +10623,7 @@ fn keeps_verified_source_when_an_earlier_prototype_cannot_roundtrip() -> Result<
   let source = String::from_utf8(result.source)?;
   assert!(!result.solved && result.attempts >= 2, "{source}");
   assert!(chunk.main.children[0].constants != result.compiled.main.children[0].constants);
-  for i in [1, 2] {
+  for i in 1..chunk.main.children.len() {
     compare_executable(
       &chunk.main.children[i],
       &result.compiled.main.children[i],
@@ -18289,6 +18283,52 @@ fn recovers_parallel_field_results_across_lower_register_writes() -> Result<()> 
     return 'checked'
     "#;
   check_without_search(&sample, exercise)
+}
+
+#[test]
+fn keeps_loop_and_branch_bindings_until_their_guarded_exits() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/guarded_exits.lua"),
+    r#"
+      local calls = 0
+      assert(Drain(function()
+        calls = calls + 1
+        assert(calls <= 2)
+        if calls == 2 then return "" end
+        return "packet"
+      end))
+      local ok, err = Drain(function() return nil, "timeout" end)
+      assert(ok == nil and err == "timeout")
+      local at, value = Scan(" @@ x", 1)
+      assert(at == 5 and value == 120)
+      assert(Scan(" @@ ", 1) == nil)
+      local events = {}
+      local function check(v)
+        events[#events + 1] = tostring(v)
+        return #events == 3
+      end
+      local reads = 0
+      assert(Retry(check, function()
+        reads = reads + 1
+        assert(reads <= 3)
+        if reads == 1 then return reads end
+      end))
+      assert(reads == 3 and table.concat(events, ",") == "1,false,false")
+      for _, factory in ipairs({Factory, Choose}) do
+        assert(factory(true, "key")("value") == "value")
+        assert(factory(false, "key")("value") == "key")
+      end
+      assert(Converted(0, "x") == true and Converted(nil, "x") == false)
+      assert(Separate(nil, "") == true and Separate(true, "z") == false)
+      function Settings() return { key = "id" } end
+      function Read(key) return key end
+      function Finish(value) return "[" .. value .. "]" end
+      assert(Fetch() == "[id]" and Updated(Settings, Read, Finish) == "[id]")
+      function Settings() return {} end
+      assert(next(Fetch()) == nil and next(Updated(Settings, Read, Finish)) == nil)
+      return table.concat(events, ",")
+    "#,
+  )
 }
 
 #[test]

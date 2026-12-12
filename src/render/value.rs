@@ -54,16 +54,6 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> bool> Plan<Choose> for PlanReturn<'st
             return Some(ReturnPlan::Array { first, fields });
           }
         }
-        if let Some(coerced) = whole_boolean(
-          value,
-          target,
-          &n.f.code,
-          |word| matches!(fields(word), (30, result, 2, ..) if result == target),
-        ) {
-          if choose(LayoutChoice::BooleanReturn) {
-            return Some(ReturnPlan::Value(coerced));
-          }
-        }
         let bound = frame.locals.contains(target);
         if (bound || matches!(value, Expr::Reg(_) | Expr::RetainedLocal(_)))
           && !(n.captured | frame.cells).contains(target)
@@ -112,7 +102,7 @@ pub(super) fn call(
   code: &[u32],
   choose: impl FnOnce(LayoutChoice) -> bool,
 ) -> Option<Expr> {
-  boolean_call_argument(expression, code).filter(|_| choose(LayoutChoice::BooleanCallArgument))
+  boolean_call_argument(expression, code).filter(|_| !choose(LayoutChoice::BooleanCallArgument))
 }
 
 pub(super) fn false_fallback_values(
@@ -136,10 +126,17 @@ fn whole_boolean(
   code: &[u32],
   consumes_result: impl Fn(u32) -> bool,
 ) -> Option<Expr> {
-  fn strip(value: &Expr, changed: &mut bool) -> Expr {
-    match value {
+  fn strip(value: &Expr, changed: &mut bool) -> Option<Expr> {
+    Some(match value {
       Expr::Binary(op @ ("and" | "or"), left, right, _) => {
-        binary(op, strip(left, changed), strip(right, changed))
+        binary(op, strip(left, changed)?, strip(right, changed)?)
+      }
+      // A NOT instruction followed by a test of its result records
+      // conversion of that operand before evaluating the next one.
+      Expr::Unary(UnaryOp::Not, inner)
+        if matches!(inner.as_ref(), Expr::Unary(UnaryOp::MaterializedNot, _)) =>
+      {
+        return None
       }
       Expr::Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) => match inner.as_ref() {
         Expr::Unary(UnaryOp::Not | UnaryOp::MaterializedNot, operand) => {
@@ -149,7 +146,7 @@ fn whole_boolean(
         _ => value.clone(),
       },
       _ => value.clone(),
-    }
+    })
   }
 
   // Lua can leave the final operand's two NOTs before the short-circuit
@@ -168,7 +165,7 @@ fn whole_boolean(
     return None;
   }
   let mut changed = false;
-  let inner = strip(value, &mut changed);
+  let inner = strip(value, &mut changed)?;
   // Each and/or edge only tests truthiness. One outer conversion preserves
   // both the short-circuit order and the strict boolean result.
   let result = Expr::Unary(
@@ -198,10 +195,11 @@ fn boolean_call_argument(call: &Expr, code: &[u32]) -> Option<Expr> {
   })
 }
 
-pub(super) fn assigned_boolean<'stmt>(
+pub(super) fn returned_boolean<'stmt>(
   statement: &'stmt Stmt,
   node: &Node,
   frame: &RegisterFrame,
+  choose: impl FnOnce(LayoutChoice) -> bool,
 ) -> Option<ReturnPlan<'stmt>> {
   let Stmt::Return {
     base: Some(target),
@@ -215,15 +213,25 @@ pub(super) fn assigned_boolean<'stmt>(
   };
   // Lua wrote the boolean into an existing local before returning it.
   // Returning the expression directly would allocate above that local.
-  (frame.locals.contains(*target)
+  if frame.locals.contains(*target)
     && !(node.captured | frame.cells).contains(*target)
     && value.is_boolean()
-    && return_local_write(&node.f.code, *target, value))
-  .then_some(ReturnPlan::Local {
-    target: *target,
+    && return_local_write(&node.f.code, *target, value)
+  {
+    return Some(ReturnPlan::Local {
+      target: *target,
+      value,
+      declare: false,
+    });
+  }
+  whole_boolean(
     value,
-    declare: false,
-  })
+    *target,
+    &node.f.code,
+    |word| matches!(fields(word), (30, result, 2, ..) if result == *target),
+  )
+  .filter(|_| !choose(LayoutChoice::BooleanReturn))
+  .map(ReturnPlan::Value)
 }
 
 fn return_local_write(code: &[u32], dst: usize, value: &Expr) -> bool {

@@ -604,6 +604,11 @@ fn solver_preserves_receiver_scope_and_parallel_evaluation() -> Result<()> {
     function SetEnabled(view, allowed, active)
       view:Enable(not not (allowed and active))
     end
+    function Update(row, destination, callback)
+      local receiver = destination[row.group] or {}
+      receiver[row.slot] = row.value
+      callback(row, row.slot)
+    end
   "#,
     )
     .into_function()?
@@ -628,12 +633,12 @@ fn solver_preserves_receiver_scope_and_parallel_evaluation() -> Result<()> {
   assert_eq!(row["status"], "different");
   let differing = row["prototype_differences"].as_array().unwrap();
   assert_eq!(differing.len(), 1);
-  assert_eq!(differing[0]["prototype"], "main.5");
-  assert_eq!(row["ir"]["first_difference"], "main.5");
+  assert_eq!(differing[0]["prototype"], "main.6");
+  assert_eq!(row["ir"]["first_difference"], "main.6");
   let direct = run(&["--source"])?;
   assert!(direct.status.success(), "{:?}", direct.stderr);
   let direct = std::str::from_utf8(&direct.stdout)?;
-  assert!(direct.contains("-- Executable bytecode: different (first at main.5)"));
+  assert!(direct.contains("-- Executable bytecode: different (first at main.6)"));
   assert!(direct
     .lines()
     .any(|line| line.starts_with("-- IR:") && line.contains("resolved=different")));

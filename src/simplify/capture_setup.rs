@@ -466,6 +466,7 @@ mod tests {
             prototype: 0,
             captures: vec![Capture::Local(1)],
             recursive_declaration: false,
+            tested: false,
           }],
         ),
         Stmt::Set(

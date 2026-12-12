@@ -54,6 +54,7 @@ pub(crate) enum Expr {
     prototype: usize,
     captures: Vec<Capture>,
     recursive_declaration: bool,
+    tested: bool,
   },
 }
 
