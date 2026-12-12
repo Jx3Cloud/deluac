@@ -94,8 +94,10 @@ impl ReleaseGuardTemporaries {
     let (Stmt::Set(to, from), Stmt::If(_, yes, no)) = (prior, &*guard) else {
       return false;
     };
-    let ([Reg(r)], [value @ (Call(..) | Method(..) | Field(..))]) =
-      (to.as_slice(), from.as_slice())
+    let (
+      [Reg(r)],
+      [value @ (Call(..) | Method(..) | Field(..) | Global(_) | Up(_) | Unary(..) | Binary(..))],
+    ) = (to.as_slice(), from.as_slice())
     else {
       return false;
     };
@@ -104,7 +106,9 @@ impl ReleaseGuardTemporaries {
     }
     let reuses = [yes, no].into_iter().any(|arm| match arm.first() {
       Some(Stmt::Locals(slots, ..)) => slots.contains(*r),
-      Some(stmt) => stmt.closure_initializer() == Some(*r),
+      Some(stmt) => {
+        stmt.closure_initializer() == Some(*r) || super::operand_frame_base(stmt) == Some(*r)
+      }
       None => false,
     });
     reuses && super::substitute(guard, *r, value, self.captured)

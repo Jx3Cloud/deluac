@@ -46,9 +46,56 @@ fn repeat_closes(words: &[u32], pc: usize, base: usize, target: usize) -> bool {
 }
 
 struct LoopClose {
-  first_local: usize,
+  // Level of the narrower of two jumps threaded to the loop latch.
+  inner_base: usize,
   captured: bool,
   captured_above: Option<usize>,
+}
+
+// Two jumps can both close the loop body when only an inner branch
+// creates the captures. Lua threads the branch close through the body
+// close, replacing its level. Recover the first local initialized after
+// the guard when the closure has bindings on both sides of that level.
+fn nested_loop_close(
+  words: &[u32],
+  captures: &[Option<usize>; 256],
+  start: usize,
+  end: usize,
+  first: usize,
+) -> Option<LoopClose> {
+  let closes_body = |pc| {
+    matches!(fields(words[pc]), (23, a, ..) if a == first + 1)
+      && jump_target(words, pc) == Some(end)
+  };
+  if !closes_body(end - 2) || !closes_body(end - 1) {
+    return None;
+  }
+  let capture = captures[first..]
+    .iter()
+    .flatten()
+    .copied()
+    .filter(|&at| at >= start)
+    .min()?;
+  let guard = (start + 1..capture)
+    .rev()
+    .find(|&pc| closes_body(pc) && matches!(words[pc - 1] & 63, 24..=28))?;
+  // Only instructions that begin an expression with a register write
+  // can establish the inner level. Stores and tests carry other operands.
+  let (0..=7 | 11..=22 | 37 | 38, inner, ..) = fields(words[guard + 1]) else {
+    return None;
+  };
+  let captured = |slot: &Option<usize>| slot.is_some_and(|at| at >= start);
+  if inner <= first
+    || !captures[first..inner].iter().any(captured)
+    || !captures[inner..].iter().any(captured)
+  {
+    return None;
+  }
+  Some(LoopClose {
+    inner_base: inner,
+    captured: false,
+    captured_above: Some(capture),
+  })
 }
 
 // A loop closing its variables and its body can have two JMPs with the
@@ -74,13 +121,22 @@ fn loop_closes(f: &Function, words: &[u32]) -> BTreeMap<usize, LoopClose> {
       34 => (base + 3 + count, pc + 1),
       _ => continue,
     };
-    if pc < 2
-      || first_local >= 256
-      || !matches!(fields(words[pc - 1]), (23, a, ..) if a == base + 4)
-    {
+    if pc < 2 || first_local >= 256 {
       continue;
     }
+    let (23, level, ..) = fields(words[pc - 1]) else {
+      continue;
+    };
     if let Some(start) = jump_target(words, latch) {
+      if level == first_local + 1 {
+        if let Some(close) = nested_loop_close(words, &last_capture, start, pc, first_local) {
+          closes.insert(pc, close);
+        }
+        continue;
+      }
+      if level != base + 4 {
+        continue;
+      }
       let captured = last_capture[first_local].is_some_and(|at| at >= start);
       // An uncaptured local may occupy the first slot. A capture above
       // it can still prove that a later guard leaves the body scope.
@@ -93,7 +149,7 @@ fn loop_closes(f: &Function, words: &[u32]) -> BTreeMap<usize, LoopClose> {
       closes.insert(
         pc,
         LoopClose {
-          first_local,
+          inner_base: first_local,
           captured,
           captured_above,
         },
@@ -153,7 +209,7 @@ fn arm_closes(words: &[u32], loops: &BTreeMap<usize, LoopClose>) -> BTreeMap<usi
       Some((23, other, ..)) if base == other && target > pc + 3 => {
         if let (Some(&first), Some(scope)) = (arms.get(&(pc + 2)), loops.get(&target)) {
           exits.insert(key, (Some(first), pc));
-          shared.insert(pc, ArmExit::Close(scope.first_local));
+          shared.insert(pc, ArmExit::Close(scope.inner_base));
         }
       }
       _ => {}
@@ -200,7 +256,7 @@ fn emit_close(
         let nested = target >= 3 && closes_at(target - 3) && standalone(target - 3);
         let inner = target - if nested { 3 } else { 2 };
         if pc >= inner {
-          code.push(abc(35, scope.first_local, 0, 0));
+          code.push(abc(35, scope.inner_base, 0, 0));
           return Ok(None);
         }
         let entered = scope.captured_above.is_some_and(|at| at < pc) || !nested && scope.captured;

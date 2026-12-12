@@ -597,6 +597,32 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/captured_calls.lua"),
+        r#"
+local data = {value = 4, values = {3}}
+local describe = Factory(function(_, t) return t end, data)
+data.value = 6
+print(describe())
+local function invoke(f) return f() end
+print(Dispatch(function() return data end, invoke))
+print(Forward(function() return false end, invoke)())
+local rows = {{name = "A"}, {}, {name = "C", last = true}, {name = "D"}}
+local function select_row(label) return label ~= nil, label end
+local function read(row) return row.name end
+local function note(row) return row.name:lower() end
+local list = CollectRows(rows, select_row, read, note)
+local index = IndexRows(rows, select_row, read, note)
+print(list.D, list.C(), list.A())
+print(index.A(), index.D())
+local saved = {}
+function probe(f) saved[#saved + 1] = f return f() == "a" end
+print(FilterRows(rows, select_row, read, note).name)
+print(saved[1](), saved[2]())"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/local_groups.lua"),
         r#"
 print(FormatRow({name = "a", x = 2, y = 3}))

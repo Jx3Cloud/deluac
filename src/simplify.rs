@@ -141,7 +141,7 @@ pub fn block(
     try_register_lifetimes,
     ..Simplification::new(constants, cells, parameters, optimization)
   };
-  fold_captured_calls(body, constants, cells);
+  fold_captured_calls(body, Live::EMPTY, Live::EMPTY, &settings);
   if optimization == OptimizationLevel::Roundtrip {
     if let Some(init @ Stmt::Set(targets, _)) = body.first() {
       if matches!(targets.first(), Some(Reg(first)) if parameters == Live::below(*first)) {
@@ -189,7 +189,7 @@ fn simplify_capture_scope(
   settings: &Simplification<'_>,
 ) {
   if fresh_captures != Live::EMPTY {
-    fold_captured_calls(body, settings.constants, settings.cells);
+    fold_captured_calls(body, exit, on_break, settings);
     if settings.optimization == OptimizationLevel::Roundtrip && declared != Live::EMPTY {
       retain_surplus_initializers(body, declared, exit, on_break);
     }
@@ -234,4 +234,9 @@ fn simplify_with_prepared_suffix(
 ) {
   simplify_children(body, exit, on_break, pins, settings, suffix);
   rewrite::block(body, exit, on_break, pins, settings);
+  if settings.optimization == OptimizationLevel::Roundtrip && pins != Live::EMPTY {
+    // Revisit call operands after constructors and their nested closures
+    // have collapsed into single arguments.
+    fold_captured_calls(body, exit, on_break, settings);
+  }
 }

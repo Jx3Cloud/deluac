@@ -251,17 +251,24 @@ impl Plan<CapturedCallOperands<'_>> for PlanCapturedCallOperands {
     let Call(callee, args, base) = call else {
       return None;
     };
-    if !matches!(callee.as_ref(), Reg(r) if r == base)
+    // A simplified argument can already be independent of the call's
+    // temporary registers. The rest must still occupy their own slots.
+    let temps = !Live::below(*base);
+    let in_place = |value: &Expr, slot: usize| {
+      matches!(value, Reg(r) if *r == slot) || value.reads() & temps == Live::EMPTY
+    };
+    if !in_place(callee, *base)
       || !args.iter().enumerate().all(|(i, arg)| {
-        matches!(arg, Reg(r) if *r == base + i + 1)
-          || i + 1 == args.len() && matches!(arg, Spread(_))
+        in_place(arg, base + i + 1) || i + 1 == args.len() && matches!(arg, Spread(_))
       })
     {
       return None;
     }
-    let temps = !Live::below(*base);
     let blocked = open | live_after | cells;
     let mut remaining = call.reads() & temps;
+    if remaining == Live::EMPTY {
+      return None;
+    }
     let mut expression = Stmt::Return {
       base: None,
       values: vec![call.clone()],
@@ -350,31 +357,44 @@ fn captured_call_operand<'a>(
   Some((*owner, Cow::Owned(values.pop()?)))
 }
 
-// Assemble calls with captured arguments before splitting the block by
-// upvalue lifetime. Lua can reuse the callable's slot for a result that
-// becomes captured later in the block.
-pub(super) fn fold_captured_calls(body: &mut Vec<Stmt>, constants: &[Constant], cells: Live) {
-  let Some(first) = body.iter().position(|stmt| {
-    matches!(single_store(stmt),
-    Some((Reg(_), closure @ Closure { .. })) if closure.reads() != Live::EMPTY)
-  }) else {
+// An operand slot may become captured after the call. Only closures
+// already open here can prevent us from folding its setup. Respect the
+// enclosing block's exits when this runs on an individual arm or loop.
+pub(super) fn fold_captured_calls(
+  body: &mut Vec<Stmt>,
+  exit: Live,
+  on_break: Live,
+  settings: &Simplification<'_>,
+) {
+  if body.len() < 2 || !body[1..].iter().any(|stmt| staged_call(stmt).is_some()) {
     return;
-  };
+  }
+  let Simplification {
+    constants,
+    cells,
+    optimization,
+    ..
+  } = *settings;
+  let mut has_captures = false;
   let mut open = Live::EMPTY;
   let open_before = body
     .iter()
     .map(|stmt| {
       let before = open;
       open |= new_captures(stmt);
+      has_captures |= open != Live::EMPTY;
       if let Stmt::Close { slots, .. } = stmt {
         open &= !*slots;
       }
       before
     })
     .collect::<Vec<_>>();
-  let mut after = open;
+  if !has_captures {
+    return;
+  }
+  let mut after = open | exit;
   let mut index = body.len();
-  while index > first {
+  while index > 1 {
     index -= 1;
     let plan = staged_call(&body[index]).and_then(|(call, results)| {
       PlanCapturedCallOperands.plan(CapturedCallOperands {
@@ -384,7 +404,7 @@ pub(super) fn fold_captured_calls(body: &mut Vec<Stmt>, constants: &[Constant], 
         live_after: after & !results,
         cells,
         constants,
-        require_argument_capture: true,
+        require_argument_capture: optimization != OptimizationLevel::Roundtrip,
       })
     });
     if let Some((start, call)) = plan {
@@ -397,7 +417,7 @@ pub(super) fn fold_captured_calls(body: &mut Vec<Stmt>, constants: &[Constant], 
       body.drain(start..index);
       index = start;
     }
-    after = live_in(&body[index], after, Live::EMPTY);
+    after = live_in(&body[index], after, on_break);
   }
 }
 

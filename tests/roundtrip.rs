@@ -2739,6 +2739,42 @@ fn rebinds_a_register_after_its_closure_scope_ends_without_search() -> Result<()
 }
 
 #[test]
+fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
+  let exercise = r#"
+    local data = {value = 1}
+    local describe = Factory(function(_, t) return t end, data)
+    data.value = 2
+    local name, value = describe()
+    assert(name == "default" and value == 2)
+    local function invoke(f) return f() end
+    local function yes() return true end
+    assert(Forward(yes, invoke) == yes)
+    assert(Forward(function() return false end, invoke)() == false)
+    local seen
+    data.values = {}
+    assert(Dispatch(function() return data end, function(f) seen = f end))
+    data.values[1] = 3
+    assert(seen() == data and Dispatch(seen, invoke) == 3)
+    local rows = {{name = "A"}, {}, {name = "C", last = true}, {name = "D"}}
+    local function select_row(label) return label ~= nil, label end
+    local function read(row) return row.name end
+    local function note(row) return row.name:lower() end
+    local list = CollectRows(rows, select_row, read, note)
+    local index = IndexRows(rows, select_row, read, note)
+    assert(list.D == nil and list.C() == "C" and index.A() == "a" and index.D() == "d")
+    local saved = {}
+    function probe(f)
+      saved[#saved + 1] = f
+      return f() == "a"
+    end
+    assert(FilterRows(rows, select_row, read, note) == rows[1])
+    assert(#saved == 3 and saved[1]() == "d" and saved[2]() == "c")
+    return table.concat({list.A()}, ",")
+  "#;
+  check_without_search(include_str!("corpus/fixtures/captured_calls.lua"), exercise)
+}
+
+#[test]
 fn preserves_local_groups_across_calls_and_loop_iterations() -> Result<()> {
   let exercise = r#"
     local row = {name = "a", x = 2, y = 3, active = true}

@@ -376,7 +376,7 @@ impl Transform<&mut Vec<Stmt>> for RecoverCloseScopes<'_> {
       ..Simplification::new(constants, Live::EMPTY, Live::EMPTY, optimization)
     };
     if try_capture_scopes {
-      fold_captured_calls(body, constants, Live::EMPTY);
+      fold_captured_calls(body, Live::EMPTY, Live::EMPTY, &settings);
     }
     trim_closes(body, Live::EMPTY, Live::EMPTY, None, &settings);
     if optimization == OptimizationLevel::Roundtrip {
