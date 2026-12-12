@@ -715,7 +715,6 @@
     "samples": [
       "kong/kong/resty/ctx.lua",
       "kulala.nvim/lua/kulala/ui/request_manager.lua",
-      "lua_cliargs/src/cliargs/utils/disect.lua",
       "lua_cliargs/src/cliargs/utils/disect_argument.lua",
       "nvim-lspconfig/lsp/matlab_ls.lua"
     ]
@@ -1397,8 +1396,8 @@
     ]
   },
   {
-    "prototypes": ["main.5","main.30","main.55"],
-    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "prototypes": ["main.5","main.55"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "mini.nvim/lua/mini/completion.lua"
     ]
@@ -1489,8 +1488,8 @@
     ]
   },
   {
-    "prototypes": ["main.5","main.8","main.29","main.50","main.64","main.65","main.99","main.126","main.172"],
-    "counts": {"signature":5,"instructions":9,"constants":7,"child_count":0},
+    "prototypes": ["main.5","main.8","main.50","main.64","main.65","main.99","main.126","main.172"],
+    "counts": {"signature":4,"instructions":8,"constants":6,"child_count":0},
     "samples": [
       "mini.nvim/lua/mini/pick.lua"
     ]
@@ -1887,8 +1886,8 @@
     ]
   },
   {
-    "prototypes": ["main","main.2","main.31","main.31.0","main.39","main.40","main.47"],
-    "counts": {"signature":1,"instructions":7,"constants":0,"child_count":0},
+    "prototypes": ["main","main.2","main.31.0","main.39","main.40","main.47"],
+    "counts": {"signature":1,"instructions":6,"constants":0,"child_count":0},
     "samples": [
       "pgmoon/pgmoon/init.lua"
     ]

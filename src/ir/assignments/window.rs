@@ -3,16 +3,16 @@
 use super::{AssignmentFrame, AssignmentRewrite, PlanParallelAssignment};
 use crate::ir::frames::{staged_store, AnalyzeReusedOperandFrame};
 use crate::ir::origins::StatementOrigins;
-use crate::ir::{Lift, Stmt};
+use crate::ir::{Lift, LocalScopeEnd, Stmt};
 use crate::pass::{Analyze, Plan};
-use crate::registers::Registers;
+use crate::registers::{range, Registers};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(crate) enum AssignmentWindowRecovery {
-  #[default]
   Disabled,
   StagedResults,
+  #[default]
   PreparedOperands,
 }
 
@@ -102,9 +102,16 @@ impl Plan<(&[Stmt], &StatementOrigins, AssignmentOperandWindow)>
       let Some(rewrite) = plan.plan((body, origins)) else {
         continue;
       };
-      if matches!(&rewrite.statement, Stmt::Set(targets, _)
-        if targets.len() == staged || include_prepared && targets.len() == staged + 1)
-      {
+      let complete = match &rewrite.statement {
+        Stmt::Set(targets, _) => {
+          targets.len() == staged || include_prepared && targets.len() == staged + 1
+        }
+        Stmt::Locals(slots, _, LocalScopeEnd::BeforeReuse) if staged > 1 && base == rhs_base => {
+          *slots == range(base, base + staged)
+        }
+        _ => false,
+      };
+      if complete {
         return Some(rewrite);
       }
     }

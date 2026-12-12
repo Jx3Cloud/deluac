@@ -56,9 +56,7 @@ impl<'a> Node<'a> {
       .copied()
       .unwrap_or_default();
     let mut lift = Lift::new(f, optimization);
-    if options.assignment_windows != AssignmentWindowRecovery::Disabled {
-      lift.assignment_windows = options.assignment_windows;
-    }
+    lift.assignment_windows = options.assignment_windows;
     let mut has_explicit_close = false;
     for (pc, _) in lift.graph.iter() {
       if let Ok(instruction) = lift.graph.lift(pc) {

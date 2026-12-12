@@ -461,6 +461,21 @@ impl
       }),
     );
     body.truncate(origin.statement);
+    if lift.optimization == OptimizationLevel::Roundtrip
+      && matches!(rewrite.statement, Stmt::Set(..))
+    {
+      // Folding the stores hides the allocation above these locals.
+      // Their initializers can be dead when a later write replaces them.
+      for (slot, stmt) in (0..rewrite.base).rev().zip(body.iter_mut().rev()) {
+        let Stmt::Set(to, from) = stmt else { break };
+        if to.as_slice() != [Expr::Reg(slot)] {
+          break;
+        }
+        if let [value @ (Expr::K(_) | Expr::Bool(_) | Expr::Nil)] = from.as_mut_slice() {
+          *value = Expr::RetainedInitializer(Box::new(std::mem::replace(value, Expr::Nil)));
+        }
+      }
+    }
     body.push(rewrite.statement);
     origins.complete_assignment(origin.statement);
     if origin.instruction == 0 {

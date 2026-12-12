@@ -6,7 +6,7 @@ use super::frames::{AnalyzeAdjacentValueFrames, AnalyzeStoreRun};
 use super::{
   binary, invert_guard, negate, retain_local_operand, Expr, Lift, OptimizationLevel, Stmt,
 };
-use crate::bytecode::{Arity, Operand, Operation, RegisterValue, Store, Values};
+use crate::bytecode::{Arity, BlockInstruction, Operand, Operation, RegisterValue, Store, Values};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{slot, Registers};
 use crate::structure::{AnalyzeValueRegion, ValueRegion, ValueTerm, ValueTest};
@@ -32,7 +32,8 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeTestSetBinding {
     // The compiler uses TEST when the tested value is already in the
     // result slot. A copy into a separate consumer frame can require the
     // source to remain a binding during source simplification.
-    let reads_choice = match lift.graph.lift(join).ok()?.operation {
+    let next = lift.graph.lift(join).ok()?;
+    let reads_choice = match next.operation {
       Operation::Return(Values {
         first,
         count: Arity::Fixed(1),
@@ -52,7 +53,18 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeTestSetBinding {
       } => source < first && first < dst && dst <= last,
       _ => false,
     };
-    reads_choice.then_some(source)
+    (reads_choice || lift.choice_starts_frame(next, dst)).then_some(source)
+  }
+}
+
+impl Lift<'_> {
+  pub(super) fn choice_starts_frame(&self, next: BlockInstruction<'_>, base: usize) -> bool {
+    next.value_destination() == Some(base + 1)
+      && self.live_at(next.end).contains(base)
+      && self
+        .graph
+        .at(next.pc)
+        .is_some_and(|step| step.flow.reads & !Registers::below(base) == Registers::EMPTY)
   }
 }
 
@@ -129,14 +141,20 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
       && lift
         .plain_jump_target(join)
         .is_some_and(|after| after > join + 1);
-    // The last RHS can be a short-circuit value prepared in place.
-    // Keep its producer available to the descending stores that consume
-    // the assignment's staged operands.
-    let staged_store = single_test_in_place
-      && (AnalyzeStoreRun { end })
-        .analyze((&*lift, join))
+    // A short-circuit expression can be the last RHS. Lua may pad it
+    // with nil before storing the prepared values from highest to lowest.
+    let staged_store = single_test_in_place && {
+      let (start, top) = match lift.graph.lift(join).map(|ins| (ins.end, ins.operation)) {
+        Ok((next, Operation::Clear { first, last })) if first == dst + 1 && next < end => {
+          (next, last)
+        }
+        _ => (join, dst),
+      };
+      (AnalyzeStoreRun { end })
+        .analyze((&*lift, start))
         .staged_sources
-        .is_some_and(|range| *range.end() == dst && *range.start() < dst);
+        .is_some_and(|range| *range.end() == top && *range.start() < dst)
+    };
     let ordered_store = single_test_in_place
       && lift.optimization == OptimizationLevel::Roundtrip
       && ordered_store_source(lift, first..join) == Some(dst);

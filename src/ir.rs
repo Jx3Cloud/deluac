@@ -228,10 +228,7 @@ impl<'a> Lift<'a> {
       graph,
       blocks: None,
       optimization,
-      assignment_windows: match optimization {
-        OptimizationLevel::Roundtrip => AssignmentWindowRecovery::Disabled,
-        OptimizationLevel::Readable => AssignmentWindowRecovery::PreparedOperands,
-      },
+      assignment_windows: AssignmentWindowRecovery::default(),
       open_at: std::cell::OnceCell::new(),
       loop_headers: std::cell::OnceCell::new(),
       loop_regions: std::collections::BTreeMap::new(),

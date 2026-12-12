@@ -1,4 +1,4 @@
-use super::{FixtureChecks, Fixtures};
+use super::{BytecodeExpectation::Exact, Fixtures};
 use anyhow::{bail, ensure, Context, Result};
 use mlua::Lua;
 
@@ -79,32 +79,26 @@ pub(super) fn fixtures() -> Result<Fixtures> {
   let mut fixtures = Fixtures::new();
   for row in MANIFEST.lines().filter(|line| !line.starts_with('#')) {
     let fields: Vec<_> = row.split('|').collect();
-    let [target, rhs, continuation, exact, different] = fields.as_slice() else {
+    let [target, rhs, continuation, preparations] = fields.as_slice() else {
       bail!("invalid operand replay row {row}");
     };
     let target = fragment(TARGETS, target)?;
     let rhs = fragment(VALUES, rhs)?;
     let continuation = fragment(CONTINUATIONS, continuation)?;
-    for (preparations, known_solved_difference) in [(*exact, false), (*different, true)] {
-      for preparation in preparations.split(',').filter(|name| !name.is_empty()) {
-        let preparation = fragment(PREPARATIONS, preparation)?;
-        let source = format!("{PROLOGUE}\n{target} = {rhs}\n{preparation}\n{continuation}\nend");
-        let checks = FixtureChecks {
-          known_solved_difference,
-          ..FixtureChecks::default()
-        };
-        ensure!(
-          fixtures.insert(source, checks).is_none(),
-          "duplicate operand replay case {row}"
-        );
-      }
+    for preparation in preparations.split(',').filter(|name| !name.is_empty()) {
+      let preparation = fragment(PREPARATIONS, preparation)?;
+      let source = format!("{PROLOGUE}\n{target} = {rhs}\n{preparation}\n{continuation}\nend");
+      ensure!(
+        fixtures.insert(source, Exact).is_none(),
+        "duplicate operand replay case {row}"
+      );
     }
   }
   // The controls keep explicit result locals live across their stores.
   for &(_, rhs) in VALUES {
     for &(_, continuation) in CONTINUATIONS {
       let source = format!("{PROLOGUE}\nlocal first, second = {rhs}\nout.second = second\nout.first = first\nif active then notify(out, first, second) end\n{continuation}\nend");
-      fixtures.insert(source, FixtureChecks::default());
+      fixtures.insert(source, Exact);
     }
   }
   ensure!(

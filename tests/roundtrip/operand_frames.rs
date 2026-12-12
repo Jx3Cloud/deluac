@@ -23,13 +23,15 @@ const GUARDED_CALL: &str =
 const CAPTURE_ASSIGNMENT: &str = "return function() return notify(out, slot, key) end";
 const CAPTURE_BRANCH: &str = "spare = delta\nreturn function() return emit(spare) end";
 
-#[derive(Default)]
-struct FixtureChecks {
-  require_plain_exact: bool,
-  known_solved_difference: bool,
+#[derive(Clone, Copy)]
+enum BytecodeExpectation {
+  Exact,
+  KnownDifference,
 }
 
-type Fixtures = BTreeMap<String, FixtureChecks>;
+use BytecodeExpectation::{Exact, KnownDifference};
+
+type Fixtures = BTreeMap<String, BytecodeExpectation>;
 type FixtureRunner = fn(&[u8], &str) -> Result<String>;
 
 #[derive(Default)]
@@ -62,7 +64,7 @@ fn executable_matches(original: &Function, rebuilt: &Function) -> bool {
 fn check_bytecode(
   sample: &str,
   exercise: &str,
-  checks: &FixtureChecks,
+  expectation: BytecodeExpectation,
   run: FixtureRunner,
 ) -> Result<(bool, bool)> {
   let lua = Lua::new();
@@ -73,7 +75,7 @@ fn check_bytecode(
   render_source(&original, &mut source, OptimizationLevel::Roundtrip)?;
   let plain = compile(&source)?;
   let plain_exact = executable_matches(&original.main, &plain.main);
-  if checks.require_plain_exact && !plain_exact {
+  if matches!(expectation, Exact) && !plain_exact {
     compare_executable(
       &original.main,
       &plain.main,
@@ -83,7 +85,7 @@ fn check_bytecode(
 
   let solved = solve_roundtrip(&original, compile)?;
   let solved_exact = executable_matches(&original.main, &solved.compiled.main);
-  if !checks.known_solved_difference && !solved_exact {
+  if matches!(expectation, Exact) && !solved_exact {
     compare_executable(
       &original.main,
       &solved.compiled.main,
@@ -108,10 +110,10 @@ fn check_fixtures(
     fixtures: fixtures.len(),
     ..BytecodeTotals::default()
   };
-  for (sample, checks) in fixtures {
+  for (sample, expectation) in fixtures {
     check_with_runner(&sample, exercise, &[], run).with_context(|| sample.clone())?;
     let (plain, solved) =
-      check_bytecode(&sample, exercise, &checks, run).with_context(|| sample.clone())?;
+      check_bytecode(&sample, exercise, expectation, run).with_context(|| sample.clone())?;
     counts.plain += usize::from(plain);
     counts.solved += usize::from(solved);
   }
@@ -131,12 +133,13 @@ fn check_repeated_patterns() -> Result<BytecodeTotals> {
   for family in repeated::families() {
     let mut fixtures = Fixtures::new();
     for (name, sample) in family.cases {
-      let checks = FixtureChecks {
-        known_solved_difference: known.remove(name.as_str()),
-        ..FixtureChecks::default()
+      let expectation = if known.remove(name.as_str()) {
+        KnownDifference
+      } else {
+        Exact
       };
       ensure!(
-        fixtures.insert(sample, checks).is_none(),
+        fixtures.insert(sample, expectation).is_none(),
         "duplicate fixture in {}",
         family.name
       );
@@ -194,26 +197,7 @@ fn assignment_fixtures() -> Fixtures {
       ] {
         let assignment = format!("{targets} = {rhs}");
         let sample = assignment_sample(&assignment, lower_write, continuation);
-        // These known differences involve a vararg window crossing a
-        // lower write, or repeated targets receiving padded or vararg results.
-        let vararg_window = matches!(
-          targets,
-          "out[key], key" | "out.first, out" | "out.first, slot"
-        ) && rhs == "input.first, ..."
-          && matches!(
-            continuation,
-            EARLY_RETURN | GUARDED_CALL | CAPTURE_ASSIGNMENT
-          );
-        let repeated_target = targets == "out[key], out[key]"
-          && matches!(rhs, "input.first" | "input.first, ...")
-          && matches!(continuation, EARLY_RETURN | CAPTURE_ASSIGNMENT);
-        fixtures.insert(
-          sample,
-          FixtureChecks {
-            known_solved_difference: vararg_window || repeated_target,
-            ..FixtureChecks::default()
-          },
-        );
+        fixtures.insert(sample, Exact);
       }
     }
   }
@@ -229,7 +213,7 @@ fn assignment_fixtures() -> Fixtures {
     "return function() return notify(out, first, second) end",
   ] {
     let sample = assignment_sample(assignment, "slot = input.replacement", continuation);
-    fixtures.insert(sample, FixtureChecks::default());
+    fixtures.insert(sample, Exact);
   }
 
   // Include the previously pinned solver layouts in the same fixture set.
@@ -247,7 +231,7 @@ fn assignment_fixtures() -> Fixtures {
     ),
   ] {
     let sample = assignment_sample(&format!("out[key], key = {rhs}"), lower_write, continuation);
-    fixtures.insert(sample, FixtureChecks::default());
+    fixtures.insert(sample, Exact);
   }
   for rhs in [
     "read(input), input.fallback",
@@ -263,7 +247,7 @@ fn assignment_fixtures() -> Fixtures {
         "slot = input.replacement",
         continuation,
       );
-      fixtures.insert(sample, FixtureChecks::default());
+      fixtures.insert(sample, Exact);
     }
   }
   fixtures
@@ -305,23 +289,10 @@ fn branch_fixtures() -> Fixtures {
       ] {
         for continuation in ["", "return state.value, spare"] {
           let sample = branch_sample(declaration, guard, guarded, continuation);
-          let forwarded_guard = declaration == "local spare = 0"
-            && guard == "delta and time"
-            && continuation.is_empty()
-            && matches!(
-              guarded,
-              "spare = delta\nemit(spare)" | "spare = delta\nreturn emit(spare)"
-            );
           let closure_exit = declaration == "local spare = 0"
             && guarded == CAPTURE_BRANCH
             && continuation.is_empty();
-          fixtures.insert(
-            sample,
-            FixtureChecks {
-              require_plain_exact: forwarded_guard,
-              known_solved_difference: closure_exit,
-            },
-          );
+          fixtures.insert(sample, if closure_exit { KnownDifference } else { Exact });
         }
       }
     }

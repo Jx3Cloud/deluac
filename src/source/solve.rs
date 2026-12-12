@@ -117,7 +117,7 @@ pub fn solve_roundtrip_with_encoding(
   };
   search.run(initial.sites)?;
   search.try_assignment_windows(AssignmentWindowRecovery::StagedResults)?;
-  search.try_assignment_windows(AssignmentWindowRecovery::PreparedOperands)?;
+  search.try_assignment_windows(AssignmentWindowRecovery::Disabled)?;
   Ok(search.result)
 }
 
@@ -407,8 +407,8 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
     if self.differences.is_empty() || !self.can_compile() {
       return Ok(());
     }
-    // Keep the verified prototypes and try the broader frame analysis
-    // only in the prototypes the existing layout search could not solve.
+    // Keep verified prototypes and try narrower assignment recovery
+    // only where the default operand reconstruction still differs.
     let choices = self.alternative_lift(|options| options.assignment_windows = recovery);
     let alternate = self.lift(&choices);
     let selected = self

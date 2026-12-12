@@ -242,6 +242,19 @@ fn stock_compiler_and_vm_preserve_evaluation_order_and_scope() -> Result<()> {
   let cases = [
     (
       concat!(
+        include_str!("corpus/fixtures/parallel_results.lua"),
+        r#"
+local row = {key = "left", first = 4, saved = 6, fallback = 2, replacement = 8}
+local out = setmetatable({}, {__newindex = function(_, k, v) print(k, v) end})
+Extra(out, row)
+Padded(out, row)
+print(select(3, Tail(out, row, false, 5)))
+print(select(2, Copies(out, row)))"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/forward_closures.lua"),
         r#"
 local read, value = Readers(4)

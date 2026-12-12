@@ -52,6 +52,15 @@ fn check_executable_roundtrip(sample: &str) -> Result<()> {
 }
 
 fn check_solved_roundtrip(sample: &str, exercise: &str) -> Result<()> {
+  check_solver_result(sample, exercise, true)
+}
+
+fn check_without_search(sample: &str, exercise: &str) -> Result<()> {
+  check_executable_roundtrip(sample)?;
+  check_solver_result(sample, exercise, false)
+}
+
+fn check_solver_result(sample: &str, exercise: &str, expect_search: bool) -> Result<()> {
   check(sample, exercise, &[])?;
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
@@ -60,7 +69,8 @@ fn check_solved_roundtrip(sample: &str, exercise: &str) -> Result<()> {
     Chunk::decode(&lua.load(source).into_function()?.dump(true))
   })?;
   let source = String::from_utf8(result.source)?;
-  assert!(result.solved, "{source}");
+  assert_eq!(result.solved, expect_search, "{source}");
+  assert_eq!(result.attempts > 0, expect_search, "{source}");
   compare_executable(&chunk.main, &result.compiled.main, &source);
   assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
   Ok(())
@@ -18198,7 +18208,46 @@ fn recovers_parallel_field_results_across_lower_register_writes() -> Result<()> 
     end
     return 'checked'
     "#;
-  check_solved_roundtrip(&sample, exercise)
+  check_without_search(&sample, exercise)
+}
+
+#[test]
+fn preserves_surplus_values_and_reverse_stores_in_parallel_assignments() -> Result<()> {
+  let sample = include_str!("corpus/fixtures/parallel_results.lua");
+  let exercise = r#"
+    local events = {}
+    local fields = {
+      key = "left", saved = 7, first = 3, preferred = false,
+      fallback = 6, replacement = 2,
+    }
+    local input = setmetatable({}, {__index = function(_, k)
+      events[#events + 1] = k
+      return fields[k]
+    end})
+    local out = setmetatable({}, {__newindex = function(_, k, v)
+      events[#events + 1] = k .. "=" .. tostring(v)
+    end})
+    local function expect(sequence)
+      assert(table.concat(events, ",") == sequence)
+      events = {}
+    end
+    local o, key, saved = Extra(out, input)
+    assert(o == out and key == "left" and saved == 7)
+    expect("key,saved,first,last=3,left=nil")
+    assert(select(3, Padded(out, input)) == nil)
+    expect("key,saved,first,preferred,fallback,last=6,left=3")
+    fields.preferred = 5
+    assert(select(3, Padded(out, input)) == nil)
+    expect("key,saved,first,preferred,last=5,left=3")
+    assert(select(3, Tail(out, input)) == nil)
+    expect("key,saved,first,left=3")
+    assert(select(3, Tail(out, input, false, 9)) == false)
+    expect("key,saved,first,left=3")
+    assert(select(2, Copies(out, input)) == 2)
+    expect("key,saved,left=left,replacement")
+    return "checked"
+  "#;
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -18222,7 +18271,7 @@ fn recovers_assignment_windows_with_saved_keys_and_direct_results() -> Result<()
       return out, slot, key
     end
   "#;
-  check_solved_roundtrip(
+  check_without_search(
     sample,
     r#"
       for _, active in ipairs({false, true}) do

@@ -8,6 +8,7 @@ use crate::bytecode::{Arity, Exit, Operation, Values};
 use crate::ir::Lift;
 use crate::pass::Analyze;
 use crate::registers::{slot, Registers};
+use crate::structure::AnalyzeValueRegion;
 
 pub(in crate::ir) struct AnalyzeReusedOperandFrame {
   pub base: usize,
@@ -43,7 +44,20 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeReusedOperandFrame {
         .any(|(_, writes)| writes & window != Registers::EMPTY)
       {
         if step.exit != Exit::Next {
-          return None;
+          let copy = lift.test_set_for_lift(pc)?.copy;
+          if copy.destination != self.base || copy.source >= self.base {
+            return None;
+          }
+          // The short-circuit value is the first operand of the new
+          // frame when an independent operand opens directly above it.
+          let choice =
+            AnalyzeValueRegion::new(&lift.graph, lift.blocks.as_ref()).analyze(pc..self.end)?;
+          let next = lift.graph.lift(choice.continuation).ok()?;
+          return (choice.result == self.base
+            && next.end <= self.end
+            && lift.choice_starts_frame(next, self.base)
+            && !lift.has_external_entry(pc, next.end))
+          .then_some(FramePathStep::Allocate(self.base));
         }
         // A write to the window needs evidence of allocation. A dead
         // result may still belong to a local whose slot stays reserved.

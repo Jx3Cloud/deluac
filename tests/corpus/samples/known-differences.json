@@ -482,7 +482,6 @@
     "samples": [
       "grug-far.nvim/lua/grug-far/actions/search.lua",
       "kong/kong/resty/ctx.lua",
-      "lua_cliargs/src/cliargs/utils/disect.lua",
       "lua_cliargs/src/cliargs/utils/disect_argument.lua",
       "nvim-lspconfig/lsp/matlab_ls.lua",
       "snacks.nvim/lua/snacks/util/lsp.lua"
@@ -1200,8 +1199,8 @@
     ]
   },
   {
-    "prototypes": ["main.5","main.30","main.55"],
-    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "prototypes": ["main.5","main.55"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "mini.nvim/lua/mini/completion.lua"
     ]
@@ -1567,8 +1566,8 @@
     ]
   },
   {
-    "prototypes": ["main.31","main.31.0","main.39","main.40","main.47","main.51"],
-    "counts": {"signature":1,"instructions":6,"constants":0,"child_count":0},
+    "prototypes": ["main.31.0","main.39","main.40","main.47","main.51"],
+    "counts": {"signature":1,"instructions":5,"constants":0,"child_count":0},
     "samples": [
       "pgmoon/pgmoon/init.lua"
     ]

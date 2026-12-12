@@ -210,26 +210,7 @@ fn staged_assignment(
           .iter()
           .all(|value| matches!(value, Reg(_) | RetainedLocal(_) | Nil))
       {
-        // A parallel assignment would write the final local directly.
-        // Staging the copies in a local scope preserves the original moves.
-        let registers = *base..*base + copied;
-        let mut statements = vec![Stmt::Set(registers.clone().map(Reg).collect(), values)];
-        statements.extend(
-          targets
-            .into_iter()
-            .zip(registers)
-            .rev()
-            .map(|(target, source)| {
-              let (Reg(slot) | RetainedLocal(slot)) = target else {
-                unreachable!()
-              };
-              Stmt::Set(vec![RetainedLocal(slot)], vec![Reg(source)])
-            }),
-        );
-        return Some((
-          start,
-          Stmt::Locals(temps, statements, LocalScopeEnd::BeforeReuse),
-        ));
+        return Some((start, scoped_copies(*base, targets, values)));
       }
       return Some((start, Stmt::Set(targets, values)));
     }
@@ -246,6 +227,29 @@ fn staged_assignment(
   targets.push(target.clone());
   values.push(value.clone());
   Some((start, Stmt::Set(targets, values)))
+}
+
+// A parallel assignment would write the final local directly. Staging
+// the copies in a local scope preserves the original moves and store order.
+fn scoped_copies(base: usize, targets: Vec<Expr>, values: Vec<Expr>) -> Stmt {
+  let end = base + targets.len();
+  let registers = base..end;
+  let mut statements = vec![Stmt::Set(registers.clone().map(Reg).collect(), values)];
+  statements.extend(
+    targets
+      .into_iter()
+      .zip(registers)
+      .rev()
+      .map(|(target, source)| {
+        let target = if let Reg(slot) = target {
+          RetainedLocal(slot)
+        } else {
+          target
+        };
+        Stmt::Set(vec![target], vec![Reg(source)])
+      }),
+  );
+  Stmt::Locals(range(base, end), statements, LocalScopeEnd::BeforeReuse)
 }
 
 fn staged_nil_padding(
@@ -783,6 +787,35 @@ pub(crate) fn retained_staged_stores(
   (reads(&values) & range(base, following_base) == Live::EMPTY).then_some((start, stores))
 }
 
+// Lua evaluates surplus expressions before the stores. Retain their
+// slots when a complete run of scalar producers extends past the last
+// staged result and none of the extra values can be observed afterward.
+fn surplus_assignment_values(
+  body: &[Stmt],
+  base: usize,
+  count: usize,
+  first_temporary: usize,
+  occupied: Live,
+) -> Option<(usize, Vec<Expr>)> {
+  let Stmt::Set(targets, _) = body.last()? else {
+    return None;
+  };
+  let Reg(last) = targets.last()? else {
+    return None;
+  };
+  let end = last + 1;
+  if count < 2 || end <= base + count || occupied & range(base + count, end) != Live::EMPTY {
+    return None;
+  }
+  let (start, values) = staged_assignment_values(body, base, end - base, false, None)?;
+  (values.len() == end - base
+    && reads(&values) & !Live::below(first_temporary) == Live::EMPTY
+    && values[count..]
+      .iter()
+      .all(|expr| matches!(expr, Nil | Reg(_) | RetainedLocal(_) | K(_) | Bool(_))))
+  .then_some((start, values))
+}
+
 pub(crate) fn parallel_assignment(
   body: &[Stmt],
   first_temporary: usize,
@@ -880,8 +913,40 @@ pub(crate) fn parallel_assignment(
     (reads(&values) & scratch == Live::EMPTY).then_some((start, values))
   };
   let before_stores = &body[..body.len() - staged_count];
-  let unchanged_parameter = Reg(0);
+  // A staged copy back to its original local can precede a store with
+  // observable effects. Preserve both operations in bytecode order.
+  if first_temporary == base && staged_count >= 2 && matches!(targets.last(), Some(Reg(_))) {
+    if let Some((start, values)) =
+      staged_assignment_values(before_stores, base, staged_count, false, None)
+    {
+      let (live, captured) = *registers_at_end;
+      if (live | captured) & scratch == Live::EMPTY
+        && values.len() == staged_count
+        && values
+          .iter()
+          .all(|v| matches!(v, Reg(src) | RetainedLocal(src) if *src < base))
+        && matches!((targets.last(), values.last()),
+          (Some(Reg(dst)), Some(Reg(src) | RetainedLocal(src))) if src == dst)
+      {
+        return Some((
+          start,
+          scoped_copies(base, targets.into_iter().cloned().collect(), values),
+        ));
+      }
+    }
+  }
   let staged = operands(before_stores, targets.last().copied(), Live::EMPTY).or_else(|| {
+    let (live, captured) = *registers_at_end;
+    surplus_assignment_values(
+      before_stores,
+      base,
+      staged_count,
+      first_temporary,
+      live | captured,
+    )
+  });
+  let unchanged_parameter = Reg(0);
+  let staged = staged.or_else(|| {
     let parameters = entry_parameters?;
     if parameters == 0
       || first_temporary != base
@@ -910,12 +975,19 @@ pub(crate) fn parallel_assignment(
   let (producer, values) = if let Some((producer, mut values)) = staged {
     // The compiler stores the padded values from registers. Supplying
     // an explicit last nil could instead make the final SETTABLE use RK.
-    use_assignment_padding(&mut values, staged_count);
+    if values.len() <= staged_count {
+      use_assignment_padding(&mut values, staged_count);
+    }
     (producer, values)
   } else {
     let (last, before_last) = before_stores.split_last()?;
     let (target, value) = single_store(last)?;
-    if !valid_staged_target(target, base, first_temporary) || matches!(value, Varargs | Spread(_)) {
+    // A fixed one-result VARARG can write the final local directly.
+    // A spread would change how many results the assignment consumes.
+    if !valid_staged_target(target, base, first_temporary)
+      || matches!(value, Spread(_))
+      || matches!(value, Varargs) && !matches!(target, Reg(_))
+    {
       return None;
     }
     let staged = match operands(before_last, None, value.reads()) {
@@ -923,7 +995,12 @@ pub(crate) fn parallel_assignment(
         if matches!(values.last(), Some(Spread(_))) {
           return None;
         }
-        values.push(value.clone());
+        // This copy reads a binding below the temporary frame. Inlining
+        // its initializer would shift the operands that were just staged.
+        values.push(match value {
+          Reg(src) if *src < first_temporary => RetainedLocal(*src),
+          _ => value.clone(),
+        });
         (producer, values)
       }
       None if matches!(target, Reg(slot) if *slot < first_temporary) => {
