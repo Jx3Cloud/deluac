@@ -3,7 +3,7 @@ use super::branches::BranchStep;
 use super::guards::invert_guard;
 use super::{
   binary, boolean, negate, regs, retain_local_operand, Expr, Lift, LocalScopeEnd,
-  OptimizationLevel, Stmt,
+  OptimizationLevel, Stmt, UnaryOp,
 };
 use crate::bytecode::{Operation, Store};
 use crate::func::boolean::literal_boolean_tail;
@@ -22,6 +22,29 @@ pub(crate) fn logical_terms<'a>(value: &'a Expr, operator: &str, out: &mut Vec<&
   out.push(value);
 }
 
+// Both paths can end with "not tail", with one path also rejecting
+// an earlier condition. Split "not (reject or tail)" at that shared
+// test without coercing the value of the preceding "and" operand.
+fn prefix_before_shared_not(extended: &Expr, shared: &Expr) -> Option<Expr> {
+  let (Expr::Binary("and", head, last, _), Expr::Unary(UnaryOp::Not, suffix)) = (extended, shared)
+  else {
+    return None;
+  };
+  let Expr::Unary(UnaryOp::Not, expression) = last.as_ref() else {
+    return None;
+  };
+  let Expr::Binary("or", reject, rest, _) = expression.as_ref() else {
+    return None;
+  };
+  (rest == suffix).then(|| {
+    binary(
+      "and",
+      head.as_ref().clone(),
+      negate(reject.as_ref().clone()),
+    )
+  })
+}
+
 // Both branches reach the same fallback. Split only a chain of the
 // same operator, so the prefix keeps its evaluation order and laziness.
 pub(crate) fn shared_choice(
@@ -33,14 +56,18 @@ pub(crate) fn shared_choice(
   let Expr::Binary(operator @ ("or" | "and"), ..) = extended else {
     return None;
   };
-  let mut whole = Vec::new();
-  let mut suffix = Vec::new();
-  logical_terms(extended, operator, &mut whole);
-  logical_terms(shared, operator, &mut suffix);
-  let (head, rest) = whole.strip_suffix(suffix.as_slice())?.split_first()?;
-  let prefix = rest.iter().fold((*head).clone(), |left, right| {
-    binary(operator, left, (*right).clone())
-  });
+  let prefix = if let Some(prefix) = prefix_before_shared_not(extended, shared) {
+    prefix
+  } else {
+    let mut whole = Vec::new();
+    let mut suffix = Vec::new();
+    logical_terms(extended, operator, &mut whole);
+    logical_terms(shared, operator, &mut suffix);
+    let (head, rest) = whole.strip_suffix(suffix.as_slice())?.split_first()?;
+    rest.iter().fold((*head).clone(), |left, right| {
+      binary(operator, left, (*right).clone())
+    })
+  };
   let gate = if (*operator == "or") == positive {
     test.clone()
   } else {

@@ -18,17 +18,36 @@ pub(crate) struct PlanChoiceArm<'a> {
 }
 
 fn copy_assignments(stmts: &[Stmt]) -> Option<Vec<Stmt>> {
+  let mut tables = Live::EMPTY;
   stmts
     .iter()
     .map(|s| match s {
-      Stmt::Set(to, from) if matches!(to.as_slice(), [Reg(_)]) => {
+      Stmt::Set(to, from) => {
+        match to.as_slice() {
+          [Reg(dst)] => {
+            tables &= !bit(*dst);
+            if s.table_destination() == Some(*dst) {
+              tables |= bit(*dst);
+            }
+          }
+          // Constructor stores can be folded along with the value.
+          // Only copy writes to tables allocated in this setup.
+          [Field(owner, _)] if matches!(owner.as_ref(), Reg(r) if tables.contains(*r)) => {}
+          _ => return None,
+        }
         Some(Stmt::Set(to.clone(), from.clone()))
       }
-      Stmt::If(test, yes, no) => Some(Stmt::If(
-        test.clone(),
-        copy_assignments(yes)?,
-        copy_assignments(no)?,
-      )),
+      Stmt::List(owner, offset, values) if tables.contains(*owner) => {
+        Some(Stmt::List(*owner, *offset, values.clone()))
+      }
+      Stmt::If(test, yes, no) => {
+        tables = Live::EMPTY;
+        Some(Stmt::If(
+          test.clone(),
+          copy_assignments(yes)?,
+          copy_assignments(no)?,
+        ))
+      }
       _ => None,
     })
     .collect()
@@ -49,9 +68,33 @@ impl Plan<&[Stmt]> for PlanChoiceArm<'_> {
       super::Simplification::new(self.constants, pins, self.parameters, self.optimization);
     super::simplify(&mut body, self.live, Live::EMPTY, pins, &settings);
     let [stmt] = body.as_slice() else { return None };
-    let (result, value) = AnalyzeRegisterResult.analyze(stmt)?;
-    Some((result, value.clone()))
+    AnalyzeRegisterResult
+      .analyze(stmt)
+      .map(|(result, value)| (result, value.clone()))
+      .or_else(|| retained_fallback(stmt))
   }
+}
+
+// In "condition and x or fallback" assigned to x, both failed
+// tests lead to the same assignment. The other path leaves x intact.
+fn retained_fallback(stmt: &Stmt) -> Option<(usize, Expr)> {
+  let Stmt::If(Binary("or", first, last, _), yes, no) = stmt else {
+    return None;
+  };
+  let (Unary(UnaryOp::Not, value), [assign], []) = (last.as_ref(), yes.as_slice(), no.as_slice())
+  else {
+    return None;
+  };
+  let (dst, fallback) = AnalyzeRegisterResult.analyze(assign)?;
+  if !matches!(value.as_ref(), Reg(r) | RetainedLocal(r) if *r == dst) {
+    return None;
+  }
+  let tested = binary(
+    "and",
+    invert_guard(first.as_ref().clone()),
+    value.as_ref().clone(),
+  );
+  Some((dst, binary("or", tested, fallback.clone())))
 }
 
 impl PlanChoiceArm<'_> {

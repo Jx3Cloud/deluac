@@ -208,6 +208,13 @@ fn keeps_expression_setup(
           if [left, right].iter().any(|value| matches!(value.as_ref(), Reg(slot) if slot == r))),
       _ => false,
     };
+  // CONCAT stages the whole operand list above the active locals.
+  // A choice already below the first operand must keep its own slot,
+  // even when a later operand tests that result only once.
+  let before_concat = keep_unused_initializers
+    && matches!(value, Binary("and" | "or", ..))
+    && matches!(single_store(next), Some((_, expr @ Binary("..", _, _, Some(base))))
+      if *base == *r + 1 && expr.reads().contains(*r));
   // A table allocated one slot above this copy can read a
   // separate local that records the original value.
   let before_constructor = keep_unused_initializers
@@ -274,6 +281,7 @@ fn keeps_expression_setup(
     || before_call_choice_reassignment
     || before_negated_choice_reassignment
     || before_constructor
+    || before_concat
     || before_stored_guard
     || before_rk_operand
 }

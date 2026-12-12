@@ -1,12 +1,5 @@
 [
   {
-    "prototypes": ["main.8"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "gitsigns.nvim/lua/gitsigns/hunks.lua"
-    ]
-  },
-  {
     "prototypes": ["main.0"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -29,13 +22,6 @@
     ]
   },
   {
-    "prototypes": ["main.14"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "mini.nvim/lua/mini/tabline.lua"
-    ]
-  },
-  {
     "prototypes": ["main.6"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -50,31 +36,10 @@
     ]
   },
   {
-    "prototypes": ["main.39.0"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "mini.nvim/lua/mini/doc.lua"
-    ]
-  },
-  {
     "prototypes": ["main.1.1"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "overseer.nvim/lua/overseer/component/open_output.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.13"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "luarocks/src/luarocks/cmd/write_rockspec.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.14.0.1"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "snacks.nvim/lua/snacks/picker/source/lsp/init.lua"
     ]
   }
 ]

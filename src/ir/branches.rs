@@ -779,11 +779,13 @@ impl Lift<'_> {
       {
         let yes = self.region(fall, join, depth, loop_exit)?;
         let no = self.region(test.jump, join, depth, loop_exit)?;
+        let plan = self.choice_arm(fall, join);
+        if let Some(value) = plan.shared_fallback(&test.predicate, &yes, &no) {
+          return Some(BranchStep::value(join, value));
+        }
         return Some(BranchStep::scoped(
           join,
-          self
-            .choice_arm(fall, join)
-            .shared_branch(test.predicate, yes, no),
+          plan.shared_branch(test.predicate, yes, no),
         ));
       }
     }

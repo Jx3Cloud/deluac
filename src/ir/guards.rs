@@ -1649,7 +1649,8 @@ impl Lift<'_> {
     last_target: usize,
     mut operand: impl FnMut(&mut Self, usize, usize) -> Option<Expr>,
   ) -> Option<(usize, Expr)> {
-    let first_jump = local_target(self.target(first + 1)?);
+    let first_target = self.target(first + 1)?;
+    let first_jump = local_target(first_target);
     if first_jump <= first + 2 || first_jump > last_target {
       return None;
     }
@@ -1663,9 +1664,23 @@ impl Lift<'_> {
       let Some(test) = self.next_guard_test(start, end) else {
         break;
       };
-      let jump = local_target(self.target(test + 1)?);
+      let target = self.target(test + 1)?;
+      let jump = local_target(target);
       let fallthrough = test + 2;
       if jump <= fallthrough || jump > last_target || self.crosses_loop_header(first, fallthrough) {
+        break;
+      }
+      // A short-circuit assignment at the end of an arm skips to
+      // its closing JMP. The enclosing guard skips the JMP too.
+      // Combining those tests would thread both edges to the same PC.
+      if self.optimization == OptimizationLevel::Roundtrip
+        && jump == first_jump
+        && target == jump
+        && first_target != target
+        && self.plain_jump_target(target) == Some(first_target)
+        && matches!(self.ins(test), Some((26, r, ..))
+          if self.graph.value_destination(jump - 1) == Some(r))
+      {
         break;
       }
       let Some(condition) = operand(self, start, test) else {
