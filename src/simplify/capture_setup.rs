@@ -155,7 +155,7 @@ pub(super) fn capture_setup_start(
     // declaration captures the register that held the callable.
     let store = body.get(capture + 1).and_then(single_store);
     let stores_result = results.count() == 1
-      && matches!(store, Some((Global(_) | Up(_), Reg(slot))) if results.contains(*slot));
+      && matches!(store, Some((Global(_) | Up(_) | Field(..), Reg(slot))) if results.contains(*slot));
     return capture + 1 + usize::from(stores_result);
   }
   if let Some(start) =

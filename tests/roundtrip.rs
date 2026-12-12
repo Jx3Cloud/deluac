@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn recovers_ordered_stores_after_constructor_and_closure_operands() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/ordered_store_frames.lua"),
+    concat!(
+      include_str!("roundtrip/ordered_store_frames_checks.lua"),
+      "\nreturn tostring(computed)"
+    ),
+  )
+}
+
+#[test]
 fn rejoins_deep_lists_and_conditional_keys_in_constructor_values() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/nested_list_values.lua"),

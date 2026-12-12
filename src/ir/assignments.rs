@@ -13,7 +13,9 @@ use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, slot, Registers};
 use std::ops::RangeInclusive;
 
-use super::frames::{AnalyzeFrameFrontier, AnalyzeNumericIteratorFrame, AnalyzeStoreRun};
+use super::frames::{
+  staged_store, AnalyzeFrameFrontier, AnalyzeNumericIteratorFrame, AnalyzeStoreRun,
+};
 use order::AnalyzeParallelNameOrder;
 use window::{AnalyzeAssignmentOperandWindow, PlanAssignmentOperandWindow};
 
@@ -239,6 +241,24 @@ impl Analyze<usize> for AnalyzeAssignmentFrame<'_, '_> {
             (36, base, ..) => Some(base),
             _ => None,
           })
+      })
+      .or_else(|| {
+        // A run of stores can finish before a statement that gives us
+        // no evidence of register reuse. Try its lowest source only at
+        // the end of the register stores. The plan still needs proof
+        // from the original constant or upvalue order.
+        if !stores.constant_values || stores.staged_sources.is_some() {
+          return None;
+        }
+        let previous = lift.graph.lift(pc.checked_sub(1)?).ok()?.operation;
+        let current = lift.graph.lift(pc).ok()?.operation;
+        if !matches!(
+          (previous, current),
+          (Operation::Store(_), Operation::Store(_))
+        ) {
+          return None;
+        }
+        Some(staged_store(current)?.source)
       })
       .filter(eligible)?;
     Some(AssignmentFrame {

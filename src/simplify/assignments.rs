@@ -646,7 +646,7 @@ fn staged_assignment_values(
       let scalar_uses_slot = match last_staged_target {
         None => true,
         Some(target @ (Field(..) | Global(_) | Up(_))) => match values.first() {
-          Some(Field(..) | Global(_) | Up(_) | Table { .. } | Binary("..", ..)) => true,
+          Some(Field(..) | Global(_) | Up(_) | Table { .. } | Unary(..) | Binary("..", ..)) => true,
           Some(Binary("+" | "-" | "*" | "/" | "%" | "^", left, right, _)) => {
             !matches!((&**left, &**right), (K(_), K(_)))
           }
@@ -674,12 +674,20 @@ fn staged_assignment_values(
 }
 
 pub(super) fn assignment_setup_start(body: &[Stmt], base: usize) -> usize {
+  operand_setup_start(body, base, false)
+}
+
+// Constructor fields can be part of the right hand side. When
+// collecting assignment targets, a store ends the preceding statement.
+fn operand_setup_start(body: &[Stmt], base: usize, allow_records: bool) -> usize {
   body
     .iter()
     .rposition(|stmt| match stmt {
-      Stmt::Set(to, _) => !to
-        .iter()
-        .all(|target| matches!(target, Reg(reg) if *reg >= base)),
+      Stmt::Set(to, _) => !to.iter().all(|target| match target {
+        Reg(reg) => *reg >= base,
+        Field(table, _) if allow_records => matches!(table.as_ref(), Reg(reg) if *reg >= base),
+        _ => false,
+      }),
       Stmt::List(table, ..) => *table < base,
       _ => true,
     })
@@ -909,7 +917,7 @@ pub(crate) fn parallel_assignment(
         return Some((start, values));
       }
     }
-    let start = assignment_setup_start(body, base);
+    let start = operand_setup_start(body, base, true);
     let setup = &body[start..];
     // An operand can use several instructions in its own slot before the
     // assignment stores it, for example when reading a chain of fields.
