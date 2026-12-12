@@ -2774,6 +2774,17 @@ fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
 }
 
 #[test]
+fn keeps_captured_field_operands_and_iteration_results_in_their_original_slots() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/captured_operands.lua"),
+    concat!(
+      include_str!("roundtrip/captured_operands_checks.lua"),
+      "\nreturn tostring(out[3])"
+    ),
+  )
+}
+
+#[test]
 fn preserves_branch_captures_at_breaks_and_shared_closes() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/closure_arm_exits.lua"),

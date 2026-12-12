@@ -390,8 +390,10 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       keep_nil_declarations: roundtrip,
     };
     if roundtrip {
+      // Only implicit nils occupy a slot on entry. The guard pass sees
+      // explicit declarations in order, including those inside an arm.
       ReleaseGuardTemporaries {
-        occupied: incoming | reserved,
+        occupied: incoming | nil.implicit,
         captured: lift.all_captures,
       }
       .apply(body);

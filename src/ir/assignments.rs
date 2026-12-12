@@ -512,10 +512,21 @@ impl Lift<'_> {
     end: usize,
     include_field_receiver: bool,
   ) -> Option<usize> {
-    let (op, base, _, skip, _) = self.ins(pc)?;
+    use crate::bytecode::lua52::{GETTABUP, SETTABUP};
+    let (op, base, b, c, _) = self.ins(pc)?;
     match op {
+      // A read-modify-write on a captured field uses the same temporary
+      // for the lookup, arithmetic, and final store. Its key stays live.
+      GETTABUP
+        if pc + 2 < end
+          && matches!(self.ins(pc + 1), Some((12..=17, dst, src, ..)) if dst == base && src == base)
+          && matches!(self.ins(pc + 2), Some((SETTABUP, table, key, src, _))
+          if table == b && key == c && src == base) =>
+      {
+        Some(base)
+      }
       10 | 11 => Some(base),
-      1..=3 if op != 2 || skip == 0 => {
+      1..=3 if op != 2 || c == 0 => {
         // A following return can consume a single literal from this slot.
         matches!(self.ins(pc + 1), Some((30, returned, 2, ..)) if returned == base).then_some(base)
       }

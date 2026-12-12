@@ -187,7 +187,20 @@ pub(super) fn simplify_children(
         simplify(b, across, live, pins, settings);
         // Optimize the operand and its setup together. The temporary return
         // represents one condition evaluation each time around the loop.
-        let tail = before(b, across, live) | live;
+        // If the first standalone call starts just above the tested
+        // result, that result occupies a local until the iteration ends.
+        // A call embedded in an assignment can follow a computed key.
+        let mut tail = before(b, across, live) | live;
+        if let (true, Reg(slot), Some(Stmt::Set(to, from)), Some(Stmt::Call { base, .. })) =
+          (keep_unused_initializers, &*c, setup.last(), b.first())
+        {
+          if *base == *slot + 1
+            && matches!((to.as_slice(), from.as_slice()),
+              ([Reg(dst)], [Call(.., callee) | Method(.., callee)]) if dst == slot && callee == slot)
+          {
+            tail |= bit(*slot);
+          }
+        }
         setup.push(Stmt::If(std::mem::replace(c, Nil), vec![], vec![]));
         simplify(setup, tail, live, pins, settings);
         if let Some(Stmt::If(value, _, _)) = setup.pop() {

@@ -108,7 +108,10 @@ impl ReleaseGuardTemporaries {
     let reuses = [yes, no].into_iter().any(|arm| match arm.first() {
       Some(Stmt::Locals(slots, ..)) => slots.contains(*r),
       Some(stmt) => {
-        stmt.closure_initializer() == Some(*r) || super::operand_frame_base(stmt) == Some(*r)
+        // A closure can be copied down to an existing binding. Its
+        // allocation still identifies the first free slot in the arm.
+        matches!(stmt, Stmt::Set(_, values) if matches!(values.as_slice(), [Closure { base, .. }] if base == r))
+          || super::operand_frame_base(stmt) == Some(*r)
       }
       None => false,
     });

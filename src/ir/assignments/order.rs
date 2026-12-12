@@ -106,6 +106,33 @@ pub(in crate::ir) fn ordered_store_source(lift: &Lift<'_>, value: Range<usize>) 
 }
 
 impl AnalyzeStoredValueOrder {
+  // The target of a direct field assignment is resolved before the
+  // call's operands. A lower upvalue index first used in those operands
+  // proves the result was stored separately, even across argument branches.
+  fn call_before_receiver(&self, lift: &Lift<'_>, store: Store) -> Option<usize> {
+    let Store::UpvalueField {
+      index,
+      value: Operand::Register(source),
+      ..
+    } = store
+    else {
+      return None;
+    };
+    let call = self.store_pc.checked_sub(1)?;
+    let refs = &lift.first_references().upvalues;
+    if refs.get(index) != Some(&self.store_pc)
+      || !matches!(lift.ins(call), Some((28, base, _, 2, _)) if base == source)
+    {
+      return None;
+    }
+    let first = (self.start..call)
+      .rev()
+      .find(|&pc| lift.graph.value_destination(pc) == Some(source))?;
+    (refs[..index].iter().any(|at| (first..call).contains(at))
+      && !lift.has_external_entry(first, self.store_pc + 1))
+    .then_some(source)
+  }
+
   // A branch can split the setup of a record into several basic blocks.
   // A key first used inside that record must precede a later store's name.
   // If larger indices were used earlier, the name might already belong
@@ -167,6 +194,9 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
       {
         return Some(value);
       }
+    }
+    if let Some(source) = self.call_before_receiver(lift, store) {
+      return Some(source);
     }
     let (base, preceding) = references_before_store(lift, store, self.store_pc)?;
     // An enclosing constructor's key can be interned before this field

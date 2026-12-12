@@ -200,6 +200,10 @@ impl Lift<'_> {
     .analyze((self, store, body));
     match store {
       Store::UpvalueField { index, key, value } => {
+        let key = match key {
+          Operand::Register(r) if stored_binding == Some(r) => Expr::RetainedLocal(r),
+          _ => super::rk(key.encoded()),
+        };
         let value = match value {
           Operand::Register(r)
             if stored_binding == Some(r)
@@ -210,10 +214,7 @@ impl Lift<'_> {
           }
           _ => super::rk(value.encoded()),
         };
-        Stmt::Set(
-          vec![field(Expr::TableUpvalue(index), super::rk(key.encoded()))],
-          vec![value],
-        )
+        Stmt::Set(vec![field(Expr::TableUpvalue(index), key)], vec![value])
       }
       Store::Global {
         name: bx,

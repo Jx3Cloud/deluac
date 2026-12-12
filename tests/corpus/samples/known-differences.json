@@ -44,7 +44,6 @@
     "samples": [
       "lapis/lapis/html.lua",
       "lapis/lapis/validate/types.lua",
-      "lua-resty-openssl/lib/resty/openssl/auxiliary/nginx_c.lua",
       "luarocks/src/luarocks/tools/zip.lua",
       "luaunit/luaunit.lua",
       "neo-tree.nvim/lua/neo-tree/utils/init.lua",
