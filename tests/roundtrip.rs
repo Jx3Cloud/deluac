@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn reclaims_guard_and_call_temporaries_across_nested_declarations() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/nested_call_frames.lua"),
+    concat!(
+      include_str!("roundtrip/nested_call_frames_checks.lua"),
+      "\nreturn tostring(out.result)"
+    ),
+  )
+}
+
+#[test]
 fn keeps_entry_locals_and_used_operands_across_guards() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/guard_bindings.lua"),

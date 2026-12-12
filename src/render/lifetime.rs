@@ -160,7 +160,7 @@ fn select_exits<'a>(
         let Some(offset) = scope_start(&steps[last_end..end], released) else {
           continue;
         };
-        if !rebound_before_read(&steps[end..], released) {
+        if !rebound_before_read(&steps[end..], released | retired) {
           continue;
         }
         let start = last_end + offset;
@@ -852,6 +852,7 @@ pub(super) fn while_assignment<'a>(
 }
 
 fn rebound_before_read(body: &[Step<'_>], mut released: Registers) -> bool {
+  let frame = released;
   for step in body {
     released &= !step.bindings;
     let Some(stmt) = step.statement else { continue };
@@ -860,7 +861,17 @@ fn rebound_before_read(body: &[Step<'_>], mut released: Registers) -> bool {
       // A declaration can combine released slots with fresh bindings,
       // provided they account for every target of the initializer.
       if stmt.local_initializer() != Some(used | step.bindings) {
-        return false;
+        // A shorter declaration may have already reused the first
+        // slot of a later call's result group. Require a fresh call
+        // frame covering all remaining uses of the original bindings.
+        let Some(results) = stmt.call_initializer() else {
+          return false;
+        };
+        if results & !(frame | step.bindings) != Registers::EMPTY
+          || used & !results != Registers::EMPTY
+        {
+          return false;
+        }
       }
       released &= !used;
     }

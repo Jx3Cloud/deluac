@@ -162,6 +162,25 @@ impl Stmt {
     .then_some(slots)
   }
 
+  // A call fills a contiguous run starting at its callee. A copy to
+  // another destination updates an existing binding instead.
+  pub(crate) fn call_initializer(&self) -> Option<Registers> {
+    let Self::Set(targets, values) = self else {
+      return None;
+    };
+    let [Expr::Call(.., base) | Expr::Method(.., base)] = values.as_slice() else {
+      return None;
+    };
+    if !targets
+      .iter()
+      .zip(*base..)
+      .all(|(target, r)| *target == Expr::Reg(r))
+    {
+      return None;
+    }
+    self.local_initializer()
+  }
+
   pub(crate) fn literal_initializer(&self) -> Option<usize> {
     let Self::Set(targets, values) = self else {
       return None;

@@ -1199,7 +1199,71 @@ fn forward_closures(
   first.is_none_or(|first| next == first).then_some(groups)
 }
 
-fn split_nil_initializer_at_close(body: &mut Vec<Stmt>, close: usize) -> Option<(usize, Live)> {
+// A parallel assignment can read several fields of one block-local
+// object. Its register then becomes the first operand of the declaration
+// captured by a later closure. Fold the object's initializer before the
+// captured binding reserves the same register.
+fn prepare_field_source(
+  prefix: &[Stmt],
+  base: usize,
+  captured: Live,
+  open: Live,
+  settings: &Simplification<'_>,
+) -> Option<PreparedDeclarations> {
+  let assignment = prefix.iter().rposition(
+    |stmt| matches!(stmt, Stmt::Set(to, _) if to.first() == Some(&RetainedLocal(base))),
+  )?;
+  let Stmt::Set(to, from) = &prefix[assignment] else {
+    return None;
+  };
+  let source = base + to.len();
+  if to.len() < 2
+    || to.len() != from.len()
+    || !to
+      .iter()
+      .zip(base..)
+      .all(|(target, r)| *target == RetainedLocal(r))
+    || !captured.contains(source)
+    || open.contains(source)
+    || !from.iter().all(|value| match value {
+      Field(table, key) if matches!(key.as_ref(), K(_)) => {
+        matches!(table.as_ref(), Reg(r) | RetainedLocal(r) if *r == source)
+      }
+      _ => false,
+    })
+    || prefix.get(assignment + 1)?.local_initializer() != Some(bit(source))
+  {
+    return None;
+  }
+  let setup = &prefix[..assignment];
+  if operand_frame_base(setup.last()?) != Some(source) {
+    return None;
+  }
+  let mut group = prepare_adjacent_locals(
+    setup,
+    source..source + 1,
+    true,
+    Live::EMPTY,
+    |_| bit(source),
+    open,
+    settings,
+  )?;
+  if group.end != assignment
+    || before(&setup[group.start..], Live::EMPTY, Live::ALL) & !Live::below(source) != Live::EMPTY
+  {
+    return None;
+  }
+  group.setup.push(Stmt::Set(to.clone(), from.clone()));
+  group.end += 1;
+  Some(group)
+}
+
+fn split_nil_initializer_at_close(
+  body: &mut Vec<Stmt>,
+  close: usize,
+  open: Live,
+  settings: &Simplification<'_>,
+) -> Option<(usize, Live)> {
   let (prefix, tail) = body.split_at_mut(close);
   let [Stmt::Close {
     base, slots, kind, ..
@@ -1214,12 +1278,16 @@ fn split_nil_initializer_at_close(body: &mut Vec<Stmt>, close: usize) -> Option<
     .position(|stmt| new_captures(stmt) & captured != Live::EMPTY)?;
   // An arm or nested scope may assign the declared variable before
   // the first closure reads it. Look through updates that keep its frame.
-  let initializer = prefix[..first_capture].iter().rposition(|stmt| {
+  let mut initializer = prefix[..first_capture].iter().rposition(|stmt| {
     let update = matches!(stmt, Stmt::If(..) | Stmt::ElseIf(..) | Stmt::Locals(..))
       || matches!(stmt, Stmt::Set(_, values) if matches!(values.as_slice(), [Field(..)]));
     stmt.free_registers().contains(base)
       && !(update && preserves_declaration_frame(stmt, bit(base), base + 1, false, true))
   })?;
+  let source = prepare_field_source(&prefix[..first_capture], base, captured, open, settings);
+  if let Some(group) = &source {
+    initializer = group.start.checked_sub(1)?;
+  }
   let forward = closure_assignment_start(&prefix[..=initializer], base)
     .and_then(|start| start.checked_sub(1))
     .filter(|&start| {
@@ -1242,6 +1310,9 @@ fn split_nil_initializer_at_close(body: &mut Vec<Stmt>, close: usize) -> Option<
   if !matches!(literal, Nil)
     || base <= *first
     || base >= first + targets.len()
+    || source
+      .as_ref()
+      .is_some_and(|group| group.bindings != [bit(first + targets.len())])
     || targets
       .iter()
       .enumerate()
@@ -1259,6 +1330,10 @@ fn split_nil_initializer_at_close(body: &mut Vec<Stmt>, close: usize) -> Option<
   } else {
     Nil
   };
+  if let Some(group) = source {
+    let object = Stmt::Locals(group.bindings[0], group.setup, LocalScopeEnd::BeforeReuse);
+    body.splice(group.start..group.end, [object]);
+  }
   body.insert(initializer + 1, Stmt::Set(inner, vec![init]));
   Some((initializer + 1, bindings))
 }
@@ -1335,12 +1410,13 @@ fn scope_closes(
     {
       break;
     }
+    let suffix = body.len() - close;
     let nil_prefix = (settings.optimization == OptimizationLevel::Roundtrip)
-      .then(|| split_nil_initializer_at_close(body, close))
+      .then(|| split_nil_initializer_at_close(body, close, open, settings))
       .flatten();
     if nil_prefix.is_some() {
-      close += 1;
-      next += 1;
+      close = body.len() - suffix;
+      next = close + 1;
     }
     if let Some(plan) = analyze_close_scope(body, close, nil_prefix, open, position, settings) {
       next = plan.start + 1;
@@ -1353,7 +1429,7 @@ struct CloseScopePlan {
   start: usize,
   close: usize,
   slots: Live,
-  leading: Option<Live>,
+  leading: Option<(usize, Live)>,
   declarations: Vec<Live>,
   prepared: Option<Vec<PreparedDeclarations>>,
   in_iteration: bool,
@@ -1491,16 +1567,18 @@ fn analyze_close_scope(
       Some((start, Vec::new()))
     })
     .or_else(single);
-  let Some((mut start, declarations)) = start else {
-    return None;
-  };
+  let (start, declarations) = start?;
   // A coalesced nil write can declare an uncaptured local below the
   // captured bindings. Its scope still starts at the original CLOSE base.
-  let leading = nil_prefix
-    .filter(|&(index, bindings)| index + 1 == start && bindings & (slots | outside) == Live::EMPTY);
-  if let Some((index, _)) = leading {
-    start = index;
-  }
+  let leading = nil_prefix.filter(|&(index, bindings)| {
+    index < start
+      && bindings & (slots | outside) == Live::EMPTY
+      && prefix[index + 1..start]
+        .iter()
+        .all(|stmt| matches!(stmt, Stmt::Locals(.., LocalScopeEnd::BeforeReuse)))
+  });
+  let leading = leading.map(|(index, bindings)| (start - index, bindings));
+  let start = start - leading.map_or(0, |(width, _)| width);
   // Wrapping a still-unresolved close would move it into a nested block
   // and force unrelated captured locals into heap cells. The enclosing
   // return already closes these bindings.
@@ -1536,7 +1614,7 @@ fn analyze_close_scope(
     start,
     close,
     slots,
-    leading: leading.map(|(_, bindings)| bindings),
+    leading,
     declarations,
     prepared,
     in_iteration,
@@ -1556,13 +1634,13 @@ impl CloseScopePlan {
     } = self;
     let mut local: Vec<_> = body.drain(start..close).collect();
     let mut declarations: Vec<_> = leading
-      .map(|bindings| (0, bindings))
+      .map(|(_, bindings)| (0, bindings))
       .into_iter()
       .chain(
         declarations
           .into_iter()
           .enumerate()
-          .map(|(offset, bindings)| (offset + usize::from(leading.is_some()), bindings)),
+          .map(|(offset, bindings)| (offset + leading.map_or(0, |(width, _)| width), bindings)),
       )
       .collect();
     let shares_close = in_iteration || prepared.is_some() || leading.is_some();

@@ -41,6 +41,12 @@ pub(crate) fn first_arm_frame(yes: &[Stmt], no: &[Stmt]) -> Option<usize> {
     while let Stmt::Locals(_, body, _) = first {
       first = body.first()?;
     }
+    // A concatenation stages its operands before assigning the result.
+    if let Stmt::Set(to, values) = first {
+      if let ([Reg(_)], [Binary("..", _, _, base)]) = (to.as_slice(), values.as_slice()) {
+        return *base;
+      }
+    }
     operand_frame_base(first)
   });
   arms.next().filter(|&base| arms.all(|r| r == base))

@@ -149,12 +149,9 @@ fn test_frame(statement: &Stmt) -> Option<usize> {
   let Stmt::If(test, yes, no) = statement else {
     return None;
   };
-  match first_test(test) {
-    Reg(_) | RetainedLocal(_) => {
-      first_arm_frame(yes, no).filter(|&base| test.reads() & !Live::below(base) == Live::EMPTY)
-    }
-    first => guard_call_base(first),
-  }
+  guard_call_base(first_test(test)).or_else(|| {
+    first_arm_frame(yes, no).filter(|&base| test.reads() & !Live::below(base) == Live::EMPTY)
+  })
 }
 
 pub(crate) fn scope_initializers(
@@ -318,20 +315,6 @@ fn scope_statement(
   }
 }
 
-// A call can initialize a run of locals even when only a subset is captured.
-// A MOVE to a different destination would instead update an older binding.
-fn call_initializer(statement: &Stmt) -> Option<Live> {
-  let Stmt::Set(targets, values) = statement else {
-    return None;
-  };
-  let [Call(_, _, base) | Method(_, _, _, base)] = values.as_slice() else {
-    return None;
-  };
-  statement
-    .local_initializer()
-    .filter(|slots| *slots == crate::registers::range(*base, *base + targets.len()))
-}
-
 fn scope_capture_initializers(
   scope: &mut Live,
   body: &mut Vec<Stmt>,
@@ -354,7 +337,7 @@ fn scope_capture_initializers(
       let start = frame.iter().next().unwrap();
       // The call can also introduce uncaptured locals immediately below
       // the first capture, either separately or in the same result list.
-      let introduces_lower = start < first && call_initializer(statement).is_some();
+      let introduces_lower = start < first && statement.call_initializer().is_some();
       let lower = index == 0 && introduces_lower && frame == crate::registers::range(start, first);
       if (lower || frame & pending != Live::EMPTY && (start >= first || introduces_lower))
         && frame == crate::registers::range(start, start + frame.count())
@@ -645,7 +628,7 @@ fn private_call_bindings(
   let captured = super::captures(body) & reservations.captured;
   let mut released = Live::EMPTY;
   for statement in body {
-    if let Some(frame) = call_initializer(statement) {
+    if let Some(frame) = statement.call_initializer() {
       if frame & unused == frame && frame & captured != Live::EMPTY {
         released |= frame;
       }
@@ -713,7 +696,8 @@ fn scope_while(
   // A multi-result call may supply the break test and also declare
   // locals for this iteration. The entire result window must be private.
   let released = match setup.as_slice() {
-    [statement] if reservations.keep_nil_declarations => call_initializer(statement)
+    [statement] if reservations.keep_nil_declarations => statement
+      .call_initializer()
       .filter(|frame| frame.count() > 1 && *frame & test.reads() != Live::EMPTY)
       .filter(|frame| *frame & (earlier | after.live | reservations.captured) == Live::EMPTY)
       .unwrap_or_default(),

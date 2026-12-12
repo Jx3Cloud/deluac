@@ -50,6 +50,7 @@
       "lapis/lapis/util.lua",
       "ldoc/ldoc.lua",
       "lua-resty-dns-client/src/resty/dns/balancer/base.lua",
+      "lua-resty-ljsonschema/src/resty/ljsonschema/init.lua",
       "lua-resty-openssl/lib/resty/openssl/auxiliary/nginx_c.lua",
       "lua-resty-openssl/lib/resty/openssl/pkey.lua",
       "lua-resty-template/lib/resty/template.lua",
@@ -115,7 +116,6 @@
     "samples": [
       "luarocks/src/luarocks/cmd/new_version.lua",
       "mason.nvim/lua/mason-vendor/zzlib/inflate-bit32.lua",
-      "neogit/lua/neogit/lib/graph/kitty.lua",
       "nvim-ufo/lua/ufo/fold/driver.lua",
       "snacks.nvim/lua/snacks/animate/init.lua",
       "snacks.nvim/lua/snacks/explorer/git.lua"
@@ -179,10 +179,10 @@
     "prototypes": ["main.3"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "kong/kong/api/routes/kong.lua",
       "kong/kong/runloop/balancer/least_connections.lua",
       "lua-resty-openssl/lib/resty/openssl/asn1.lua",
       "neo-tree.nvim/lua/neo-tree/clipboard/init.lua",
+      "pgmoon/pgmoon/hstore.lua",
       "snacks.nvim/lua/snacks/zen.lua"
     ]
   },
@@ -232,7 +232,6 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "etlua/etlua.lua",
-      "lapis/lapis/request.lua",
       "mini.nvim/lua/mini/tabline.lua"
     ]
   },
@@ -324,13 +323,6 @@
     ]
   },
   {
-    "prototypes": ["main","main.15"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "lapis/lapis/moonscript/widget_optimizer.lua"
-    ]
-  },
-  {
     "prototypes": ["main.1","main.3"],
     "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
@@ -345,8 +337,8 @@
     ]
   },
   {
-    "prototypes": ["main","main.7","main.13","main.19","main.33","main.34"],
-    "counts": {"signature":2,"instructions":4,"constants":0,"child_count":0},
+    "prototypes": ["main","main.13","main.19"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
     "samples": [
       "lapis/lapis/validate/types.lua"
     ]
@@ -381,24 +373,10 @@
     ]
   },
   {
-    "prototypes": ["main.12","main.37"],
-    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "lua-resty-healthcheck/lib/resty/healthcheck.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.25","main.29"],
-    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "lua-resty-http/lib/resty/http.lua"
-    ]
-  },
-  {
-    "prototypes": ["main","main.1"],
+    "prototypes": ["main.37"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "lua-resty-ljsonschema/src/resty/ljsonschema/init.lua"
+      "lua-resty-healthcheck/lib/resty/healthcheck.lua"
     ]
   },
   {
@@ -637,24 +615,10 @@
     ]
   },
   {
-    "prototypes": ["main","main.9"],
-    "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "pgmoon/pgmoon/arrays.lua"
-    ]
-  },
-  {
     "prototypes": ["main","main.3"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "pgmoon/pgmoon/crypto.lua"
-    ]
-  },
-  {
-    "prototypes": ["main","main.3","main.5"],
-    "counts": {"signature":2,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "pgmoon/pgmoon/hstore.lua"
     ]
   },
   {

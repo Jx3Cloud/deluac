@@ -3,7 +3,7 @@
 use crate::bytecode::fields;
 use crate::ir::{Expr, Node, Stmt, UnaryOp};
 use crate::registers::{slot, Registers};
-use crate::render::{guard, register_or_constant};
+use crate::render::{arithmetic_opcode, comparison_opcode, guard, register_or_constant};
 use crate::simplify::{first_arm_frame, first_choice_operand, operand_frame_base};
 
 // Match the full receiver chain. A key can occur in unrelated lookups.
@@ -56,7 +56,94 @@ fn field_initializer(value: &Expr, dst: usize, code: &[u32]) -> bool {
   matched
 }
 
+// A value loaded solely for a condition uses the next free register.
+// Match its full receiver chain and the consuming test. Ignore repeated
+// expressions that could refer to different registers.
+fn tested_temporary(first: &Expr, code: &[u32]) -> Option<usize> {
+  let (op, swapped, value, other) = if let Expr::Binary(operator, left, right, _) = first {
+    let (op, swapped) = comparison_opcode(operator)?;
+    (
+      op,
+      swapped,
+      left.as_ref(),
+      Some(register_or_constant(right)?),
+    )
+  } else {
+    (26, false, first, None)
+  };
+  if !matches!(
+    value,
+    Expr::Field(..)
+      | Expr::Global(_)
+      | Expr::Up(_)
+      | Expr::Unary(UnaryOp::Length, _)
+      | Expr::Binary(..)
+  ) {
+    return None;
+  }
+  let mut matched = None;
+  for (pc, &word) in code.iter().enumerate().skip(1) {
+    let (opcode, a, b, c, _) = fields(word);
+    if op != opcode || code.get(pc + 1).is_none_or(|word| word & 63 != 22) {
+      continue;
+    }
+    let dst = match other {
+      None => a,
+      Some(operand) if swapped && operand == b => c,
+      Some(operand) if !swapped && operand == c => b,
+      _ => continue,
+    };
+    let (load, target, left, right, _) = fields(code[pc - 1]);
+    if target != dst {
+      continue;
+    }
+    let found = match value {
+      Expr::Unary(UnaryOp::Length, item) => load == 20 && register_or_constant(item) == Some(left),
+      Expr::Binary(op, x, y, _) => {
+        arithmetic_opcode(op) == Some(load)
+          && register_or_constant(x) == Some(left)
+          && register_or_constant(y) == Some(right)
+      }
+      _ => loaded_receiver(value, dst, &code[..pc]),
+    };
+    if found {
+      if matched.is_some_and(|earlier| earlier != dst) {
+        return None;
+      }
+      matched = Some(dst);
+    }
+  }
+  matched
+}
+
+// Recover the first allocation made while computing a receiver such as
+// (some_table or {}).field. Both paths must use the temporary before
+// the outer field load can take place.
+fn field_receiver_frame(value: &Expr) -> Option<usize> {
+  let Expr::Field(table, _) = value else {
+    return None;
+  };
+  match table.as_ref() {
+    Expr::Field(..) => field_receiver_frame(table),
+    Expr::Call(.., base) | Expr::Method(.., base) | Expr::Table { base, .. } => Some(*base),
+    Expr::Binary("or" | "and", _, fallback, _) => match fallback.as_ref() {
+      Expr::Table { base, .. } | Expr::Call(.., base) | Expr::Method(.., base) => Some(*base),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
 fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
+  if let Stmt::Locals(bindings, body, _) = stmt {
+    let Stmt::Set(_, values) = body.first()? else {
+      return None;
+    };
+    let [value] = values.as_slice() else {
+      return None;
+    };
+    return field_receiver_frame(value).filter(|&slot| bindings.contains(slot));
+  }
   let Stmt::Set(to, from) = stmt else {
     return operand_frame_base(stmt);
   };
@@ -69,6 +156,7 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
     {
       return Some(*dst)
     }
+    [_, _, ..] => return stmt.call_initializer()?.iter().next(),
     [Expr::Reg(_) | Expr::Up(_) | Expr::Global(_)] => {}
     [Expr::Field(table, key)]
       if register_or_constant(table).is_some() && register_or_constant(key).is_some() => {}
@@ -85,6 +173,7 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
       Some(*base)
     }
     [Expr::Binary("..", _, _, Some(base))] => Some(*base),
+    [value @ Expr::Field(..)] => field_receiver_frame(value),
     _ => operand_frame_base(stmt),
   }
 }
@@ -204,6 +293,14 @@ impl Allocation {
           Expr::Binary("==" | "~=" | "<" | "<=" | ">" | ">=", left, _, _) => left.as_ref(),
           _ => first,
         };
+        if let Some(base) = tested_temporary(first, &n.f.code)
+          .filter(|&r| first.reads() & !Registers::below(r) == Registers::EMPTY)
+        {
+          return Allocation {
+            candidates: slot(base),
+            confirmed: Some(base),
+          };
+        }
         let confirmed = match operand {
           Expr::Call(.., base) | Expr::Method(.., base) => Some(*base),
           _ => first_arm_frame(yes, no),
