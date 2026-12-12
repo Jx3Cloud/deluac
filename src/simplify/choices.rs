@@ -16,26 +16,27 @@ pub(crate) struct PlanChoiceArm<'a> {
   pub optimization: OptimizationLevel,
 }
 
+fn copy_assignments(stmts: &[Stmt]) -> Option<Vec<Stmt>> {
+  stmts
+    .iter()
+    .map(|s| match s {
+      Stmt::Set(to, from) if matches!(to.as_slice(), [Reg(_)]) => {
+        Some(Stmt::Set(to.clone(), from.clone()))
+      }
+      Stmt::If(test, yes, no) => Some(Stmt::If(
+        test.clone(),
+        copy_assignments(yes)?,
+        copy_assignments(no)?,
+      )),
+      _ => None,
+    })
+    .collect()
+}
+
 impl Plan<&[Stmt]> for PlanChoiceArm<'_> {
   type Output = Option<(usize, Expr)>;
 
   fn plan(&self, arm: &[Stmt]) -> Self::Output {
-    fn copy_assignments(stmts: &[Stmt]) -> Option<Vec<Stmt>> {
-      stmts
-        .iter()
-        .map(|s| match s {
-          Stmt::Set(to, from) if matches!(to.as_slice(), [Reg(_)]) => {
-            Some(Stmt::Set(to.clone(), from.clone()))
-          }
-          Stmt::If(test, yes, no) => Some(Stmt::If(
-            test.clone(),
-            copy_assignments(yes)?,
-            copy_assignments(no)?,
-          )),
-          _ => None,
-        })
-        .collect()
-    }
     if let [stmt] = arm {
       if let Some((dst, value)) = AnalyzeRegisterResult.analyze(stmt) {
         return Some((dst, value.clone()));
@@ -53,6 +54,70 @@ impl Plan<&[Stmt]> for PlanChoiceArm<'_> {
 }
 
 impl PlanChoiceArm<'_> {
+  // Both lifts end at the same join and the second arm begins inside the
+  // first. A matching inner arm therefore represents one continuation.
+  pub fn shared_branch(&self, condition: Expr, mut arm: Vec<Stmt>, shared: Vec<Stmt>) -> Stmt {
+    if self.optimization != OptimizationLevel::Roundtrip
+      || shared.is_empty()
+      || crate::ir::has_free_break(&arm)
+    {
+      return Stmt::If(condition, arm, shared);
+    }
+    let Some((Stmt::If(test, yes, no), setup)) = arm.split_last_mut() else {
+      return Stmt::If(condition, arm, shared);
+    };
+    if *no != shared && *yes != shared {
+      return Stmt::If(condition, arm, shared);
+    }
+    let live = super::before(yes, self.live, self.live) | super::before(no, self.live, self.live);
+    let captures = super::captures(yes) | super::captures(no);
+    if let Some(test) = self.fold_guard_setup(setup, test, live, captures) {
+      let (test, branch) = if *no == shared {
+        (test, std::mem::take(yes))
+      } else {
+        (invert_guard(test), std::mem::take(no))
+      };
+      let check = binary("and", condition, test);
+      return if branch.is_empty() {
+        Stmt::If(invert_guard(check), shared, branch)
+      } else {
+        Stmt::If(check, branch, shared)
+      };
+    }
+    // A local introduced by the first guard can be needed by the next.
+    // End that scope with a break and emit the shared path exactly once.
+    if *no == shared && !yes.is_empty() && !matches!(yes.last(), Some(Stmt::Return { .. })) {
+      yes.push(Stmt::Break);
+      no.clear();
+      let mut body = vec![Stmt::If(condition, arm, vec![])];
+      body.extend(shared);
+      return Stmt::Repeat(body, Bool(true), None, None);
+    }
+    Stmt::If(condition, arm, shared)
+  }
+
+  fn fold_guard_setup(
+    &self,
+    setup: &[Stmt],
+    test: &Expr,
+    live: Live,
+    captures: Live,
+  ) -> Option<Expr> {
+    if setup.is_empty() {
+      return Some(test.clone());
+    }
+    let mut body = copy_assignments(setup)?;
+    body.push(Stmt::If(test.clone(), vec![], vec![]));
+    let pins = self.captured | captures | super::captures(&body);
+    let settings =
+      super::Simplification::new(self.constants, pins, self.parameters, self.optimization);
+    super::simplify(&mut body, live, Live::EMPTY, pins, &settings);
+    let [Stmt::If(test, yes, no)] = body.as_slice() else {
+      return None;
+    };
+    (yes.is_empty() && no.is_empty()).then(|| test.clone())
+  }
+
   pub fn shared_fallback(&self, test: &Expr, yes: &[Stmt], no: &[Stmt]) -> Option<Stmt> {
     let (dst, full) = self.plan(yes)?;
     let (other, right) = self.plan(no)?;

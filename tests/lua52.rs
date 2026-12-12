@@ -375,6 +375,22 @@ print(Keep({active=false}, watch), read())"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/shared_paths.lua"),
+        r#"
+local entry = setmetatable({}, {__index = function(_, key) print(key) end})
+print(Accept(nil, 1, print), Accept(entry, 1, print))
+Route(false, nil, print)
+Route(entry, {tag = "any"}, print)
+Dispatch(function(k) print(k) return k ~= "north" end, print)
+Dispatch(function(k) print(k) return true end, print)
+Separate(true, false, print)
+Separate(false, true, print)
+"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/short_circuit_fallbacks.lua"),
         r#"
 local row = setmetatable({}, {__index = function(_, key) print(key) end})

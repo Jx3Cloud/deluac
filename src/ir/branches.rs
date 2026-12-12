@@ -739,7 +739,12 @@ impl Lift<'_> {
       {
         let yes = self.region(fall, join, depth, loop_exit)?;
         let no = self.region(test.jump, join, depth, loop_exit)?;
-        return Some(BranchStep::scoped(join, Stmt::If(test.predicate, yes, no)));
+        return Some(BranchStep::scoped(
+          join,
+          self
+            .choice_arm(fall, join)
+            .shared_branch(test.predicate, yes, no),
+        ));
       }
     }
     self.lift_lexical_branch(test, bounds, body, offsets)
@@ -964,12 +969,14 @@ impl Transform<BranchInput<'_, '_>> for LiftBranchRegion {
       );
     }
     if shared {
-      if let Some(value) = lift
-        .choice_arm(region.then_arm.start, region.continuation)
-        .shared_fallback(&condition, &then_arm, &else_arm)
-      {
+      let plan = lift.choice_arm(region.then_arm.start, region.continuation);
+      if let Some(value) = plan.shared_fallback(&condition, &then_arm, &else_arm) {
         return Some((value, region.continuation));
       }
+      return Some((
+        plan.shared_branch(condition, then_arm, else_arm),
+        region.continuation,
+      ));
     }
     Some((Stmt::If(condition, then_arm, else_arm), region.continuation))
   }

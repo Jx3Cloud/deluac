@@ -10641,7 +10641,37 @@ fn keeps_verified_source_when_an_earlier_prototype_cannot_roundtrip() -> Result<
 }
 
 #[test]
-fn solves_shared_guard_continuations_once() -> Result<()> {
+fn recovers_shared_paths_while_preserving_separate_calls() -> Result<()> {
+  let exercise = r#"
+    local trace = {}
+    local function send(value)
+      trace[#trace + 1] = value
+    end
+    local entry = setmetatable({}, {__index = function(_, key) send(key) end})
+    assert(not Accept(nil, 1, send))
+    assert(Accept(entry, 1, send))
+    assert(not Accept({cost = 5}, 1, send))
+    Route(false, nil, send)
+    Route(entry, {tag = "any"}, send)
+    Route({tag = "x"}, {tag = "y"}, send)
+    for _, flags in ipairs({
+      {finish = true}, {start = true, north = true}, {start = true, south = true},
+    }) do
+      Dispatch(function(k) send(k) return flags[k] end, send)
+    end
+    Separate(true, true, send)
+    Separate(true, false, send)
+    Separate(false, true, send)
+    local actual = table.concat(trace, ",")
+    assert(actual == "over,cost,over,other,tag,tagged,other,start,finish,complete,"
+      .. "start,north,south,northbound,start,north,south,finish,both,again,again")
+    return actual
+  "#;
+  check_without_search(include_str!("corpus/fixtures/shared_paths.lua"), exercise)
+}
+
+#[test]
+fn recovers_shared_guard_continuations_once_without_search() -> Result<()> {
   let sample = r#"
     function Decide(config, probe, record)
       local blocked = false
@@ -10731,7 +10761,7 @@ fn solves_shared_guard_continuations_once() -> Result<()> {
     assert(results[7] == "blocked:check setup,restricted,active")
     return table.concat(results, "|")
   "#;
-  check(sample, exercise, &[])?;
+  check_without_search(sample, exercise)?;
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
@@ -10747,7 +10777,7 @@ fn solves_shared_guard_continuations_once() -> Result<()> {
     Chunk::decode(&lua.load(source).into_function()?.dump(true))
   })?;
   let source = String::from_utf8(solved.source)?;
-  assert!(solved.solved, "{source}");
+  assert!(!solved.solved && solved.attempts == 0, "{source}");
   assert_eq!(source.matches("\"shared\"").count(), 1, "{source}");
   assert_eq!(source.matches("\"check shared\"").count(), 1, "{source}");
   compare_executable(&input.main, &solved.compiled.main, &source);

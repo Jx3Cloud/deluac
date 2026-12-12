@@ -16,6 +16,11 @@ pub(super) fn operands(s: &mut Stmt, mut visit: impl FnMut(&mut Expr)) {
         visit(e)
       }
     }
+    Stmt::Repeat(body, Bool(true), None, None) => {
+      if let Some(Stmt::If(test, ..)) = body.first_mut() {
+        visit(test);
+      }
+    }
     Stmt::Call { expression: e, .. } | Stmt::If(e, _, _) => visit(e),
     // Only the first test runs on every entry into the ladder.
     Stmt::ElseIf(arms, _) => visit(&mut arms[0].0),
