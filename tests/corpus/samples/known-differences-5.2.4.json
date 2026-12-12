@@ -46,20 +46,6 @@
     ]
   },
   {
-    "prototypes": ["main.0","main.0.0","main.0.1"],
-    "counts": {"signature":3,"instructions":2,"constants":1,"child_count":1},
-    "samples": [
-      "avante.nvim/lua/avante/libs/ReAct_parser2.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.0.0.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "avante.nvim/lua/avante/ui/input/providers/dressing.lua"
-    ]
-  },
-  {
     "prototypes": ["main"],
     "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
     "samples": [
@@ -87,20 +73,6 @@
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "fidget.nvim/lua/fidget/progress/lsp.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.8.0","main.8.0.0"],
-    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
-    "samples": [
-      "flash.nvim/lua/flash/labeler.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.4","main.4.0"],
-    "counts": {"signature":2,"instructions":2,"constants":2,"child_count":1},
-    "samples": [
-      "neo-tree.nvim/lua/neo-tree/setup/init.lua"
     ]
   },
   {
@@ -142,8 +114,8 @@
     ]
   },
   {
-    "prototypes": ["main.34","main.34.1","main.34.2","main.34.3"],
-    "counts": {"signature":3,"instructions":4,"constants":4,"child_count":3},
+    "prototypes": ["main.34"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "kong/kong/runloop/handler.lua"
     ]
@@ -153,13 +125,6 @@
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "kulala.nvim/lua/kulala/cmd/websocket.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.30"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "lapis/lapis/db/base_model.lua"
     ]
   },
   {
@@ -261,13 +226,6 @@
     ]
   },
   {
-    "prototypes": ["main.14","main.14.1","main.14.2","main.14.3","main.14.5"],
-    "counts": {"signature":4,"instructions":3,"constants":1,"child_count":2},
-    "samples": [
-      "penlight/lapp.lua"
-    ]
-  },
-  {
     "prototypes": ["main.0.0"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -317,8 +275,8 @@
     ]
   },
   {
-    "prototypes": ["main.11.0","main.11.0.0","main.47"],
-    "counts": {"signature":2,"instructions":3,"constants":2,"child_count":1},
+    "prototypes": ["main.47"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "telescope.nvim/lua/telescope/pickers.lua"
     ]

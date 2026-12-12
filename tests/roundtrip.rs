@@ -2774,6 +2774,17 @@ fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
 }
 
 #[test]
+fn preserves_branch_captures_at_breaks_and_shared_closes() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/closure_arm_exits.lua"),
+    concat!(
+      include_str!("roundtrip/closure_arm_exits_checks.lua"),
+      "\nreturn tostring(#callbacks)"
+    ),
+  )
+}
+
+#[test]
 fn releases_call_results_and_splits_nil_declarations_at_scope_exits() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/branch_local_lifetimes.lua"),

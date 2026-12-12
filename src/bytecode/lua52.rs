@@ -98,6 +98,16 @@ fn nested_loop_close(
   })
 }
 
+fn record_captures(f: &Function, child: usize, pc: usize, captures: &mut [Option<usize>; 256]) {
+  if let Some(child) = f.children.get(child) {
+    for binding in child.bindings.iter().flatten() {
+      if let UpvalueBinding::Stack(r) = binding {
+        captures[usize::from(*r)] = Some(pc);
+      }
+    }
+  }
+}
+
 // A loop closing its variables and its body can have two JMPs with the
 // same close level. Track the first body slot separately, so an earlier
 // guard can skip a narrower scope nested inside the loop.
@@ -108,13 +118,7 @@ fn loop_closes(f: &Function, words: &[u32]) -> BTreeMap<usize, LoopClose> {
     let (op, base, _, count, bx) = fields(word);
     let (first_local, latch) = match op {
       37 => {
-        if let Some(child) = f.children.get(bx) {
-          for binding in child.bindings.iter().flatten() {
-            if let UpvalueBinding::Stack(r) = binding {
-              last_capture[usize::from(*r)] = Some(pc);
-            }
-          }
-        }
+        record_captures(f, bx, pc, &mut last_capture);
         continue;
       }
       32 => (base + 4, pc),
@@ -168,14 +172,84 @@ enum ArmExit {
   Close(usize),
 }
 
-fn arm_closes(words: &[u32], loops: &BTreeMap<usize, LoopClose>) -> BTreeMap<usize, ArmExit> {
+// When both exits close locals, jump threading can replace the inner
+// close level with the outer one. Look for an arm that allocates locals
+// above that level and actually captures one of them within the arm.
+fn nested_arm_base(
+  words: &[u32],
+  captures: &[Option<usize>; 256],
+  first: usize,
+  close: usize,
+  outer: usize,
+) -> Option<usize> {
+  if first >= close {
+    return None;
+  }
+  let (0..=7 | 11..=22 | 37 | 38, inner, ..) = fields(words[first]) else {
+    return None;
+  };
+  (inner > outer
+    && captures[outer..inner].iter().any(Option::is_some)
+    && captures[inner..].iter().flatten().any(|&pc| pc >= first))
+  .then_some(inner)
+}
+
+fn arm_closes(
+  f: &Function,
+  words: &[u32],
+  loops: &BTreeMap<usize, LoopClose>,
+) -> BTreeMap<usize, ArmExit> {
   // The last test that skips an arm identifies its first instruction.
   let mut arms = BTreeMap::new();
-  for (pc, &word) in words.iter().enumerate().skip(1) {
-    if word & 63 == 23 && matches!(words[pc - 1] & 63, 24..=28) {
-      if let Some(target) = jump_target(words, pc).filter(|&t| t > pc + 1) {
+  let mut guards = BTreeMap::new();
+  let mut nested = BTreeMap::new();
+  let mut captures = [None; 256];
+  for (pc, &word) in words.iter().enumerate() {
+    let (op, level, _, _, bx) = fields(word);
+    if op == 37 {
+      record_captures(f, bx, pc, &mut captures);
+    }
+    if op != 23 {
+      continue;
+    }
+    let Some(target) = jump_target(words, pc) else {
+      continue;
+    };
+    if pc > 0 && matches!(words[pc - 1] & 63, 24..=28) {
+      if target > pc + 1 {
         arms.insert(target, pc + 1);
+        if level != 0 {
+          guards
+            .entry((level, target))
+            .or_insert_with(Vec::new)
+            .push(pc + 1);
+        }
       }
+      continue;
+    }
+    if level == 0
+      || !matches!(words.get(pc+1).copied().map(fields), Some((23,a,..)) if a == level)
+      || jump_target(words, pc + 1) != Some(target)
+    {
+      continue;
+    }
+    let scope = |&first: &usize| {
+      nested_arm_base(words, &captures, first, pc, level - 1).map(|inner| (first, inner))
+    };
+    // At a forward join the guard skips both closes. In a while loop
+    // the guard skips the close and the jump over the else arm.
+    let inner = if target == pc + 2 && !matches!(words.get(target).map(|op| op & 63), Some(32 | 34))
+    {
+      guards
+        .get(&(level, target))
+        .and_then(|starts| starts.iter().rev().find_map(scope))
+    } else if target < pc {
+      arms.get(&(pc + 2)).and_then(scope)
+    } else {
+      None
+    };
+    if let Some(entry) = inner {
+      nested.insert(pc, entry);
     }
   }
   let mut exits: BTreeMap<_, (Option<usize>, usize)> = BTreeMap::new();
@@ -187,7 +261,7 @@ fn arm_closes(words: &[u32], loops: &BTreeMap<usize, LoopClose>) -> BTreeMap<usi
     if base == 0 {
       continue;
     }
-    let Some(target) = jump_target(words, pc).filter(|t| *t > pc + 1) else {
+    let Some(target) = jump_target(words, pc).filter(|t| *t != pc + 1) else {
       continue;
     };
     let paired = pc > 0 && matches!(words[pc - 1] & 63, 24..=28);
@@ -197,10 +271,20 @@ fn arm_closes(words: &[u32], loops: &BTreeMap<usize, LoopClose>) -> BTreeMap<usi
         shared.insert(pc, ArmExit::Jump(close));
       }
     }
+    if let Some(&(first, inner)) = nested.get(&pc) {
+      exits.insert(key, (Some(first), pc));
+      shared.insert(pc, ArmExit::Close(inner));
+      continue;
+    }
     if paired || jump_target(words, pc + 1) != Some(target) {
       continue;
     }
     match words.get(pc + 1).copied().map(fields) {
+      Some((23, 0, ..)) if target < pc => {
+        // Exits threaded to a while loop's head still pass through the
+        // last close immediately before the unconditional back edge.
+        exits.insert(key, (Some(target + 1), pc));
+      }
       Some((23, 0, ..)) => {
         // The instruction after the plain jump starts the else arm.
         // Any branch inside the skipped region can share the close,
@@ -294,7 +378,7 @@ fn emit_close(
 fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
   let words = std::mem::take(&mut f.code);
   let loops = loop_closes(f, &words);
-  let arms = arm_closes(&words, &loops);
+  let arms = arm_closes(f, &words, &loops);
   // Keep the 5.1 vararg flag convention inside the shared analyses.
   ensure!(f.signature[2] <= 1, "invalid Lua 5.2 vararg flag");
   f.signature[2] *= 2;

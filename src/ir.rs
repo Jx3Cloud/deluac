@@ -134,16 +134,24 @@ fn loop_break_closes<'a>(
   exits: &mut Vec<(usize, &'a mut Registers, &'a mut CloseKind)>,
   approaching: &impl Fn(usize) -> Registers,
 ) -> Registers {
-  let body = match body {
+  let (body, lexical) = match body {
+    // A lexical close after a break delimits the arm's bindings even
+    // though execution takes the earlier close on the exit edge.
+    [prefix @ .., Stmt::Close {
+      slots, pc, kind, ..
+    }, Stmt::Break, last @ Stmt::Close { .. }] => {
+      exits.push((*pc, slots, kind));
+      (prefix, closed_slots(last))
+    }
     [prefix @ .., Stmt::Close {
       slots, pc, kind, ..
     }, Stmt::Break] => {
       exits.push((*pc, slots, kind));
-      prefix
+      (prefix, Registers::EMPTY)
     }
-    _ => body,
+    _ => (body, Registers::EMPTY),
   };
-  body.iter_mut().fold(Registers::EMPTY, |closed, stmt| {
+  body.iter_mut().fold(lexical, |closed, stmt| {
     closed
       | match stmt {
         Stmt::If(_, yes, no) => {
@@ -519,7 +527,12 @@ impl<'a> Lift<'a> {
       let iterator_close = self.f.version() == LuaVersion::Lua52
         && bindings != Registers::EMPTY
         && (first == base + 3 || first == base + 3 + bindings.count());
-      (first == base || iterator_close)
+      // A nested break can close just the arm's locals on its way out.
+      // The unreachable scope close identifies their original base.
+      let local_exit = self.f.version() == LuaVersion::Lua52
+        && first >= base
+        && matches!(self.ins(pc+2), Some((35, local, ..)) if local==first);
+      (first == base || iterator_close || local_exit)
         && self
           .plain_jump_target(pc + 1)
           .is_some_and(|target| targets.contains(&target))

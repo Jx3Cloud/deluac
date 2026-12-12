@@ -36,6 +36,29 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
         let close = statements_end - 1;
         if close == next && statements_end == end {
           let base = lift.ins(close).unwrap().1;
+          // The break leaves the whole loop. The skipped CLOSE still
+          // identifies the narrower lifetime of locals captured in this arm.
+          if let [.., Stmt::Close {
+            pc,
+            base: outer,
+            slots,
+            ..
+          }, Stmt::Break] = body.as_slice()
+          {
+            if *pc + 2 == close && *outer <= base {
+              let bindings = *slots & crate::simplify::captures(body) & !Registers::below(base);
+              if bindings != Registers::EMPTY {
+                body.push(Stmt::Close {
+                  slots: bindings,
+                  pc: close,
+                  base,
+                  live_after: lift.live_at(end),
+                  kind: CloseKind::Scope(bindings),
+                });
+                return;
+              }
+            }
+          }
           if matches!(body.last(), Some(Stmt::Return { .. })) {
             let captures = crate::simplify::captures(body);
             let live_after = lift.live_at(end);

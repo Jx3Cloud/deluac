@@ -877,18 +877,24 @@ fn prepare_adjacent_locals(
   })
 }
 
+fn nil_bindings(stmt: &Stmt) -> Option<Live> {
+  let Stmt::Set(_, values) = stmt else {
+    return None;
+  };
+  match values.as_slice() {
+    [Nil] => stmt.local_initializer(),
+    [RetainedInitializer(value)] if matches!(value.as_ref(), Nil) => stmt.local_initializer(),
+    _ => None,
+  }
+}
+
 fn nil_declaration(prefix: &[Stmt], locals: Live, end: usize) -> Option<PreparedDeclarations> {
-  let (start, targets, values) = prefix.iter().enumerate().rev().find_map(|(index, stmt)| {
-    let Stmt::Set(targets, values) = stmt else {
-      return None;
-    };
-    let nil = match values.as_slice() {
-      [Nil] => true,
-      [RetainedInitializer(value)] => matches!(value.as_ref(), Nil),
-      _ => false,
-    };
-    (nil && stmt.local_initializer() == Some(locals)).then_some((index, targets, values))
-  })?;
+  let start = prefix
+    .iter()
+    .rposition(|stmt| nil_bindings(stmt) == Some(locals))?;
+  let Stmt::Set(targets, values) = &prefix[start] else {
+    return None;
+  };
   prefix[start + 1..]
     .iter()
     .all(|stmt| preserves_declaration_frame(stmt, locals, end, false, true))
@@ -994,10 +1000,19 @@ fn prepare_close_declarations(
         .last()
         .and_then(Stmt::local_initializer)
         .unwrap_or_default();
-      (slots & (live | assigned))
+      let end = (slots & (live | assigned))
         .iter()
         .last()
-        .map_or(captured_end, |last| (last + 1).max(captured_end))
+        .map_or(captured_end, |last| (last + 1).max(captured_end));
+      // A merged LOADNIL can also initialize uncaptured locals above
+      // a captured one. Recover that whole declaration before a lower
+      // binding consumes it as part of its initializer.
+      let nil_end = prefix[previous..index].iter().rev().find_map(|stmt| {
+        let locals = nil_bindings(stmt)?;
+        (locals & slots != Live::EMPTY && (locals.contains(end - 1) || locals.contains(end)))
+          .then(|| locals.iter().last().unwrap() + 1)
+      });
+      end.max(nil_end.unwrap_or(end))
     } else {
       captured_end
     };

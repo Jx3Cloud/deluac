@@ -62,7 +62,7 @@ struct Scope {
   up: Vec<Binding>,
   locals: Registers,
   planned_initializers: Vec<*const Stmt>,
-  consecutive_closes: bool,
+  nested_closes: Registers,
   signed_zero_literal: bool,
 }
 #[derive(Clone)]
@@ -369,10 +369,15 @@ impl<'selection> Render<'selection> {
           .then(|| allocate(format!("_{name}"), &mut used))
       })
       .collect();
-    let consecutive_closes = f
+    // Only the inner level of consecutive closes needs a distinct
+    // block. Other captured declarations may share the enclosing end.
+    let nested_closes = f
       .code
       .windows(2)
-      .any(|pair| pair.iter().all(|word| word & 63 == 35));
+      .filter(|pair| pair.iter().all(|word| word & 63 == 35))
+      .fold(Registers::EMPTY, |closed, pair| {
+        closed | slot(crate::bytecode::fields(pair[0]).1)
+      });
     Scope {
       implicit_arg,
       regs,
@@ -381,7 +386,7 @@ impl<'selection> Render<'selection> {
       up,
       locals: Registers::below(f.signature[1] as usize),
       planned_initializers: Vec::new(),
-      consecutive_closes,
+      nested_closes,
       signed_zero_literal: false,
     }
   }
@@ -928,15 +933,14 @@ impl<'selection> Render<'selection> {
       if rest.len() != body.len() {
         // Suffix locals share the same end unless the original compiler
         // emitted distinct closes for nested captures.
-        if *end == crate::ir::LocalScopeEnd::Shared
-          || !s.consecutive_closes
-          || n.captured & *slots == Registers::EMPTY
+        if *end != crate::ir::LocalScopeEnd::Shared
+          && n.captured & *slots != Registers::EMPTY
+          && matches!(rest.last(), Some(Stmt::Locals(next, ..)) if *next & s.nested_closes != Registers::EMPTY)
         {
-          return self.branch(rest, n, &inner, id, level);
+          self.block_statements(rest, n, &inner, id, level, false)?;
+          return Ok(());
         }
-        if let [nested @ Stmt::Locals(..)] = rest {
-          return self.statement(nested, n, &inner, id, level, false);
-        }
+        return self.branch(rest, n, &inner, id, level);
       }
       return self.block(rest, n, &inner, id, level);
     }

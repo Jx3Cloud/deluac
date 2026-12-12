@@ -597,6 +597,14 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/closure_arm_exits.lua"),
+        include_str!("roundtrip/closure_arm_exits_checks.lua"),
+        "\nprint(#callbacks)"
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/branch_local_lifetimes.lua"),
         include_str!("roundtrip/branch_local_lifetimes_checks.lua"),
         "\nprint(reason)"
