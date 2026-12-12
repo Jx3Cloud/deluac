@@ -5996,7 +5996,7 @@ fn keeps_field_allocation_above_a_lower_store_without_search() -> Result<()> {
 }
 
 #[test]
-fn solver_combines_register_lifetimes_with_capture_scopes() -> Result<()> {
+fn recovers_method_result_lifetimes_and_captures_without_search() -> Result<()> {
   let sample = r#"
     local style = "row"
     function Populate(panel, list)
@@ -6065,7 +6065,7 @@ fn solver_combines_register_lifetimes_with_capture_scopes() -> Result<()> {
     assert(entries[2].report() == 11 and entries[2].group == 2)
     return table.concat(events, ",")
   "#;
-  check_solved_roundtrip(sample, exercise)
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -6333,6 +6333,38 @@ fn distinguishes_a_branch_capture_from_its_guard_temporary() -> Result<()> {
   "#;
   check_executable_roundtrip(sample)?;
   check(sample, exercise, &[])
+}
+
+#[test]
+fn keeps_method_setup_inside_the_captured_results_scope() -> Result<()> {
+  let exercise = r#"
+    local calls, source = {}, {}
+    function source:read(n)
+      assert(self == source)
+      calls[#calls + 1] = n
+      return n * 2, "discard"
+    end
+    function source:limit()
+      calls[#calls + 1] = "limit"
+      return 6
+    end
+    local out = Gather(source, 3)
+    assert(out[1]() == 4 and out[2]() == 6 and out[3]() == 8)
+    local dest = {}
+    Save(source, dest)
+    assert(dest.first() == 10 and dest.second() == 4)
+    local saved
+    assert(Register(source, false, error) == 6)
+    assert(Register(source, true, function(f) saved = f end) == 6)
+    assert(saved() == 6 and select('#', saved()) == 1)
+    local actual = table.concat(calls, ",")
+    assert(actual == "2,3,4,limit,5,2,limit,3,limit")
+    return actual
+  "#;
+  check_without_search(
+    include_str!("corpus/fixtures/captured_methods.lua"),
+    exercise,
+  )
 }
 
 #[test]

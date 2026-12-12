@@ -375,6 +375,22 @@ print(Keep({active=false}, watch), read())"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/captured_methods.lua"),
+        r#"
+local src, dst = {}, {}
+function src:read(n) print("read", n) return n * 2, "discard" end
+function src:limit() return 6 end
+local out = Gather(src, 3)
+print(out[1](), out[2](), out[3]())
+Save(src, dst)
+print(dst.first(), dst.second())
+print(Register(src, false, error))
+"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/shared_paths.lua"),
         r#"
 local entry = setmetatable({}, {__index = function(_, key) print(key) end})

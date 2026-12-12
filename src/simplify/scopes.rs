@@ -97,8 +97,8 @@ fn call_argument_setup(body: &[Stmt], captured: Live, used: Live) -> Option<usiz
   (arguments & captured & !used != Live::EMPTY).then_some(length + 1)
 }
 
-fn captured_method_setup(body: &[Stmt], captured: Live, used: Live) -> Option<usize> {
-  let [Stmt::Set(saved, object), Stmt::Set(callee, lookup), tail @ ..] = body else {
+fn method_lookup_base(body: &[Stmt]) -> Option<usize> {
+  let [Stmt::Set(saved, object), Stmt::Set(callee, lookup), ..] = body else {
     return None;
   };
   let ([Reg(saved)], [Reg(receiver) | RetainedLocal(receiver)], [Reg(base)], [Field(table, key)]) = (
@@ -109,18 +109,21 @@ fn captured_method_setup(body: &[Stmt], captured: Live, used: Live) -> Option<us
   ) else {
     return None;
   };
-  let method_slots = bit(*base) | bit(*saved);
-  if *saved != *base + 1
-    || receiver >= base
-    || !matches!(table.as_ref(), Reg(slot) if slot == saved)
-    || !matches!(key.as_ref(), K(_))
-    || captured & method_slots == Live::EMPTY
-    || used & method_slots != Live::EMPTY
-  {
+  (*saved == *base + 1
+    && receiver < base
+    && matches!(table.as_ref(), Reg(slot) if slot == saved)
+    && matches!(key.as_ref(), K(_)))
+  .then_some(*base)
+}
+
+fn captured_method_setup(body: &[Stmt], captured: Live, used: Live) -> Option<usize> {
+  let base = method_lookup_base(body)?;
+  let method_slots = bit(base) | bit(base + 1);
+  if captured & method_slots == Live::EMPTY || used & method_slots != Live::EMPTY {
     return None;
   }
-  let (length, arguments) = fixed_call_setup(tail, *base)?;
-  arguments.contains(*saved).then_some(length + 2)
+  let (length, arguments) = fixed_call_setup(&body[2..], base)?;
+  arguments.contains(base + 1).then_some(length + 2)
 }
 
 // A private local captured by an arm at function exit cannot remain open in a sibling.
@@ -1219,6 +1222,15 @@ fn analyze_close_scope(
     initializers
       .iter()
       .rposition(|stmt| stmt.local_initializer() == Some(slots))
+      .filter(|&start| {
+        // The field lookup and receiver copy come from one SELF.
+        // Let declaration recovery fold the complete method call before
+        // opening the scope of its captured result.
+        start
+          .checked_sub(1)
+          .and_then(|i| method_lookup_base(&initializers[i..]))
+          .is_none_or(|slot| slots != bit(slot))
+      })
       .filter(|&start| {
         settings.optimization != OptimizationLevel::Roundtrip
           || !preserves_declaration_frame(

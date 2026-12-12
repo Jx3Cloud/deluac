@@ -832,8 +832,11 @@ impl Lift<'_> {
         && returned < base
         && next + 2 == end
         && matches!(self.ins(next + 1), Some((30, _, 1, ..)));
+      // A single captured binding can own the last block when CLOSE
+      // starts at that exact slot, including after reuse of an earlier one.
+      let closes_one = closes == slot(base);
       let closes_final_block = (returns_outer
-        || results == 1 && next + 1 == end && closes.count() > 1)
+        || results == 1 && next + 1 == end && (closes.count() > 1 || closes_one))
         && end == self.f.code.len()
         && !super::prototype::ends_with_nested_closes(self)
         && self.captured_at(pc) & closes != Registers::EMPTY;
@@ -842,7 +845,7 @@ impl Lift<'_> {
       }
       // The covering return also closes upvalues, but this CLOSE ends an
       // arm whose slot boundaries still matter to declaration recovery.
-      let single_binding = closes == slot(base)
+      let single_binding = closes_one
         && (results == 1
           && next + 1 == self.f.code.len()
           && body.first().and_then(Stmt::local_initializer) == Some(closes)
@@ -850,7 +853,7 @@ impl Lift<'_> {
             && body
               .iter()
               .any(|stmt| stmt.table_destination() == Some(base)));
-      if returns_outer && closes_final_block {
+      if (returns_outer || closes_one) && closes_final_block {
         // If no private scope can be recovered, RETURN itself closes the captures.
         kind = CloseKind::ReturnJoin;
       } else if !single_binding && !closes_final_block {
