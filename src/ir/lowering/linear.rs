@@ -85,7 +85,7 @@ fn lower_statement<'code>(
           }
         }
       }
-      lift.lift_register_load(destination, value, pc, bounds)?
+      lift.lift_register_load(destination, value, &state.body, pc, bounds)?
     }
     Operation::Store(store) => {
       let value_start = state

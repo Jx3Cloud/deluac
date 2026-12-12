@@ -17,6 +17,28 @@ pub(super) fn field(t: Expr, k: Expr) -> Expr {
   Expr::Field(Box::new(t), Box::new(k))
 }
 
+// A forward declaration can hold a function that is copied into
+// another local. Lua 5.2 first copies the newly allocated closure
+// down from the next slot. Both writes belong to the original binding.
+fn forwarded_closure(prefix: &[Stmt], source: usize) -> bool {
+  let (allocation, prefix) = match prefix {
+    [prefix @ .., Stmt::Set(to, from)]
+      if matches!((to.as_slice(), from.as_slice()),
+        ([Reg(dst)], [Reg(src)]) if *dst == source && *src == source + 1) =>
+    {
+      (source + 1, prefix)
+    }
+    _ => (source, prefix),
+  };
+  let [.., Stmt::Set(to, from), closure] = prefix else {
+    return false;
+  };
+  closure.closure_initializer() == Some(allocation)
+    && matches!((to.as_slice(), from.as_slice()),
+      ([Reg(dst)], [Expr::RetainedInitializer(value)])
+        if *dst == source && matches!(value.as_ref(), Expr::Nil))
+}
+
 enum FieldArithmetic {
   Temporaries,
   ResultLocal,
@@ -27,6 +49,7 @@ impl Lift<'_> {
     &self,
     destination: usize,
     value: RegisterValue,
+    prefix: &[Stmt],
     pc: usize,
     bounds: &RegionBounds,
   ) -> Option<Stmt> {
@@ -57,8 +80,12 @@ impl Lift<'_> {
             Some((19, into, from, ..)) if into == source && from == destination)
           && matches!(self.ins(pc + 1), Some((31, controls, ..)) if controls > source)
           && !self.has_external_entry(pc.saturating_sub(1), pc + 1);
+        let staged_closure = self.optimization == OptimizationLevel::Roundtrip
+          && destination < source
+          && forwarded_closure(prefix, source);
         if staged_choice
           || staged_negation
+          || staged_closure
           || destination < source && self.retains_copied_result(pc, source, bounds)
         {
           Expr::RetainedLocal(source)
@@ -275,7 +302,17 @@ impl Lift<'_> {
         } else {
           Reg(a)
         };
-        let key = if stored_binding == Some(b)
+        // A pair of calls can update the key and value in parallel.
+        // Both copies finish before SETTABLE reads the two locals.
+        let copied_pair = self.optimization == OptimizationLevel::Roundtrip
+          && c == b + 1
+          && c < 256
+          && pc >= start + 3
+          && matches!(self.ins(pc - 1), Some((0, key, from, ..)) if key == b && from == b + 2)
+          && matches!(self.ins(pc - 2), Some((0, value, from, ..)) if value == c && from == c + 2)
+          && matches!(self.ins(pc - 3), Some((28, base, _, 2, _)) if base == c + 2);
+        let key = if copied_pair
+          || stored_binding == Some(b)
           || assigned_call == Some(b)
           || self.retains_key_before_next_store(pc, a, b, c)
           || (AnalyzeStoredFieldKey { pc, end }).analyze((self, body, store))
@@ -297,7 +334,8 @@ impl Lift<'_> {
           && matches!(self.ins(pc + 2), Some((22, ..)))
           && self.branch_value_base(pc + 1) == Some(c + 1);
         // A constructor can move into a local before the field store.
-        // The next expression still allocates above that binding.
+        // The store can finish the arm or leave the next expression
+        // allocating above that binding.
         let assigned_record = self.optimization == OptimizationLevel::Roundtrip
           && a < c
           && matches!(pc.checked_sub(1).and_then(|at| self.ins(at)),
@@ -305,7 +343,7 @@ impl Lift<'_> {
           && body.split_last().is_some_and(|(_, prefix)| {
             super::constructors::remaining_record_fields(prefix, c + 1).is_some()
           })
-          && self.prepared_value_base(pc + 1, end) == Some(c + 1);
+          && (pc + 1 == end || self.prepared_value_base(pc + 1, end) == Some(c + 1));
         // TESTSET copies a successful operand down into an existing
         // binding. The field store reads that local at the join.
         let stored_choice = self.optimization == OptimizationLevel::Roundtrip
@@ -315,7 +353,8 @@ impl Lift<'_> {
               .is_some_and(|test| test.copy.destination == c && test.copy.source > c)
               && self.plain_jump_target(test + 1) == Some(pc)
           });
-        let value = if stored_choice
+        let value = if copied_pair
+          || stored_choice
           || table_after_close
           || assigned_record
           || self.optimization == OptimizationLevel::Roundtrip

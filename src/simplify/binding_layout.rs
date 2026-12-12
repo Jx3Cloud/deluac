@@ -5,6 +5,7 @@ use super::allocation::{
   following_call_at, following_open_call_at, lower_rk, operand_frame_base,
   uses_only_lower_registers,
 };
+use super::assignments::single_store;
 use super::{is_staged_result, live_in, Simplification};
 use crate::ir::{Expr, Stmt, UnaryOp};
 use crate::registers::Registers as Live;
@@ -36,6 +37,32 @@ pub(super) fn keeps_consumed_binding(
   following: &[(Stmt, Live)],
   settings: &Simplification<'_>,
 ) -> bool {
+  if settings.optimization == OptimizationLevel::Roundtrip {
+    if let Some((Reg(dst), consumer)) = single_store(next) {
+      // Updating a branch input in its own slot can be followed by
+      // another update and then a read into a lower local. Inlining
+      // would evaluate the whole chain above the live input.
+      if settings.branch_inputs.contains(*r)
+        && matches!(value, Binary("+" | "-" | "*" | "/" | "%" | "^", left, ..)
+          if matches!(left.as_ref(), Reg(slot) if slot == r))
+        && dst <= r
+        && matches!(consumer, Binary(..))
+        && consumer.reads().contains(*r)
+      {
+        return true;
+      }
+      // Keep a staged choice with the descending run of copies. The
+      // assignment pass needs to see that its result was moved, too.
+      if matches!(value, Binary("or" | "and", ..))
+        && dst < r
+        && matches!(consumer, Reg(src) if src == r)
+        && matches!(following.last().and_then(|(stmt, _)| single_store(stmt)),
+            Some((Reg(lower), Reg(src))) if lower + 1 == *dst && src + 1 == *r)
+      {
+        return true;
+      }
+    }
+  }
   keeps_result_slot(r, value, remaining, next, settings)
     || keeps_expression_setup(r, value, next, settings)
     || keeps_branch_slot(r, value, next, settings)

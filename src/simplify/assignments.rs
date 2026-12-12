@@ -197,7 +197,23 @@ fn staged_assignment(
   };
   let start = before_copies.len().checked_sub(copied)?;
   if copied > 1 {
-    if let Some(values) = staged_values(&before_copies[start..]) {
+    if let Some(mut values) = staged_values(&before_copies[start..]) {
+      // Lua omits a final self-copy. If the next local was just
+      // assigned, restoring that unchanged operand keeps the preceding
+      // choice in its own slot instead of generating TESTSET.
+      if optimization == OptimizationLevel::Roundtrip
+        && matches!(values.last(), Some(Binary("or" | "and", ..)))
+      {
+        if let (Some(Reg(last)), Some((Reg(held), _))) =
+          (targets.last(), body[..start].last().and_then(single_store))
+        {
+          if last + 1 == *held && held < base && !assigned.contains(*held) {
+            targets.push(RetainedLocal(*held));
+            values.push(RetainedLocal(*held));
+            return Some((start, Stmt::Set(targets, values)));
+          }
+        }
+      }
       if optimization == OptimizationLevel::Roundtrip
         && matches!(values.last(), Some(Reg(_) | RetainedLocal(_)))
         && values

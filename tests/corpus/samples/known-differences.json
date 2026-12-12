@@ -1,12 +1,5 @@
 [
   {
-    "prototypes": ["main.1"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "nvim-cmp/lua/cmp/matcher.lua"
-    ]
-  },
-  {
     "prototypes": ["main.9"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -23,18 +16,10 @@
     ]
   },
   {
-    "prototypes": ["main.3"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "pgmoon/pgmoon/hstore.lua"
-    ]
-  },
-  {
     "prototypes": ["main.0"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "kong/kong/globalpatches.lua",
-      "lapis/lapis/cmd/nginx/config.lua",
       "lazy.nvim/lua/lazy/view/commands.lua"
     ]
   },
@@ -44,11 +29,11 @@
     "samples": [
       "lapis/lapis/html.lua",
       "lapis/lapis/validate/types.lua",
+      "lpeg_patterns/lpeg_patterns/http.lua",
       "luarocks/src/luarocks/tools/zip.lua",
       "luaunit/luaunit.lua",
       "neo-tree.nvim/lua/neo-tree/utils/init.lua",
-      "onedark.nvim/lua/onedark/highlights.lua",
-      "pgmoon/pgmoon/crypto.lua"
+      "onedark.nvim/lua/onedark/highlights.lua"
     ]
   },
   {
@@ -62,7 +47,6 @@
     "prototypes": ["main.5"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "kong/kong/plugins/zipkin/span.lua",
       "mini.nvim/lua/mini/completion.lua"
     ]
   },
@@ -70,7 +54,6 @@
     "prototypes": ["main.2"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "nvim-ufo/lua/ufo/fold/driver.lua",
       "plenary.nvim/lua/plenary/popup/init.lua",
       "snacks.nvim/lua/snacks/explorer/git.lua"
     ]
@@ -127,13 +110,6 @@
     ]
   },
   {
-    "prototypes": ["main","main.10"],
-    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "lpeg_patterns/lpeg_patterns/http.lua"
-    ]
-  },
-  {
     "prototypes": ["main.37"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -145,13 +121,6 @@
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "mini.nvim/lua/mini/doc.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.29"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "neo-tree.nvim/lua/neo-tree/sources/common/commands.lua"
     ]
   },
   {

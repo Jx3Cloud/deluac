@@ -1701,6 +1701,20 @@ impl CloseScopePlan {
       remove_implicit_break_closes(&mut local, slots);
     }
     for (index, &(offset, bindings)) in declarations.iter().enumerate().rev() {
+      // An initializer can assign a closure to a forward declaration
+      // immediately before its first capture. Start its scope at the nil
+      // write to avoid redeclaring the same register.
+      let offset = if optimization == OptimizationLevel::Roundtrip
+        && offset > 0
+        && nil_bindings(&local[offset - 1]) == Some(bindings)
+        && matches!(local.get(offset), Some(Stmt::Set(to, values))
+          if matches!((to.as_slice(), values.as_slice()),
+            ([Reg(slot)], [Closure { .. }]) if bindings == bit(*slot)))
+      {
+        offset - 1
+      } else {
+        offset
+      };
       let mut suffix = local.split_off(offset);
       let end = if shares_close && index + 1 < declarations.len() {
         LocalScopeEnd::Shared

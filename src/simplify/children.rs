@@ -32,6 +32,7 @@ pub(super) fn simplify_children(
   let mut live = exit;
   for index in (0..body.len()).rev() {
     let (preceding, remaining) = body.split_at_mut(index);
+    let before_break = keep_unused_initializers && matches!(remaining.get(1), Some(Stmt::Break));
     let s = &mut remaining[0];
     // These children already saw the same live-out values and captures.
     // A guard at the splice can now see its preceding operand setup.
@@ -212,14 +213,24 @@ pub(super) fn simplify_children(
       _ => {}
     }
     if let Stmt::If(test, yes, no) = s {
-      if let Some(choice) = (PlanAssignedChoice {
-        pins,
-        parameters,
-        optimization,
-      })
-      .plan((test, yes.as_slice(), no.as_slice()))
-      {
-        *s = choice;
+      // A test that skips an update at the end of a break arm jumps
+      // directly out of the loop. A lazy assignment would join before
+      // the break and can move the first field lookup into a temporary.
+      let exits_loop = before_break
+        && no.is_empty()
+        && matches!(yes.as_slice(), [Stmt::Set(to, from)]
+          if matches!((to.as_slice(), from.as_slice()), ([Reg(dst)], [Field(..)])
+            if super::allocation::choice_tests_register(test, *dst)));
+      if !exits_loop {
+        if let Some(choice) = (PlanAssignedChoice {
+          pins,
+          parameters,
+          optimization,
+        })
+        .plan((test, yes.as_slice(), no.as_slice()))
+        {
+          *s = choice;
+        }
       }
     }
     live = live_in(s, live, on_break) | pins;

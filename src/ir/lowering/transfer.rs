@@ -94,7 +94,7 @@ impl<'code> Transform<(GroupInput<'_, 'code>, ScheduledInstruction<'code>)>
         ));
       }
       Operation::Load { destination, value } => (
-        lift.lift_register_load(destination, value, instruction.pc, bounds)?,
+        lift.lift_register_load(destination, value, &state.body, instruction.pc, bounds)?,
         instruction.exit.jump()?,
       ),
       _ => return None,
