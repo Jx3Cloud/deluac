@@ -1,0 +1,245 @@
+//! Identify the first temporary used by a statement at a potential scope exit.
+
+use crate::bytecode::fields;
+use crate::ir::{Expr, Node, Stmt, UnaryOp};
+use crate::registers::{slot, Registers};
+use crate::render::{guard, register_or_constant};
+use crate::simplify::{first_choice_operand, operand_frame_base};
+
+// Match the full receiver chain. A key can occur in unrelated lookups.
+fn loaded_receiver(value: &Expr, dst: usize, code: &[u32]) -> bool {
+  let Some((&word, prefix)) = code.split_last() else {
+    return false;
+  };
+  let Expr::Field(table, key) = value else {
+    return loaded_from(word, value) == Some(dst);
+  };
+  let (op, target, receiver, field, _) = fields(word);
+  if target != dst || register_or_constant(key) != Some(field) {
+    return false;
+  }
+  match table.as_ref() {
+    Expr::TableUpvalue(up) => op == crate::bytecode::lua52::GETTABUP && receiver == *up,
+    Expr::Reg(r) | Expr::RetainedLocal(r) => op == 6 && receiver == *r,
+    value => op == 6 && loaded_receiver(value, receiver, prefix),
+  }
+}
+
+// A new local can reuse the temporary that held the receiver. An
+// assignment to an existing local will have to use a different slot.
+// Do not infer a scope if both cases occur for this same expression.
+fn field_initializer(value: &Expr, dst: usize, code: &[u32]) -> bool {
+  let Expr::Field(table, key) = value else {
+    return false;
+  };
+  if !matches!(
+    table.as_ref(),
+    Expr::Global(_) | Expr::Up(_) | Expr::Field(..)
+  ) {
+    return false;
+  }
+  let Some(key) = register_or_constant(key) else {
+    return false;
+  };
+  let mut matched = false;
+  for (pc, &instruction) in code.iter().enumerate() {
+    let (6, target, receiver, field, _) = fields(instruction) else {
+      continue;
+    };
+    if target == dst && field == key && loaded_receiver(table, receiver, &code[..pc]) {
+      if receiver != dst {
+        return false;
+      }
+      matched = true;
+    }
+  }
+  matched
+}
+
+fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
+  let Stmt::Set(to, from) = stmt else {
+    return operand_frame_base(stmt);
+  };
+  // Computing a field target can itself allocate temporaries below
+  // the right hand side. Only a bound receiver and RK key are free.
+  match to.as_slice() {
+    [Expr::Reg(dst)]
+      if available.contains(*dst)
+        && matches!(from.as_slice(), [value] if field_initializer(value, *dst, &n.f.code)) =>
+    {
+      return Some(*dst)
+    }
+    [Expr::Reg(_) | Expr::Up(_) | Expr::Global(_)] => {}
+    [Expr::Field(table, key)]
+      if register_or_constant(table).is_some() && register_or_constant(key).is_some() => {}
+    _ => return None,
+  }
+  match from.as_slice() {
+    // CLOSURE can write directly into an existing local. A store to
+    // a table or upvalue always needs a temporary for the function.
+    [Expr::Closure { base, .. }] if !matches!(to.as_slice(), [Expr::Reg(_)]) => Some(*base),
+    [Expr::Binary("..", _, _, Some(base))] => Some(*base),
+    _ => operand_frame_base(stmt),
+  }
+}
+
+fn prepared_test(test: &Expr, n: &Node) -> Registers {
+  guard::Operand::from_test(first_choice_operand(test), false, n)
+    .map_or(Registers::EMPTY, |operand| {
+      operand.prepared_slots(&n.f.code)
+    })
+}
+
+fn loaded_from(word: u32, value: &Expr) -> Option<usize> {
+  match (fields(word), value) {
+    ((4, dst, b, ..), Expr::Up(up)) if b == *up => Some(dst),
+    ((5, dst, _, _, k), Expr::Global(global)) if k == *global => Some(dst),
+    _ => None,
+  }
+}
+
+fn store_allocations(target: &Expr, value: &Expr, code: &[u32]) -> Registers {
+  let Expr::Field(receiver, key) = target else {
+    return Registers::EMPTY;
+  };
+  let Some(key) = register_or_constant(key) else {
+    return Registers::EMPTY;
+  };
+  if let Some(rhs) = register_or_constant(value) {
+    if !matches!(
+      receiver.as_ref(),
+      Expr::Global(_) | Expr::Up(_) | Expr::Field(..)
+    ) {
+      return Registers::EMPTY;
+    }
+    return code
+      .iter()
+      .enumerate()
+      .filter_map(|(pc, &instruction)| {
+        let (9, dst, b, c, _) = fields(instruction) else {
+          return None;
+        };
+        (b == key && c == rhs && loaded_receiver(receiver, dst, &code[..pc])).then_some(dst)
+      })
+      .fold(Registers::EMPTY, |found, dst| found | slot(dst));
+  }
+  match (receiver.as_ref(), value) {
+    (Expr::Reg(receiver), Expr::Up(_) | Expr::Global(_)) => code
+      .windows(2)
+      .filter_map(|pair| {
+        let dst = loaded_from(pair[0], value)?;
+        matches!(fields(pair[1]), (9, a, b, c, _) if a == *receiver && b == key && c == dst)
+          .then_some(dst)
+      })
+      .fold(Registers::EMPTY, |found, dst| found | slot(dst)),
+    // The compiler loads a field store's receiver before its closure, and
+    // capture descriptors appear between CLOSURE and SETTABLE.
+    (
+      Expr::Up(_) | Expr::Global(_),
+      Expr::Closure {
+        prototype,
+        captures,
+        ..
+      },
+    ) => code
+      .windows(captures.len() + 3)
+      .filter_map(|words| {
+        let dst = loaded_from(words[0], receiver)?;
+        (matches!(fields(words[1]), (36, a, _, _, bx) if a == dst + 1 && bx == *prototype)
+          && matches!(fields(words[words.len() - 1]), (9, a, b, c, _) if a == dst && b == key && c == dst + 1))
+          .then_some(dst)
+      })
+      .fold(Registers::EMPTY, |found, dst| found | slot(dst)),
+    _ => Registers::EMPTY,
+  }
+}
+
+// A search can try alternative allocations. Direct reconstruction
+// requires a frame tied to this statement.
+#[derive(Default)]
+pub(super) struct Allocation {
+  pub candidates: Registers,
+  pub confirmed: Option<usize>,
+}
+
+impl Allocation {
+  pub fn at(stmt: &Stmt, n: &Node, available: Registers, search: bool) -> Self {
+    if available == Registers::EMPTY {
+      return Self::default();
+    }
+    let mut evidence = Self::analyze(stmt, n, available, search);
+    evidence.candidates &= available;
+    if !search {
+      evidence.candidates &= evidence.confirmed.map_or(Registers::EMPTY, slot);
+    }
+    evidence
+  }
+
+  fn analyze(stmt: &Stmt, n: &Node, available: Registers, search: bool) -> Self {
+    if let Some(base) = direct_frame(stmt, n, available) {
+      return Allocation {
+        candidates: slot(base),
+        confirmed: Some(base),
+      };
+    }
+    match stmt {
+      Stmt::If(test, yes, no) => {
+        let mut first = first_choice_operand(test);
+        if let Expr::Unary(UnaryOp::Not, inner) = first {
+          first = inner;
+        }
+        let confirmed = match first {
+          Expr::Call(.., base) | Expr::Method(.., base) => Some(*base),
+          // A matching field load elsewhere in the function is too
+          // weak. Require the same frame at the start of a branch.
+          _ => {
+            let mut arms = [yes, no]
+              .into_iter()
+              .filter_map(|arm| arm.first().and_then(operand_frame_base));
+            arms.next().filter(|&base| arms.all(|r| r == base))
+          }
+        };
+        if !search && !confirmed.is_some_and(|r| available.contains(r)) {
+          return Self::default();
+        }
+        let candidates = prepared_test(test, n);
+        Allocation {
+          candidates,
+          confirmed: confirmed.filter(|_| candidates.count() == 1),
+        }
+      }
+      Stmt::Set(to, from) => match (to.as_slice(), from.as_slice()) {
+        (
+          [target @ (Expr::Reg(_) | Expr::Up(_) | Expr::Global(_))],
+          [test @ Expr::Binary("and" | "or", left, ..)],
+        ) => {
+          let confirmed = match target {
+            Expr::Reg(dst) if matches!(left.as_ref(), Expr::Up(_) | Expr::Global(_)) => Some(*dst),
+            _ => None,
+          };
+          Allocation {
+            candidates: prepared_test(test, n),
+            confirmed,
+          }
+        }
+        ([target], [value]) => {
+          // A store can load the table immediately below its closure.
+          let candidates = store_allocations(target, value, &n.f.code);
+          let confirmed = match value {
+            Expr::Closure { base, .. } => base.checked_sub(1),
+            _ if register_or_constant(value).is_some() && candidates.count() == 1 => {
+              candidates.iter().next()
+            }
+            _ => None,
+          };
+          Allocation {
+            candidates,
+            confirmed,
+          }
+        }
+        _ => Allocation::default(),
+      },
+      _ => Allocation::default(),
+    }
+  }
+}

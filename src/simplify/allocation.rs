@@ -94,7 +94,7 @@ pub(super) fn branch_allocates_at(body: &[Stmt], base: usize, cells: Live) -> bo
   }
 }
 
-pub(super) fn first_choice_operand(mut expression: &Expr) -> &Expr {
+pub(crate) fn first_choice_operand(mut expression: &Expr) -> &Expr {
   while let Binary("and" | "or", first, _, _) = expression {
     expression = first;
   }

@@ -10422,6 +10422,39 @@ fn roundtrips_guard_locals_in_a_foreign_layout() -> Result<()> {
 }
 
 #[test]
+fn ends_local_scopes_at_calls_lookups_and_stores() -> Result<()> {
+  let exercise = r#"
+    local rows = {{name = "a"}, {name = "b"}}
+    assert(Names(rows) == "a,b" and Names({}) == "empty")
+    local item = {child = {next = {enabled = true}}, data = {name = "key", title = "label"}}
+    local key, title, enabled = Mask(item)
+    assert(key == "key" and title == "label" and enabled)
+    key, title, enabled = Message({id = 3, extra = 4})
+    assert(key == "id:3" and title == 4 and enabled == nil)
+    local calls = 0
+    local cache = {data = {}}
+    function cache:fill(key)
+      calls = calls + 1
+      self.data[key] = calls
+    end
+    assert(Update(cache, 9) == 1 and Update(cache, 9) == 1 and calls == 1)
+    local out = {}
+    local copy = Box({list = rows}, out)
+    assert(copy ~= rows and out.read(2) == rows[2])
+    local input = {get = function() return {first = 4, second = 7} end}
+    function input:accept(k) return k + 1 end
+    assert(Pick({left = true}, input) == 5 and Pick({}, input) == 8)
+    state = {output = {}}
+    Publish(rows)
+    return table.concat(state.output.current, ",")
+  "#;
+  check_without_search(
+    include_str!("corpus/fixtures/reused_temporaries.lua"),
+    exercise,
+  )
+}
+
+#[test]
 fn ends_scopes_at_reused_operand_frames_without_search() -> Result<()> {
   let exercise = r#"
     local trace = {}

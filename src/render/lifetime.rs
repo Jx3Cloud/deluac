@@ -1,14 +1,14 @@
 //! Plan lexical scope exits where the bytecode reuses the released slots.
 
+mod allocation;
 mod iteration_scopes;
 
-use super::{
-  block, branch_arms, guard, loop_scopes, register_or_constant, LayoutChoice, RegisterFrame,
-};
+use super::{block, branch_arms, loop_scopes, LayoutChoice, RegisterFrame};
 use crate::bytecode::fields;
 use crate::ir::{Expr, LocalScopeEnd, Node, Stmt};
 use crate::pass::Plan;
 use crate::registers::{range, slot, Registers};
+use allocation::Allocation;
 use std::ops::Range;
 
 pub(super) struct ScopeExits<'a> {
@@ -133,39 +133,6 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
   }
 }
 
-// The first operand of a logical expression is evaluated before any
-// short-circuit edge. Later operands can allocate on different paths.
-fn first_operand(mut value: &Expr) -> &Expr {
-  while let Expr::Binary("and" | "or", left, ..) = value {
-    value = left;
-  }
-  value
-}
-
-// Only use a register tied to this statement's operand frame. A matching
-// field load elsewhere in the prototype is too weak to end a scope.
-fn reused_frame_base(anchor: &Stmt) -> Option<usize> {
-  match anchor {
-    Stmt::Call { base, .. } => Some(*base),
-    Stmt::If(test, ..) => match first_operand(test) {
-      Expr::Call(.., base) | Expr::Method(.., base) => Some(*base),
-      _ => None,
-    },
-    Stmt::Set(to, from) => match (to.as_slice(), from.as_slice()) {
-      ([Expr::Reg(dst)], [Expr::Table { base, .. }]) if dst == base => Some(*base),
-      ([Expr::Reg(dst)], [Expr::Binary("and" | "or", left, ..)])
-        if matches!(left.as_ref(), Expr::Up(_) | Expr::Global(_)) =>
-      {
-        Some(*dst)
-      }
-      // The table receiver is loaded immediately below the closure.
-      ([Expr::Field(..)], [Expr::Closure { base, .. }]) => base.checked_sub(1),
-      _ => None,
-    },
-    _ => None,
-  }
-}
-
 fn select_exits<'a>(
   mut steps: Vec<Step<'a>>,
   n: &Node,
@@ -180,14 +147,11 @@ fn select_exits<'a>(
   let stack = Registers::below(usize::from(n.f.signature[3]));
   for end in 0..steps.len() {
     if let Some(anchor) = steps[end].statement {
-      let frame = reused_frame_base(anchor);
-      let mut candidates = bound & !outer & stack;
-      if choose.is_none() {
-        candidates &= frame.map_or(Registers::EMPTY, slot);
-      }
-      if candidates != Registers::EMPTY {
-        candidates &= allocations(anchor, n);
-      }
+      let available = bound & !outer & stack;
+      let Allocation {
+        candidates,
+        confirmed,
+      } = Allocation::at(anchor, n, available, choose.is_some());
       for base in candidates.iter() {
         let released = bound & !Registers::below(base);
         if released & outer != Registers::EMPTY {
@@ -205,7 +169,7 @@ fn select_exits<'a>(
         // A register first used in a branch could be private to it.
         let automatic = matches!(choice, LayoutChoice::ShortenScope(_))
           && matches!(steps[start].statement, Some(Stmt::Set(..)))
-          && frame == Some(base);
+          && confirmed == Some(base);
         let change = choose.as_mut().is_some_and(|choose| choose(anchor, choice));
         if automatic != change {
           exits.push(start..end);
@@ -652,107 +616,6 @@ fn block_steps(body: &[Stmt], outer: Registers) -> Vec<Step<'_>> {
     }));
   }
   steps
-}
-
-fn allocation(stmt: &Stmt) -> Option<usize> {
-  match stmt {
-    Stmt::Call { base, .. } => Some(*base),
-    Stmt::For(first, ..) | Stmt::Each(first, ..) => first.checked_sub(3),
-    Stmt::Set(to, from) => {
-      if !matches!(
-        to.as_slice(),
-        [Expr::Reg(_)] | [Expr::Up(_)] | [Expr::Global(_)]
-      ) {
-        return None;
-      }
-      match from.as_slice() {
-        [Expr::Call(_, _, base) | Expr::Method(_, _, _, base) | Expr::Table { base, .. }] => {
-          Some(*base)
-        }
-        _ => None,
-      }
-    }
-    Stmt::Return {
-      base: Some(base),
-      values,
-    } if values.len() > 1
-      || matches!(values.as_slice(), [Expr::Spread(_)])
-      || matches!(values.as_slice(), [Expr::Call(_, _, call) | Expr::Method(_, _, _, call)]
-        if call == base) =>
-    {
-      Some(*base)
-    }
-    _ => None,
-  }
-}
-
-fn prepared_test(test: &Expr, n: &Node) -> Registers {
-  guard::Operand::from_test(first_operand(test), false, n).map_or(Registers::EMPTY, |operand| {
-    operand.prepared_slots(&n.f.code)
-  })
-}
-
-fn loaded_from(word: u32, value: &Expr) -> Option<usize> {
-  match (fields(word), value) {
-    ((4, dst, b, ..), Expr::Up(up)) if b == *up => Some(dst),
-    ((5, dst, _, _, k), Expr::Global(global)) if k == *global => Some(dst),
-    _ => None,
-  }
-}
-
-fn store_allocations(target: &Expr, value: &Expr, code: &[u32]) -> Registers {
-  let Expr::Field(receiver, key) = target else {
-    return Registers::EMPTY;
-  };
-  let Some(key) = register_or_constant(key) else {
-    return Registers::EMPTY;
-  };
-  // The compiler loads a field store's receiver before its closure, and
-  // closure capture descriptors appear between CLOSURE and SETTABLE.
-  match (receiver.as_ref(), value) {
-    (Expr::Reg(receiver), Expr::Up(_) | Expr::Global(_)) => code
-      .windows(2)
-      .filter_map(|pair| {
-        let dst = loaded_from(pair[0], value)?;
-        matches!(fields(pair[1]), (9, a, b, c, _) if a == *receiver && b == key && c == dst)
-          .then_some(dst)
-      })
-      .fold(Registers::EMPTY, |found, dst| found | slot(dst)),
-    (
-      Expr::Up(_) | Expr::Global(_),
-      Expr::Closure {
-        prototype,
-        captures,
-        ..
-      },
-    ) => code
-      .windows(captures.len() + 3)
-      .filter_map(|words| {
-        let dst = loaded_from(words[0], receiver)?;
-        (matches!(fields(words[1]), (36, a, _, _, bx) if a == dst + 1 && bx == *prototype)
-          && matches!(fields(words[words.len() - 1]), (9, a, b, c, _) if a == dst && b == key && c == dst + 1))
-          .then_some(dst)
-      })
-      .fold(Registers::EMPTY, |found, dst| found | slot(dst)),
-    _ => Registers::EMPTY,
-  }
-}
-
-fn allocations(stmt: &Stmt, n: &Node) -> Registers {
-  if let Some(base) = allocation(stmt) {
-    return slot(base);
-  }
-  match stmt {
-    Stmt::If(test, ..) => prepared_test(test, n),
-    Stmt::Set(to, from) => match (to.as_slice(), from.as_slice()) {
-      ([Expr::Reg(_) | Expr::Up(_) | Expr::Global(_)], [test @ Expr::Binary("and" | "or", ..)]) => {
-        prepared_test(test, n)
-      }
-      ([target], [value]) => store_allocations(target, value, &n.f.code),
-      _ => Registers::EMPTY,
-    },
-    _ => Registers::EMPTY,
-  }
 }
 
 // Delay the declaration until its entire group is initialized. The prefix

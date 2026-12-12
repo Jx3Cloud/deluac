@@ -375,6 +375,28 @@ print(Keep({active=false}, watch), read())"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/reused_temporaries.lua"),
+        r#"
+local rows = {{name = "a"}, {name = "b"}}
+print(Names(rows), Names({}))
+print(Mask({child = {next = {enabled = true}}, data = {name = "key", title = "label"}}))
+print(Message({id = 1, extra = 3}))
+local cache = {data = {}}
+function cache:fill(key) self.data[key] = 3 end
+print(Update(cache, 1), Update(cache, 1))
+local out = {}
+Box({list = rows}, out)
+local input = {get = function() return {first = 4, second = 7} end}
+function input:accept(k) return k + 1 end
+print(out.read(2).name, Pick({}, input))
+state = {output = {}}
+Publish(rows)
+print(table.concat(state.output.current, ","))"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/scope_exits.lua"),
         r#"
 function ready() return true end

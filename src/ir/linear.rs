@@ -113,10 +113,7 @@ impl Lift<'_> {
       }
       RegisterValue::Concat { first, last } if first < last => {
         (first..last).rev().fold(Reg(last), |right, register| {
-          if self.optimization == OptimizationLevel::Roundtrip
-            && register == first
-            && first > destination
-          {
+          if self.optimization == OptimizationLevel::Roundtrip && register == first {
             Expr::Binary("..", Box::new(Reg(register)), Box::new(right), Some(first))
           } else {
             binary("..", Reg(register), right)
