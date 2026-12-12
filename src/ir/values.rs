@@ -1,4 +1,5 @@
 //! Reconstruct short-circuit expressions that return the selected Lua value.
+use super::branches::BranchStep;
 use super::guards::invert_guard;
 use super::{
   binary, boolean, negate, regs, retain_local_operand, Expr, Lift, LocalScopeEnd,
@@ -6,7 +7,48 @@ use super::{
 };
 use crate::bytecode::{Operation, Store};
 use crate::func::boolean::literal_boolean_tail;
+use crate::pass::Plan;
 use crate::registers::{range, slot, Registers};
+use crate::simplify::PlanChoiceArm;
+
+pub(crate) fn logical_terms<'a>(value: &'a Expr, operator: &str, out: &mut Vec<&'a Expr>) {
+  if let Expr::Binary(op, left, right, _) = value {
+    if *op == operator {
+      logical_terms(left, operator, out);
+      logical_terms(right, operator, out);
+      return;
+    }
+  }
+  out.push(value);
+}
+
+// Both branches reach the same fallback. Split only a chain of the
+// same operator, so the prefix keeps its evaluation order and laziness.
+pub(crate) fn shared_choice(
+  test: &Expr,
+  extended: &Expr,
+  shared: &Expr,
+  positive: bool,
+) -> Option<Expr> {
+  let Expr::Binary(operator @ ("or" | "and"), ..) = extended else {
+    return None;
+  };
+  let mut whole = Vec::new();
+  let mut suffix = Vec::new();
+  logical_terms(extended, operator, &mut whole);
+  logical_terms(shared, operator, &mut suffix);
+  let (head, rest) = whole.strip_suffix(suffix.as_slice())?.split_first()?;
+  let prefix = rest.iter().fold((*head).clone(), |left, right| {
+    binary(operator, left, (*right).clone())
+  });
+  let gate = if (*operator == "or") == positive {
+    test.clone()
+  } else {
+    invert_guard(test.clone())
+  };
+  let op = if *operator == "or" { "and" } else { "or" };
+  Some(binary(operator, binary(op, gate, prefix), shared.clone()))
+}
 
 // A false fallback can normalize nil or false. Every truthy result must
 // already be true, since the original bytecode writes a boolean literal.
@@ -407,6 +449,16 @@ impl Lift<'_> {
     })
   }
 
+  pub(super) fn choice_arm(&self, start: usize, join: usize) -> PlanChoiceArm<'_> {
+    PlanChoiceArm {
+      constants: &self.f.constants,
+      captured: self.captured_at(start),
+      parameters: Registers::below(self.f.signature[1] as usize),
+      live: self.live_at(join),
+      optimization: self.optimization,
+    }
+  }
+
   // In "guard and value or default", the failed guard jumps straight
   // to the default. The value's own test jumps past it, carrying the
   // selected value in the result register. The dual form ends in "and".
@@ -418,7 +470,7 @@ impl Lift<'_> {
     depth: usize,
     loop_exit: Option<usize>,
     guard: &Expr,
-  ) -> Option<(usize, [Stmt; 2])> {
+  ) -> Option<BranchStep> {
     if default < pc + 4 || default >= end || self.target(pc + 1)? != default {
       return None;
     }
@@ -473,7 +525,18 @@ impl Lift<'_> {
         Expr::Reg(dst),
       )
     };
-    Some((
+    // Keep the whole selection in one assignment when both tests use
+    // this fallback. Writing the intermediate result can add a TESTSET.
+    if let Some((dest, right)) = self.choice_arm(default, join).plan(fallback.as_slice()) {
+      if dest == dst {
+        let op = if jump_on_true { "or" } else { "and" };
+        return Some(BranchStep::value(
+          join,
+          Stmt::Set(vec![Expr::Reg(dst)], vec![binary(op, selected, right)]),
+        ));
+      }
+    }
+    Some(BranchStep::pair(
       join,
       [
         Stmt::Set(vec![Expr::Reg(dst)], vec![selected]),

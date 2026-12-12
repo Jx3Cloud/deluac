@@ -8906,7 +8906,7 @@ fn recovers_boolean_returns_with_a_false_fallback() -> Result<()> {
 }
 
 #[test]
-fn solver_shares_a_false_fallback_without_coercing_truthy_results() -> Result<()> {
+fn shares_a_false_fallback_without_coercing_truthy_results() -> Result<()> {
   let sample = r#"
     function Matches(fetch, expected)
       if expected == nil then return true end
@@ -8945,18 +8945,7 @@ fn solver_shares_a_false_fallback_without_coercing_truthy_results() -> Result<()
     assert(events == "fetch,kind,fetch,kind,remote,lookup,remote,empty")
     return events
   "#;
-  check(sample, exercise, &[])?;
-  let lua = Lua::new();
-  let original = lua.load(sample).into_function()?.dump(true);
-  let chunk = Chunk::decode(&original)?;
-  let result = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
-  let source = String::from_utf8(result.source)?;
-  assert!(result.solved, "{source}");
-  compare_executable(&chunk.main, &result.compiled.main, &source);
-  assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
-  Ok(())
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -9802,7 +9791,7 @@ fn preserves_late_table_keys_and_early_snapshots() -> Result<()> {
 }
 
 #[test]
-fn solves_shared_short_circuit_fallbacks_and_retains_concat_operands() -> Result<()> {
+fn recovers_shared_short_circuit_fallbacks_and_retains_concat_operands() -> Result<()> {
   let sample = r#"
     local limit
     function SetLimit(value) limit = value end
@@ -9840,17 +9829,95 @@ fn solves_shared_short_circuit_fallbacks_and_retains_concat_operands() -> Result
     assert(Join("tag:", "value") == "tag:(value)" and Join("tag:", false) == "tag:missing")
     return table.concat(events, ",")
   "#;
-  let lua = Lua::new();
-  let original = lua.load(sample).into_function()?.dump(true);
-  let chunk = Chunk::decode(&original)?;
-  let result = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
-  let source = String::from_utf8(result.source)?;
-  assert!(result.solved, "{source}");
-  compare_executable(&chunk.main, &result.compiled.main, &source);
-  assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
+  check_without_search(sample, exercise)
+}
+
+#[test]
+fn distinguishes_shared_and_separately_compiled_fallbacks() -> Result<()> {
+  for guard in [
+    "flag",
+    "not flag",
+    "row and flag",
+    "row.ok == flag",
+    "not row.ok",
+  ] {
+    for value in [
+      "read()",
+      "read(row or backup())",
+      "read(row and row.key or backup())",
+      "read(row.key or row.name, row.value or backup())",
+      "row.left .. (row.right or backup())",
+      "row.first and read(1) or row.last",
+    ] {
+      for fallback in ["nil", "backup", "backup()", "row.alt or backup()"] {
+        for (expr, test, arm) in [
+          (
+            format!("{guard} and {value} or {fallback}"),
+            guard.to_owned(),
+            format!("{value} or {fallback}"),
+          ),
+          (
+            format!("(({guard}) or ({value})) and ({fallback})"),
+            format!("not ({guard})"),
+            format!("({value}) and ({fallback})"),
+          ),
+        ] {
+          for body in [
+            format!("local result = {expr}\nreturn result, row"),
+            format!("return {expr}"),
+            format!("flag = {expr}\nreturn flag, row"),
+            format!("local result\nif {test} then result = {arm} else result = {fallback} end\nreturn result, row"),
+          ] {
+            let sample = format!("function Choose(flag, row, read, backup)\n{body}\nend");
+            check_executable_roundtrip(&sample).with_context(|| sample.clone())?;
+          }
+        }
+      }
+    }
+  }
   Ok(())
+}
+
+#[test]
+fn shared_fallbacks_keep_their_call_order_and_scalar_results() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/short_circuit_fallbacks.lua"),
+    r#"
+      local events = {}
+      local fields = {}
+      local row = setmetatable({}, {__index = function(_, key)
+        events[#events + 1] = key
+        return fields[key]
+      end})
+      local function read(...)
+        events[#events + 1] = "read" .. select('#', ...)
+        return fields.result, "extra"
+      end
+      local function backup()
+        events[#events + 1] = "backup"
+        return "other", "extra"
+      end
+      local function verify(expected, ...)
+        assert(select('#', ...) == 2)
+        local actual, same = ...
+        assert(actual == expected and same == row)
+      end
+      verify("other", SelectValue(false, row, read, backup))
+      assert(table.concat(events, ",") == "first,backup,read1,second,backup")
+      fields.first, fields.second = 1, 2
+      verify(2, SelectValue(true, row, read, backup))
+      verify("other", UpdateValue(false, row, read, backup))
+      verify("other", SeparateValue(true, row, read, backup))
+      verify("other", SeparateValue(false, row, read, backup))
+      fields.result = false
+      assert(SelectBoth(false, row, read, backup) == false)
+      fields.result = 3
+      verify(3, SelectValue(false, row, read, backup))
+      assert(select('#', SelectEither(false, row, read, backup)) == 1)
+      assert(SelectEither(true, row, error, backup) == "other")
+      return table.concat(events, ",")
+    "#,
+  )
 }
 
 #[test]

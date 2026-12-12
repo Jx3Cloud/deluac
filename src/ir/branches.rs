@@ -51,14 +51,14 @@ impl BranchStep {
     }
   }
 
-  fn value(continuation: usize, statement: Stmt) -> Self {
+  pub(super) fn value(continuation: usize, statement: Stmt) -> Self {
     Self {
       continuation,
       output: BranchOutput::OperandValue(statement),
     }
   }
 
-  fn pair(continuation: usize, statements: [Stmt; 2]) -> Self {
+  pub(super) fn pair(continuation: usize, statements: [Stmt; 2]) -> Self {
     Self {
       continuation,
       output: BranchOutput::Pair(statements),
@@ -507,10 +507,8 @@ impl Lift<'_> {
     if let Some((join, value)) = self.boolean_value(first, fall, jump, end, &test.predicate) {
       return Some(BranchStep::value(join, value));
     }
-    if let Some((join, value)) =
-      self.guarded_value(last, jump, end, depth, loop_exit, &test.predicate)
-    {
-      return Some(BranchStep::pair(join, value));
+    if let Some(step) = self.guarded_value(last, jump, end, depth, loop_exit, &test.predicate) {
+      return Some(step);
     }
     self.lift_statement_branch(test, bounds, body, offsets)
   }
@@ -935,6 +933,10 @@ impl Transform<BranchInput<'_, '_>> for LiftBranchRegion {
     } = input;
     let then_end = empty_else_jump_start(lift, &region).unwrap_or(region.then_arm.end);
     let then_arm = lift.region(region.then_arm.start, then_end, depth, loop_exit)?;
+    // Only a shared edge proves that the fallback is one expression.
+    // A lexical else can contain a separately compiled copy of it.
+    let shared =
+      matches!(region.else_arm, Some(BranchElse::Shared(_))) && region.on_jump_copy.is_none();
     let mut else_arm = match region.else_arm {
       Some(BranchElse::Lexical(_)) if then_end < region.then_arm.end => {
         let arms = (then_end..region.then_arm.end)
@@ -952,6 +954,14 @@ impl Transform<BranchInput<'_, '_>> for LiftBranchRegion {
         0,
         copy_statement(copy, copy_operand(copy, retain_copy_source)),
       );
+    }
+    if shared {
+      if let Some(value) = lift
+        .choice_arm(region.then_arm.start, region.continuation)
+        .shared_fallback(&condition, &then_arm, &else_arm)
+      {
+        return Some((value, region.continuation));
+      }
     }
     Some((Stmt::If(condition, then_arm, else_arm), region.continuation))
   }

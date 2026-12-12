@@ -30,6 +30,7 @@ pub(super) use captures::captures;
 use captures::{expression_captures, new_captures, operand_captures};
 use children::simplify_children;
 use choices::simplify_choices;
+pub(super) use choices::PlanChoiceArm;
 pub(super) use constructors::constructor_frame;
 pub(super) use expressions::simplify_expr;
 pub(super) use frame_scopes::{RecoverLiteralFrameScopes, RecoverTableFrameScopes};

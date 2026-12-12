@@ -1,7 +1,7 @@
 //! Preserve test order and shared continuations while selecting a source layout.
 
-use super::{branch_arms, continuation, guard, logical_terms, LayoutChoice};
-use crate::ir::{binary, invert_guard, negate, Expr, Node, Stmt};
+use super::{branch_arms, continuation, guard, LayoutChoice};
+use crate::ir::{binary, invert_guard, shared_choice, Expr, Node, Stmt};
 use crate::pass::Plan as PlanPass;
 use crate::registers::Registers;
 use std::borrow::Cow;
@@ -180,34 +180,7 @@ pub(super) fn shared_branch_value(stmt: &Stmt) -> Option<(usize, Expr)> {
   if dst != other {
     return None;
   }
-  // A shared fallback can be reached directly or after evaluating a
-  // prefix of the other arm. Keep that prefix short-circuited by the test.
-  for (positive, extended, shared) in [(true, yes, no), (false, no, yes)] {
-    let Expr::Binary(operator @ ("or" | "and"), ..) = extended else {
-      continue;
-    };
-    let mut whole = Vec::new();
-    let mut suffix = Vec::new();
-    logical_terms(extended, operator, &mut whole);
-    logical_terms(shared, operator, &mut suffix);
-    if let Some((head, rest)) = whole
-      .strip_suffix(suffix.as_slice())
-      .and_then(<[_]>::split_first)
-    {
-      let prefix = rest.iter().fold((*head).clone(), |left, right| {
-        binary(operator, left, (*right).clone())
-      });
-      let gate = if (*operator == "or") == positive {
-        test.clone()
-      } else {
-        negate(test.clone())
-      };
-      let op = if *operator == "or" { "and" } else { "or" };
-      return Some((
-        dst,
-        binary(operator, binary(op, gate, prefix), shared.clone()),
-      ));
-    }
-  }
-  None
+  shared_choice(test, yes, no, true)
+    .or_else(|| shared_choice(test, no, yes, false))
+    .map(|value| (dst, value))
 }

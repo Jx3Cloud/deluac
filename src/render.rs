@@ -15,7 +15,7 @@ mod terminal;
 mod value;
 
 use crate::func::{Constant, Layout, LuaVersion};
-use crate::ir::{global_name, Capture, Expr, Node, Stmt, UnaryOp};
+use crate::ir::{global_name, logical_terms, Capture, Expr, Node, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan};
 use crate::registers::{range, slot, Registers};
 use crate::source::{lua_literal, prototype, LiteralEncoding, OptimizationLevel};
@@ -202,17 +202,6 @@ fn branch_arms(stmt: &Stmt) -> (Vec<(&Expr, &[Stmt])>, &[Stmt]) {
       _ => return (arms, tail),
     }
   }
-}
-
-fn logical_terms<'a>(value: &'a Expr, operator: &str, out: &mut Vec<&'a Expr>) {
-  if let Expr::Binary(op, left, right, _) = value {
-    if *op == operator {
-      logical_terms(left, operator, out);
-      logical_terms(right, operator, out);
-      return;
-    }
-  }
-  out.push(value);
 }
 
 fn arithmetic_opcode(op: &str) -> Option<usize> {

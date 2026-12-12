@@ -274,6 +274,25 @@ print(step(true), step(false))"#,
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/short_circuit_fallbacks.lua"),
+        r#"
+local row = setmetatable({}, {__index = function(_, key) print(key) end})
+local function read(...) print("read", select('#', ...)) return false, "extra" end
+local function backup() print("backup") return "other", "extra" end
+for _, flag in ipairs({false, true}) do
+  for _, choose in ipairs({SelectValue, UpdateValue, SeparateValue, SelectBoth, SelectEither}) do
+    local function report(...)
+      local value, same = ...
+      print(select('#', ...), value, same == row)
+    end
+    report(choose(flag, row, read, backup))
+  end
+end"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/loop_bindings.lua"),
         r#"
 print(FindValue("abc 123", {"x", "(%d+)"}))

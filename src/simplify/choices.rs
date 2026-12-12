@@ -1,10 +1,70 @@
 //! Fold branches into value expressions when the selected value and return arity are preserved.
 use crate::ir::results::AnalyzeRegisterResult;
-use crate::ir::{binary, boolean, negate, Expr, Stmt, UnaryOp};
+use crate::ir::{binary, boolean, negate, shared_choice, Expr, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{slot as bit, Registers as Live};
 use crate::source::OptimizationLevel;
 use Expr::*;
+
+// At a join, each path must reduce to one scalar result. Work on
+// copies so a failed fold leaves the original statements available.
+pub(crate) struct PlanChoiceArm<'a> {
+  pub constants: &'a [crate::func::Constant],
+  pub captured: Live,
+  pub parameters: Live,
+  pub live: Live,
+  pub optimization: OptimizationLevel,
+}
+
+impl Plan<&[Stmt]> for PlanChoiceArm<'_> {
+  type Output = Option<(usize, Expr)>;
+
+  fn plan(&self, arm: &[Stmt]) -> Self::Output {
+    fn copy_assignments(stmts: &[Stmt]) -> Option<Vec<Stmt>> {
+      stmts
+        .iter()
+        .map(|s| match s {
+          Stmt::Set(to, from) if matches!(to.as_slice(), [Reg(_)]) => {
+            Some(Stmt::Set(to.clone(), from.clone()))
+          }
+          Stmt::If(test, yes, no) => Some(Stmt::If(
+            test.clone(),
+            copy_assignments(yes)?,
+            copy_assignments(no)?,
+          )),
+          _ => None,
+        })
+        .collect()
+    }
+    if let [stmt] = arm {
+      if let Some((dst, value)) = AnalyzeRegisterResult.analyze(stmt) {
+        return Some((dst, value.clone()));
+      }
+    }
+    let mut body = copy_assignments(arm)?;
+    let pins = self.captured | super::captures(arm);
+    let settings =
+      super::Simplification::new(self.constants, pins, self.parameters, self.optimization);
+    super::simplify(&mut body, self.live, Live::EMPTY, pins, &settings);
+    let [stmt] = body.as_slice() else { return None };
+    let (result, value) = AnalyzeRegisterResult.analyze(stmt)?;
+    Some((result, value.clone()))
+  }
+}
+
+impl PlanChoiceArm<'_> {
+  pub fn shared_fallback(&self, test: &Expr, yes: &[Stmt], no: &[Stmt]) -> Option<Stmt> {
+    let (dst, full) = self.plan(yes)?;
+    let (other, right) = self.plan(no)?;
+    if dst != other {
+      return None;
+    }
+    Some(Stmt::Set(
+      vec![Reg(dst)],
+      vec![shared_choice(test, &full, &right, true)?],
+    ))
+  }
+}
 
 // Recover lazy value expressions while retaining explicit scalar assignments.
 pub(super) struct PlanAssignedChoice {
