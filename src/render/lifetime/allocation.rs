@@ -6,23 +6,29 @@ use crate::registers::{slot, Registers};
 use crate::render::{arithmetic_opcode, comparison_opcode, guard, register_or_constant};
 use crate::simplify::{first_arm_frame, first_choice_operand, operand_frame_base};
 
-// Match the full receiver chain. A key can occur in unrelated lookups.
-fn loaded_receiver(value: &Expr, dst: usize, code: &[u32]) -> bool {
-  let Some((&word, prefix)) = code.split_last() else {
-    return false;
-  };
+// Return the code preceding this receiver so another operand can be
+// matched immediately before it, regardless of the number of lookups.
+fn before_receiver<'a>(value: &Expr, dst: usize, code: &'a [u32]) -> Option<&'a [u32]> {
+  let (&word, prefix) = code.split_last()?;
   let Expr::Field(table, key) = value else {
-    return loaded_from(word, value) == Some(dst);
+    return (loaded_from(word, value) == Some(dst)).then_some(prefix);
   };
   let (op, target, receiver, field, _) = fields(word);
   if target != dst || register_or_constant(key) != Some(field) {
-    return false;
+    return None;
   }
   match table.as_ref() {
-    Expr::TableUpvalue(up) => op == crate::bytecode::lua52::GETTABUP && receiver == *up,
-    Expr::Reg(r) | Expr::RetainedLocal(r) => op == 6 && receiver == *r,
-    value => op == 6 && loaded_receiver(value, receiver, prefix),
+    Expr::TableUpvalue(up) => {
+      (op == crate::bytecode::lua52::GETTABUP && receiver == *up).then_some(prefix)
+    }
+    Expr::Reg(r) | Expr::RetainedLocal(r) => (op == 6 && receiver == *r).then_some(prefix),
+    value if op == 6 => before_receiver(value, receiver, prefix),
+    _ => None,
   }
+}
+
+fn loaded_receiver(value: &Expr, dst: usize, code: &[u32]) -> bool {
+  before_receiver(value, dst, code).is_some()
 }
 
 // A new local can reuse the temporary that held the receiver. An
@@ -134,6 +140,40 @@ fn field_receiver_frame(value: &Expr) -> Option<usize> {
   }
 }
 
+// The leftmost operands of an arithmetic chain allocate first. A call
+// records its own base. For two field loads require both receiver chains
+// immediately before the operation that consumes the two temporaries.
+fn arithmetic_frame(mut value: &Expr, field_target: Option<(usize, &[u32])>) -> Option<usize> {
+  while let Expr::Binary(op, left, right, _) = value {
+    let opcode = arithmetic_opcode(op)?;
+    if let (Some((dst, code)), Expr::Field(..), Expr::Field(..)) =
+      (field_target, left.as_ref(), right.as_ref())
+    {
+      let mut matched = false;
+      for (pc, &word) in code.iter().enumerate() {
+        let (instr, target, a, b, _) = fields(word);
+        if instr != opcode || target != dst {
+          continue;
+        }
+        if before_receiver(right, b, &code[..pc])
+          .is_some_and(|prefix| loaded_receiver(left, a, prefix))
+        {
+          if a != dst || b != dst + 1 {
+            return None;
+          }
+          matched = true;
+        }
+      }
+      return matched.then_some(dst);
+    }
+    value = left;
+  }
+  match value {
+    Expr::Call(.., base) | Expr::Method(.., base) => Some(*base),
+    _ => None,
+  }
+}
+
 fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
   if let Stmt::Locals(bindings, body, _) = stmt {
     let Stmt::Set(_, values) = body.first()? else {
@@ -183,9 +223,25 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
       Some(*base)
     }
     [Expr::Binary("..", _, _, Some(base))] => Some(*base),
+    [value @ Expr::Binary(..)] => {
+      let dst = match to.as_slice() {
+        [Expr::Reg(slot)] if available.contains(*slot) => Some((*slot, n.f.code.as_slice())),
+        _ => None,
+      };
+      arithmetic_frame(value, dst)
+    }
     [value @ Expr::Field(..)] => field_receiver_frame(value),
     _ => operand_frame_base(stmt),
   }
+}
+
+fn arithmetic_call_initializer(stmt: &Stmt, slot: usize) -> bool {
+  let Stmt::Set(to, from) = stmt else {
+    return false;
+  };
+  matches!((to.as_slice(), from.as_slice()),
+    ([Expr::Reg(dst)], [value @ Expr::Binary(..)])
+      if *dst == slot && arithmetic_frame(value, None) == Some(slot))
 }
 
 // Both slots are already occupied. The next declaration reuses the
@@ -201,6 +257,13 @@ fn adjacent_rebinding(stmt: &Stmt, next: &Stmt, available: Registers) -> Option<
     return None;
   }
   match value {
+    Expr::Field(table, key)
+      if matches!(table.as_ref(), Expr::Reg(_) | Expr::RetainedLocal(_))
+        && matches!(key.as_ref(), Expr::K(_))
+        && arithmetic_call_initializer(next, *dst + 1) =>
+    {
+      Some(*dst)
+    }
     Expr::Nil if next.table_destination() == Some(*dst + 1) => Some(*dst),
     Expr::Closure { base, .. }
       if base == dst

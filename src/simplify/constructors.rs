@@ -452,13 +452,3 @@ pub(super) fn fold_exported_table(body: &mut Vec<Stmt>) {
     body.remove(1);
   }
 }
-
-pub(super) fn unfinished_constructor_uses(body: &[Stmt], fresh: Live) -> bool {
-  body.iter().any(|stmt| match stmt {
-    Stmt::Set(to, values) => matches!((to.as_slice(), values.as_slice()),
-      ([Reg(owner)], [Table {remaining_records, ..}])
-        if fresh.contains(*owner) && *remaining_records > 0),
-    Stmt::List(owner, _, values) => fresh.contains(*owner) || reads(values) & fresh != Live::EMPTY,
-    _ => false,
-  })
-}

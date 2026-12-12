@@ -1,8 +1,7 @@
 //! Find block boundaries where the set of open captures changes.
 
-use super::constructors::unfinished_constructor_uses;
 use super::{
-  before, capture_setup_start, closure_destination, live_in, new_captures, operand_captures,
+  before, capture_setup_start, closure_destination, live_in, new_captures, operand_captures, reads,
   simplify, Simplification,
 };
 use crate::ir::{Expr, Stmt};
@@ -202,6 +201,27 @@ struct SimplifiedWindow {
   statements: Vec<Stmt>,
 }
 
+// Finish the initializer while its temporaries can still be folded.
+// The next window pins the newly captured registers, including any
+// receiver used to install a closure on a freshly constructed table.
+fn needs_initializer_pass(body: &[Stmt], fresh: Live) -> bool {
+  body.iter().any(|stmt| match stmt {
+    Stmt::Set(to, values) => match (to.as_slice(), values.as_slice()) {
+      (
+        [Reg(owner)],
+        [Table {
+          remaining_records, ..
+        }],
+      ) => fresh.contains(*owner) && *remaining_records > 0,
+      ([Reg(slot)], [Binary(..)]) => fresh.contains(*slot),
+      ([target @ Field(..)], [Closure { .. }]) => target.reads() & fresh != Live::EMPTY,
+      _ => false,
+    },
+    Stmt::List(owner, _, values) => fresh.contains(*owner) || reads(values) & fresh != Live::EMPTY,
+    _ => false,
+  })
+}
+
 fn rejoin_capture_windows(
   body: &mut Vec<Stmt>,
   windows: Vec<SimplifiedWindow>,
@@ -218,7 +238,7 @@ fn rejoin_capture_windows(
       let fresh = next.open & !window.open;
       if settings.optimization == OptimizationLevel::Roundtrip
         && window.open != initial_open
-        && unfinished_constructor_uses(&window.statements, fresh)
+        && needs_initializer_pass(&window.statements, fresh)
       {
         simplify(
           &mut window.statements,

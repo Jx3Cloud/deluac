@@ -27,12 +27,6 @@
     "prototypes": ["main"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "lapis/lapis/html.lua",
-      "lapis/lapis/validate/types.lua",
-      "lpeg_patterns/lpeg_patterns/http.lua",
-      "luarocks/src/luarocks/tools/zip.lua",
-      "luaunit/luaunit.lua",
-      "neo-tree.nvim/lua/neo-tree/utils/init.lua",
       "onedark.nvim/lua/onedark/highlights.lua"
     ]
   },
@@ -54,8 +48,7 @@
     "prototypes": ["main.2"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "plenary.nvim/lua/plenary/popup/init.lua",
-      "snacks.nvim/lua/snacks/explorer/git.lua"
+      "plenary.nvim/lua/plenary/popup/init.lua"
     ]
   },
   {

@@ -2774,6 +2774,17 @@ fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
 }
 
 #[test]
+fn finishes_captured_initializers_before_reusing_arithmetic_slots() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/captured_initializers.lua"),
+    concat!(
+      include_str!("roundtrip/captured_initializers_checks.lua"),
+      "\nreturn tostring(#log)"
+    ),
+  )
+}
+
+#[test]
 fn preserves_local_assignments_before_copies_and_field_stores() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/local_assignment_copies.lua"),

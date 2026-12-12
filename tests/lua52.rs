@@ -597,6 +597,14 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/captured_initializers.lua"),
+        include_str!("roundtrip/captured_initializers_checks.lua"),
+        "\nprint(#log)"
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/local_assignment_copies.lua"),
         include_str!("roundtrip/local_assignment_copies_checks.lua"),
         "\nprint(total)"
