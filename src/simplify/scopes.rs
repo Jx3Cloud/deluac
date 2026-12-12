@@ -354,6 +354,7 @@ impl Transform<&mut Vec<Stmt>> for TerminalBindings {
 
 pub(crate) struct RecoverCloseScopes<'a> {
   pub incoming: Live,
+  pub implicit: Live,
   pub constants: &'a [Constant],
   pub optimization: OptimizationLevel,
   pub try_capture_scopes: bool,
@@ -365,6 +366,7 @@ impl Transform<&mut Vec<Stmt>> for RecoverCloseScopes<'_> {
   fn apply(&self, body: &mut Vec<Stmt>) {
     let Self {
       incoming,
+      implicit,
       constants,
       optimization,
       try_capture_scopes,
@@ -378,6 +380,7 @@ impl Transform<&mut Vec<Stmt>> for RecoverCloseScopes<'_> {
     }
     trim_closes(body, Live::EMPTY, Live::EMPTY, None, &settings);
     if optimization == OptimizationLevel::Roundtrip {
+      scope_entry_close(body, incoming, implicit, &settings);
       scope_closes(body, incoming, ClosePosition::Function, &settings);
       discard_unused_return_joins(body);
     }
@@ -816,27 +819,20 @@ fn prepare_close_declarations(
       .map_or(next_slot, |slot| slot + 1);
     // A higher local may already be declared before a closure first
     // captures a lower binding. Try recovering both declarations together.
-    let end = match prefix[previous..index].last() {
-      Some(Stmt::Set(to, from))
-        if captured_end > next_slot && settings.optimization == OptimizationLevel::Roundtrip =>
-      {
-        match (to.as_slice(), from.as_slice()) {
-          ([Reg(dst)], [value])
-            if *dst >= captured_end
-              && slots.contains(*dst)
-              && (matches!(value, K(_) | Bool(_) | Nil)
-                || matches!(value, RetainedInitializer(v) if matches!(v.as_ref(), Nil))
-                || matches!(value, Closure { base, .. } if base == dst)
-                || matches!(value, Field(receiver, key)
-                  if matches!(receiver.as_ref(), Reg(slot) | RetainedLocal(slot) if slot < dst)
-                    && matches!(key.as_ref(), K(index) if *index < 256))) =>
-          {
-            *dst + 1
-          }
-          _ => captured_end,
-        }
-      }
-      _ => captured_end,
+    let end = if settings.optimization == OptimizationLevel::Roundtrip {
+      let live = before(&prefix[index..], Live::EMPTY, on_break);
+      // A fresh declaration can be overwritten before its first read.
+      // Other dead slots may still be temporaries for the closure.
+      let assigned = prefix[previous..index]
+        .last()
+        .and_then(Stmt::local_initializer)
+        .unwrap_or_default();
+      (slots & (live | assigned))
+        .iter()
+        .last()
+        .map_or(captured_end, |last| (last + 1).max(captured_end))
+    } else {
+      captured_end
     };
     while next_slot < captured_end {
       let pinned = open | (slots & Live::below(next_slot));
@@ -1114,6 +1110,41 @@ fn split_nil_initializer_at_close(body: &mut Vec<Stmt>, close: usize) -> Option<
   };
   body.insert(initializer + 1, Stmt::Set(inner, vec![init]));
   Some((initializer + 1, bindings))
+}
+
+// Lua 5.1 can omit a nil write at function entry. Try the same declaration
+// recovery used for an explicit LOADNIL, keeping slots below CLOSE outside.
+// Discard the inferred write unless the recovered scope starts there.
+fn scope_entry_close(
+  body: &mut Vec<Stmt>,
+  incoming: Live,
+  implicit: Live,
+  settings: &Simplification<'_>,
+) {
+  if implicit == Live::EMPTY {
+    return;
+  }
+  let Some((close, base)) = body.iter().enumerate().find_map(|(i, stmt)| match stmt {
+    Stmt::Close { base, .. } if implicit.contains(*base) && i + 1 < body.len() => Some((i, *base)),
+    _ => None,
+  }) else {
+    return;
+  };
+  let slots = implicit & !Live::below(base);
+  body.insert(0, Stmt::Set(slots.iter().map(Reg).collect(), vec![Nil]));
+  let plan = analyze_close_scope(
+    body,
+    close + 1,
+    Some((0, slots)),
+    incoming,
+    ClosePosition::Function,
+    settings,
+  );
+  if let Some(plan) = plan.filter(|plan| plan.start == 0) {
+    plan.apply(body, settings.optimization);
+  } else {
+    body.remove(0);
+  }
 }
 
 // Explicit closes can belong to a local block whose enclosing arm or loop

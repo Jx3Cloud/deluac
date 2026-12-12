@@ -2739,6 +2739,29 @@ fn rebinds_a_register_after_its_closure_scope_ends_without_search() -> Result<()
 }
 
 #[test]
+fn preserves_entry_and_staged_locals_in_closure_scopes() -> Result<()> {
+  let sample = include_str!("corpus/fixtures/closure_frames.lua");
+  let exercise = r#"
+    local names = {}
+    for name in pairs(_G) do names[name] = true end
+    local one, two = Snapshot(1), Snapshot(2)
+    assert(one.value() == 1 and two.value() == 2)
+    local parent = {}
+    local box = Export(parent).value
+    assert(box.load() == box and box().box == box and box.missing == parent)
+    local row = {x = 2, y = 3}
+    local callbacks = Capture(row)
+    row.x, row.y = 7, 8
+    local first, stored = callbacks.read()
+    assert(first == 2 and stored == 2 and callbacks.more() == "3")
+    local result = table.concat(Numbers(-4).numbers, ",")
+    for name in pairs(_G) do assert(names[name], name) end
+    return result
+  "#;
+  check_without_search(sample, exercise)
+}
+
+#[test]
 fn preserves_forward_closures_across_a_merged_nil_declaration() -> Result<()> {
   let sample = include_str!("corpus/fixtures/forward_closures.lua");
   let exercise = r#"

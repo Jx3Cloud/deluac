@@ -885,7 +885,7 @@ impl<'selection> Render<'selection> {
         let plan = lifetime::PlanLocalBlock {
           statement,
           node: n,
-          frame: &s.register_frame(),
+          scope: s,
         }
         .plan(self.layout_selector());
         match plan {

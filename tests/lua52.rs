@@ -575,6 +575,18 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/closure_frames.lua"),
+        r#"
+local box = Export({}).value
+local callbacks = Capture({x = 2, y = 3})
+print(Snapshot(1).value(), box.load() == box, box().box == box)
+print(callbacks.more(), callbacks.read())
+print(table.concat(Numbers(-4).numbers, ","))"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/forward_closures.lua"),
         r#"
 local read, value = Readers(4)

@@ -598,6 +598,10 @@ impl Lift<'_> {
         let Stmt::Set(targets, mut values) = statement else {
           unreachable!();
         };
+        // The nil assignment pass can already have retained this initializer.
+        if matches!(values.as_slice(), [Expr::RetainedInitializer(_)]) {
+          return Stmt::Set(targets, values);
+        }
         let retained = Expr::RetainedInitializer(Box::new(values.pop().unwrap()));
         Stmt::Set(targets, vec![retained])
       }

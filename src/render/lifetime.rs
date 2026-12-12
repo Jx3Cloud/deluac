@@ -32,7 +32,7 @@ pub(super) enum LocalBlock<'a> {
 pub(super) struct PlanLocalBlock<'stmt, 'context, 'code> {
   pub statement: &'stmt Stmt,
   pub node: &'context Node<'code>,
-  pub frame: &'context RegisterFrame,
+  pub scope: &'context super::Scope,
 }
 
 impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
@@ -44,7 +44,7 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
     let Self {
       statement,
       node: n,
-      frame,
+      scope,
     } = *self;
     let Stmt::Locals(bindings, body, _) = statement else {
       return None;
@@ -62,14 +62,23 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
       }
       if let Some((first, rest)) = body.split_first() {
         if let Some(guard) =
-          block::initialized_guard(first, *bindings, n, frame, |choice| choose(first, choice))
+          block::initialized_guard(first, *bindings, n, &scope.register_frame(), |choice| {
+            choose(first, choice)
+          })
         {
           return Some(LocalBlock::InitializedGuard { guard, rest });
         }
       }
     }
-    let outer = frame.locals | n.cells;
-    let steps = block_steps(std::slice::from_ref(statement), outer | n.captured);
+    let outer = scope.locals | n.cells;
+    let mut steps = block_steps(std::slice::from_ref(statement), outer | n.captured);
+    // Shortening the block also closes locals placed here by the enclosing
+    // declaration plan. Check their uses before moving the end of the block.
+    for step in &mut steps {
+      if let Some(stmt) = step.statement.filter(|stmt| scope.initializes_here(stmt)) {
+        step.bindings |= stmt.local_initializer().unwrap_or_default();
+      }
+    }
     select_exits(steps, n, outer, LayoutChoice::ShortenScope, choose).map(LocalBlock::Shortened)
   }
 }
@@ -437,12 +446,16 @@ fn reused_locals(
   if needed == Registers::EMPTY {
     return None;
   }
-  if let Stmt::Locals(_, body, _) = stmt {
+  if let Stmt::Locals(slots, body, _) = stmt {
     // Closing a captured scope can also release uncaptured locals.
     // A later independent initializer can give their slots new bindings.
     let rebound = first_initializers(following, needed)
       .fold(Registers::EMPTY, |slots, (_, binding)| slots | binding);
-    return scope_rebindings(body, rebound);
+    // Higher slots with no live value at the exit can also be local.
+    // Their next initializers may be inside another block.
+    let higher = needed & !Registers::below(slots.iter().next()?);
+    let nested = higher & !crate::simplify::before(following, Registers::EMPTY, Registers::ALL);
+    return scope_rebindings(body, rebound | nested);
   }
   let reads = |values: &[Expr]| {
     values

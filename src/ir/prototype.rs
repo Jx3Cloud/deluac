@@ -1,7 +1,9 @@
 //! Lift a function and its children, then recover lexical scope and entry locals.
 
 use super::lowering::{FunctionOutput, LowerFunction};
-use super::{closed_slots, global_name, names, AssignmentWindowRecovery, Expr, Lift, Node, Stmt};
+use super::{
+  closed_slots, global_name, names, AssignmentWindowRecovery, Expr, Lift, LocalScopeEnd, Node, Stmt,
+};
 use crate::bytecode::{fields, Arity, InstructionGraph, Operation, RegisterValue, Store, Values};
 use crate::func::{Function, LuaVersion};
 use crate::pass::{Analyze, Transform};
@@ -206,6 +208,10 @@ impl<'a> Node<'a> {
       }
     }
     let mut declared = Registers::below(parameters + usize::from(unused_compat_arg));
+    // A recovered entry scope already declares its part of the nil prefix.
+    if let Some(Stmt::Locals(slots, _, LocalScopeEnd::Shared)) = body.first() {
+      declared |= *slots;
+    }
     let candidates = Registers::below(end) & !declared;
     if self.cells != Registers::EMPTY || candidates == Registers::EMPTY {
       return Registers::EMPTY;
@@ -320,6 +326,14 @@ impl PrototypeLayout {
       }
       RecoverCloseScopes {
         incoming: parameters,
+        implicit: if f.version() == LuaVersion::Lua51 {
+          range(
+            self.incoming,
+            f.initial_write_base(0).unwrap_or(self.incoming),
+          )
+        } else {
+          Registers::EMPTY
+        },
         constants: &f.constants,
         optimization: self.optimization,
         try_capture_scopes: self.capture_scopes,
