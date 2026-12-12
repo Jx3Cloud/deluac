@@ -274,6 +274,37 @@ print(step(true), step(false))"#,
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/guard_registers.lua"),
+        r#"
+local function record(key) print(key) return key end
+local run = Reset("key", record)
+print(run())
+local callbacks = {}
+local get = Observe({active=true, name="id"}, function(key, cb) callbacks[key] = cb end)
+callbacks.open("a")
+callbacks.close("b")
+local log, marker = get()
+print(table.concat(log, ","), marker)
+local sink = {}
+print(Transfer({"a","b"}, sink, 4))
+print(sink[4], sink[5])
+local calls = 0
+print(Parse({next = function()
+  calls = calls + 1
+  return calls < 3
+end}))
+print(Parse({next = function() return true, "stop" end}))
+print(Format({size=2, final=true}, "n"), Format({}, "n"))
+local read
+local function watch(f) read = f end
+local current = Keep({active=true}, watch)
+print(read() == current, current())
+print(Keep({active=false}, watch), read())"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/short_circuit_fallbacks.lua"),
         r#"
 local row = setmetatable({}, {__index = function(_, key) print(key) end})

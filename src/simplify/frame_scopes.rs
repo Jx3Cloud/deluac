@@ -13,7 +13,7 @@ pub(super) struct RecoverFrameScopes {
   pub roundtrip: bool,
 }
 
-pub(crate) struct RecoverTableFrameScopes {
+pub(crate) struct RecoverCapturedFrameScopes {
   pub incoming: Live,
   pub captured: Live,
 }
@@ -21,7 +21,7 @@ pub(crate) struct RecoverTableFrameScopes {
 struct PlanFrameScopes {
   occupied: Live,
   roundtrip: bool,
-  table_reuse: Option<Live>,
+  captured_reuse: Option<Live>,
 }
 
 #[derive(Clone, Copy)]
@@ -134,6 +134,7 @@ fn stored_closure_frame_base(statement: &Stmt) -> Option<usize> {
     return None;
   };
   match target {
+    Expr::Reg(dst) if dst == base => Some(*base),
     Expr::Global(_) | Expr::Up(_) => Some(*base),
     Expr::Field(receiver, key) if matches!(receiver.as_ref(), Expr::Global(_)) => {
       let Expr::K(index) = key.as_ref() else {
@@ -176,8 +177,9 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
             .flatten()
         })
         .or_else(|| {
-          if self.roundtrip && self.table_reuse.is_none() {
-            guarded_call_frame(statement)
+          if self.roundtrip && self.captured_reuse.is_none() {
+            concat_frame(statement)
+              .or_else(|| guarded_call_frame(statement))
               .or_else(|| guarded_return_base(statement))
               .or_else(|| {
                 // A field load can open a new local in the first slot
@@ -232,6 +234,22 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
   }
 }
 
+// The compiler stages concatenation operands above all live locals.
+// A guarded update can use the same slot as the preceding field test.
+fn concat_frame(statement: &Stmt) -> Option<usize> {
+  match statement {
+    Stmt::Set(to, from) => match (to.as_slice(), from.as_slice()) {
+      ([Expr::Reg(dst)], [Expr::Binary("..", _, _, Some(base))]) if dst < base => Some(*base),
+      _ => None,
+    },
+    Stmt::If(test @ Expr::Field(..), yes, no) if no.is_empty() => {
+      let base = concat_frame(yes.first()?)?;
+      (test.reads() & !Live::below(base) == Live::EMPTY).then_some(base)
+    }
+    _ => None,
+  }
+}
+
 fn guarded_call_frame(statement: &Stmt) -> Option<usize> {
   let Stmt::If(
     test @ (Expr::Reg(_) | Expr::RetainedLocal(_) | Expr::Binary("and" | "or", ..)),
@@ -267,15 +285,15 @@ impl PlanFrameScopes {
     let [Stmt::Set(_, values), uses @ ..] = &body[span.clone()] else {
       return None;
     };
-    if let Some(captured) = self.table_reuse {
-      // Reuse the table's slot for a later binding or a closure store.
-      // This pass runs before global capture information fixes the frame.
+    if let Some(captured) = self.captured_reuse {
+      // A freshly allocated closure or table can capture its own slot.
+      // Release the previous frame before reserving that binding.
       let initializes_table =
         captured.contains(base) && body[end].table_destination() == Some(base);
       let stores_closure = stored_closure_frame_base(&body[end]) == Some(base);
-      if !matches!(values.as_slice(), [Expr::Table { .. }])
-        || !(initializes_table || stores_closure)
-      {
+      let closure_binding = body[end].closure_initializer() == Some(base);
+      let table = matches!(values.as_slice(), [Expr::Table { .. }]);
+      if !(closure_binding || table && (initializes_table || stores_closure)) {
         return None;
       }
     }
@@ -320,7 +338,7 @@ impl PlanFrameScopes {
     let nested_declarations = self.roundtrip
       && matches!(values.as_slice(), [Expr::Table { .. }])
       && uses.first().and_then(Stmt::local_initializer) == Some(slot(top));
-    let later_bindings = if computed_frame || self.table_reuse.is_some() || nested_declarations {
+    let later_bindings = if computed_frame || self.captured_reuse.is_some() || nested_declarations {
       let declarations = frame_declarations(declaration, top, uses)?;
       // Computed initializers can occupy registers that look like
       // temporary writes. Require an allocation above all the inferred
@@ -379,7 +397,10 @@ fn frame_declarations(
 
 fn uses_higher_frame(statement: &Stmt, top: usize) -> bool {
   let uses = |body: &[Stmt]| body.iter().any(|stmt| uses_higher_frame(stmt, top));
-  operand_frame_base(statement).is_some_and(|frame| frame >= top)
+  operand_frame_base(statement)
+    .or_else(|| concat_frame(statement))
+    .is_some_and(|frame| frame >= top)
+    || matches!(statement, Stmt::Set(_, values) if matches!(values.as_slice(), [Expr::Closure { base, .. }] if *base >= top))
     || match statement {
       Stmt::If(test, yes, no) => guard_call_at(test, top) || uses(yes) || uses(no),
       Stmt::ElseIf(arms, tail) => uses(tail) || arms.iter().any(|(_, arm)| uses(arm)),
@@ -419,14 +440,14 @@ impl Transform<&mut Vec<Stmt>> for RecoverFrameScopes {
     let exits = PlanFrameScopes {
       occupied: self.occupied,
       roundtrip: self.roundtrip,
-      table_reuse: None,
+      captured_reuse: None,
     }
     .plan(body.as_slice());
     apply_exits(body, exits, LocalScopeEnd::Inferred);
   }
 }
 
-impl Transform<&mut Vec<Stmt>> for RecoverTableFrameScopes {
+impl Transform<&mut Vec<Stmt>> for RecoverCapturedFrameScopes {
   type Output = ();
 
   fn apply(&self, body: &mut Vec<Stmt>) {
@@ -436,7 +457,7 @@ impl Transform<&mut Vec<Stmt>> for RecoverTableFrameScopes {
     let exits = PlanFrameScopes {
       occupied: self.incoming,
       roundtrip: true,
-      table_reuse: Some(self.captured),
+      captured_reuse: Some(self.captured),
     }
     .plan(body.as_slice());
     apply_exits(body, exits, LocalScopeEnd::BeforeReuse);

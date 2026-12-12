@@ -635,7 +635,16 @@ fn keeps_result_slot(
       }
       _ => false,
     };
-  assigns_call_result
+  // A table and its key in lower locals can use the source register
+  // directly. The extra MOVE therefore belongs to a binding of its own.
+  let indexed_copy = keep_unused_initializers
+    && matches!(value, Reg(src) | RetainedLocal(src) if src < r)
+    && matches!(next, Stmt::Set(to, from)
+      if matches!((to.as_slice(), from.as_slice()), ([Field(table, key)], [Reg(v) | RetainedLocal(v)])
+        if v == r && matches!(table.as_ref(), Reg(t) | RetainedLocal(t) if t < r)
+        && matches!(key.as_ref(), Reg(k) | RetainedLocal(k) if k < r)));
+  indexed_copy
+    || assigns_call_result
     || returns_outer_assignment
     || returned_early
     || returns_reassigned_local

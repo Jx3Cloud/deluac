@@ -133,10 +133,10 @@ impl<'a, Choose: FnOnce(LayoutChoice) -> bool> PlanPass<Choose> for PlanReturnin
     if locals & captured != Registers::EMPTY || has_free_break(body) {
       return None;
     }
-    let scopes = loop_scopes(
-      body,
-      locals | captured | test.reads() | exit.free_registers(),
-    );
+    // A repeat's suffix declarations can stay in scope for its until
+    // test. The same locals are visible in a guarded return inside the loop.
+    let outer_test = test.reads() & tail[0].free_registers();
+    let scopes = loop_scopes(body, locals | captured | outer_test | exit.free_registers());
     let mut pending = locals;
     let mut groups = Vec::with_capacity(scopes.len());
     for (bindings, body) in scopes {

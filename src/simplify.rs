@@ -33,9 +33,10 @@ use choices::simplify_choices;
 pub(super) use choices::PlanChoiceArm;
 pub(super) use constructors::constructor_frame;
 pub(super) use expressions::simplify_expr;
-pub(super) use frame_scopes::{RecoverLiteralFrameScopes, RecoverTableFrameScopes};
+pub(super) use frame_scopes::{RecoverCapturedFrameScopes, RecoverLiteralFrameScopes};
 pub(super) use initializers::{
-  captures_reusing_branch_slots, count_scoped_nil, scope_initializers, ScopeReservations,
+  captures_reusing_branch_slots, count_scoped_nil, scope_initializers, ReleaseGuardTemporaries,
+  ScopeReservations,
 };
 pub(super) use liveness::before;
 use liveness::{closure_destination, live_in, reads, through};

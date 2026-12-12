@@ -81,6 +81,65 @@ impl SuffixFacts {
   }
 }
 
+// A guard can temporarily occupy a slot that a branch then captures.
+// Run before reserving captures from the entire function, while we can
+// distinguish earlier bindings from the new one inside the branch.
+pub(crate) struct ReleaseGuardTemporaries {
+  pub occupied: Live,
+  pub captured: Live,
+}
+
+impl ReleaseGuardTemporaries {
+  fn fold(&self, prior: &Stmt, guard: &mut Stmt, earlier: Live, after: Live) -> bool {
+    let (Stmt::Set(to, from), Stmt::If(_, yes, no)) = (prior, &*guard) else {
+      return false;
+    };
+    let ([Reg(r)], [value @ (Call(..) | Method(..) | Field(..))]) =
+      (to.as_slice(), from.as_slice())
+    else {
+      return false;
+    };
+    if earlier.contains(*r) || super::through(guard, after, Live::ALL).contains(*r) {
+      return false;
+    }
+    let reuses = [yes, no].into_iter().any(|arm| match arm.first() {
+      Some(Stmt::Locals(slots, ..)) => slots.contains(*r),
+      Some(stmt) => stmt.closure_initializer() == Some(*r),
+      None => false,
+    });
+    reuses && super::substitute(guard, *r, value, self.captured)
+  }
+}
+
+impl Transform<&mut Vec<Stmt>> for ReleaseGuardTemporaries {
+  type Output = ();
+  fn apply(&self, body: &mut Vec<Stmt>) {
+    if !body
+      .windows(2)
+      .any(|pair| matches!(pair, [Stmt::Set(..), Stmt::If(..)]))
+    {
+      return;
+    }
+    let mut earlier = self.occupied;
+    let mut kept = Vec::with_capacity(body.len());
+    let suffix = SuffixFacts::analyze(body, Live::EMPTY);
+    for (mut stmt, after) in std::mem::take(body)
+      .into_iter()
+      .zip(suffix.into_iter().rev())
+    {
+      if let Some(prior) = kept.last() {
+        if self.fold(prior, &mut stmt, earlier, after.live) {
+          kept.pop();
+        } else {
+          earlier |= prior.free_registers();
+        }
+      }
+      kept.push(stmt);
+    }
+    *body = kept;
+  }
+}
+
 pub(crate) fn scope_initializers(
   body: &mut Vec<Stmt>,
   mut earlier: Live,
@@ -668,9 +727,16 @@ fn scope_repeat(
   // The first declaration is in scope for the until expression, even
   // when it compares the private binding with a value from outside.
   if base.is_none() && (reservations.keep_nil_declarations || matches!(test, Reg(_))) {
-    let tested = test.reads() & !(outside | reservations.nil | reservations.captured);
-    if tested != Live::EMPTY && body.first().and_then(Stmt::local_initializer) == Some(tested) {
-      *base = tested.iter().last().map(|r| r + 1);
+    let reserved = outside | reservations.nil | reservations.captured;
+    let tested = test.reads() & !reserved;
+    if let Some(init) = body.first().and_then(Stmt::local_initializer) {
+      if tested != Live::EMPTY
+        && tested & !init == Live::EMPTY
+        && init & reserved == Live::EMPTY
+        && (reservations.keep_nil_declarations || init == tested)
+      {
+        *base = init.iter().last().map(|r| r + 1);
+      }
     }
   }
   let inputs = test.reads() & !base.map_or(Live::EMPTY, Live::below);

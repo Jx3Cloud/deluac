@@ -33,7 +33,7 @@ pub(crate) enum Expr {
   RetainedInitializer(Box<Expr>),
   Field(Box<Expr>, Box<Expr>),
   Unary(UnaryOp, Box<Expr>),
-  // A field update can retain the first slot of its prepared operands.
+  // Field updates and concatenations retain the first prepared operand slot.
   Binary(&'static str, Box<Expr>, Box<Expr>, Option<usize>),
   // The original call base remains available after folding its operands.
   Call(Box<Expr>, Vec<Expr>, usize),
@@ -165,6 +165,16 @@ impl Stmt {
     };
     match (targets.as_slice(), values.as_slice()) {
       ([Expr::Reg(slot)], [Expr::K(_) | Expr::Bool(_) | Expr::Nil]) => Some(*slot),
+      _ => None,
+    }
+  }
+
+  pub(crate) fn closure_initializer(&self) -> Option<usize> {
+    let Self::Set(to, from) = self else {
+      return None;
+    };
+    match (to.as_slice(), from.as_slice()) {
+      ([Expr::Reg(dst)], [Expr::Closure { base, .. }]) if dst == base => Some(*dst),
       _ => None,
     }
   }

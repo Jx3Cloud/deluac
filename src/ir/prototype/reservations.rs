@@ -8,8 +8,8 @@ use crate::ir::{Expr, Lift, LocalScopeEnd, Stmt};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, slot, Registers};
 use crate::simplify::{
-  captures_reusing_branch_slots, count_scoped_nil, scope_initializers, RecoverLiteralFrameScopes,
-  RecoverTableFrameScopes, ScopeReservations,
+  captures_reusing_branch_slots, count_scoped_nil, scope_initializers, RecoverCapturedFrameScopes,
+  RecoverLiteralFrameScopes, ReleaseGuardTemporaries, ScopeReservations,
 };
 use crate::source::OptimizationLevel;
 
@@ -359,11 +359,16 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       keep_nil_declarations: lift.optimization == OptimizationLevel::Roundtrip,
     };
     if reservations.keep_nil_declarations {
+      ReleaseGuardTemporaries {
+        occupied: incoming | reserved,
+        captured: lift.all_captures,
+      }
+      .apply(body);
       RecoverLiteralFrameScopes {
         incoming: incoming | nil.implicit,
       }
       .apply(body);
-      RecoverTableFrameScopes {
+      RecoverCapturedFrameScopes {
         incoming: incoming | nil.implicit,
         captured: outer & lift.all_captures,
       }

@@ -11453,6 +11453,14 @@ fn recovers_branch_and_loop_locals_reused_by_later_bindings() -> Result<()> {
 #[test]
 fn solves_a_terminal_loop_return_with_iteration_locals() -> Result<()> {
   let sample = r#"
+    function Drain(stream)
+      while true do
+        local values, message = stream:next()
+        if not values then return nil, message end
+        if #values == 0 then return true end
+      end
+    end
+
     function Search(position, subject, probe)
       local selected = subject:Lookup("first")
       selected.value = position
@@ -11487,6 +11495,11 @@ fn solves_a_terminal_loop_return_with_iteration_locals() -> Result<()> {
   "#;
   let exercise = r#"
     local events = {}
+    local stream = {items = {{}, {1}}}
+    function stream:next() return table.remove(self.items), "empty" end
+    assert(Drain(stream) and #stream.items == 0)
+    local ok, message = Drain(stream)
+    assert(ok == nil and message == "empty")
     local function search(stop)
       local iterations = 0
       local slot = {}
@@ -11529,7 +11542,7 @@ fn solves_a_terminal_loop_return_with_iteration_locals() -> Result<()> {
   })?;
   let source = String::from_utf8(solved.source)?;
   assert!(solved.solved, "{source}");
-  assert_eq!(source.matches("while true do").count(), 2, "{source}");
+  assert_eq!(source.matches("while true do").count(), 3, "{source}");
   let (receiver, _) = source
     .lines()
     .find(|line| line.contains(":Lookup(\"first\")"))
@@ -18276,6 +18289,50 @@ fn recovers_parallel_field_results_across_lower_register_writes() -> Result<()> 
     return 'checked'
     "#;
   check_without_search(&sample, exercise)
+}
+
+#[test]
+fn releases_guard_operands_before_branch_captures_and_loop_results() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/guard_registers.lua"),
+    r#"
+      local events = {}
+      local function record(key) events[#events+1] = key return key end
+      local run = Reset("key", record)
+      assert(table.concat(events, ",") == "extra")
+      local first, other = run()
+      assert(first == "key" and other == "extra")
+      assert(Reset(function() return "call" end, record)() == "call")
+      local callbacks = {}
+      local get = Observe({active=true, name="id"}, function(key, cb) callbacks[key] = cb end)
+      callbacks.open("a")
+      callbacks.close("b")
+      local log, marker = get()
+      assert(table.concat(log, ",") == "a,b" and marker == "id")
+      assert(#Observe({}, error)() == 0)
+      local sink = setmetatable({}, {__newindex = function(t,k,v)
+        record(k)
+        rawset(t,k,v)
+      end})
+      assert(Transfer({"a","b"}, sink, 4) == 6 and sink[4] == "a" and sink[5] == "b")
+      local calls = 0
+      assert(Parse({next = function(self)
+        assert(self.started)
+        calls = calls + 1
+        return calls < 3
+      end}) and calls == 3)
+      local ok, err = Parse({next = function() return true, "stop" end})
+      assert(ok == nil and err == "stop")
+      assert(Format({size=2, final=true}, "n") == "n2.")
+      assert(Format({}, "n") == "n")
+      local read
+      local function watch(f) read = f end
+      local current = Keep({active=true}, watch)
+      assert(read() == current and current() == "active")
+      assert(Keep({active=false}, watch) == false and read() == false)
+      return table.concat(events, ",")
+    "#,
+  )
 }
 
 #[test]
