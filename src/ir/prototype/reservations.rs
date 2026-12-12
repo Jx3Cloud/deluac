@@ -170,7 +170,16 @@ impl Plan<(&[Stmt], Registers)> for PlanEntryScopeExits {
       // A call or iterator allocates above the active locals. An earlier
       // binding in that frame can end here if the remaining code only
       // uses slots below it or introduces a new lexical scope for them.
-      if released != Registers::EMPTY && used & reused == Registers::EMPTY {
+      // A later local may reuse the slot for the result of a call
+      // that does not read its former value.
+      let new_result = matches!(statement, Stmt::Set(to, values)
+        if matches!((to.as_slice(), values.as_slice()),
+          ([Expr::Reg(dst)], [value @ (Expr::Call(..) | Expr::Method(..))])
+          if *dst == base && !value.reads().contains(base)));
+      let remaining = used & reused;
+      if released != Registers::EMPTY
+        && (remaining == Registers::EMPTY || new_result && remaining == slot(base))
+      {
         exits.push(EntryScopeExit {
           end: index,
           locals: released,
@@ -194,6 +203,16 @@ impl Transform<(&mut Vec<Stmt>, &mut Registers)> for ReleaseEntryLocals {
     let mut previous = 0;
     for EntryScopeExit { end, locals } in exits {
       body.extend(statements.by_ref().take(end - previous));
+      // A call above an implicit entry local must still assign into an
+      // existing slot after the declaration moves into the block.
+      if matches!(body.first(), Some(Stmt::Set(to, values))
+        if matches!((to.as_slice(), values.as_slice()),
+          ([Expr::Reg(dst)], [Expr::Call(_, _, top) | Expr::Method(_, _, _, top)])
+          if locals == slot(*dst) && *top == *dst + 1))
+      {
+        let targets = locals.iter().map(Expr::Reg).collect();
+        body.insert(0, Stmt::Set(targets, vec![Expr::Nil]));
+      }
       let scope = Stmt::Locals(locals, std::mem::take(body), LocalScopeEnd::BeforeReuse);
       body.push(scope);
       previous = end;
@@ -205,8 +224,14 @@ impl Transform<(&mut Vec<Stmt>, &mut Registers)> for ReleaseEntryLocals {
 
 fn leading_operand_frame(statement: &Stmt) -> Option<usize> {
   match statement {
-    Stmt::Call { base, .. } => Some(*base),
-    Stmt::For(first, ..) | Stmt::Each(first, ..) => first.checked_sub(3),
+    // Tail calls have a separate pass that nests the later declarations
+    // inside the entry bindings in their original register order.
+    Stmt::Return { values, .. }
+      if matches!(values.as_slice(), [Expr::Spread(call)]
+      if matches!(call.as_ref(), Expr::Call(..) | Expr::Method(..))) =>
+    {
+      None
+    }
     Stmt::If(Expr::Reg(_) | Expr::RetainedLocal(_), yes, no) => {
       // The test uses an existing local. Inspect the first allocation
       // only when every nonempty arm agrees on its base.
@@ -216,7 +241,8 @@ fn leading_operand_frame(statement: &Stmt) -> Option<usize> {
         .all(|statement| leading_operand_frame(statement) == Some(base))
         .then_some(base)
     }
-    _ => None,
+    _ => crate::simplify::operand_frame_base(statement)
+      .or_else(|| crate::simplify::guarded_return_base(statement)),
   }
 }
 

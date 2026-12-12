@@ -507,13 +507,12 @@
     "prototypes": ["main.5"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "kong/kong/plugins/key-auth/handler.lua",
       "kong/kong/plugins/zipkin/span.lua"
     ]
   },
   {
-    "prototypes": ["main.11","main.12","main.22"],
-    "counts": {"signature":1,"instructions":3,"constants":1,"child_count":0},
+    "prototypes": ["main.12","main.22"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "heirline.nvim/lua/heirline/statusline.lua"
     ]
@@ -677,13 +676,12 @@
     "prototypes": ["main.15"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "kong/kong/plugins/hmac-auth/access.lua",
       "lapis/lapis/validate.lua"
     ]
   },
   {
-    "prototypes": ["main.9","main.12","main.18"],
-    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "prototypes": ["main.9","main.12"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "kong/kong/plugins/oauth2/access.lua"
     ]
@@ -874,15 +872,15 @@
     ]
   },
   {
-    "prototypes": ["main.6","main.11","main.15.0","main.16.4"],
-    "counts": {"signature":1,"instructions":4,"constants":0,"child_count":0},
+    "prototypes": ["main.6","main.11","main.15.0"],
+    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
     "samples": [
       "lapis/lapis/db/model/relations.lua"
     ]
   },
   {
-    "prototypes": ["main","main.1","main.11"],
-    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "prototypes": ["main.1","main.11"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "lapis/lapis/db/mysql/schema.lua"
     ]
@@ -937,8 +935,8 @@
     ]
   },
   {
-    "prototypes": ["main","main.2","main.3","main.4","main.6","main.7","main.8"],
-    "counts": {"signature":6,"instructions":2,"constants":0,"child_count":0},
+    "prototypes": ["main","main.2","main.3","main.4","main.7","main.8"],
+    "counts": {"signature":6,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "lapis/lapis/logging.lua"
     ]
@@ -1114,8 +1112,8 @@
     ]
   },
   {
-    "prototypes": ["main","main.16","main.37"],
-    "counts": {"signature":2,"instructions":2,"constants":0,"child_count":0},
+    "prototypes": ["main","main.37"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "lua-resty-jwt/lib/resty/evp.lua"
     ]

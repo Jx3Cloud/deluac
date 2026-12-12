@@ -629,7 +629,8 @@ fn keeps_result_slot(
         true
       }
       Binary("and" | "or", ..) if keep_unused_initializers => {
-        matches!(remaining.last(), Some(Stmt::Set(to, _))
+        value.reads().contains(*r)
+          || matches!(remaining.last(), Some(Stmt::Set(to, _))
           if matches!(to.as_slice(), [Reg(prior)] if *prior + 1 == *r && value.reads().contains(*prior)))
       }
       _ => false,

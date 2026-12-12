@@ -8,9 +8,8 @@ The generator produces 4,737 cases that vary short-circuit guards, assignments, 
 
 | Compiler | Exact by default | Exact with `--solve` |
 | --- | ---: | ---: |
-| Lua 5.1.2 | 9,378 | 9,390 |
-| Lua 5.1.5 | 9,378 | 9,390 |
-| Lua 5.2.4 | 9,358 | 9,366 |
+| Lua 5.1.2 | 9,474 | 9,474 |
+| Lua 5.1.5 | 9,474 | 9,474 |
+| Lua 5.2.4 | 9,474 | 9,474 |
 
-[Lua 5.2.4 baseline](known-differences-5.2.4.json)
-All original chunks decode and serialize byte for byte.
+All three baselines are empty. Every chunk must decode and serialize byte for byte and reproduce the executable bytecode on recompilation. The runner checks the [Lua 5.1.2 overrides](known-differences-5.1.2.json) and the [Lua 5.2.4 baseline](known-differences-5.2.4.json) separately.

@@ -274,6 +274,25 @@ print(step(true), step(false))"#,
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/lexical_frames.lua"),
+        r#"
+local callbacks = History({3, 5, 7}, false)
+print(callbacks[1](), callbacks[2](), callbacks[3]())
+print(#History({8, 9}, true))
+local out = setmetatable({}, {__newindex = function(t, k, v)
+  print(k, v)
+  rawset(t, k, v)
+end})
+local function pair() return 11, 12 end
+print(WritePair(out, pair), WriteOnce(out, pair))
+local iter, rows, start = ipairs({4, 5})
+print(Scan(iter, print, rows, start, 99))
+print(Build({key = 13}).out[1][1])"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/parallel_results.lua"),
         r#"
 local row = {key = "left", first = 4, saved = 6, fallback = 2, replacement = 8}

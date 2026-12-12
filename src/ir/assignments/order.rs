@@ -143,14 +143,15 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
     let mut needed = slot(base);
     for at in (self.start..self.store_pc).rev() {
       let instruction = lift.graph.lift(at).ok()?;
-      // SETLIST and SETTABLE initialize the table in place. Follow
-      // their operands back to the constants of the constructor too.
+      // SETLIST and SETTABLE also update nested constructors in place.
+      // Follow a field only when its table contributes to the stored value.
       let fills_table = match instruction.operation {
-        Operation::List(batch) => batch.table == base,
-        Operation::Store(Store::Field { table, .. }) => table == base,
-        _ => false,
-      };
-      if !fills_table || !separate_target {
+        Operation::List(batch) => Some(batch.table),
+        Operation::Store(Store::Field { table, .. }) => Some(table),
+        _ => None,
+      }
+      .filter(|&table| separate_target && needed.contains(table));
+      if fills_table.is_none() {
         instruction.value_destination()?;
       }
       let InstructionFlow {
@@ -165,8 +166,7 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
       }
       let writes = match (lift.graph.open_result(at), lift.graph.open_input(next)) {
         (Some(producer), Some(consumer)) if producer > consumer => range(producer, 256),
-        _ if fills_table => slot(base),
-        _ => writes,
+        _ => fills_table.map_or(writes, slot),
       };
       if needed & writes == Registers::EMPTY {
         return None;

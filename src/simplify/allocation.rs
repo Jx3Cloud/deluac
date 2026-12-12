@@ -3,7 +3,20 @@ use crate::ir::{Expr, Stmt, UnaryOp};
 use crate::registers::{slot as bit, Registers as Live};
 use Expr::*;
 
-pub(super) fn operand_frame_base(statement: &Stmt) -> Option<usize> {
+// A field tested immediately before a return uses a temporary. A
+// return in that arm identifies where allocation started for the test.
+pub(crate) fn guarded_return_base(statement: &Stmt) -> Option<usize> {
+  let Stmt::If(test @ Field(..), yes, no) = statement else {
+    return None;
+  };
+  let ([ret @ Stmt::Return { .. }], []) = (yes.as_slice(), no.as_slice()) else {
+    return None;
+  };
+  let base = operand_frame_base(ret)?;
+  (test.reads() & !Live::below(base) == Live::EMPTY).then_some(base)
+}
+
+pub(crate) fn operand_frame_base(statement: &Stmt) -> Option<usize> {
   match statement {
     Stmt::Call { base, .. } => Some(*base),
     Stmt::For(first, ..) | Stmt::Each(first, ..) => first.checked_sub(3),

@@ -32,17 +32,21 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldIteratorSetup {
     let Some(base) = first.checked_sub(3) else {
       return false;
     };
-    let control_slots = |values: &[Expr]| {
-      matches!(values, [Expr::Reg(generator), Expr::Reg(state), Expr::Reg(cursor)]
-      if (*generator, *state, *cursor) == (base, base + 1, base + 2))
+    // A leading generator can already occupy the first control slot
+    // in "for k, v in next, ...". Only fold the suffix from the producer.
+    let offset = match targets.len() {
+      2 => 1,
+      3 => 0,
+      _ => return false,
     };
-    if !control_slots(targets)
-      || !control_slots(controls)
+    if controls.as_slice() != [Expr::Reg(base), Expr::Reg(base + 1), Expr::Reg(base + 2)]
+      || controls[offset..] != targets[..]
       || (before(body, exit, exit) | self.pins) & range(base, *first) != Live::EMPTY
     {
       return false;
     }
-    *controls = vec![Expr::Spread(Box::new(producer.clone()))];
+    controls.truncate(offset);
+    controls.push(Expr::Spread(Box::new(producer.clone())));
     true
   }
 }

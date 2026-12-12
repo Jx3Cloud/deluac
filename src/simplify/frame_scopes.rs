@@ -1,6 +1,6 @@
 //! Recover consecutive lexical bindings that use the same register frame.
 
-use super::allocation::{guard_call_at, operand_frame_base};
+use super::allocation::{guard_call_at, guarded_return_base, operand_frame_base};
 use super::scopes::preserves_declaration_frame;
 use super::{before, captures, live_in};
 use crate::ir::{Expr, LocalScopeEnd, Stmt};
@@ -164,7 +164,7 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
   fn plan(&self, body: &[Stmt]) -> Self::Output {
     let live_at = initial_liveness(body);
     let mut occupied = self.occupied;
-    let mut declarations = [None; 256];
+    let mut declarations: [Option<Declaration>; 256] = [None; 256];
     let mut exits = Vec::new();
     let mut finished: Vec<Range<usize>> = Vec::new();
     for (index, (statement, live)) in body.iter().zip(live_at.into_iter().rev()).enumerate() {
@@ -178,6 +178,22 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
         .or_else(|| {
           if self.roundtrip && self.table_reuse.is_none() {
             guarded_call_frame(statement)
+              .or_else(|| guarded_return_base(statement))
+              .or_else(|| {
+                // A field load can open a new local in the first slot
+                // of a group. The next allocation must reuse its second slot.
+                let Stmt::Set(to, values) = statement else {
+                  return None;
+                };
+                let ([Expr::Reg(base)], [Expr::Field(..)]) = (to.as_slice(), values.as_slice())
+                else {
+                  return None;
+                };
+                let previous = declarations.get(*base).copied().flatten()?;
+                (previous.bindings.count() > 1
+                  && operand_frame_base(body.get(index + 1)?) == Some(*base + 1))
+                .then_some(*base)
+              })
           } else {
             None
           }
@@ -269,7 +285,10 @@ impl PlanFrameScopes {
         base: allocated, ..
       }] => *allocated == base,
       [Expr::Call(_, _, allocated) | Expr::Method(_, _, _, allocated)] => {
-        *allocated == base && uses.iter().any(|stmt| uses_higher_frame(stmt, top))
+        let tested = self.roundtrip
+          && matches!(uses,
+          [Stmt::If(Expr::Reg(r) | Expr::RetainedLocal(r), ..)] if *r == base);
+        *allocated == base && (tested || uses.iter().any(|stmt| uses_higher_frame(stmt, top)))
       }
       [Expr::Nil | Expr::Bool(_) | Expr::K(_) | Expr::Unary(..) | Expr::Binary(..)] => {
         uses.iter().any(
@@ -360,6 +379,11 @@ fn uses_higher_frame(statement: &Stmt, top: usize) -> bool {
       Stmt::If(test, yes, no) => guard_call_at(test, top) || uses(yes) || uses(no),
       Stmt::ElseIf(arms, tail) => uses(tail) || arms.iter().any(|(_, arm)| uses(arm)),
       Stmt::Locals(_, body, _) => uses(body),
+      // Lua stages the first result above both locals before storing
+      // the second one directly, then writes the saved first result.
+      Stmt::Set(to, from) => matches!((to.as_slice(), from.as_slice()),
+        ([Expr::Field(..), Expr::Field(..)], [Expr::RetainedLocal(a), Expr::RetainedLocal(b)])
+          if *b + 1 == top && *a + 1 == *b),
       _ => false,
     }
 }

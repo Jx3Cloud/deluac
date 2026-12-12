@@ -125,9 +125,14 @@ impl<'a> Node<'a> {
         node.entry_locals = Registers::EMPTY;
       } else if !retained_suffix {
         trim_implicit_return(f, body, optimization);
-        if optimization == OptimizationLevel::Roundtrip && node.captured == Registers::EMPTY {
-          reservations::ReleaseEntryLocals.apply((body, &mut node.entry_locals));
-          scope_locals_before_tail_call(f, body, &mut node.entry_locals);
+        if optimization == OptimizationLevel::Roundtrip {
+          // Captured parameters remain in scope when entry locals end.
+          if node.captured & !Registers::below(incoming) == Registers::EMPTY {
+            reservations::ReleaseEntryLocals.apply((body, &mut node.entry_locals));
+          }
+          if node.captured == Registers::EMPTY {
+            scope_locals_before_tail_call(f, body, &mut node.entry_locals);
+          }
         }
       }
     }
@@ -400,7 +405,20 @@ impl PrototypeLayout {
     // At entry Lua clears every non-argument stack slot. A captured slot
     // can be changed indirectly. The legacy vararg table and recovered
     // entry bindings keep their own names.
-    let entry = entry_after_prefix.map_or(Registers::EMPTY, |end| range(incoming, end));
+    let mut entry = entry_after_prefix.map_or(Registers::EMPTY, |end| range(incoming, end));
+    // A single RETURN can read an entry local directly after a loop.
+    // Replacing that operand with nil would allocate a fresh result.
+    if optimization == OptimizationLevel::Roundtrip {
+      if let Some(first) = f.initial_write_base(0).filter(|&first| first > incoming) {
+        for stmt in body.iter() {
+          if let Stmt::Return { values, .. } = stmt {
+            if let [Reg(r)] = values.as_slice() {
+              entry |= slot(*r) & Registers::below(first);
+            }
+          }
+        }
+      }
+    }
     PropagateInitialNil {
       fresh: range(incoming, f.signature[3] as usize) & !(lift.all_captures | entry),
     }

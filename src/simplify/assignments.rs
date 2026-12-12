@@ -31,7 +31,8 @@ impl Plan<(&[Stmt], &[(Stmt, Live)])> for PlanStagedAssignment<'_, '_> {
       following_call_base,
       settings,
     } = *self;
-    let assignment = staged_indexed_assignment(prefix, suffix, live, settings)
+    let assignment = stored_result_fields(prefix, live | settings.cells)
+      .or_else(|| staged_indexed_assignment(prefix, suffix, live, settings))
       .or_else(|| staged_assignment(prefix, live, settings.optimization))
       .or_else(|| staged_nonlocal_assignment(prefix, live));
     if let Some((start, statement)) = assignment {
@@ -1076,6 +1077,42 @@ fn use_assignment_padding(values: &mut Vec<Expr>, count: usize) {
   if matches!(values.as_slice(), [Nil]) && count > 1 {
     values[0] = PaddedNil;
   }
+}
+
+// For "local a, b = read()  t.x, t.y = a, b", Lua saves a above the
+// result slots, stores b directly, then stores the saved copy. Preserve
+// both locals so a metamethod still observes the same two writes.
+fn stored_result_fields(body: &[Stmt], live: Live) -> Option<(usize, Stmt)> {
+  let [.., producer, copy, right, left] = body else {
+    return None;
+  };
+  let (Reg(temp), RetainedLocal(first) | Reg(first)) = single_store(copy)? else {
+    return None;
+  };
+  let (lhs @ Field(left_table, left_key), Reg(saved)) = single_store(left)? else {
+    return None;
+  };
+  let (rhs @ Field(right_table, right_key), Reg(second)) = single_store(right)? else {
+    return None;
+  };
+  if temp != saved
+    || *temp != first + 2
+    || *second != first + 1
+    || live.contains(*temp)
+    || left_table != right_table
+    || !matches!((left_key.as_ref(), right_key.as_ref()), (K(a), K(b)) if a < b)
+  {
+    return None;
+  }
+  match left_table.as_ref() {
+    Reg(base) | RetainedLocal(base) if base < first => {}
+    TableUpvalue(_) => {}
+    _ => return None,
+  }
+  copied_results(producer, *first, 2)?;
+  let fields = vec![lhs.clone(), rhs.clone()];
+  let values = vec![RetainedLocal(*first), RetainedLocal(*second)];
+  Some((body.len() - 3, Stmt::Set(fields, values)))
 }
 
 fn staged_indexed_assignment(

@@ -96,6 +96,15 @@ impl Analyze<(&Lift<'_>, usize, Range<usize>)> for AnalyzeNilStatementFrame {
     if slots.len() == 1 {
       return false;
     }
+    // A following load above a completely unread group proves these
+    // slots were reserved. They cannot be operands of the next expression.
+    if frame.value_destination() == Some(base)
+      && lift.live_at(frame.pc) & cleared == Registers::EMPTY
+      && frame.end <= self.end
+      && !lift.has_external_entry(clear, frame.end)
+    {
+      return true;
+    }
     // The next statement starts above the entire declaration. Its
     // allocation still needs the slots whose nil values are unused.
     let following = match frame.operation {

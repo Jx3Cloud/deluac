@@ -30,6 +30,21 @@ fn abc(op: usize, a: usize, b: usize, c: usize) -> u32 {
   (op | (a << 6) | (c << 14) | (b << 23)) as u32
 }
 
+fn jump_forward(skip: u32) -> u32 {
+  22 | ((131_071 + skip) << 14)
+}
+
+// Lua 5.2 closes captured locals on both paths through a repeat test.
+// On failure the closing JMP goes back to the loop head. On success
+// another closing JMP falls through to the next statement.
+fn repeat_closes(words: &[u32], pc: usize, base: usize, target: usize) -> bool {
+  base > 0
+    && target < pc
+    && matches!(words[pc - 1] & 63, 24..=27)
+    && matches!(words.get(pc + 1).copied().map(fields), Some((23, level, ..)) if level == base)
+    && jump_target(words, pc + 1) == Some(pc + 2)
+}
+
 struct LoopClose {
   first_local: usize,
   captured: bool,
@@ -154,16 +169,15 @@ fn emit_close(
     }
   }
   if paired {
-    let jump = |skip: u32| 22 | ((131_071 + skip) << 14);
     let test = words[pc - 1] & 63;
     if test == 28 {
       // TESTSET copies a register on just one path. Preserve its polarity.
-      code.push(jump(1));
+      code.push(jump_forward(1));
     } else {
       // Invert the test to skip over CLOSE and its following JMP.
       *code.last_mut().context("missing jump test")? ^= if test == 27 { 1 << 14 } else { 1 << 6 };
     }
-    code.push(jump(2));
+    code.push(jump_forward(2));
     *start = Some(code.len());
   }
   code.push(abc(35, a - 1, 0, 0));
@@ -221,6 +235,18 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
       }),
       23 | 32 | 33 | 35 => {
         let mut target = jump_target(&words, pc).context("invalid Lua 5.2 jump")?;
+        if op == 23 && repeat_closes(&words, pc, a, target) {
+          // Use the two CLOSE blocks recognized by the shared repeat
+          // analysis. Earlier short-circuit exits still target the first.
+          let close = abc(35, a - 1, 0, 0);
+          code.push(jump_forward(2));
+          starts[pc + 1] = Some(code.len());
+          code.extend([close, jump_forward(2), close]);
+          jumps.push((code.len(), target));
+          code.push(abc(22, 0, 0, 0));
+          pc += 2;
+          continue;
+        }
         let (jump, base) = match op {
           23 => {
             if let Some(&close) = arms.get(&pc) {

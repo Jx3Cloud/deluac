@@ -3982,7 +3982,7 @@ fn preserves_implicit_nil_locals_across_a_parameter_guard() -> Result<()> {
 }
 
 #[test]
-fn solver_releases_guarded_entry_locals_before_a_single_result_call() -> Result<()> {
+fn releases_guarded_entry_locals_before_a_single_result_call() -> Result<()> {
   let sample = r#"
     function Visit(ready, label, probe, record)
       do
@@ -4003,7 +4003,7 @@ fn solver_releases_guarded_entry_locals_before_a_single_result_call() -> Result<
     assert(value == "first" and extra == nil)
     return table.concat(events, ",")
   "#;
-  check_solved_roundtrip(sample, exercise)
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -18209,6 +18209,35 @@ fn recovers_parallel_field_results_across_lower_register_writes() -> Result<()> 
     return 'checked'
     "#;
   check_without_search(&sample, exercise)
+}
+
+#[test]
+fn releases_stored_results_before_reusing_their_registers() -> Result<()> {
+  let sample = include_str!("corpus/fixtures/lexical_frames.lua");
+  let exercise = r#"
+    local callbacks = History({3, 5, 7}, false)
+    assert(callbacks[1]() == 3 and callbacks[2]() == 5 and callbacks[3]() == 7)
+    assert(#History({8, 9}, true) == 1)
+    local events = {}
+    local out = setmetatable({}, {__newindex = function(t, k, v)
+      events[#events + 1] = k
+      rawset(t, k, v)
+    end})
+    local function pair() return 11, 12 end
+    assert(WritePair(out, pair) == 12 and WriteOnce(out, pair) == 11)
+    assert(table.concat(events, ",") == "right,left,item")
+    local function record(...)
+      assert(select('#', ...) == 3)
+      local previous, key, value = ...
+      assert(previous == nil and key + 3 == value)
+      events[#events + 1] = tostring(key)
+    end
+    local iter, rows, start = ipairs({4, 5})
+    assert(Scan(iter, record, rows, start, 99) == nil)
+    assert(Build({key = 13}).out[1][1] == 13)
+    return table.concat(events, ",")
+  "#;
+  check_without_search(sample, exercise)
 }
 
 #[test]
