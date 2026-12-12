@@ -96,7 +96,7 @@ impl PlanChoiceArm<'_> {
     Stmt::If(condition, arm, shared)
   }
 
-  fn fold_guard_setup(
+  pub fn fold_guard_setup(
     &self,
     setup: &[Stmt],
     test: &Expr,

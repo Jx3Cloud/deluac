@@ -84,6 +84,7 @@
     "samples": [
       "apisix/apisix/core/ctx.lua",
       "avante.nvim/lua/avante/providers/bedrock.lua",
+      "blink.cmp/lua/blink/cmp/sources/snippets/default/builtin.lua",
       "date/date.lua",
       "kong/kong/db/strategies/off/init.lua",
       "kong/kong/plugins/aws-lambda/handler.lua",
@@ -151,8 +152,7 @@
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "apisix/apisix/plugins/limit-count.lua",
-      "lapis/lapis/db/postgres/schema.lua",
-      "lua_cliargs/src/cliargs/printer.lua"
+      "lapis/lapis/db/postgres/schema.lua"
     ]
   },
   {
@@ -238,13 +238,6 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "kong/kong/plugins/statsd/log.lua"
-    ]
-  },
-  {
-    "prototypes": ["main","main.27"],
-    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "blink.cmp/lua/blink/cmp/sources/snippets/default/builtin.lua"
     ]
   },
   {
@@ -472,8 +465,8 @@
     ]
   },
   {
-    "prototypes": ["main","main.40","main.46","main.47","main.52","main.53","main.54","main.55","main.57","main.59","main.65","main.67","main.72","main.77","main.79","main.80","main.81","main.82","main.83"],
-    "counts": {"signature":18,"instructions":4,"constants":0,"child_count":0},
+    "prototypes": ["main","main.40","main.53","main.54","main.55","main.57","main.59","main.65","main.67","main.77","main.79","main.81","main.82"],
+    "counts": {"signature":12,"instructions":4,"constants":0,"child_count":0},
     "samples": [
       "kong/kong/db/schema/init.lua"
     ]
@@ -985,13 +978,6 @@
     ]
   },
   {
-    "prototypes": ["main","main.4","main.6","main.14","main.15","main.16","main.17"],
-    "counts": {"signature":6,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "luacov/src/luacov/reporter/html.lua"
-    ]
-  },
-  {
     "prototypes": ["main.22"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -1068,13 +1054,6 @@
     "counts": {"signature":15,"instructions":15,"constants":15,"child_count":6},
     "samples": [
       "luasnip/lua/luasnip/nodes/util.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.24"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "luasnip/lua/luasnip/util/_builtin_vars.lua"
     ]
   },
   {
@@ -1574,8 +1553,8 @@
     ]
   },
   {
-    "prototypes": ["main","main.14","main.15","main.16","main.20","main.21","main.22","main.23","main.26","main.28","main.29","main.30","main.32","main.34","main.35","main.36","main.38","main.39","main.40","main.41","main.42","main.46","main.51","main.52","main.53","main.54","main.55","main.56"],
-    "counts": {"signature":28,"instructions":3,"constants":0,"child_count":0},
+    "prototypes": ["main.14","main.15"],
+    "counts": {"signature":2,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "plenary.nvim/lua/plenary/iterators.lua"
     ]

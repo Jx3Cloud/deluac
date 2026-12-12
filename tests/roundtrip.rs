@@ -1853,7 +1853,41 @@ fn recovers_nested_loop_breaks_after_setup() -> Result<()> {
 }
 
 #[test]
-fn solver_joins_a_leading_break_into_the_while_header() -> Result<()> {
+fn distinguishes_loop_headers_from_guards_after_setup() -> Result<()> {
+  let exercise = r#"
+    local i, j = Aligned(nil, 42)
+    assert(i == 1 and j == 1)
+    i, j = Aligned({1, 3}, {1, 2, 3})
+    assert(i == 3 and j == 4)
+    local log, sink = {}, {}
+    local function stop(n)
+      assert(sink[n] == n)
+      log[#log + 1] = "stop" .. n
+      return n == 3
+    end
+    local function keep(n)
+      log[#log + 1] = "keep" .. n
+      return true
+    end
+    assert(Pump(sink, stop, keep) == 3)
+    local count = 0
+    Report(function(n) log[#log + 1] = n end, function() return true end, function()
+      count = count + 1
+      if count <= 2 then return count end
+    end)
+    assert(Consume({active = true, count = 0}, function(s) return s.count < 3 end) == 3)
+    assert(Consume({active = false, count = 1}, error) == 1)
+    assert(Prefix({{rank = 1}, {rank = 3}}, 2) == 1)
+    assert(Prefix({}, 0) == 0)
+    local actual = table.concat(log, ",")
+    assert(actual == "stop1,keep1,stop2,keep2,stop3,1,2")
+    return actual
+  "#;
+  check_without_search(include_str!("corpus/fixtures/loop_entries.lua"), exercise)
+}
+
+#[test]
+fn joins_fallback_operands_in_the_while_header_without_search() -> Result<()> {
   let sample = r#"
     function Merge(left, right)
       local result = {}
@@ -1892,18 +1926,7 @@ fn solver_joins_a_leading_break_into_the_while_header() -> Result<()> {
     assert(#reads == 18)
     return table.concat(reads, ",")
   "#;
-  check(sample, exercise, &[])?;
-  let lua = Lua::new();
-  let original = lua.load(sample).into_function()?.dump(true);
-  let chunk = Chunk::decode(&original)?;
-  let result = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
-  let source = String::from_utf8(result.source)?;
-  assert!(result.solved, "{source}");
-  compare_executable(&chunk.main, &result.compiled.main, &source);
-  assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
-  Ok(())
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -5951,7 +5974,7 @@ fn recovers_unused_locals_before_field_closures() -> Result<()> {
 }
 
 #[test]
-fn solver_keeps_field_allocation_above_a_lower_store() -> Result<()> {
+fn keeps_field_allocation_above_a_lower_store_without_search() -> Result<()> {
   let sample = r#"
     function Install()
       local receiver = {}
@@ -5969,7 +5992,7 @@ fn solver_keeps_field_allocation_above_a_lower_store() -> Result<()> {
     assert(result == published and result.flag == 17)
     return tostring(result.finish(result.flag))
   "#;
-  check_solved_roundtrip(sample, exercise)
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -9256,6 +9279,27 @@ fn keeps_a_call_result_when_a_later_guard_uses_its_flag() -> Result<()> {
   "#;
   check(sample, exercise, &[".Fetch()", "Notify()"])?;
   check_executable_roundtrip(sample)
+}
+
+#[test]
+fn retains_a_receiver_below_a_following_closure_assignment() -> Result<()> {
+  let exercise = r#"
+    local pane, target, seen = {}, {}, {}
+    local function factory() return pane end
+    function target:load()
+      seen[#seen + 1] = pane.poll() .. "/" .. self.activate()
+    end
+    Attach(target, factory)
+    AttachCaptured(target, factory, 12)
+    AttachDirect(target, factory)
+    local actual = table.concat(seen, ",")
+    assert(actual == "7/9,12/13,7/9")
+    return actual
+  "#;
+  check_without_search(
+    include_str!("corpus/fixtures/closure_receivers.lua"),
+    exercise,
+  )
 }
 
 #[test]

@@ -410,6 +410,34 @@ end"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/loop_entries.lua"),
+        r#"
+print(Aligned(nil, 42))
+print(Aligned({1, 3}, {1, 2, 3}))
+print(Pump({}, function(i) print("stop", i) return i == 2 end,
+  function(i) print("keep", i) return true end))
+print(Consume({active = false, count = 1}, error))
+print(Prefix({{rank = 2}, {rank = 5}}, 3))
+"#
+      ),
+      true,
+    ),
+    (
+      concat!(
+        include_str!("corpus/fixtures/closure_receivers.lua"),
+        r#"
+local pane, target = {}, {}
+local function make() return pane end
+function target:load() print(pane.poll(), self.activate()) end
+Attach(target, make)
+AttachCaptured(target, make, 8)
+AttachDirect(target, make)
+"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/loop_bindings.lua"),
         r#"
 print(FindValue("abc 123", {"x", "(%d+)"}))

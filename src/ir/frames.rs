@@ -702,6 +702,7 @@ fn first_frame(
       _ => {
         let base = lift
           .prepared_value_base(pc, end)
+          .or_else(|| lift.closure_frame_base(pc, end))
           .or_else(|| lift.assignment_reuse_base(pc, end, false))
           .or_else(|| AnalyzeDirectAssignmentFrame { end }.analyze((lift, pc)))
           .or_else(|| AnalyzeCallAboveLiveInitializer { end }.analyze((lift, pc)))

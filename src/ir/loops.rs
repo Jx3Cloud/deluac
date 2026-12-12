@@ -96,19 +96,43 @@ impl Transform<(&mut Lift<'_>, LoopRegion, usize)> for LiftLoopRegion {
   }
 }
 
-struct FoldSharedLoopBreak;
+struct FoldSharedLoopBreak<'a> {
+  plan: crate::simplify::PlanChoiceArm<'a>,
+  continue_live: Registers,
+  has_body_setup: bool,
+}
 
-impl Transform<(&mut Expr, &mut [Stmt])> for FoldSharedLoopBreak {
+impl Transform<(&mut Expr, &mut Vec<Stmt>)> for FoldSharedLoopBreak<'_> {
   type Output = ();
 
-  fn apply(&self, (condition, body): (&mut Expr, &mut [Stmt])) {
-    if let [Stmt::If(stop, yes, no), ..] = body {
-      if matches!(yes.as_slice(), [Stmt::Break]) && no.is_empty() {
-        let entry = std::mem::replace(condition, Expr::Bool(true));
-        let stop_on_entry = guards::invert_guard(entry);
-        *stop = binary("or", stop_on_entry, std::mem::replace(stop, Expr::Nil));
-      }
+  fn apply(&self, (condition, body): (&mut Expr, &mut Vec<Stmt>)) {
+    let Some(index) = body.iter().position(|stmt| !matches!(stmt, Stmt::Set(..))) else {
+      return;
+    };
+    if index != 0
+      && (!self.has_body_setup || self.plan.optimization != OptimizationLevel::Roundtrip)
+    {
+      return;
     }
+    let Stmt::If(test, yes, no) = &body[index] else {
+      return;
+    };
+    if !matches!(yes.as_slice(), [Stmt::Break]) || !no.is_empty() {
+      return;
+    }
+    // A call that supplies the second test must stay lazy. Keep it as
+    // a statement if either successor can still observe its result.
+    let Some(stop) = self.plan.fold_guard_setup(
+      &body[..index],
+      test,
+      self.plan.live | self.continue_live,
+      crate::simplify::captures(&body[index + 1..]),
+    ) else {
+      return;
+    };
+    let entry = std::mem::replace(condition, Expr::Bool(true));
+    let stop = binary("or", guards::invert_guard(entry), stop);
+    body.splice(..=index, [Stmt::If(stop, vec![Stmt::Break], Vec::new())]);
   }
 }
 
@@ -524,8 +548,26 @@ impl Lift<'_> {
     let scope = self.conditional_scope(&mut body, region.entry, region.latch, region.continuation);
     // A close boundary can keep the condition's operand frame separate
     // from the locals captured in the rest of the iteration.
-    if region.shared_entry_break && scope.is_none() {
-      FoldSharedLoopBreak.apply((&mut condition, body.as_mut_slice()));
+    if let Some(after) = region.after_entry_break.filter(|_| scope.is_none()) {
+      // An observable store or a binding used after the first test
+      // identifies a statement in the loop body. Otherwise a normal
+      // header and the following break can reuse the same scratch slots.
+      let plan = self.choice_arm(region.body, region.continuation);
+      let live = self.live_at(region.body) | plan.live;
+      let has_body_setup = setup.iter().any(|stmt| match stmt {
+        Stmt::Call { .. } => true,
+        Stmt::Set(to, _) => to.iter().any(|target| match target {
+          Expr::Reg(slot) => live.contains(*slot),
+          _ => true,
+        }),
+        _ => false,
+      });
+      FoldSharedLoopBreak {
+        plan,
+        continue_live: self.live_at(after),
+        has_body_setup,
+      }
+      .apply((&mut condition, &mut body));
     }
     Some(Stmt::While(setup, condition, body, scope))
   }

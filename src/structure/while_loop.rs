@@ -13,7 +13,7 @@ pub(crate) struct WhileRegion {
   pub latch: usize,
   pub continuation: usize,
   pub threaded_back_edges: bool,
-  pub shared_entry_break: bool,
+  pub after_entry_break: Option<usize>,
 }
 
 pub(super) fn recover<'a>(
@@ -43,42 +43,24 @@ fn while_region(graph: &ControlFlowGraph, span: LoopSpan) -> Option<WhileRegion>
   let mut current = header;
   let mut last_guard = None;
   for _ in 0..MAX_GUARD_TERMS {
-    let Some((next, jump)) = guard_edges(graph, span, current) else {
+    let test = operand_value_join(graph, span, current).unwrap_or(current);
+    let Some((next, jump)) = guard_edges(graph, span, test) else {
       break;
     };
-    let block = &graph.blocks[current];
     let term = GuardExpr::Test {
-      start: block.words.start,
-      test: block.terminator,
+      start: graph.blocks[current].words.start,
+      test: graph.blocks[test].terminator,
     };
     reducer.push(next, jump, term, GuardExpr::join);
     if let Some((exit, condition)) = reducer.reduced() {
       if exit == continuation {
-        last_guard = Some((condition.clone(), current, next));
+        last_guard = Some((condition.clone(), test, next));
       }
     }
     current = next;
   }
-  let (condition, body, shared_entry_break) = if let Some((condition, last_test, body)) = last_guard
-  {
-    let shared = shares_entry_break(graph, span, last_test, body);
-    (condition, body, shared)
-  } else {
-    let first = entry_value_join(graph, span)?;
-    let (next, exit) = guard_edges(graph, span, first)?;
-    if exit != continuation || !shares_entry_break(graph, span, first, next) {
-      return None;
-    }
-    let test = &graph.blocks[first];
-    (
-      GuardExpr::Test {
-        start: test.words.start,
-        test: test.terminator,
-      },
-      next,
-      true,
-    )
-  };
+  let (condition, last_test, body) = last_guard?;
+  let after_entry_break = shared_break_continuation(graph, span, last_test, body);
   Some(WhileRegion {
     entry: graph.blocks[header].words.start,
     condition,
@@ -86,49 +68,55 @@ fn while_region(graph: &ControlFlowGraph, span: LoopSpan) -> Option<WhileRegion>
     latch: back_edge.terminator,
     continuation: graph.blocks[continuation].words.start,
     threaded_back_edges: back_edges > 1,
-    shared_entry_break,
+    after_entry_break,
   })
 }
 
-fn entry_value_join(graph: &ControlFlowGraph, span: LoopSpan) -> Option<BlockId> {
-  let header = &graph.blocks[span.header];
-  header.on_jump_copy?;
-  let (copy, fallback, join) = graph.paired_jump(span.header)?;
+fn operand_value_join(graph: &ControlFlowGraph, span: LoopSpan, input: BlockId) -> Option<BlockId> {
+  let block = &graph.blocks[input];
+  block.on_jump_copy?;
+  if input != span.header
+    && block
+      .predecessors
+      .iter()
+      .any(|&pred| !(span.header..input).contains(&pred))
+  {
+    return None;
+  }
+  let (copy, fallback, join) = graph.paired_jump(input)?;
   let default = &graph.blocks[fallback];
-  // Both arms of the value setup enter the first exit test. Keep all
-  // setup operations ahead of that test.
+  // A TESTSET and its fallback can prepare any operand of a compound
+  // guard. Both arms must reach the test through this private join.
   (join == fallback + 1
     && join < span.latch
-    && default.predecessors.as_slice() == [span.header]
+    && default.predecessors.as_slice() == [input]
     && default.exit == Exit::Next
     && default.successors == [Some(join), None]
     && graph.blocks[join].predecessors.as_slice() == [copy, fallback])
   .then_some(join)
 }
 
-fn shares_entry_break(
+fn shared_break_continuation(
   graph: &ControlFlowGraph,
   span: LoopSpan,
   last_test: BlockId,
   next_test: BlockId,
-) -> bool {
-  let next = &graph.blocks[next_test];
-  if next.words.start != next.terminator || next.predecessors.as_slice() != [last_test] {
-    return false;
+) -> Option<usize> {
+  if graph.blocks[next_test].predecessors.as_slice() != [last_test] {
+    return None;
   }
-  let Some((_, break_jump, after_break)) = graph.test_pair(next_test) else {
-    return false;
-  };
+  let (_, break_jump, after_break) = graph.test_pair(next_test)?;
   let jump = &graph.blocks[break_jump];
   // The next test jumps over a pure break. Its other edge and the
   // entry guard's exit both lead to the loop continuation.
-  after_break == break_jump + 1
+  (after_break == break_jump + 1
     && after_break <= span.latch
     && jump.plain_jump
     && jump.words.start == jump.terminator
     && jump.predecessors.as_slice() == [next_test]
     && jump.successors == [Some(span.continuation), None]
-    && jump.exit_writes == Registers::EMPTY
+    && jump.exit_writes == Registers::EMPTY)
+    .then(|| graph.blocks[after_break].words.start)
 }
 
 fn guard_edges(
