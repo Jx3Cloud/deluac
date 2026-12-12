@@ -204,6 +204,22 @@ fn keeps_expression_setup(
     && matches!(next, Stmt::Set(to, from)
       if matches!((to.as_slice(), from.as_slice()), ([Reg(dst)], [choice @ Binary("and" | "or", ..)])
         if *dst == *r + 1 && choice_tests_register(choice, *r)));
+  // Lua skips a literal false or nil on the left of "or", and a truthy
+  // literal on the left of "and". Keep the preceding write and its test.
+  // Consecutive updates of the same slot also have distinct tests.
+  let separate_tests = keep_unused_initializers
+    && match super::assignments::single_store(next) {
+      Some((Reg(dst), Binary(op @ ("or" | "and"), left, ..)))
+        if dst == r && matches!(left.as_ref(), Reg(slot) if slot == r) =>
+      {
+        matches!(
+          (*op, value),
+          ("or", Bool(false) | Nil) | ("and", Bool(true) | K(_))
+        ) || matches!(value, Binary(prev, first, ..)
+            if prev == op && matches!(first.as_ref(), Reg(slot) if slot == r))
+      }
+      _ => false,
+    };
   // The fallback can read the previous value of the destination.
   let before_call_choice_reassignment = keep_unused_initializers
     && matches!(value, K(_) | Bool(_) | Nil)
@@ -221,6 +237,7 @@ fn keeps_expression_setup(
         ([Reg(dst)], [choice @ Binary("and" | "or", ..)])
           if dst == r && matches!(first_choice_operand(choice), Reg(tested) | RetainedLocal(tested) if tested == r)));
   before_choice
+    || separate_tests
     || before_call_choice_reassignment
     || before_negated_choice_reassignment
     || before_constructor

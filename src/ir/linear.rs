@@ -305,7 +305,17 @@ impl Lift<'_> {
             super::constructors::remaining_record_fields(prefix, c + 1).is_some()
           })
           && self.prepared_value_base(pc + 1, end) == Some(c + 1);
-        let value = if table_after_close
+        // TESTSET copies a successful operand down into an existing
+        // binding. The field store reads that local at the join.
+        let stored_choice = self.optimization == OptimizationLevel::Roundtrip
+          && value_start.is_some_and(|test| {
+            self
+              .test_set_for_lift(test)
+              .is_some_and(|test| test.copy.destination == c && test.copy.source > c)
+              && self.plain_jump_target(test + 1) == Some(pc)
+          });
+        let value = if stored_choice
+          || table_after_close
           || assigned_record
           || self.optimization == OptimizationLevel::Roundtrip
             && pc >= start + 2

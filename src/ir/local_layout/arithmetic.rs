@@ -47,6 +47,16 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeArithmeticOperandBinding {
     {
       return false;
     }
+    // A fallback copy from a higher local updates this operand in
+    // place. Inlining it into arithmetic would require a TESTSET.
+    if operand > target
+      && self.pc >= self.start + 3
+      && matches!(lift.ins(self.pc - 3), Some((26, reg, ..)) if reg == operand)
+      && lift.plain_jump_target(self.pc - 2) == Some(self.pc)
+      && matches!(lift.ins(self.pc - 1), Some((0, dst, src, ..)) if dst == operand && src > dst)
+    {
+      return true;
+    }
     let setup = AnalyzeRegisterProducer {
       start: self.start.max(self.pc.saturating_sub(16)),
       consumer: self.pc,

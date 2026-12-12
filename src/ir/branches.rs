@@ -456,17 +456,14 @@ impl Lift<'_> {
       return Some(BranchStep::scoped(continuation, statement));
     }
 
-    if let Some((after, test)) = (PlanLoopBreakGuard {
+    if let Some((after, statement)) = (PlanLoopBreakGuard {
       first,
       bounds,
       prefix: body,
     })
     .plan(self)
     {
-      return Some(BranchStep::plain(
-        after,
-        Stmt::If(test, vec![Stmt::Break], Vec::new()),
-      ));
+      return Some(BranchStep::plain(after, statement));
     }
     let (last, predicate) = match self.compound_guard(first, end, depth, local_target, loop_exit) {
       Some(compound) => compound,
@@ -815,7 +812,16 @@ impl Lift<'_> {
         }
         let mut inner = self.region(fall, dest - 1, depth, Some(dest))?;
         let scope = self.conditional_scope(&mut inner, head, dest - 1, dest);
-        Stmt::While(setup, test.predicate, inner, scope)
+        let mut condition = test.predicate;
+        if scope.is_none() && self.optimization == OptimizationLevel::Roundtrip {
+          if let Some(next) = self.next_guard_test(fall, dest - 1).filter(|&at| {
+            self.plain_jump_target(at + 1) == Some(at + 3)
+              && self.plain_jump_target(at + 2) == Some(dest)
+          }) {
+            self.fold_while_entry_break(&setup, &mut condition, &mut inner, fall, dest, next + 3);
+          }
+        }
+        Stmt::While(setup, condition, inner, scope)
       }
       Some(exit) if exit == dest && Some(exit) != loop_exit => {
         // A jump to the next instruction can encode an explicit empty else.

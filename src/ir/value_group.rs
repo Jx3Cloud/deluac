@@ -150,6 +150,11 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
     let stored_test = matches!(lift.ins(join), Some((26, test, ..)) if test == dst);
     let operand = join == end && operand_results.contains(dst)
       || join + 1 == end && lift.tests_choice_field(join, dst)
+      // A comparison can consume the result before the loop body
+      // starts. Keep the short circuit in the loop condition.
+      || join + 1 < end
+        && matches!(lift.ins(join), Some((23..=25, _, left, right, _)) if left == dst || right == dst)
+        && lift.dead_on_edges(join, slot(dst))
       || AnalyzeValueRegion::new(&lift.graph, lift.blocks.as_ref())
         .is_fixed_argument(join, end, dst)
       || join < end
@@ -276,12 +281,28 @@ fn tested_store_binding(lift: &Lift<'_>, region: &ValueRegion) -> Option<usize> 
   else {
     return None;
   };
+  if !term.setup.is_empty() || term.taken == region.continuation || source == region.result {
+    return None;
+  }
+  // A comparison just materialized as a pair of LOADBOOL instructions
+  // has a binding of its own. A parallel assignment may prepare another
+  // operand between that binding and its test.
+  let test = term.setup.end;
+  let after = if test > 0 && lift.graph.value_destination(test - 1) == Some(source + 1) {
+    test - 1
+  } else {
+    test
+  };
+  if after >= 2
+    && lift.graph.lift(after - 1).ok()?.boolean_load(true, false) == Some(source)
+    && lift.graph.lift(after - 2).ok()?.boolean_load(false, true) == Some(source)
+  {
+    return Some(source);
+  }
   let store = lift.graph.lift(region.continuation).ok()?;
   // A truth test can read a local while both values of a later choice
   // use the temporary that the store consumes above that local.
-  (term.setup.is_empty()
-    && term.taken != region.continuation
-    && source < region.result
+  (source < region.result
     && matches!(store.operation,
       Operation::Store(Store::Global { source, .. } | Store::Upvalue { source, .. })
       | Operation::Store(Store::Field { value: Operand::Register(source), .. })

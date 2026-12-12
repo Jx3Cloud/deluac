@@ -1,7 +1,7 @@
 //! Group short-circuit tests whose fallthrough ends in `break`.
 
 use super::super::lowering::RegionBounds;
-use super::{Expr, Lift, Stmt};
+use super::{Lift, Stmt};
 use crate::pass::{Analyze, Plan};
 use crate::registers::Registers;
 
@@ -13,6 +13,7 @@ pub(in crate::ir) struct PlanLoopBreakGuard<'a> {
 
 struct BreakEdges {
   last_test: usize,
+  has_else: bool,
   break_jump: usize,
   continuation: usize,
   exit: usize,
@@ -72,16 +73,24 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
         .then(|| lift.unconditional_back_edge(continuation))
         .flatten()
         .filter(|&head| head == raw_jump && head <= first);
+      // An else arm leaves a second jump after the break. It is
+      // threaded straight to the loop head when the arm ends the body.
+      let has_else = raw_jump == continuation + 1
+        && lift.unconditional_back_edge(continuation) == Some(head)
+        && lift.unconditional_back_edge(bounds.end) == Some(head)
+        && bounds.end + 1 == exit;
+      let continuation = continuation + usize::from(has_else);
       let skips_break = bounds.target(raw_jump) == continuation;
       if exits_early
         && (skips_break || threaded_head.is_some())
         && continuation <= bounds.end
         && matches!(lift.ins(break_jump), Some((22, ..)))
         && bounds.target(lift.target(break_jump)?) == exit
-        && !lift.has_external_entry(first, continuation)
+        && !lift.has_external_entry(first, if has_else { bounds.end } else { continuation })
       {
         return Some(BreakEdges {
           last_test: test,
+          has_else,
           break_jump,
           continuation,
           exit,
@@ -104,7 +113,7 @@ fn updates_loop_carried_slot(lift: &Lift<'_>, head: usize, first_test: usize) ->
 }
 
 impl Plan<&mut Lift<'_>> for PlanLoopBreakGuard<'_> {
-  type Output = Option<(usize, Expr)>;
+  type Output = Option<(usize, Stmt)>;
 
   fn plan(&self, lift: &mut Lift<'_>) -> Self::Output {
     let edges = AnalyzeBreakEdges.analyze((&*lift, self))?;
@@ -128,7 +137,21 @@ impl Plan<&mut Lift<'_>> for PlanLoopBreakGuard<'_> {
       |lift, start, test| lift.guard_operand(start, test, self.bounds.depth),
     );
     if let Some((_, condition)) = condition.filter(|(last, _)| *last == edges.last_test) {
-      return Some((edges.continuation, condition));
+      let (join, otherwise) = if edges.has_else {
+        let Some(arm) = lift.region(
+          edges.continuation,
+          self.bounds.end,
+          self.bounds.depth + 1,
+          Some(edges.exit),
+        ) else {
+          lift.graph_budget = budget;
+          return None;
+        };
+        (self.bounds.end, arm)
+      } else {
+        (edges.continuation, Vec::new())
+      };
+      return Some((join, Stmt::If(condition, vec![Stmt::Break], otherwise)));
     }
     lift.graph_budget = budget;
     None

@@ -565,27 +565,46 @@ impl Lift<'_> {
     // A close boundary can keep the condition's operand frame separate
     // from the locals captured in the rest of the iteration.
     if let Some(after) = region.after_entry_break.filter(|_| scope.is_none()) {
-      // An observable store or a binding used after the first test
-      // identifies a statement in the loop body. Otherwise a normal
-      // header and the following break can reuse the same scratch slots.
-      let plan = self.choice_arm(region.body, region.continuation);
-      let live = self.live_at(region.body) | plan.live;
-      let has_body_setup = setup.iter().any(|stmt| match stmt {
-        Stmt::Call { .. } => true,
-        Stmt::Set(to, _) => to.iter().any(|target| match target {
-          Expr::Reg(slot) => live.contains(*slot),
-          _ => true,
-        }),
-        _ => false,
-      });
-      FoldSharedLoopBreak {
-        plan,
-        continue_live: self.live_at(after),
-        has_body_setup,
-      }
-      .apply((&mut condition, &mut body));
+      self.fold_while_entry_break(
+        &setup,
+        &mut condition,
+        &mut body,
+        region.body,
+        region.continuation,
+        after,
+      );
     }
     Some(Stmt::While(setup, condition, body, scope))
+  }
+
+  pub(super) fn fold_while_entry_break(
+    &self,
+    setup: &[Stmt],
+    condition: &mut Expr,
+    body: &mut Vec<Stmt>,
+    start: usize,
+    exit: usize,
+    after: usize,
+  ) {
+    // An observable store or a binding used after the first test
+    // identifies a statement in the loop body. Otherwise a normal
+    // header and the following break can reuse the same scratch slots.
+    let plan = self.choice_arm(start, exit);
+    let live = self.live_at(start) | plan.live;
+    let has_body_setup = setup.iter().any(|stmt| match stmt {
+      Stmt::Call { .. } => true,
+      Stmt::Set(to, _) => to.iter().any(|target| match target {
+        Expr::Reg(slot) => live.contains(*slot),
+        _ => true,
+      }),
+      _ => false,
+    });
+    FoldSharedLoopBreak {
+      plan,
+      continue_live: self.live_at(after),
+      has_body_setup,
+    }
+    .apply((condition, body));
   }
 
   fn while_else_break(

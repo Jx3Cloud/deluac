@@ -2785,6 +2785,17 @@ fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
 }
 
 #[test]
+fn preserves_comparison_results_and_shared_loop_exits() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/comparison_bindings.lua"),
+    concat!(
+      include_str!("roundtrip/comparison_bindings_checks.lua"),
+      "\nreturn tostring(steps)"
+    ),
+  )
+}
+
+#[test]
 fn retains_record_key_order_and_conditional_assignment_operands() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/record_assignment_order.lua"),

@@ -243,6 +243,17 @@ impl Plan<(&Expr, &[Stmt], &[Stmt])> for PlanAssignedChoice {
     {
       return None;
     }
+    // A branch can explicitly copy the tested local into a lower
+    // destination while its sibling calls a function above both slots.
+    // Keep that MOVE separate from the TEST.
+    if optimization == OptimizationLevel::Roundtrip
+      && matches!((test, yes, no),
+        (Reg(source) | RetainedLocal(source), Reg(value) | RetainedLocal(value),
+          Call(_, _, base) | Method(_, _, _, base))
+          if *source > dst && source == value && base > source)
+    {
+      return None;
+    }
     let value = if let Some(value) = retained_value(test, yes, no) {
       value
     } else if keeps_dst

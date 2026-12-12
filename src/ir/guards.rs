@@ -1472,9 +1472,20 @@ impl Lift<'_> {
         }
         // At the comparison both operands are already values. Testing the
         // lower slot first often matches the compiler's preparation order.
+        // In "0 < t[2]", the comparison literal can be interned before
+        // the field key even though GETTABLE executes first.
+        let literal_first = matches!((left, right), (Operand::Constant(k), Operand::Register(r))
+          if pc > 0 && self.first_constant_references().get(k) == Some(&pc)
+            && matches!(self.ins(pc - 1), Some((6, dst, _, key, _))
+              if dst == r && key > 256 + k
+                && self.first_constant_references().get(key - 256) == Some(&(pc - 1))));
         let (operator, left, right) = match operator {
-          Comparison::Less if left.encoded() > right.encoded() => (">", right, left),
-          Comparison::LessEqual if left.encoded() > right.encoded() => (">=", right, left),
+          Comparison::Less if !literal_first && left.encoded() > right.encoded() => {
+            (">", right, left)
+          }
+          Comparison::LessEqual if !literal_first && left.encoded() > right.encoded() => {
+            (">=", right, left)
+          }
           _ => (operator.symbol(), left, right),
         };
         (

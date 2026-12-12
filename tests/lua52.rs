@@ -597,6 +597,14 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/comparison_bindings.lua"),
+        include_str!("roundtrip/comparison_bindings_checks.lua"),
+        "\nprint(steps)"
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/record_assignment_order.lua"),
         include_str!("roundtrip/record_assignment_order_checks.lua"),
         "\nprint(record.count)"
