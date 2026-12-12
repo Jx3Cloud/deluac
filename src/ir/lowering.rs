@@ -72,7 +72,7 @@ impl Analyze<(&Lift<'_>, usize, usize, usize, Option<usize>)> for AnalyzeRegionB
                && region.body <= start && end <= latch)
         })
       });
-      (graph_exit.is_some() || threaded_while || lift.threaded_return(head, latch))
+      (graph_exit.is_some() || threaded_while || lift.threaded_latch(head, latch))
         .then_some((head, latch))
     });
     // A nested test can jump directly to the enclosing arm's continuation.

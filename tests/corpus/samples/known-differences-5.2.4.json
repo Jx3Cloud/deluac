@@ -132,14 +132,6 @@
     ]
   },
   {
-    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12"],
-    "counts": {"signature":14,"instructions":14,"constants":14,"child_count":5},
-    "samples": [
-      "kong/kong/resty/dns/client.lua",
-      "luarocks/src/luarocks/vendor/dkjson.lua"
-    ]
-  },
-  {
     "prototypes": ["main.19"],
     "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
     "samples": [
@@ -210,7 +202,6 @@
     "prototypes": ["main.7"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "kong/kong/api/arguments_decoder.lua",
       "kong/kong/plugins/proxy-cache/handler.lua"
     ]
   },
@@ -409,13 +400,6 @@
     ]
   },
   {
-    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12"],
-    "counts": {"signature":13,"instructions":14,"constants":14,"child_count":5},
-    "samples": [
-      "lua-resty-dns-client/src/resty/dns/client.lua"
-    ]
-  },
-  {
     "prototypes": ["main.12","main.37"],
     "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
     "samples": [
@@ -458,13 +442,6 @@
     ]
   },
   {
-    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12"],
-    "counts": {"signature":14,"instructions":14,"constants":13,"child_count":5},
-    "samples": [
-      "luacheck/lexer.lua"
-    ]
-  },
-  {
     "prototypes": ["main.22"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -476,13 +453,6 @@
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "nvim-lspconfig/lsp/vala_ls.lua"
-    ]
-  },
-  {
-    "prototypes": ["main","main.0","main.1","main.1.0","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12"],
-    "counts": {"signature":15,"instructions":15,"constants":15,"child_count":6},
-    "samples": [
-      "luasnip/lua/luasnip/nodes/util.lua"
     ]
   },
   {
@@ -503,17 +473,10 @@
     ]
   },
   {
-    "prototypes": ["main","main.10","main.62"],
-    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
+    "prototypes": ["main","main.62"],
+    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "luaunit/luaunit.lua"
-    ]
-  },
-  {
-    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11"],
-    "counts": {"signature":13,"instructions":13,"constants":13,"child_count":5},
-    "samples": [
-      "mason.nvim/lua/mason-registry/sources/file.lua"
     ]
   },
   {
@@ -658,13 +621,6 @@
     ]
   },
   {
-    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12","main.12.0"],
-    "counts": {"signature":15,"instructions":15,"constants":15,"child_count":8},
-    "samples": [
-      "neotest/lua/neotest/lib/positions/init.lua"
-    ]
-  },
-  {
     "prototypes": ["main.10","main.11"],
     "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
@@ -707,13 +663,6 @@
     ]
   },
   {
-    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6"],
-    "counts": {"signature":8,"instructions":8,"constants":8,"child_count":3},
-    "samples": [
-      "penlight/luabalanced.lua"
-    ]
-  },
-  {
     "prototypes": ["main.0.0"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -742,8 +691,8 @@
     ]
   },
   {
-    "prototypes": ["main","main.40","main.47"],
-    "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
+    "prototypes": ["main","main.40"],
+    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "pgmoon/pgmoon/init.lua"
     ]

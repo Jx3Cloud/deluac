@@ -646,7 +646,7 @@ fn staged_assignment_values(
       let scalar_uses_slot = match last_staged_target {
         None => true,
         Some(target @ (Field(..) | Global(_) | Up(_))) => match values.first() {
-          Some(Field(..) | Global(_) | Up(_) | Table { .. }) => true,
+          Some(Field(..) | Global(_) | Up(_) | Table { .. } | Binary("..", ..)) => true,
           Some(Binary("+" | "-" | "*" | "/" | "%" | "^", left, right, _)) => {
             !matches!((&**left, &**right), (K(_), K(_)))
           }

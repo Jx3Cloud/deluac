@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn preserves_locals_and_staged_stores_across_threaded_loop_exits() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/threaded_branches.lua"),
+    concat!(
+      include_str!("roundtrip/threaded_branches_checks.lua"),
+      "\nreturn tostring(out.item)"
+    ),
+  )
+}
+
+#[test]
 fn separates_local_declarations_between_conditional_arms() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/branch_slots.lua"),

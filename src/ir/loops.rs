@@ -45,9 +45,11 @@ impl Transform<LoopEntryInput<'_, '_>> for LiftLoopEntry {
       waiting_for_open_values,
     } = input;
     let RegionBounds { end, depth, .. } = *bounds;
-    // A branch can jump directly to the enclosing while header. Keep
-    // its return in the same iteration and in scope of the same locals.
-    let threaded = head == bounds.start && bounds.target(head) == end && lift.ends_in_return(end);
+    // The compiler may send a branch straight to the enclosing while
+    // header. Keep the remaining arms in the same iteration and scope.
+    let threaded = lift.optimization == OptimizationLevel::Roundtrip
+      && head == bounds.start
+      && bounds.target(head) == end;
     if !waiting_for_open_values {
       if let Some((statement, continuation)) = lift.raise_loop_at(head, end, depth + 1, threaded) {
         return Some(LoopEntry::Lifted {
@@ -314,16 +316,7 @@ impl Lift<'_> {
     for index in 0..count {
       let plan = &self.loop_regions[&entry][index];
       let continuation = plan.continuation();
-      // A genuine inner repeat may share the outer header. A separate
-      // break edge into the code after its test identifies that exit.
-      if threaded
-        && !(matches!(plan, LoopRegion::Repeat(_))
-          && continuation < end
-          && self.has_edge(
-            entry..continuation.saturating_sub(2),
-            continuation..continuation + 1,
-          ))
-      {
+      if threaded && !self.separate_inner_repeat(plan, end) {
         continue;
       }
       if continuation <= end {
@@ -336,6 +329,23 @@ impl Lift<'_> {
     None
   }
 
+  // An inner repeat sharing this header needs a distinct break before
+  // its condition. A short-circuit jump into the last arm of a while
+  // can otherwise look like the exit of a repeat. A trailing return
+  // cannot restart the loop, so a test there can be a direct break.
+  fn separate_inner_repeat(&self, plan: &LoopRegion, end: usize) -> bool {
+    let LoopRegion::Repeat(region) = plan else {
+      return false;
+    };
+    let exit = region.continuation;
+    let returns = self.ends_in_return(end);
+    exit < end
+      && self.has_edge(
+        (region.entry..exit.saturating_sub(2)).filter(|&pc| returns || !self.has_latch_test(pc)),
+        exit..exit + 1,
+      )
+  }
+
   fn ends_in_return(&self, end: usize) -> bool {
     self.optimization == OptimizationLevel::Roundtrip
       && end.checked_sub(1).is_some_and(|pc| {
@@ -346,27 +356,33 @@ impl Lift<'_> {
       })
   }
 
-  pub(super) fn threaded_return(&self, head: usize, latch: usize) -> bool {
-    self.ends_in_return(latch)
-      && (head + 1..latch - 1)
-        .rev()
-        .any(|jump| self.target(jump) == Some(head) && self.is_jump(jump))
+  // A loop with multiple back edges can be planned as a smaller loop
+  // ending at the first arm. Prefer a complete pre-test loop when the
+  // graph has one, unless it drops a terminal break or return.
+  pub(super) fn threaded_latch(&self, head: usize, latch: usize) -> bool {
+    if self.optimization != OptimizationLevel::Roundtrip || latch <= head + 1 {
+      return false;
+    }
+    let exit = latch + 1;
+    // Without a shorter loop plan a jump after a terminal statement
+    // may be unreachable code from a genuine nested repeat.
+    let shorter = self
+      .loop_regions
+      .get(&head)
+      .is_some_and(|regions| regions.iter().all(|r| r.continuation() < exit));
+    if !shorter && !self.ends_in_return(latch) && self.plain_jump_target(latch - 1) != Some(exit) {
+      return false;
+    }
+    (head + 1..latch - 1)
+      .rev()
+      .any(|jump| self.target(jump) == Some(head) && self.is_jump(jump))
   }
 
   fn retained_while_latch(&self, head: usize, end: usize) -> Option<usize> {
-    // Lua can thread a failed break or return test back to the loop head
-    // and keep an unreachable unconditional latch after the exit.
     let latch = *self.loop_headers().get(&head)?;
-    let test_jump = latch.checked_sub(2)?;
-    (self.optimization == OptimizationLevel::Roundtrip
-      && latch < end
-      && head < test_jump
+    (latch < end
       && self.unconditional_back_edge(latch) == Some(head)
-      && ((self.has_latch_test(test_jump)
-        && self.target(test_jump) == Some(head)
-        && self.is_jump(latch - 1)
-        && self.target(latch - 1) == Some(latch + 1))
-        || self.threaded_return(head, latch))
+      && self.threaded_latch(head, latch)
       && !self.has_external_entry(head, latch + 1))
     .then_some(latch)
   }
