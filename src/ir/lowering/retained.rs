@@ -128,6 +128,28 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
       });
     }
 
+    // A do block ending in RETURN still emits its lexical CLOSE. Its
+    // captures come from the returning block, since execution never
+    // reaches this instruction.
+    if next + 1 == implicit_return {
+      if let Some((35, base, ..)) = lift.ins(next) {
+        let slots = crate::simplify::captures(&body) & !Registers::below(base);
+        if slots != Registers::EMPTY {
+          body.push(Stmt::Close {
+            slots,
+            pc: next,
+            base,
+            live_after: Registers::EMPTY,
+            kind: CloseKind::ReturnJoin,
+          });
+          return Some(FunctionOutput {
+            statements: body,
+            retained_suffix: true,
+          });
+        }
+      }
+    }
+
     // The compiler keeps code after `do return ... end`. Lift each remaining
     // region in order, leaving the final implicit return for recompilation.
     if let Some(suffix) = LowerRetainedRange.apply(RegionInput {

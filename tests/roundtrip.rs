@@ -2739,6 +2739,40 @@ fn rebinds_a_register_after_its_closure_scope_ends_without_search() -> Result<()
 }
 
 #[test]
+fn closes_nested_branch_captures_before_reusing_their_slots() -> Result<()> {
+  let exercise = r#"
+    local get = function() return 13 end
+    local a = Resolve({active = true, get = get})
+    local b = Resolve({value = 7})
+    assert(a.method() == get and a.read() == 13 and b.read() == 7)
+    local read, other = Nest(6)
+    assert(read() == 9 and other == 7 and Recurse(2)(4) == 7)
+    assert(Switch({value = 4, offset = -2}).read() == 6)
+    assert(Switch({}).read == nil and Alias(5).get() == 5)
+    local obj = Build(7)
+    assert(obj.read() == obj and obj() == 9)
+    local rows = {
+      {name = "a", value = 5, active = true, extra = 6, ready = true, key = 8, choice = 1},
+      {name = "b", value = 9, last = true},
+      {name = "c", value = 4, active = true, extra = 3, ready = true, key = 6, choice = 2},
+    }
+    local labels, routes, picks = Labels(rows), Routes(rows), Select(rows)
+    local i, value = labels[1][2]()
+    assert(i == 1 and value == 5 and labels[2][3] and labels[3][2]() == 3)
+    local row, n, inc = routes[1]()
+    assert(row == rows[1] and n == 5 and inc == 6 and routes.a == 6)
+    assert(routes[2] == nil and routes[3]() == rows[3])
+    local index, key, choice = picks[1]()
+    assert(index == 1 and key == 8 and choice == 1 and picks[2] == "b")
+    return table.concat({picks[3]()}, ",")
+  "#;
+  check_without_search(
+    include_str!("corpus/fixtures/closing_branches.lua"),
+    exercise,
+  )
+}
+
+#[test]
 fn preserves_entry_and_staged_locals_in_closure_scopes() -> Result<()> {
   let sample = include_str!("corpus/fixtures/closure_frames.lua");
   let exercise = r#"

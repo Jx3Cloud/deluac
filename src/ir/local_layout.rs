@@ -856,11 +856,16 @@ impl Lift<'_> {
       // A single captured binding can own the last block when CLOSE
       // starts at that exact slot, including after reuse of an earlier one.
       let closes_one = closes == slot(base);
+      // Lua 5.2 can give consecutive branch and block exits the same
+      // close level. The inner exit can hide the capture at the join.
       let closes_final_block = (returns_outer
         || results == 1 && next + 1 == end && (closes.count() > 1 || closes_one))
         && end == self.f.code.len()
         && !super::prototype::ends_with_nested_closes(self)
-        && self.captured_at(pc) & closes != Registers::EMPTY;
+        && (self.captured_at(pc) & closes != Registers::EMPTY
+          || pc > 0
+            && matches!(self.ins(pc - 1), Some((35, inner, ..)) if inner == base)
+            && self.captured_at(pc - 1) & closes != Registers::EMPTY);
       if self.optimization != OptimizationLevel::Roundtrip || next != end && !closes_final_block {
         return None;
       }
@@ -888,11 +893,17 @@ impl Lift<'_> {
         kind = CloseKind::ReturnJoin;
       }
     }
+    let mut live_after = self.live_at(next);
+    if let Some((36, target, ..)) = self.ins(next) {
+      // A recursive closure captures the slot it initializes. It cannot
+      // observe the previous binding after CLOSE has detached it.
+      live_after &= !slot(target);
+    }
     Some(Stmt::Close {
       slots: closes,
       pc,
       base,
-      live_after: self.live_at(next),
+      live_after,
       kind,
     })
   }

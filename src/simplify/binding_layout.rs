@@ -132,7 +132,14 @@ pub(super) fn keeps_unread_binding(
   rev: &[(Stmt, Live)],
   settings: &Simplification<'_>,
 ) -> bool {
-  keeps_existing_local(r, value, remaining, settings)
+  // An assignment can copy a block-local result out just before RETURN
+  // reads the original slot. The outer copy still emits a MOVE.
+  let copies_returned_local = settings.optimization == OptimizationLevel::Roundtrip
+    && matches!((value, rev.last()),
+      (Reg(src), Some((Stmt::Return { base: Some(base), values }, _)))
+        if src > r && base == src && values.as_slice() == [Reg(*src)]);
+  copies_returned_local
+    || keeps_existing_local(r, value, remaining, settings)
     || keeps_adjacent_declaration(r, value, rev, settings)
     || keeps_initializer_between_effects(r, value, remaining, rev, settings)
     || keeps_initializer_across_branch(r, value, remaining, rev, settings)
@@ -957,16 +964,19 @@ fn keeps_slot_for_following_use(
         [Call(_, _, base) | Method(_, _, _, base)] if *base == *r + 1),
       _ => false,
     });
-  // A callback receiver can still reserve a local below the
-  // next call, even when the callback store is its last use.
+  // Storing a callback through a copy of a lower local requires a
+  // distinct receiver binding. For a call result, check the next frame.
   let before_callback_setup = keep_unused_initializers
-    && matches!(value, Call(..) | Method(..))
     && matches!(next, Stmt::Set(to, from)
       if matches!((to.as_slice(), from.as_slice()),
         ([Field(receiver, key)], [Closure { base, .. }])
           if matches!(&**receiver, Reg(dst) if dst == r)
             && matches!(&**key, K(_)) && *base == *r + 1))
-    && following_call_at(following, *r + 1);
+    && match value {
+      Reg(src) | RetainedLocal(src) => src < r,
+      Call(..) | Method(..) => following_call_at(following, *r + 1),
+      _ => false,
+    };
   before_following_slot
     || before_arithmetic_use
     || before_comparison_assignment

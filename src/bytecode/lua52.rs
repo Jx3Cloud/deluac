@@ -48,6 +48,7 @@ fn repeat_closes(words: &[u32], pc: usize, base: usize, target: usize) -> bool {
 struct LoopClose {
   first_local: usize,
   captured: bool,
+  captured_above: Option<usize>,
 }
 
 // A loop closing its variables and its body can have two JMPs with the
@@ -81,11 +82,20 @@ fn loop_closes(f: &Function, words: &[u32]) -> BTreeMap<usize, LoopClose> {
     }
     if let Some(start) = jump_target(words, latch) {
       let captured = last_capture[first_local].is_some_and(|at| at >= start);
+      // An uncaptured local may occupy the first slot. A capture above
+      // it can still prove that a later guard leaves the body scope.
+      let captured_above = last_capture[first_local + 1..]
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|&at| at >= start)
+        .min();
       closes.insert(
         pc,
         LoopClose {
           first_local,
           captured,
+          captured_above,
         },
       );
     }
@@ -93,11 +103,28 @@ fn loop_closes(f: &Function, words: &[u32]) -> BTreeMap<usize, LoopClose> {
   closes
 }
 
-// A guard may bypass the rest of its arm by closing the same locals
-// and jumping to the same join as the arm's closing JMP. Redirect it
-// to the latter before lowering, so the tests retain their shared exit.
-fn arm_closes(words: &[u32]) -> BTreeMap<usize, usize> {
-  let mut exits = BTreeMap::new();
+// A scope inside a conditional arm can end just before the JMP over
+// the else arm. Both jumps may close upvalues and lead to the same join.
+// Keep the first close in the arm and route its early exits through it.
+#[derive(Clone, Copy)]
+enum ArmExit {
+  Jump(usize),
+  Close(usize),
+}
+
+fn arm_closes(words: &[u32], loops: &BTreeMap<usize, LoopClose>) -> BTreeMap<usize, ArmExit> {
+  // The last test that skips an arm identifies its first instruction.
+  let mut arms = BTreeMap::new();
+  if !loops.is_empty() {
+    for (pc, &word) in words.iter().enumerate().skip(1) {
+      if word & 63 == 23 && matches!(words[pc - 1] & 63, 24..=28) {
+        if let Some(target) = jump_target(words, pc).filter(|&t| t > pc + 1) {
+          arms.insert(target, pc + 1);
+        }
+      }
+    }
+  }
+  let mut exits: BTreeMap<_, (Option<usize>, usize)> = BTreeMap::new();
   let mut shared = BTreeMap::new();
   for (pc, &word) in words.iter().enumerate().rev() {
     let (23, base, ..) = fields(word) else {
@@ -109,14 +136,27 @@ fn arm_closes(words: &[u32]) -> BTreeMap<usize, usize> {
     let Some(target) = jump_target(words, pc).filter(|t| *t > pc + 1) else {
       continue;
     };
-    if pc > 0 && matches!(words[pc - 1] & 63, 24..=28) {
-      if let Some(&close) = exits.get(&(base, target)) {
-        shared.insert(pc, close);
+    let paired = pc > 0 && matches!(words[pc - 1] & 63, 24..=28);
+    let key = (base, target);
+    if let Some(&(first, close)) = exits.get(&key) {
+      if first.map_or(paired, |start| pc >= start) {
+        shared.insert(pc, ArmExit::Jump(close));
       }
-    } else if matches!(words.get(pc + 1).copied().map(fields), Some((23, 0, ..)))
-      && jump_target(words, pc + 1) == Some(target)
-    {
-      exits.insert((base, target), pc);
+    }
+    if paired || jump_target(words, pc + 1) != Some(target) {
+      continue;
+    }
+    match words.get(pc + 1).copied().map(fields) {
+      Some((23, 0, ..)) => {
+        exits.insert(key, (None, pc));
+      }
+      Some((23, other, ..)) if base == other && target > pc + 3 => {
+        if let (Some(&first), Some(scope)) = (arms.get(&(pc + 2)), loops.get(&target)) {
+          exits.insert(key, (Some(first), pc));
+          shared.insert(pc, ArmExit::Close(scope.first_local));
+        }
+      }
+      _ => {}
     }
   }
   shared
@@ -151,18 +191,28 @@ fn emit_close(
   };
   if target > pc + 1 && closes_at(target - 1) {
     let double = closes_at(target - 2);
-    if let Some(scope) =
-      loop_close.filter(|_| double && (target < 3 || !matches!(words[target - 3] & 63, 24..=28)))
-    {
-      if target > pc + 2 {
-        return Ok(Some(if scope.captured {
-          target - 2
-        } else {
-          target - 1
-        }));
+    // Adjacent closing jumps can delimit a branch, the loop body and
+    // the iterator variables. A guard can bypass the narrower scope
+    // when no corresponding upvalue has been captured on its path.
+    let standalone = |at: usize| at == 0 || !matches!(words[at - 1] & 63, 24..=28);
+    if double && standalone(target - 2) {
+      if let Some(scope) = loop_close {
+        let nested = target >= 3 && closes_at(target - 3) && standalone(target - 3);
+        let inner = target - if nested { 3 } else { 2 };
+        if pc >= inner {
+          code.push(abc(35, scope.first_local, 0, 0));
+          return Ok(None);
+        }
+        let entered = scope.captured_above.is_some_and(|at| at < pc) || !nested && scope.captured;
+        return Ok(Some(if entered { inner } else { inner + 1 }));
       }
-      code.push(abc(35, scope.first_local, 0, 0));
-      return Ok(None);
+      // A conditional can close its own locals immediately before a
+      // second jump closes the enclosing block.
+      if pc == target - 2 {
+        code.push(abc(35, a - 1, 0, 0));
+        return Ok(None);
+      }
+      return Ok(Some(target - 1));
     }
     if paired || !threaded && !double {
       return Ok(Some(target - 1));
@@ -187,7 +237,7 @@ fn emit_close(
 fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
   let words = std::mem::take(&mut f.code);
   let loops = loop_closes(f, &words);
-  let arms = arm_closes(&words);
+  let arms = arm_closes(&words, &loops);
   // Keep the 5.1 vararg flag convention inside the shared analyses.
   ensure!(f.signature[2] <= 1, "invalid Lua 5.2 vararg flag");
   f.signature[2] *= 2;
@@ -249,8 +299,15 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
         }
         let (jump, base) = match op {
           23 => {
-            if let Some(&close) = arms.get(&pc) {
-              target = close;
+            if let Some(&exit) = arms.get(&pc) {
+              match exit {
+                ArmExit::Jump(close) => target = close,
+                ArmExit::Close(base) => {
+                  code.push(abc(35, base, 0, 0));
+                  pc += 1;
+                  continue;
+                }
+              }
             } else if a > 0 {
               let Some(destination) = emit_close(
                 &words,

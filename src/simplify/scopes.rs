@@ -420,6 +420,76 @@ struct IterationScope {
   on_break: Live,
 }
 
+fn scope_bindings(slots: Live, kind: &CloseKind) -> Option<Live> {
+  match kind {
+    CloseKind::Scope(lexical) => Some(slots | *lexical),
+    CloseKind::ReturnJoin => Some(slots),
+    CloseKind::Break(_) => None,
+  }
+}
+
+// Lua 5.2 can thread a branch exit through the enclosing block's close.
+// Both jumps then name the lower register. Keep a binding already open
+// on entry (or read before assignment) for the outer close.
+fn separate_arm_close(arm: &mut [Stmt], following: Option<&Stmt>, open: Live, on_break: Live) {
+  let Some(Stmt::Close {
+    base: outer,
+    slots: enclosing,
+    kind,
+    ..
+  }) = following
+  else {
+    return;
+  };
+  let Some((Stmt::Close { slots, base, .. }, prefix)) = arm.split_last_mut() else {
+    return;
+  };
+  if *base != *outer {
+    return;
+  }
+  let Some(enclosing) = scope_bindings(*enclosing, kind) else {
+    return;
+  };
+  let shared = enclosing & (open | before(prefix, Live::EMPTY, on_break));
+  let Some(last) = shared.iter().last() else {
+    return;
+  };
+  *slots &= !shared;
+  *base = last + 1;
+}
+
+// A close threaded through a loop latch can name the first body slot
+// even when some of those locals were declared outside this arm.
+fn narrow_arm_base(body: &mut [Stmt]) {
+  let Some((
+    Stmt::Close {
+      base,
+      slots,
+      kind: CloseKind::Scope(_),
+      ..
+    },
+    prefix,
+  )) = body.split_last_mut()
+  else {
+    return;
+  };
+  let Some(first) = prefix
+    .first()
+    .and_then(Stmt::local_initializer)
+    .and_then(|locals| locals.iter().next())
+  else {
+    return;
+  };
+  if first > *base
+    && slots
+      .iter()
+      .next()
+      .is_some_and(|captured| first <= captured)
+  {
+    *base = first;
+  }
+}
+
 // A physical register can be reused many times. Only close bindings that
 // might already be open on this path. Loop exits include early breaks.
 fn trim_closes(
@@ -436,7 +506,9 @@ fn trim_closes(
     exits.push(live);
     live = live_in(stmt, live, on_break);
   }
-  for (stmt, after) in body.iter_mut().zip(exits.into_iter().rev()) {
+  for (index, after) in exits.into_iter().rev().enumerate() {
+    let (stmt, following) = body[index..].split_first_mut().unwrap();
+    let split = |arm: &mut [Stmt], open| separate_arm_close(arm, following.first(), open, on_break);
     match stmt {
       Stmt::Close { slots, .. } => {
         *slots &= open;
@@ -444,6 +516,8 @@ fn trim_closes(
       }
       Stmt::If(test, yes, no) => {
         open |= expression_captures(test);
+        split(yes, open);
+        split(no, open);
         let from_yes = trim_closes(yes, open, after, iteration, settings);
         let from_no = trim_closes(no, open, after, iteration, settings);
         scope_branch(yes, open, iteration, settings);
@@ -454,9 +528,11 @@ fn trim_closes(
         let mut joined = Live::EMPTY;
         for (test, b) in arms {
           open |= expression_captures(test);
+          split(b, open);
           joined |= trim_closes(b, open, after, iteration, settings);
           scope_branch(b, open, iteration, settings);
         }
+        split(tail, open);
         let from_tail = trim_closes(tail, open, after, iteration, settings);
         scope_branch(tail, open, iteration, settings);
         open = joined | from_tail;
@@ -627,7 +703,7 @@ pub(super) fn preserves_declaration_frame(
               // operands already occupy registers or constant slots.
               Some(Field(table, key)) if try_capture_scopes => {
                 to.len() == 1
-                  && matches!(table.as_ref(), Reg(_) | RetainedLocal(_))
+                  && matches!(table.as_ref(), Reg(_) | RetainedLocal(_) | TableUpvalue(_))
                   && matches!(key.as_ref(), Reg(_) | RetainedLocal(_) | K(_))
               }
               // Iterator controls already occupy the slots above this
@@ -644,7 +720,7 @@ pub(super) fn preserves_declaration_frame(
     Stmt::ElseIf(arms, tail) => {
       arms.iter().all(|(test, body)| above(test) && arm(body)) && arm(tail)
     }
-    Stmt::Locals(slots, body, ..) => *slots & Live::below(end) == Live::EMPTY && block(body),
+    Stmt::Locals(slots, body, ..) => *slots & Live::below(end) == Live::EMPTY && arm(body),
     Stmt::For(first, bounds, body, _) | Stmt::Each(first, _, bounds, body, _) => {
       *first >= end + 3
         && bounds.iter().all(above)
@@ -676,8 +752,9 @@ fn direct_branch_local_update(stmt: &Stmt, locals: Live) -> bool {
   locals.contains(*slot)
     && match value {
       Reg(_) | RetainedLocal(_) | Global(_) | Up(_) | K(_) | Bool(_) | Nil => true,
+      Closure { base, .. } => base == slot,
       Field(table, key) => {
-        matches!(table.as_ref(), Reg(_) | RetainedLocal(_))
+        matches!(table.as_ref(), Reg(_) | RetainedLocal(_) | TableUpvalue(_))
           && matches!(key.as_ref(), Reg(_) | RetainedLocal(_) | K(_))
       }
       Binary("+" | "-", left, right, None) => {
@@ -1020,7 +1097,7 @@ fn forward_closures(
   prefix: &[Stmt],
   base: usize,
   slots: Live,
-  first: usize,
+  first: Option<usize>,
 ) -> Option<Vec<PreparedDeclarations>> {
   let end = base + slots.count();
   if slots == Live::EMPTY || slots != range(base, end) {
@@ -1047,28 +1124,29 @@ fn forward_closures(
     next = init;
   }
   groups.reverse();
-  (next == first).then_some(groups)
+  first.is_none_or(|first| next == first).then_some(groups)
 }
 
 fn split_nil_initializer_at_close(body: &mut Vec<Stmt>, close: usize) -> Option<(usize, Live)> {
   let (prefix, tail) = body.split_at_mut(close);
   let [Stmt::Close {
-    base,
-    slots,
-    kind: CloseKind::Scope(lexical),
-    ..
+    base, slots, kind, ..
   }, ..] = tail
   else {
     return None;
   };
   let base = *base;
-  let captured = *slots | *lexical;
+  let captured = scope_bindings(*slots, kind)?;
   let first_capture = prefix
     .iter()
     .position(|stmt| new_captures(stmt) & captured != Live::EMPTY)?;
-  let initializer = prefix[..first_capture]
-    .iter()
-    .rposition(|stmt| stmt.free_registers().contains(base))?;
+  // An arm or nested scope may assign the declared variable before
+  // the first closure reads it. Look through updates that keep its frame.
+  let initializer = prefix[..first_capture].iter().rposition(|stmt| {
+    stmt.free_registers().contains(base)
+      && !(matches!(stmt, Stmt::If(..) | Stmt::ElseIf(..) | Stmt::Locals(..))
+        && preserves_declaration_frame(stmt, bit(base), base + 1, false, false))
+  })?;
   let forward = closure_assignment_start(&prefix[..=initializer], base)
     .and_then(|start| start.checked_sub(1))
     .filter(|&start| {
@@ -1125,7 +1203,12 @@ fn scope_entry_close(
     return;
   }
   let Some((close, base)) = body.iter().enumerate().find_map(|(i, stmt)| match stmt {
-    Stmt::Close { base, .. } if implicit.contains(*base) && i + 1 < body.len() => Some((i, *base)),
+    Stmt::Close { base, kind, .. }
+      if implicit.contains(*base)
+        && (i + 1 < body.len() || matches!(kind, CloseKind::ReturnJoin)) =>
+    {
+      Some((i, *base))
+    }
     _ => None,
   }) else {
     return;
@@ -1167,7 +1250,15 @@ fn scope_closes(
   {
     let mut close = next + offset;
     next = close + 1;
-    if next == body.len() && matches!(position, ClosePosition::BeforeEnd | ClosePosition::Function)
+    if next == body.len()
+      && matches!(position, ClosePosition::BeforeEnd | ClosePosition::Function)
+      && !matches!(
+        body[close],
+        Stmt::Close {
+          kind: CloseKind::ReturnJoin,
+          ..
+        }
+      )
     {
       break;
     }
@@ -1283,8 +1374,14 @@ fn analyze_close_scope(
       })
       .map(|index| (index, vec![slots]))
   };
-  let mut prepared =
-    nil_prefix.and_then(|(first, _)| forward_closures(initializers, *base, slots, first));
+  // The first nil declaration is sometimes a separate instruction and
+  // sometimes the upper part of a merged LOADNIL.
+  let mut prepared = forward_closures(
+    initializers,
+    *base,
+    slots,
+    nil_prefix.map(|(first, _)| first),
+  );
   let start = prepared
     .as_ref()
     .map(|groups| (groups[0].start, Vec::new()))
@@ -1442,6 +1539,7 @@ fn scope_branch(
   settings: &Simplification<'_>,
 ) {
   if let Some(scope) = iteration {
+    narrow_arm_base(body);
     scope_closes(
       body,
       open | scope.reserved,

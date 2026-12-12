@@ -575,6 +575,27 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/closing_branches.lua"),
+        r#"
+print(Resolve({value = 7}).read(), Nest(6)(), Recurse(2)(4))
+print(Switch({value = 4, offset = -2}).read(), Switch({}).read)
+local obj = Build(7)
+print(obj() == 9, obj.read() == obj, Alias(5).get())
+local rows = {
+  {name = "a", value = 5, active = true, extra = 6, ready = true, key = 8, choice = 1},
+  {name = "b", value = 9, last = true},
+  {name = "c", value = 4, active = true, extra = 3, ready = true, key = 6, choice = 2},
+}
+local labels, routes, picks = Labels(rows), Routes(rows), Select(rows)
+local row, n, inc = routes[1]()
+print(row == rows[1], n, inc, routes[2], routes[3]() == rows[3])
+print(labels[2][3], labels[3][2](), labels[1][2]())
+print(picks[2], picks[3](), picks[1]())"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/closure_frames.lua"),
         r#"
 local box = Export({}).value
