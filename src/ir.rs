@@ -648,7 +648,7 @@ impl<'a> Lift<'a> {
       return self.region(start, join, depth, loop_exit);
     }
     let RegionOutput {
-      statements: body,
+      statements: mut body,
       continuation: next,
     } = LowerRegion.apply(RegionInput {
       lift: self,
@@ -659,6 +659,15 @@ impl<'a> Lift<'a> {
     })?;
     let skips_suffix = self.skipped_arm_end(next, join, |target| target) == Some(join);
     if !skips_suffix && next < join {
+      // A returning else arm can still have a lexical CLOSE or
+      // retained statements before the enclosing branch joins.
+      RetainDeadBlock {
+        next,
+        end: join,
+        depth,
+        loop_exit,
+      }
+      .apply((self, &mut body));
       return Some(body);
     }
     let literal = self.folded_string_condition(start..next);

@@ -8,16 +8,30 @@ The sample folders retain the upstream copyright and license notices.
 The expanded collection covers Lua modules and runtime files from the releases below, skipping
 byte-identical duplicates and files that require syntax beyond Lua 5.1.
 
-Each result compares executable bytecode with the release that compiled the input. A file counts twice when both its debug and stripped chunks match.
+The runner decompiles each chunk and recompiles the result with the same compiler release.
+An exact match requires identical function signatures, instructions, constants, child prototypes
+and Lua 5.2 upvalue bindings. The comparison ignores debug metadata.
 
 | Compiler | Exact by default | Exact with `--solve` |
 | --- | ---: | ---: |
-| Lua 5.1.2 | 10,374 | 10,374 |
-| Lua 5.1.5 | 10,374 | 10,374 |
-| Lua 5.2.4 | 10,374 | 10,374 |
+| Lua 5.1.2 | 10,378 | 10,378 |
+| Lua 5.1.5 | 10,378 | 10,378 |
+| Lua 5.2.4 | 10,378 | 10,378 |
 
-All original chunks decode and serialize byte for byte. The expected differing prototypes and counts
-are shared by each sample's debug and stripped variants. [Lua 5.1.5 baseline](known-differences.json) · [Lua 5.1.2 overrides](known-differences-5.1.2.json) · [Lua 5.2.4 baseline](known-differences-5.2.4.json)
+All 5,189 files match in both debug and stripped form on each release. The first reconstruction
+matches in every case, so `--solve` performs no additional searches. Separately, decoding and
+serializing each original chunk reproduces its bytes, including any debug information.
+
+All three baselines are empty. Any new executable difference fails the regression check.
+[Lua 5.1.5 baseline](known-differences.json) · [Lua 5.1.2 overrides](known-differences-5.1.2.json) · [Lua 5.2.4 baseline](known-differences-5.2.4.json)
+
+To reproduce the results, put `luac5.1.2`, `luac5.1` (5.1.5) and `luac5.2` (5.2.4) on `PATH`
+and run these commands from the repository root.
+
+```sh
+bun tests/corpus/run.ts luarocks --lua-version all
+bun tests/corpus/run.ts luarocks --lua-version all --solve
+```
 
 ## Initial releases
 

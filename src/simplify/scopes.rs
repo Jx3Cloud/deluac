@@ -981,6 +981,26 @@ fn recursive_declaration(stmt: &Stmt, prefix: &[Stmt], captured: Live) -> Option
   Some(dst)
 }
 
+// A closure assigned to a field can have the table lookup below it.
+// If neither operand survives the store, the receiver's register is
+// available to a later local that shares this CLOSE.
+fn temporary_closure_receiver(body: &[Stmt], on_break: Live) -> Option<usize> {
+  let [closure, Stmt::Set(to, from), tail @ ..] = body else {
+    return None;
+  };
+  let dst = closure.closure_initializer()?;
+  let ([Field(table, _)], [Reg(source)]) = (to.as_slice(), from.as_slice()) else {
+    return None;
+  };
+  let Reg(receiver) = table.as_ref() else {
+    return None;
+  };
+  (dst == *source
+    && *receiver + 1 == dst
+    && before(tail, Live::EMPTY, on_break) & range(*receiver, dst + 1) == Live::EMPTY)
+    .then_some(*receiver)
+}
+
 fn prepare_close_declarations(
   prefix: &[Stmt],
   base: usize,
@@ -1028,7 +1048,13 @@ fn prepare_close_declarations(
         (locals & slots != Live::EMPTY && (locals.contains(end - 1) || locals.contains(end)))
           .then(|| locals.iter().last().unwrap() + 1)
       });
-      end.max(nil_end.unwrap_or(end))
+      let end = end.max(nil_end.unwrap_or(end));
+      if end > captured_end {
+        temporary_closure_receiver(&prefix[index..], on_break)
+          .map_or(end, |receiver| receiver.clamp(captured_end, end))
+      } else {
+        end
+      }
     } else {
       captured_end
     };

@@ -17,11 +17,25 @@ impl Plan<&[Stmt]> for PlanDeclarationSetup {
   type Output = Option<(usize, Vec<Stmt>)>;
 
   fn plan(&self, prefix: &[Stmt]) -> Self::Output {
-    let mut setup = prefix
-      .iter()
-      .rev()
-      .map_while(|stmt| self.copy_setup(stmt))
-      .collect::<Vec<_>>();
+    let mut setup = Vec::new();
+    let base = self.frame.start;
+    for stmt in prefix.iter().rev() {
+      // A field store through the same slot just before a fresh
+      // initializer belongs to the preceding statement.
+      if matches!(stmt, Stmt::Set(to, _) if matches!(to.as_slice(),
+        [Field(table, _)] if table.as_ref() == &Reg(base)))
+        && setup
+          .last()
+          .and_then(Stmt::local_initializer)
+          .is_some_and(|slots| slots.contains(base))
+      {
+        break;
+      }
+      let Some(copy) = self.copy_setup(stmt) else {
+        break;
+      };
+      setup.push(copy);
+    }
     if setup.is_empty() {
       return None;
     }

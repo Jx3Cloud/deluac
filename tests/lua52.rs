@@ -606,6 +606,14 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/branch_closures.lua"),
+        include_str!("roundtrip/branch_closures_checks.lua"),
+        "\nprint(trace)"
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/guard_calls.lua"),
         include_str!("roundtrip/guard_calls_checks.lua"),
         "\nprint(calls)"

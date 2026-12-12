@@ -200,10 +200,12 @@ impl Lift<'_> {
         break;
       };
       let stop = next - 1;
-      if let Some(cond) =
-        loop_exit.and_then(|exit| self.elseif_break_condition(test, next, exit, depth, &cond))
+      if let Some((_, cond)) =
+        loop_exit.and_then(|exit| self.guard_before_jump(test, next, stop - 1, exit, depth, &cond))
       {
         clauses.push((cond, stop - 1, stop));
+      } else if let Some((_, cond)) = self.guard_before_jump(test, next, stop, join, depth, &cond) {
+        clauses.push((cond, stop, stop));
       } else {
         clauses.push((cond, test + 2, stop));
       }
@@ -222,38 +224,35 @@ impl Lift<'_> {
     ))
   }
 
-  fn elseif_break_condition(
+  fn guard_before_jump(
     &mut self,
     test: usize,
     next_arm: usize,
+    jump: usize,
     exit: usize,
     depth: usize,
     first_condition: &Expr,
-  ) -> Option<Expr> {
-    let break_jump = next_arm.checked_sub(2)?;
+  ) -> Option<(usize, Expr)> {
     if self.optimization != OptimizationLevel::Roundtrip
-      || break_jump <= test + 2
-      || self.plain_jump_target(break_jump) != Some(exit)
-      || self.has_external_entry(test, break_jump + 1)
+      || jump <= test + 2
+      || self.plain_jump_target(jump) != Some(exit)
+      || self.has_external_entry(test, jump + 1)
     {
       return None;
     }
-    // Earlier true edges can go directly to the loop exit. The last
-    // test keeps the explicit break and its false edge enters the next arm.
+    // Earlier true edges can go straight to the destination of
+    // the last jump, either a break or an empty arm's exit.
     let budget = self.graph_budget;
     let condition = self
       .join_guard_terms(
         test,
-        break_jump,
+        jump,
         first_condition.clone(),
-        |target| if target == exit { break_jump } else { target },
+        |target| if target == exit { jump } else { target },
         next_arm,
         |lift, start, test| lift.guard_operand(start, test, depth),
       )
-      .filter(|(last, _)| {
-        last + 2 == break_jump && self.plain_jump_target(last + 1) == Some(next_arm)
-      })
-      .map(|(_, condition)| condition);
+      .filter(|(last, _)| last + 2 == jump && self.plain_jump_target(last + 1) == Some(next_arm));
     if condition.is_none() {
       self.graph_budget = budget;
     }
@@ -1630,10 +1629,23 @@ impl Lift<'_> {
         usize::MAX
       }
     };
+    let condition = self.branch_predicate(first)?;
+    let next = self.target(first + 1)?;
+    if next > first + 4 && next < end {
+      let jump = next - 1;
+      if let Some(exit) = self
+        .plain_jump_target(jump)
+        .filter(|&pc| next < pc && pc <= end)
+      {
+        if let Some(guard) = self.guard_before_jump(first, next, jump, exit, depth, &condition) {
+          return Some(guard);
+        }
+      }
+    }
     self.join_guard_terms(
       first,
       end,
-      self.branch_predicate(first)?,
+      condition,
       local_target,
       last_target,
       |lift, start, test| lift.guard_operand(start, test, depth),
