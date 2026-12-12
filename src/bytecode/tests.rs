@@ -45,10 +45,16 @@ fn check_graph(function: &Function) {
 }
 
 #[test]
-fn builds_instruction_graphs_for_the_roundtrip_fixtures() -> Result<()> {
-  let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/fixtures");
+fn builds_instruction_graphs_for_the_runtime_and_roundtrip_fixtures() -> Result<()> {
+  check_graph(&compile(include_bytes!("../source_runtime.lua"))?.main);
+
+  // The crate ships the runtime. A checkout also has the fixture suite.
+  let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+  if !tests.try_exists()? {
+    return Ok(());
+  }
   let mut checked = 0;
-  for entry in std::fs::read_dir(path)? {
+  for entry in std::fs::read_dir(tests.join("corpus/fixtures"))? {
     let entry = entry?;
     if entry.path().extension().is_some_and(|ext| ext == "lua") {
       let chunk = compile(&std::fs::read(entry.path())?)?;
