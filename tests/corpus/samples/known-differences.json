@@ -52,13 +52,6 @@
     ]
   },
   {
-    "prototypes": ["main.34"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "kong/kong/runloop/handler.lua"
-    ]
-  },
-  {
     "prototypes": ["main.17","main.45"],
     "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
     "samples": [

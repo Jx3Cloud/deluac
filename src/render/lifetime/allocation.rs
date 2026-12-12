@@ -122,6 +122,22 @@ fn tested_temporary(first: &Expr, code: &[u32]) -> Option<usize> {
   matched
 }
 
+// A comparison of two register/constant operands takes no temporary.
+// The first allocation can be on the other side of a short-circuit test.
+fn next_guard_temporary(test: &Expr, code: &[u32]) -> Option<usize> {
+  let Expr::Binary("and" | "or", left, right, _) = test else {
+    return None;
+  };
+  let Expr::Binary(operator, a, b, _) = left.as_ref() else {
+    return None;
+  };
+  comparison_opcode(operator)?;
+  register_or_constant(a)?;
+  register_or_constant(b)?;
+  tested_temporary(first_choice_operand(right), code)
+    .filter(|&r| test.reads() & !Registers::below(r) == Registers::EMPTY)
+}
+
 // Recover the first allocation made while computing a receiver such as
 // (some_table or {}).field. Both paths must use the temporary before
 // the outer field load can take place.
@@ -451,6 +467,7 @@ impl Allocation {
           _ => first,
         };
         if let Some(base) = tested_temporary(first, &n.f.code)
+          .or_else(|| next_guard_temporary(test, &n.f.code))
           .filter(|&r| first.reads() & !Registers::below(r) == Registers::EMPTY)
         {
           return Allocation {

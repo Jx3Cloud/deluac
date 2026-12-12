@@ -326,12 +326,13 @@ impl PrototypeLayout {
     if lift.all_captures != Registers::EMPTY && has_explicit_close {
       let parameters = Registers::below(self.incoming);
       // Trim nested close scopes only after locating their local declarations.
-      if ends_with_nested_closes(lift) {
+      if let Some(base) = nested_close_base(lift) {
         ScopeTerminalCaptures {
           incoming: parameters,
           constants: &f.constants,
           optimization: self.optimization,
           revisit_nested: false,
+          closing_base: Some(base),
         }
         .apply(body.as_mut_slice());
       }
@@ -414,6 +415,7 @@ impl PrototypeLayout {
       constants: &f.constants,
       optimization,
       revisit_nested: false,
+      closing_base: None,
     }
     .apply(body.as_mut_slice());
     let count = unused_entry_locals(f, body, incoming, optimization);
@@ -460,6 +462,7 @@ impl PrototypeLayout {
         constants: &f.constants,
         optimization,
         revisit_nested: true,
+        closing_base: None,
       }
       .apply(body.as_mut_slice());
     }
@@ -480,10 +483,8 @@ impl PrototypeLayout {
   }
 }
 
-pub(super) fn ends_with_nested_closes(lift: &Lift<'_>) -> bool {
-  let Some(start) = lift.f.code.len().checked_sub(3) else {
-    return false;
-  };
+pub(super) fn nested_close_base(lift: &Lift<'_>) -> Option<usize> {
+  let start = lift.f.code.len().checked_sub(3)?;
   let operation = |pc| {
     lift
       .graph
@@ -491,11 +492,17 @@ pub(super) fn ends_with_nested_closes(lift: &Lift<'_>) -> bool {
       .ok()
       .map(|instruction| instruction.operation)
   };
-  matches!(
-    (operation(start), operation(start + 1), operation(start + 2)),
-    (Some(Operation::Close(nested)), Some(Operation::Close(enclosing)),
-      Some(Operation::Return(Values { count: Arity::Fixed(0), .. }))) if nested > enclosing
-  )
+  match (operation(start), operation(start + 1), operation(start + 2)) {
+    (
+      Some(Operation::Close(nested)),
+      Some(Operation::Close(enclosing)),
+      Some(Operation::Return(Values {
+        count: Arity::Fixed(0),
+        ..
+      })),
+    ) if nested > enclosing => Some(enclosing),
+    _ => None,
+  }
 }
 
 fn scope_locals_before_tail_call(f: &Function, body: &mut Vec<Stmt>, entry: &mut Registers) {

@@ -29,9 +29,11 @@ pub(crate) fn captures_reusing_branch_slots(
         nested_uses |= used;
       }
       Stmt::Set(targets, values) => {
-        if let [Expr::Call(_, _, base) | Expr::Method(_, _, _, base)] = values.as_slice() {
+        if let [Expr::Call(_, _, base) | Expr::Method(_, _, _, base) | Expr::Table { base, .. }] =
+          values.as_slice()
+        {
           let slots = range(*base, *base + targets.len());
-          // A call that writes its results directly declares new locals.
+          // A direct call result or table allocation declares new locals.
           // Earlier control flow can reuse those slots before the capture.
           if slots & occupied == Registers::EMPTY && statement.local_initializer() == Some(slots) {
             reused |= slots & nested_uses & captured;

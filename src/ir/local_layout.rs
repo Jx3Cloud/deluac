@@ -873,7 +873,7 @@ impl Lift<'_> {
       let closes_final_block = (returns_outer
         || results == 1 && next + 1 == end && (closes.count() > 1 || closes_one))
         && end == self.f.code.len()
-        && !super::prototype::ends_with_nested_closes(self)
+        && super::prototype::nested_close_base(self).is_none()
         && (self.captured_at(pc) & closes != Registers::EMPTY
           || pc > 0
             && matches!(self.ins(pc - 1), Some((35, inner, ..)) if inner == base)
@@ -898,7 +898,7 @@ impl Lift<'_> {
         // Consecutive closes at function exit have their own ordered
         // declaration recovery, with the inner close already available.
         let consecutive_closes =
-          next + 1 == self.f.code.len() && super::prototype::ends_with_nested_closes(self);
+          next + 1 == self.f.code.len() && super::prototype::nested_close_base(self).is_some();
         if consecutive_closes || self.captured_at(pc) & closes == Registers::EMPTY {
           return None;
         }

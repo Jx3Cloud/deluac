@@ -132,18 +132,14 @@ pub(crate) struct ScopeTerminalCaptures<'a> {
   pub constants: &'a [Constant],
   pub optimization: OptimizationLevel,
   pub revisit_nested: bool,
+  pub closing_base: Option<usize>,
 }
 
 impl Transform<&mut [Stmt]> for ScopeTerminalCaptures<'_> {
   type Output = Live;
 
   fn apply(&self, body: &mut [Stmt]) -> Self::Output {
-    let Self {
-      incoming: mut used,
-      constants,
-      optimization,
-      revisit_nested,
-    } = *self;
+    let mut used = self.incoming;
     let mut scoped = Live::EMPTY;
     let last_guard = if matches!(body.last(), Some(Stmt::Return { values, .. }) if values.is_empty())
     {
@@ -154,12 +150,12 @@ impl Transform<&mut [Stmt]> for ScopeTerminalCaptures<'_> {
     for (index, stmt) in body.iter_mut().enumerate() {
       let ends_function = Some(index) == last_guard;
       let scope = |arm: &mut Vec<Stmt>, incoming| {
-        if revisit_nested
+        if self.revisit_nested
           && (ends_function || !matches!(arm.as_slice(), [Stmt::If(..) | Stmt::Locals(..)]))
         {
           return Live::EMPTY;
         }
-        scope_terminal_arm(arm, incoming, constants, optimization, ends_function)
+        scope_terminal_arm(arm, incoming, ends_function, self)
       };
       match stmt {
         Stmt::If(test, yes, no) => {
@@ -196,10 +192,15 @@ fn prepares_terminal_guard(prefix: &[Stmt], test: &Expr, yes: &[Stmt], no: &[Stm
 fn scope_terminal_arm(
   arm: &mut Vec<Stmt>,
   incoming: Live,
-  constants: &[Constant],
-  optimization: OptimizationLevel,
   ends_function: bool,
+  scope: &ScopeTerminalCaptures<'_>,
 ) -> Live {
+  let ScopeTerminalCaptures {
+    constants,
+    optimization,
+    closing_base,
+    ..
+  } = *scope;
   match arm.as_mut_slice() {
     [prefix @ .., Stmt::If(test, yes, no)]
       if prefix.is_empty()
@@ -209,17 +210,11 @@ fn scope_terminal_arm(
     {
       // An elseif is still a nested if here. Each arm can end independently.
       let incoming = incoming | before(prefix, test.reads(), Live::ALL);
-      return scope_terminal_arm(yes, incoming, constants, optimization, ends_function)
-        | scope_terminal_arm(no, incoming, constants, optimization, ends_function);
+      return scope_terminal_arm(yes, incoming, ends_function, scope)
+        | scope_terminal_arm(no, incoming, ends_function, scope);
     }
     [Stmt::Locals(locals, inner, ..)] => {
-      return scope_terminal_arm(
-        inner,
-        incoming | *locals,
-        constants,
-        optimization,
-        ends_function,
-      );
+      return scope_terminal_arm(inner, incoming | *locals, ends_function, scope);
     }
     _ => {}
   }
@@ -239,6 +234,18 @@ fn scope_terminal_arm(
   if captured == Live::EMPTY {
     return Live::EMPTY;
   }
+  // The outer CLOSE of two consecutive exits also covers any
+  // uncaptured locals below the first capture. Use its level only on
+  // the path containing the inner CLOSE. Registers above that level
+  // can still be inputs if they are read before their first write.
+  let closing_base = closing_base.filter(|&base| {
+    let nested =
+      |arm: &[Stmt]| matches!(arm.last(), Some(Stmt::Close {base: inner, ..}) if *inner > base);
+    ends_function
+      && optimization == OptimizationLevel::Roundtrip
+      && matches!(arm.last(), Some(Stmt::If(_, yes, no)) if nested(yes) || nested(no))
+  });
+  let incoming = closing_base.map_or(incoming, |base| incoming & Live::below(base));
   // A frame in the initial straight-line code can overwrite temporaries
   // from the guard. Release them only while folding the setup. Binding
   // recovery still needs to know which slots existed before the arm.
@@ -264,7 +271,7 @@ fn scope_terminal_arm(
   .apply(arm);
   let plan = PlanTerminalBindings {
     incoming,
-    captured,
+    bindings: captured | closing_base.map_or(Live::EMPTY, bit),
     ends_function,
     optimization,
   }
@@ -312,7 +319,7 @@ fn fold_terminal_call_setups(
 
 struct PlanTerminalBindings {
   incoming: Live,
-  captured: Live,
+  bindings: Live,
   ends_function: bool,
   optimization: OptimizationLevel,
 }
@@ -328,7 +335,7 @@ impl Plan<&[Stmt]> for PlanTerminalBindings {
   fn plan(&self, arm: &[Stmt]) -> Self::Output {
     let mut seen = self.incoming | before(arm, Live::EMPTY, Live::ALL);
     let reused = if self.optimization == OptimizationLevel::Roundtrip {
-      captures_reusing_branch_slots(arm, seen, self.captured)
+      captures_reusing_branch_slots(arm, seen, self.bindings)
     } else {
       Live::EMPTY
     };
@@ -338,7 +345,7 @@ impl Plan<&[Stmt]> for PlanTerminalBindings {
       .filter_map(|(index, stmt)| {
         let fresh = stmt
           .local_initializer()
-          .filter(|slots| *slots & seen == Live::EMPTY && *slots & self.captured != Live::EMPTY);
+          .filter(|slots| *slots & seen == Live::EMPTY && *slots & self.bindings != Live::EMPTY);
         seen |= match stmt {
           Stmt::If(..)
           | Stmt::ElseIf(..)

@@ -342,7 +342,13 @@ impl Lift<'_> {
       first = first.max(head);
     }
     let fits = |first| {
+      // A NEWTABLE below the private frame can still be consuming
+      // operands from it. Never put its first field inside a separate
+      // constant arm, even if the next arm allocates at the same base.
+      let starts_in_table = first > start
+        && matches!(self.ins(first - 1), Some((10, _, list, records, _)) if list != 0 || records != 0);
       first < exit
+        && !starts_in_table
         && self.live_at(first) & frame == Registers::EMPTY
         && !self.has_external_entry(first, exit + 1)
         && !self.cuts_loop(first, exit)
