@@ -2774,6 +2774,17 @@ fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
 }
 
 #[test]
+fn keeps_call_setup_in_guards_and_loop_exit_paths() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/guard_calls.lua"),
+    concat!(
+      include_str!("roundtrip/guard_calls_checks.lua"),
+      "\nreturn tostring(calls)"
+    ),
+  )
+}
+
+#[test]
 fn keeps_short_circuit_values_and_shared_fallbacks_in_evaluation_order() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/shared_operands.lua"),

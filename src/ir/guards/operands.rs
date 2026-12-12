@@ -70,16 +70,32 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeChoiceOperand {
       AnalyzeValueRegion::new(&lift.graph, lift.blocks.as_ref()).analyze(test..self.stop)?;
     let join = value.continuation;
     // Keep the short-circuit jumps in the setup of the consuming test.
-    let consumer = if lift.tests_choice_field(join, value.result) {
-      join + 1
-    } else if matches!(
-      lift.graph.lift(join).ok()?.operation,
+    let consumer = match lift.graph.lift(join).ok()?.operation {
       Operation::Test(Test::Compare { .. })
-    ) && lift.graph.at(join)?.flow.reads.contains(value.result)
-    {
-      join
-    } else {
-      return None;
+        if lift.graph.at(join)?.flow.reads.contains(value.result) =>
+      {
+        join
+      }
+      // A short-circuit argument joins at CALL. Its result must
+      // feed the next guard before we can include the call setup.
+      Operation::Call {
+        callee,
+        arguments: Values {
+          first,
+          count: Arity::Fixed(count),
+        },
+        results: Arity::Fixed(1),
+      } if (first..first + count).contains(&value.result)
+        && matches!(
+          lift.graph.lift(join + 1).ok()?.operation,
+          Operation::Test(_)
+        )
+        && lift.graph.at(join + 1)?.flow.reads.contains(callee) =>
+      {
+        join + 1
+      }
+      _ if lift.tests_choice_field(join, value.result) => join + 1,
+      _ => return None,
     };
     (consumer < self.stop
       && matches!(

@@ -66,7 +66,9 @@ impl Lift<'_> {
     let end = region.body.end;
     if self.optimization != OptimizationLevel::Roundtrip
       || end < start + 6
-      || self.plain_jump_target(end - 1) != Some(region.continuation)
+      || !self
+        .exit_targets(region.continuation)
+        .contains(&self.plain_jump_target(end - 1)?)
       || self.graph.lift(start).ok()?.boolean_load(false, false) != Some(flag)
     {
       return None;

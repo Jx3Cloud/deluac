@@ -208,6 +208,19 @@ fn keeps_expression_setup(
           if [left, right].iter().any(|value| matches!(value.as_ref(), Reg(slot) if slot == r))),
       _ => false,
     };
+  // NEWTABLE must follow the key's call. Inlining the key would
+  // evaluate the table first and reverse the original allocations.
+  let before_indexed_table = keep_unused_initializers
+    && matches!(value, Call(.., base) | Method(.., base) if base == r)
+    && matches!(single_store(next), Some((_, Field(table, key)))
+      if matches!(table.as_ref(), Table { base, .. } if *base == *r + 1)
+        && matches!(key.as_ref(), Reg(index) if index == r));
+  // A standalone call already reserves its arguments above the
+  // callee. A literal read below that frame is a separate binding.
+  let before_argument = keep_unused_initializers
+    && matches!(value, K(_) | Bool(_) | Nil)
+    && matches!(next, Stmt::Call { base, expression }
+      if *base == *r + 1 && expression.reads().contains(*r));
   // CONCAT stages the whole operand list above the active locals.
   // A choice already below the first operand must keep its own slot,
   // even when a later operand tests that result only once.
@@ -281,6 +294,8 @@ fn keeps_expression_setup(
     || before_call_choice_reassignment
     || before_negated_choice_reassignment
     || before_constructor
+    || before_indexed_table
+    || before_argument
     || before_concat
     || before_stored_guard
     || before_rk_operand
