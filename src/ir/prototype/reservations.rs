@@ -350,15 +350,20 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       outer,
       incoming,
     } = *self;
+    let roundtrip = lift.optimization == OptimizationLevel::Roundtrip;
     let reserved = nil.implicit | nil.explicit;
     let reservations = ScopeReservations {
       entry: nil.implicit,
-      nil: reserved,
+      // Only an implicit entry local occupies its slot throughout the
+      // function. A LOADNIL can be an operand or initialize a binding in
+      // just one branch. In round-trip mode we retain those writes and
+      // determine their scope from the surrounding statements.
+      nil: if roundtrip { nil.implicit } else { reserved },
       copied_results: copied_result_windows(lift, reserved),
       captured: lift.all_captures,
-      keep_nil_declarations: lift.optimization == OptimizationLevel::Roundtrip,
+      keep_nil_declarations: roundtrip,
     };
-    if reservations.keep_nil_declarations {
+    if roundtrip {
       ReleaseGuardTemporaries {
         occupied: incoming | reserved,
         captured: lift.all_captures,
@@ -374,23 +379,41 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       }
       .apply(body);
     }
-    let reused = if reservations.keep_nil_declarations {
+    let reused = if roundtrip {
       captures_reusing_branch_slots(body, incoming | nil.implicit, outer & lift.all_captures)
     } else {
       Registers::EMPTY
     };
     let outer = outer & !reused;
     scope_initializers(body, outer, reservations);
-    // Slots whose writes all became lexical can be reused after those scopes.
-    let reusable = nil.reusable_slots(body);
+    // The first pass can wrap an initializer in a new block. Revisit its
+    // nested statements with the enclosing declarations now known.
+    let revisit = roundtrip
+      && body.iter().any(|stmt| {
+        matches!(
+          stmt,
+          Stmt::Locals(..)
+            | Stmt::If(..)
+            | Stmt::ElseIf(..)
+            | Stmt::For(..)
+            | Stmt::Each(..)
+            | Stmt::While(..)
+            | Stmt::Repeat(..)
+        )
+      });
+    let reusable = if roundtrip {
+      Registers::EMPTY
+    } else {
+      nil.reusable_slots(body)
+    };
     let released_captures =
       outer & !incoming & lift.all_captures & !crate::simplify::captures(body);
-    if reusable != Registers::EMPTY || released_captures != Registers::EMPTY {
+    if revisit || reusable != Registers::EMPTY || released_captures != Registers::EMPTY {
       scope_initializers(
         body,
         outer & !released_captures,
         ScopeReservations {
-          nil: reserved & !reusable,
+          nil: reservations.nil & !reusable,
           ..reservations
         },
       );

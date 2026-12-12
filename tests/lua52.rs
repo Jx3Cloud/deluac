@@ -597,6 +597,26 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/explicit_writes.lua"),
+        r#"
+local function check(x) return x ~= nil, x or "row" end
+print(Validate(nil, check))
+print(Validate({reason = "invalid"}, check))
+print(Validate({valid = true, name = "blue"}, check))
+print(MaybeName(nil), MaybeName({name = "red"}))
+print(Sum(nil))
+print(Sum(function() return nil, "empty" end))
+print(CopyCount({9, 8, 7}))
+local function pair(x) return x, x * 2 end
+local result = CopyMapped({x = 5, y = 6}, {}, pair)
+print(result.x, result.y, KeepFirst("first", "second"))
+local items = {4, 5, 6}
+print(Sum(function() return table.remove(items) end))"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/captured_calls.lua"),
         r#"
 local data = {value = 4, values = {3}}

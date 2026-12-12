@@ -1,8 +1,11 @@
 //! Update register assignments using an already-simplified suffix.
-use super::binding_layout::{keeps_consumed_binding, keeps_nil_group, keeps_unread_binding};
+use super::binding_layout::{keeps_consumed_binding, keeps_nil_group};
 use super::propagation::substitute_callee_alias;
 use super::suffix::{Consumer, SuffixEdit};
-use super::{store_field_function, substitute, substitute_with_cells, through, Simplification};
+use super::{
+  is_staged_result, store_field_function, substitute, substitute_with_cells, through,
+  Simplification,
+};
 use crate::ir::{Expr, Stmt};
 use crate::pass::Transform;
 use crate::registers::Registers as Live;
@@ -141,20 +144,20 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
       return ScalarChange::Unchanged;
     }
     if !window.live.contains(register) {
-      let disposable = value.inert() || matches!(value, Table { fields, .. } if fields.is_empty());
-      if !disposable {
-        return ScalarChange::Unchanged;
-      }
-      let unused_scalar = window.settings.optimization != OptimizationLevel::Roundtrip
-        && matches!(value, K(_) | Bool(_) | Nil);
-      return if unused_scalar
-        || !keeps_unread_binding(
-          &register,
-          value,
-          window.prefix,
-          suffix.entries(),
-          window.settings,
-        ) {
+      // Even when its value is overwritten before a read, a write can
+      // declare a local or copy one of several results. Both emit real
+      // instructions. The legacy vararg table is synthesized at entry.
+      let discard = if window.settings.optimization == OptimizationLevel::Roundtrip {
+        matches!(value, LegacyArgs)
+      } else {
+        let disposable =
+          value.inert() || matches!(value, Table { fields, .. } if fields.is_empty());
+        // Preserve the copy until the parallel assignment can be assembled.
+        let staged = matches!(value, Reg(src) if *src > register
+          && is_staged_result(window.prefix, *src, false));
+        disposable && !staged
+      };
+      return if discard {
         ScalarChange::Discarded
       } else {
         ScalarChange::Unchanged

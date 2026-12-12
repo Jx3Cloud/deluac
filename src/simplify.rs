@@ -23,7 +23,7 @@ pub(super) use allocation::{first_choice_operand, guarded_return_base, operand_f
 pub(super) use assignments::{
   assignment_constants_in_order, parallel_assignment, retained_staged_stores,
 };
-use assignments::{is_staged_result, single_store, store_field_function};
+use assignments::{is_staged_result, store_field_function};
 use capture_setup::{capture_setup_start, fold_captured_calls, retain_surplus_initializers};
 pub(super) use capture_setup::{CapturedCallOperands, PlanCapturedCallOperands};
 pub(super) use captures::captures;
@@ -94,9 +94,7 @@ struct Simplification<'a> {
   parameters: Live,
   loop_outer_slots: Live,
   iterator_values: Live,
-  guard_slot: Option<usize>,
   branch_inputs: Live,
-  predicate_reads: Live,
   try_terminal_assignments: bool,
   try_capture_scopes: bool,
   try_register_lifetimes: bool,
@@ -116,9 +114,7 @@ impl<'a> Simplification<'a> {
       parameters,
       loop_outer_slots: Live::EMPTY,
       iterator_values: Live::EMPTY,
-      guard_slot: None,
       branch_inputs: Live::EMPTY,
-      predicate_reads: Live::EMPTY,
       try_terminal_assignments: false,
       try_capture_scopes: false,
       try_register_lifetimes: false,

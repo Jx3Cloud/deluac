@@ -2775,6 +2775,33 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn keeps_explicit_writes_and_reuses_nil_operand_slots() -> Result<()> {
+  let exercise = r#"
+    local function check(x) return x ~= nil, x or "row" end
+    local ok, note = Validate(nil, check)
+    assert(ok == nil and note == "missing row")
+    ok, note = Validate({}, check)
+    assert(ok == nil and note == "failed unknown")
+    ok, note = Validate({valid = true, name = "blue"}, check)
+    assert(ok and note == "blue")
+    assert(MaybeName(nil) == nil and MaybeName({name = "red"}) == "red")
+    assert(select(2, Sum(nil)) == "stopped at 0")
+    assert(select(2, Sum(function() return nil, "empty" end)) == "empty")
+    assert(CopyCount({9, 8, 7}) == 3)
+    local function pair(x) return x, x * 2 end
+    local result = CopyMapped({x = 5, y = 6}, {}, pair)
+    assert(result.x == 10 and result.y == 12)
+    assert(KeepFirst("first", "second") == "first")
+    local items = {4, 5, 6}
+    return tostring(Sum(function() return table.remove(items) end))
+  "#;
+  check_without_search(
+    include_str!("corpus/fixtures/explicit_writes.lua"),
+    exercise,
+  )
+}
+
+#[test]
 fn preserves_local_groups_across_calls_and_loop_iterations() -> Result<()> {
   let exercise = r#"
     local row = {name = "a", x = 2, y = 3, active = true}

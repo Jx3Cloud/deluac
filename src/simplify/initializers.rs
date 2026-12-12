@@ -363,16 +363,8 @@ fn scope_iterator(
   reusable_captures: Live,
   reservations: ScopeReservations,
 ) {
-  // The controls and visible loop variables occupy the lower slots.
-  // Higher, private slots may belong to a different nil declaration
-  // elsewhere in the function, including in another loop.
   let outside = outside & !reusable_captures;
-  let candidates = if reservations.keep_nil_declarations {
-    Live::ALL
-  } else {
-    later_nil
-  };
-  let reusable = candidates & !(outside | reservations.entry | reservations.captured);
+  let reusable = later_nil & !(outside | reservations.entry | reservations.captured);
   let reservations = ScopeReservations {
     nil: reservations.nil & !reusable,
     captured: reservations.captured & !reusable_captures,
@@ -681,21 +673,15 @@ fn scope_while(
     ScopeKind::ConditionalLoop,
     reservations,
   );
-  // The setup and body share a scope when we recover a loop with a
-  // break guard. Explicit nil declarations belong to that iteration,
-  // as do direct call results which supply the test.
-  let mut released = Live::EMPTY;
-  if reservations.keep_nil_declarations {
-    released = nil_initializers(setup) & !reservations.entry;
-    if let [statement] = setup.as_slice() {
-      if let Some(frame) = call_initializer(statement) {
-        if frame.count() > 1 && frame & test.reads() != Live::EMPTY {
-          released |= frame;
-        }
-      }
-    }
-    released &= !(earlier | after.live | reservations.captured);
-  }
+  // A multi-result call may supply the break test and also declare
+  // locals for this iteration. The entire result window must be private.
+  let released = match setup.as_slice() {
+    [statement] if reservations.keep_nil_declarations => call_initializer(statement)
+      .filter(|frame| frame.count() > 1 && *frame & test.reads() != Live::EMPTY)
+      .filter(|frame| *frame & (earlier | after.live | reservations.captured) == Live::EMPTY)
+      .unwrap_or_default(),
+    _ => Live::EMPTY,
+  };
   let outside = (earlier | after.surviving_values | reservations.nil) & !released;
   let declarations = plan_declarations(setup, outside, ScopeKind::ConditionalLoop, reservations);
   if setup.is_empty() || (declarations.is_empty() && !matches!(test, Bool(true))) {
@@ -722,12 +708,7 @@ fn scope_repeat(
   // The first declaration is in scope for the until expression, even
   // when it compares the private binding with a value from outside.
   if base.is_none() && (reservations.keep_nil_declarations || matches!(test, Reg(_))) {
-    let private_nil = if reservations.keep_nil_declarations {
-      nil_initializers(body) & !reservations.entry
-    } else {
-      Live::EMPTY
-    };
-    let reserved = outside | (reservations.nil & !private_nil) | reservations.captured;
+    let reserved = outside | reservations.nil | reservations.captured;
     let tested = test.reads() & !reserved;
     if let Some(init) = body.first().and_then(Stmt::local_initializer) {
       if tested != Live::EMPTY

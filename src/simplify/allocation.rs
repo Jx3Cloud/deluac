@@ -161,35 +161,6 @@ pub(super) fn locals_below_test_call(test: &Expr, preceding: Option<&Stmt>) -> L
   }
 }
 
-pub(super) fn guard_keeps_initializer(
-  following: &[(Stmt, Live)],
-  slot: usize,
-  cells: Live,
-) -> bool {
-  let Some(((Stmt::If(test, yes, no), _), after)) = following.split_last() else {
-    return false;
-  };
-  if test.reads().contains(slot) {
-    return false;
-  }
-  // A branch writing a field back into the local leaves it reserved for
-  // the first call after the join.
-  guard_call_at(test, slot + 1)
-    // A loop's hidden controls start above all enclosing locals. Lower
-    // writes before the loop leave that frame intact.
-    || [yes, no].into_iter().any(|arm| {
-      let setup = arm.iter().find(|stmt| !uses_only_lower_registers(stmt, slot, cells));
-      matches!(setup, Some(Stmt::For(first, ..) | Stmt::Each(first, ..))
-        if first.checked_sub(3) == Some(slot + 1))
-    })
-    || matches!(after.last(), Some((Stmt::Call { base, .. }, _)) if *base == slot + 1)
-      && [(yes, no), (no, yes)].iter().any(|(arm, other)| {
-        other.is_empty()
-          && matches!(arm.as_slice(), [Stmt::Set(to, from)]
-          if matches!((to.as_slice(), from.as_slice()), ([Reg(dst)], [Field(..)]) if *dst == slot))
-      })
-}
-
 pub(super) fn branch_updates_outer_local_before_call_results(arm: &[Stmt], guard: usize) -> bool {
   let [update @ Stmt::Set(target, value), Stmt::Set(results, call), ..] = arm else {
     return false;

@@ -76,10 +76,6 @@ pub(super) struct Consumer<'a> {
 }
 
 impl SuffixEdit<'_> {
-  pub fn entries(&self) -> &[(Stmt, Live)] {
-    self.entries
-  }
-
   pub fn consumer(&mut self) -> Option<Consumer<'_>> {
     let ((statement, live_out), later) = self.entries.split_last_mut()?;
     Some(Consumer {

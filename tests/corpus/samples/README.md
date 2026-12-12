@@ -12,9 +12,9 @@ Each result compares executable bytecode with the release that compiled the inpu
 
 | Compiler | Exact by default | Exact with `--solve` |
 | --- | ---: | ---: |
-| Lua 5.1.2 | 9,916 | 9,946 |
-| Lua 5.1.5 | 9,916 | 9,946 |
-| Lua 5.2.4 | 9,876 | 9,892 |
+| Lua 5.1.2 | 9,954 | 9,984 |
+| Lua 5.1.5 | 9,954 | 9,984 |
+| Lua 5.2.4 | 9,920 | 9,936 |
 
 All original chunks decode and serialize byte for byte. The expected differing prototypes and counts
 are shared by each sample's debug and stripped variants. [Lua 5.1.5 baseline](known-differences.json) · [Lua 5.1.2 overrides](known-differences-5.1.2.json) · [Lua 5.2.4 baseline](known-differences-5.2.4.json)
