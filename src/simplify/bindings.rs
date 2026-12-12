@@ -47,14 +47,13 @@ impl Transform<(&mut Stmt, SuffixEdit<'_>)> for TrimNilGroup<'_, '_> {
     let Some(Consumer {
       statement: consumer,
       live_out,
-      later,
+      ..
     }) = suffix.consumer()
     else {
       return NilGroupChange::Unchanged;
     };
     if window.settings.optimization == OptimizationLevel::Roundtrip
-      && (keeps_nil_group(targets, consumer, later, window.live, window.settings.cells)
-        || overwritten_by_scalars(targets, consumer, later))
+      && keeps_nil_group(targets, consumer)
     {
       return NilGroupChange::Unchanged;
     }
@@ -190,15 +189,4 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
       ScalarChange::Unchanged
     }
   }
-}
-
-fn overwritten_by_scalars(targets: &[Expr], consumer: &Stmt, later: &[(Stmt, Live)]) -> bool {
-  targets.len() <= later.len() + 1
-    && targets
-      .iter()
-      .zip(std::iter::once(consumer).chain(later.iter().rev().map(|(stmt, _)| stmt)))
-      .all(|(target, stmt)| {
-        matches!(stmt, Stmt::Set(to, from) if matches!((target, to.as_slice(), from.as_slice()),
-          (Reg(initial), [Reg(dst)], [K(_) | Bool(_)]) if initial == dst))
-      })
 }

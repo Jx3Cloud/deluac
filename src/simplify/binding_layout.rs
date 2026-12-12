@@ -11,118 +11,21 @@ use crate::registers::{slot as bit, Registers as Live};
 use crate::source::OptimizationLevel;
 use Expr::*;
 
-pub(super) fn keeps_nil_group(
-  slots: &[Expr],
-  next: &Stmt,
-  later: &[(Stmt, Live)],
-  live: Live,
-  cells: Live,
-) -> bool {
-  // A following branch or adjacent initializer can mark the nil group
-  // as a local declaration whose slots affect later register allocation.
-  match next {
-    // Both loop forms allocate three hidden control slots before
-    // the first visible variable. A preceding declaration can
-    // reserve the entire range below those controls.
-    Stmt::For(index, ..) | Stmt::Each(index, ..) => {
-      matches!(slots.last(), Some(Reg(last)) if index.checked_sub(3) == Some(*last + 1))
+pub(super) fn keeps_nil_group(slots: &[Expr], next: &Stmt) -> bool {
+  // A single LOADNIL can introduce several locals or prepare nil operands.
+  // Preserve the whole frame when the next operation doesn't consume them.
+  let inputs = match next {
+    Stmt::If(test, ..) | Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => test.reads(),
+    Stmt::ElseIf(arms, _) => arms.first().map_or(Live::EMPTY, |(test, _)| test.reads()),
+    // Three hidden controls precede the visible loop variable.
+    Stmt::For(index, ..) | Stmt::Each(index, ..) if matches!(slots.last(), Some(Reg(last)) if index.checked_sub(3) == Some(*last + 1)) => {
+      return true
     }
-    Stmt::If(test, ..) | Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => {
-      let inputs = test.reads();
-      slots
-        .iter()
-        .all(|slot| matches!(slot, Reg(r) if !inputs.contains(*r)))
-    }
-    Stmt::ElseIf(arms, _) => arms.first().is_some_and(|(test, _)| {
-      let inputs = test.reads();
-      slots
-        .iter()
-        .all(|slot| matches!(slot, Reg(r) if !inputs.contains(*r)))
-    }),
-    Stmt::Set(to, from) => {
-      let used = next.free_registers();
-      let initial_values_unused = slots
-        .iter()
-        .all(|slot| matches!(slot, Reg(r) if !live.contains(*r)));
-      // A multi-value return packs its operands above the active
-      // locals. The return can read a member of this declaration
-      // while other members only reserve their slots.
-      let terminal = later
-        .iter()
-        .find(|(stmt, _)| !matches!(stmt, Stmt::Return { values, .. } if values.is_empty()));
-      let returned_from_group = initial_values_unused
-        && match (slots.last(), terminal) {
-          (
-            Some(Reg(last)),
-            Some((
-              Stmt::Return {
-                base: Some(base),
-                values,
-              },
-              _,
-            )),
-          ) if *base == *last + 1 && values.len() > 1 => {
-            let returned = reads(values);
-            slots
-              .iter()
-              .any(|slot| matches!(slot, Reg(reg) if returned.contains(*reg)))
-          }
-          _ => false,
-        };
-      // A field can fill the first declared slot while another
-      // member of the same group still carries its initial nil.
-      let fills_first = matches!((slots.first(), slots.last(), to.as_slice(), from.as_slice()),
-          (Some(Reg(first)), Some(Reg(last)), [Reg(dst)], [Field(receiver, _)])
-            if dst == first && live.contains(*last)
-              && matches!(receiver.as_ref(), Reg(table) | RetainedLocal(table) if table < first));
-      // A constant assignment can update the last declared local before
-      // the next call allocates its operands immediately above the group.
-      let updates_last_before_call = matches!(
-        (slots.last(), to.as_slice(), from.as_slice(), later.last()),
-        (Some(Reg(last)), [Reg(dst)], [K(_) | Bool(_)], Some((Stmt::Set(_, values), _)))
-          if last == dst && matches!(values.as_slice(), [Call(_, _, base) | Method(_, _, _, base)]
-            if *base == *last + 1)
-      );
-      let reserves_next_slot = matches!((slots.last(), to.as_slice(), from.as_slice()),
-          (Some(Reg(last)), [Reg(dst)], [K(_) | Bool(_) | RetainedInitializer(_) | Field(..) | Call(..) | Method(..)]) if *dst == *last + 1);
-      let before_table = matches!((slots.last(), to.as_slice(), from.as_slice()),
-          (Some(Reg(last)), [Reg(dst)], [Table { base, .. }]) if *dst == *last + 1 && base == dst);
-      let before_stored_value = matches!(
-        (slots.last(), to.as_slice(), from.as_slice()),
-        (Some(Reg(last)), [Global(_) | Up(_) | Field(..)],
-          [Table { base, .. } | Closure { base, .. }]) if *base == *last + 1
-      );
-      // Copies directly above the nil group can mark where the
-      // branch allocated locals that receive their values later.
-      let before_copies = matches!(slots.last(), Some(Reg(last)) if
-          to.iter().enumerate().all(|(offset, target)| matches!(target, Reg(dst) if *dst == *last + 1 + offset)))
-        && !to.is_empty()
-        && to.len() == from.len()
-        && from
-          .iter()
-          .all(|value| matches!(value, Reg(_) | RetainedLocal(_)))
-        && initial_values_unused;
-      // Lower-slot updates leave the group reserved. If the next
-      // branch writes the whole group before it is read, keep its
-      // declaration at the original position.
-      let before_branch_results = matches!(slots.first(), Some(Reg(first))
-          if uses_only_lower_registers(next, *first, cells)
-            && matches!(later.iter().rev().find(|(stmt, _)|
-              !uses_only_lower_registers(stmt, *first, cells)),
-              Some((Stmt::If(..) | Stmt::ElseIf(..), after_branch))
-              if slots.iter().all(|slot| matches!(slot,
-                Reg(r) if after_branch.contains(*r) && !live.contains(*r)))));
-      fills_first
-        || updates_last_before_call
-        || returned_from_group
-        || before_branch_results
-        || (reserves_next_slot || before_table || before_stored_value || before_copies)
-          && slots
-            .iter()
-            .all(|slot| matches!(slot, Reg(r) if !used.contains(*r)))
-    }
-    _ => false,
-  }
+    _ => live_in(next, Live::EMPTY, Live::EMPTY),
+  };
+  slots
+    .iter()
+    .all(|slot| matches!(slot,Reg(r) if !inputs.contains(*r)))
 }
 
 pub(super) fn keeps_unread_binding(

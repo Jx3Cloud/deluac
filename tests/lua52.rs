@@ -575,6 +575,17 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/local_groups.lua"),
+        r#"
+print(FormatRow({name = "a", x = 2, y = 3}))
+print(Collapse("one     two"), Arguments(function(...) return select('#', ...) end, 4))
+local cells = Snapshots({"1:red:x", "", "2:green:y", "invalid"})
+print(cells.green[1], cells.green[2](), cells.red[2]())"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/closing_branches.lua"),
         r#"
 print(Resolve({value = 7}).read(), Nest(6)(), Recurse(2)(4))

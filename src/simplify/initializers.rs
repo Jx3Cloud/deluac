@@ -277,84 +277,78 @@ fn scope_statement(
   }
 }
 
+// A call can initialize a run of locals even when only a subset is captured.
+// A MOVE to a different destination would instead update an older binding.
+fn call_initializer(statement: &Stmt) -> Option<Live> {
+  let Stmt::Set(targets, values) = statement else {
+    return None;
+  };
+  let [Call(_, _, base) | Method(_, _, _, base)] = values.as_slice() else {
+    return None;
+  };
+  statement
+    .local_initializer()
+    .filter(|slots| *slots == crate::registers::range(*base, *base + targets.len()))
+}
+
 fn scope_capture_initializers(
   scope: &mut Live,
   body: &mut Vec<Stmt>,
   mut seen: Live,
   captured: Live,
 ) {
-  if scope.count() < 2
-    || *scope & !captured != Live::EMPTY
+  let Some(first) = scope.iter().next() else {
+    return;
+  };
+  if *scope & !captured != Live::EMPTY
     || body.first().and_then(Stmt::local_initializer) == Some(*scope)
   {
     return;
   }
-  let first = scope.iter().next().unwrap();
   seen &= !*scope;
-  let lower = body
-    .first()
-    .and_then(|stmt| {
-      let initialized = stmt.local_initializer()?;
-      let Stmt::Set(_, values) = stmt else {
-        return None;
-      };
-      let [Call(_, _, base) | Method(_, _, _, base)] = values.as_slice() else {
-        return None;
-      };
-      (*base < first
-        && initialized == crate::registers::range(*base, first)
-        && initialized & seen == Live::EMPTY)
-        .then_some(initialized)
-    })
-    .unwrap_or(Live::EMPTY);
-  let starts_with_private_receiver = matches!(
-    body.first(),
-    Some(Stmt::Set(_, values))
-      if matches!(values.as_slice(), [Global(_) | Up(_)])
-        || matches!(values.as_slice(), [Method(receiver, _, _, base)]
-          if *base == first && matches!(receiver.as_ref(), Global(_) | Up(_) | Call(..) | Method(..)))
-  );
-  if lower == Live::EMPTY
-    && *scope == crate::registers::range(first, first + scope.count())
-    && !starts_with_private_receiver
-  {
-    return;
-  }
   let mut pending = *scope;
   let mut declarations = Vec::new();
   for (index, statement) in body.iter().enumerate() {
     if let Some(frame) = statement.local_initializer() {
       let start = frame.iter().next().unwrap();
-      if (start >= first || index == 0 && frame == lower)
+      // The call can also introduce uncaptured locals immediately below
+      // the first capture, either separately or in the same result list.
+      let introduces_lower = start < first && call_initializer(statement).is_some();
+      let lower = index == 0 && introduces_lower && frame == crate::registers::range(start, first);
+      if (lower || frame & pending != Live::EMPTY && (start >= first || introduces_lower))
         && frame == crate::registers::range(start, start + frame.count())
-        && (frame & pending != Live::EMPTY || frame == lower)
         && frame & seen == Live::EMPTY
       {
         pending &= !frame;
         declarations.push((index, frame));
       }
     }
+    if pending == Live::EMPTY {
+      break;
+    }
+    // A prior branch may have used one of the later locals as a temporary.
     let used = statement.free_registers();
     if used & pending != Live::EMPTY {
       return;
     }
-    seen |= used;
-    if pending == Live::EMPTY {
-      break;
-    }
+    seen |= match statement {
+      Stmt::If(..) | Stmt::ElseIf(..) => live_in(statement, Live::EMPTY, Live::EMPTY),
+      _ => used,
+    };
   }
   if pending != Live::EMPTY {
     return;
   }
-  let [(0, first), rest @ ..] = declarations.as_slice() else {
-    return;
-  };
   // Bind each initializer at its original position. The nested
   // declarations stay in scope through the same closing boundary.
-  *scope = *first;
-  for (index, frame) in rest.iter().rev() {
-    let suffix = body.split_off(*index);
-    body.push(Stmt::Locals(*frame, suffix, LocalScopeEnd::Shared));
+  *scope = Live::EMPTY;
+  for (index, frame) in declarations.into_iter().rev() {
+    if index == 0 {
+      *scope = frame;
+    } else {
+      let suffix = body.split_off(index);
+      body.push(Stmt::Locals(frame, suffix, LocalScopeEnd::Shared));
+    }
   }
 }
 
@@ -365,10 +359,16 @@ fn scope_iterator(
   reusable_captures: Live,
   reservations: ScopeReservations,
 ) {
-  // The iterator's controls and inputs already occupy the lower slots.
-  // A later nil declaration can reuse a private slot after iteration ends.
+  // The controls and visible loop variables occupy the lower slots.
+  // Higher, private slots may belong to a different nil declaration
+  // elsewhere in the function, including in another loop.
   let outside = outside & !reusable_captures;
-  let reusable = later_nil & !(outside | reservations.entry | reservations.captured);
+  let candidates = if reservations.keep_nil_declarations {
+    Live::ALL
+  } else {
+    later_nil
+  };
+  let reusable = candidates & !(outside | reservations.entry | reservations.captured);
   let reservations = ScopeReservations {
     nil: reservations.nil & !reusable,
     captured: reservations.captured & !reusable_captures,
@@ -612,15 +612,9 @@ fn private_call_bindings(
   let captured = super::captures(body) & reservations.captured;
   let mut released = Live::EMPTY;
   for statement in body {
-    if let Stmt::Set(targets, values) = statement {
-      if let [Call(_, _, base) | Method(_, _, _, base)] = values.as_slice() {
-        let frame = crate::registers::range(*base, *base + targets.len());
-        if statement.local_initializer() == Some(frame)
-          && frame & unused == frame
-          && frame & captured != Live::EMPTY
-        {
-          released |= frame;
-        }
+    if let Some(frame) = call_initializer(statement) {
+      if frame & unused == frame && frame & captured != Live::EMPTY {
+        released |= frame;
       }
     }
     unused &= !statement.free_registers();
@@ -683,24 +677,21 @@ fn scope_while(
     ScopeKind::ConditionalLoop,
     reservations,
   );
-  let released = match setup.as_slice() {
-    [statement @ Stmt::Set(targets, values)]
-      if reservations.keep_nil_declarations && targets.len() > 1 =>
-    {
-      match values.as_slice() {
-        [Call(_, _, base) | Method(_, _, _, base)] => statement
-          .local_initializer()
-          .filter(|frame| *frame == crate::registers::range(*base, *base + targets.len()))
-          .filter(|frame| *frame & test.reads() != Live::EMPTY)
-          .filter(|frame| *frame & (earlier | after.live | reservations.captured) == Live::EMPTY)
-          .unwrap_or(Live::EMPTY),
-        _ => Live::EMPTY,
+  // The setup and body share a scope when we recover a loop with a
+  // break guard. Explicit nil declarations belong to that iteration,
+  // as do direct call results which supply the test.
+  let mut released = Live::EMPTY;
+  if reservations.keep_nil_declarations {
+    released = nil_initializers(setup) & !reservations.entry;
+    if let [statement] = setup.as_slice() {
+      if let Some(frame) = call_initializer(statement) {
+        if frame.count() > 1 && frame & test.reads() != Live::EMPTY {
+          released |= frame;
+        }
       }
     }
-    _ => Live::EMPTY,
-  };
-  // Direct results are fresh locals at the loop's call frame. Later
-  // statements can allocate these slots again once the loop has exited.
+    released &= !(earlier | after.live | reservations.captured);
+  }
   let outside = (earlier | after.surviving_values | reservations.nil) & !released;
   let declarations = plan_declarations(setup, outside, ScopeKind::ConditionalLoop, reservations);
   if setup.is_empty() || (declarations.is_empty() && !matches!(test, Bool(true))) {
@@ -727,7 +718,12 @@ fn scope_repeat(
   // The first declaration is in scope for the until expression, even
   // when it compares the private binding with a value from outside.
   if base.is_none() && (reservations.keep_nil_declarations || matches!(test, Reg(_))) {
-    let reserved = outside | reservations.nil | reservations.captured;
+    let private_nil = if reservations.keep_nil_declarations {
+      nil_initializers(body) & !reservations.entry
+    } else {
+      Live::EMPTY
+    };
+    let reserved = outside | (reservations.nil & !private_nil) | reservations.captured;
     let tested = test.reads() & !reserved;
     if let Some(init) = body.first().and_then(Stmt::local_initializer) {
       if tested != Live::EMPTY

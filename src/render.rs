@@ -878,6 +878,11 @@ impl<'selection> Render<'selection> {
   }
   fn block(&mut self, b: &[Stmt], n: &Node, s: &Scope, id: &str, level: usize) -> Result<()> {
     if let [statement @ Stmt::Locals(slots, body, end)] = b {
+      // Moving declarations down to their first write can leave an
+      // empty wrapper. Its suffix still shares the branch's closing edge.
+      if *slots == Registers::EMPTY && self.optimization == OptimizationLevel::Roundtrip {
+        return self.branch(body, n, s, id, level);
+      }
       let mut body = body.as_slice();
       let deferred;
       let mut scope = s;

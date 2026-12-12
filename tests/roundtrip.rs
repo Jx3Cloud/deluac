@@ -2739,6 +2739,28 @@ fn rebinds_a_register_after_its_closure_scope_ends_without_search() -> Result<()
 }
 
 #[test]
+fn preserves_local_groups_across_calls_and_loop_iterations() -> Result<()> {
+  let exercise = r#"
+    local row = {name = "a", x = 2, y = 3, active = true}
+    local a, b, key = FormatRow(row)
+    assert(a == "a:3" and b == 2 and key == a)
+    row.active = false
+    a, b, key = FormatRow(row)
+    assert(a == 3 and b == nil and key == "a:3")
+    assert(Collapse("one     two") == "[one two]")
+    local cells = Snapshots({"1:red:x", "", "2:green:y", "invalid"})
+    assert(cells.red[1] == "x" and cells.green[2]() == "2" and cells.red[2]() == "1")
+    local function inspect(...)
+      local x, y, z = ...
+      assert(select('#', ...) == 3 and x == nil and y == nil)
+      return tostring(z)
+    end
+    return Arguments(inspect, 4)
+  "#;
+  check_without_search(include_str!("corpus/fixtures/local_groups.lua"), exercise)
+}
+
+#[test]
 fn closes_nested_branch_captures_before_reusing_their_slots() -> Result<()> {
   let exercise = r#"
     local get = function() return 13 end
