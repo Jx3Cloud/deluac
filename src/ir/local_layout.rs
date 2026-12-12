@@ -79,6 +79,23 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
     }
     let reads = lift.graph.at(self.pc)?.flow.reads;
     let stored = reads.iter().last()?;
+    // Lua 5.2 can use a constant directly in SETTABUP. A global store
+    // that reads a literal from a register before its frame is reused
+    // needs the local even when this is its only read.
+    if lift.f.version() == crate::func::LuaVersion::Lua52
+      && prefix.last()?.literal_initializer() == Some(stored)
+      && matches!(
+        lift.graph.lift(self.pc).ok()?.operation,
+        Operation::Store(Store::Global { .. })
+      )
+      && (AnalyzeReusedOperandFrame {
+        base: stored,
+        end: self.end,
+      })
+      .analyze((lift, self.pc + 1))
+    {
+      return Some(stored);
+    }
     let source = match prefix.last()? {
       Stmt::If(_, yes, no) => {
         let (source, _) = AnalyzeRegisterResult.analyze(yes.as_slice())?;

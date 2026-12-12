@@ -287,9 +287,18 @@ fn allocate(base: String, names: &mut HashSet<String>) -> String {
 fn id_for(parent: &str, i: usize) -> String {
   format!("{parent}.{i}")
 }
-impl Render<'_> {
+impl<'selection> Render<'selection> {
   fn choose(&mut self, stmt: &Stmt, layout: LayoutChoice) -> Option<usize> {
     self.choices.as_mut()?.choose(stmt, layout)
+  }
+
+  fn layout_selector(
+    &mut self,
+  ) -> Option<impl FnMut(&Stmt, LayoutChoice) -> bool + use<'_, 'selection>> {
+    self
+      .choices
+      .as_mut()
+      .map(|choices| move |stmt: &Stmt, layout| choices.choose(stmt, layout).is_some())
   }
 
   fn scope(&self, node: &Node, up: Vec<Binding>, implicit_arg: bool) -> Scope {
@@ -655,14 +664,14 @@ impl Render<'_> {
         self.line(level, &format!("local {cell} = {{{initial}}}"));
       }
     }
-    let entry = if let Some(choices) = &self.choices {
+    let entry = if self.choices.is_some() || self.optimization == OptimizationLevel::Roundtrip {
       let (entry, exits) = lifetime::PlanPrototypeEntry {
         body,
         node: n,
         locals: s.locals,
-        iteration_scopes: choices.iteration_scopes,
+        iteration_scopes: self.choices.as_ref().is_some_and(|c| c.iteration_scopes),
       }
-      .plan(|statement: &Stmt, choice| self.choose(statement, choice).is_some())?;
+      .plan(self.layout_selector());
       if let Some(plan) = exits {
         return self.write_scope_exits(plan, n, &scope, id, level);
       }
@@ -872,13 +881,13 @@ impl Render<'_> {
       let mut body = body.as_slice();
       let deferred;
       let mut scope = s;
-      if self.choices.is_some() {
+      if self.choices.is_some() || self.optimization == OptimizationLevel::Roundtrip {
         let plan = lifetime::PlanLocalBlock {
           statement,
           node: n,
           frame: &s.register_frame(),
         }
-        .plan(|stmt: &Stmt, choice| self.choose(stmt, choice).is_some())?;
+        .plan(self.layout_selector());
         match plan {
           Some(lifetime::LocalBlock::Reordered {
             earlier,
@@ -939,44 +948,16 @@ impl Render<'_> {
   ) -> Result<()> {
     let lifetime::ScopeExits { steps, exits } = plan;
     let mut scope = s.clone();
-    let mut retired = Registers::EMPTY;
     let mut start = 0;
     for exit in exits {
-      self.write_scope_steps(
-        &steps[start..exit.body.start],
-        n,
-        &mut scope,
-        &mut retired,
-        id,
-        level,
-        true,
-      )?;
+      self.write_scope_steps(&steps[start..exit.start], n, &mut scope, id, level, true)?;
       self.line(level, "do");
       let mut inner = scope.clone();
-      let mut inner_retired = retired;
-      self.write_scope_steps(
-        &steps[exit.body.clone()],
-        n,
-        &mut inner,
-        &mut inner_retired,
-        id,
-        level + 1,
-        false,
-      )?;
+      start = exit.end;
+      self.write_scope_steps(&steps[exit], n, &mut inner, id, level + 1, false)?;
       self.line(level, "end");
-      start = exit.body.end;
-      retired |= exit.released;
     }
-    self.write_scope_steps(
-      &steps[start..],
-      n,
-      &mut scope,
-      &mut retired,
-      id,
-      level,
-      false,
-    )?;
-    Ok(())
+    self.write_scope_steps(&steps[start..], n, &mut scope, id, level, false)
   }
 
   fn write_scope_steps(
@@ -984,13 +965,13 @@ impl Render<'_> {
     steps: &[lifetime::Step<'_>],
     n: &Node,
     s: &mut Scope,
-    retired: &mut Registers,
     id: &str,
     level: usize,
     following: bool,
   ) -> Result<()> {
     for (index, step) in steps.iter().enumerate() {
-      let (bindings, plan) = step.plan(n, &s.register_frame(), *retired, |stmt, choice| {
+      let bindings = step.bindings;
+      let plan = step.plan(n, &s.register_frame(), |stmt, choice| {
         self.choose(stmt, choice).is_some()
       });
       match plan {
@@ -1022,7 +1003,6 @@ impl Render<'_> {
           s.locals |= bindings;
         }
       }
-      *retired &= !bindings;
     }
     Ok(())
   }

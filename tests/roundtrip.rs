@@ -2683,7 +2683,7 @@ fn solver_reuses_a_continuation_after_branch_local_updates() -> Result<()> {
 }
 
 #[test]
-fn solver_rebinds_a_register_after_its_closure_scope_ends() -> Result<()> {
+fn rebinds_a_register_after_its_closure_scope_ends_without_search() -> Result<()> {
   let sample = r#"
     local read, write
     do
@@ -2721,6 +2721,7 @@ fn solver_rebinds_a_register_after_its_closure_scope_ends() -> Result<()> {
     assert(active and previous == "new" and written == nil and first == nil and second == "later")
     return previous
   "#;
+  check_executable_roundtrip(sample)?;
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
@@ -2728,7 +2729,7 @@ fn solver_rebinds_a_register_after_its_closure_scope_ends() -> Result<()> {
     Chunk::decode(&lua.load(source).into_function()?.dump(true))
   })?;
   let source = String::from_utf8(solved.source)?;
-  assert!(solved.solved, "{source}");
+  assert!(!solved.solved && solved.attempts == 0, "{source}");
   compare_executable(&chunk.main, &solved.compiled.main, &source);
   let vm = Lua::new();
   vm.load(setup).exec()?;
@@ -3599,7 +3600,7 @@ fn recovers_the_else_join_after_a_return_in_a_loop() -> Result<()> {
 }
 
 #[test]
-fn solver_combines_iterator_rebindings_with_a_scope_exit() -> Result<()> {
+fn combines_iterator_rebindings_with_a_scope_exit_without_search() -> Result<()> {
   let sample = r#"
     local function title() return "title" end
     local function measure() return "measure" end
@@ -3676,6 +3677,7 @@ fn solver_combines_iterator_rebindings_with_a_scope_exit() -> Result<()> {
     assert(Difference() == 8 and select(12, Snapshot()) == 20)
     return tostring(Difference())
   "#;
+  check_executable_roundtrip(sample)?;
   let lua = Lua::new();
   let bytes = lua.load(sample).into_function()?.dump(true);
   let original = Chunk::decode(&bytes)?;
@@ -3683,7 +3685,7 @@ fn solver_combines_iterator_rebindings_with_a_scope_exit() -> Result<()> {
     Chunk::decode(&lua.load(source).into_function()?.dump(true))
   })?;
   let source = String::from_utf8(rebuilt.source)?;
-  assert!(rebuilt.solved, "{source}");
+  assert!(!rebuilt.solved && rebuilt.attempts == 0, "{source}");
   compare_executable(&original.main, &rebuilt.compiled.main, &source);
   let run_after_setup = |code: &[u8]| -> Result<String> {
     let lua = Lua::new();
@@ -10338,6 +10340,48 @@ fn roundtrips_guard_locals_in_a_foreign_layout() -> Result<()> {
   );
   assert_eq!(run(&original, exercise)?, run(&source, exercise)?);
   Ok(())
+}
+
+#[test]
+fn ends_scopes_at_reused_operand_frames_without_search() -> Result<()> {
+  let exercise = r#"
+    local trace = {}
+    function observe(v) trace[#trace + 1] = v end
+    function ready() observe("ready") return true end
+    local function take() observe("take") return true end
+    assert(not Scan(nil, error))
+    assert(Scan({live = true}, take))
+    local function factory() return {"a", "b"} end
+    local seen, ordered, watch = Collect(factory)()
+    assert(seen ~= ordered and watch() == factory)
+    local function draw(x, y) observe(y and x + y or x) end
+    local first = MapValues(draw, true)
+    local second = MapValues(draw, false)
+    assert(first() == 9 and second() == 9)
+    value, source = "stale", 17
+    function clear() assert(value == nil) observe("clear") end
+    function publish(old) assert(source == nil) observe(old) end
+    assert(Reset(true) == 17)
+    current, other = "left", "right"
+    Exchange(true)
+    assert(current == "left" and other == "right")
+    Exchange(true)
+    assert(current == true and other == true)
+    hooks = {}
+    function valid(key) return key == "key" end
+    Make(function(key) return key and "found" or "key" end)
+    assert(hooks.read() == "found" and hooks.id() == 2)
+    local later
+    local read = Rebind(function(t) t.n = 3 return t.n end, function(n, step)
+      later = function() return step(n) end
+    end)
+    local x, y, more = read()
+    assert(x == nil and y == nil and more == 1 and later() == 4)
+    local actual = table.concat(trace, ",")
+    assert(actual == "take,ready,take,a,b,7,end,3,end,clear,17")
+    return actual
+  "#;
+  check_without_search(include_str!("corpus/fixtures/scope_exits.lua"), exercise)
 }
 
 #[test]

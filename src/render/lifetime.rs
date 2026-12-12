@@ -9,12 +9,11 @@ use crate::bytecode::fields;
 use crate::ir::{Expr, LocalScopeEnd, Node, Stmt};
 use crate::pass::Plan;
 use crate::registers::{range, slot, Registers};
-use anyhow::{Context, Result};
 use std::ops::Range;
 
 pub(super) struct ScopeExits<'a> {
   pub steps: Vec<Step<'a>>,
-  pub exits: Vec<Exit>,
+  pub exits: Vec<Range<usize>>,
 }
 
 pub(super) enum LocalBlock<'a> {
@@ -36,43 +35,42 @@ pub(super) struct PlanLocalBlock<'stmt, 'context, 'code> {
   pub frame: &'context RegisterFrame,
 }
 
-impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Choose>
+impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
   for PlanLocalBlock<'stmt, '_, '_>
 {
-  type Output = Result<Option<LocalBlock<'stmt>>>;
+  type Output = Option<LocalBlock<'stmt>>;
 
-  fn plan(&self, mut choose: Choose) -> Self::Output {
+  fn plan(&self, mut choose: Option<Choose>) -> Self::Output {
     let Self {
       statement,
       node: n,
       frame,
     } = *self;
     let Stmt::Locals(bindings, body, _) = statement else {
-      return Ok(None);
+      return None;
     };
-    if let Some((earlier, nested, start)) = earlier_nested_locals(body, *bindings) {
-      if choose(statement, LayoutChoice::NestedDeclarationOrder) {
-        let (prefix, suffix) = nested.split_at(start);
-        return Ok(Some(LocalBlock::Reordered {
-          earlier,
-          prefix,
-          suffix,
-        }));
+    if let Some(choose) = &mut choose {
+      if let Some((earlier, nested, start)) = earlier_nested_locals(body, *bindings) {
+        if choose(statement, LayoutChoice::NestedDeclarationOrder) {
+          let (prefix, suffix) = nested.split_at(start);
+          return Some(LocalBlock::Reordered {
+            earlier,
+            prefix,
+            suffix,
+          });
+        }
       }
-    }
-    if let Some((first, rest)) = body.split_first() {
-      if let Some(guard) =
-        block::initialized_guard(first, *bindings, n, frame, |choice| choose(first, choice))
-      {
-        return Ok(Some(LocalBlock::InitializedGuard { guard, rest }));
+      if let Some((first, rest)) = body.split_first() {
+        if let Some(guard) =
+          block::initialized_guard(first, *bindings, n, frame, |choice| choose(first, choice))
+        {
+          return Some(LocalBlock::InitializedGuard { guard, rest });
+        }
       }
     }
     let outer = frame.locals | n.cells;
     let steps = block_steps(std::slice::from_ref(statement), outer | n.captured);
-    if let Some(plan) = select_exits(steps, n, outer, LayoutChoice::ShortenScope, &mut choose)? {
-      return Ok(Some(LocalBlock::Shortened(plan)));
-    }
-    Ok(None)
+    select_exits(steps, n, outer, LayoutChoice::ShortenScope, choose).map(LocalBlock::Shortened)
   }
 }
 
@@ -83,12 +81,12 @@ pub(super) struct PlanPrototypeEntry<'stmt, 'context, 'code> {
   pub iteration_scopes: bool,
 }
 
-impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Choose>
+impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
   for PlanPrototypeEntry<'stmt, '_, '_>
 {
-  type Output = Result<(Registers, Option<ScopeExits<'stmt>>)>;
+  type Output = (Registers, Option<ScopeExits<'stmt>>);
 
-  fn plan(&self, mut choose: Choose) -> Self::Output {
+  fn plan(&self, mut choose: Option<Choose>) -> Self::Output {
     let Self {
       body,
       node: n,
@@ -96,56 +94,130 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Choose>
       iteration_scopes,
     } = *self;
     let mut entry = n.entry_locals;
-    if let Some(slots) = entry_return_locals(body, n, locals | entry) {
-      if choose(&body[0], LayoutChoice::EntryReturnLocals) {
-        entry |= slots;
-      }
-    }
     let outer = locals | n.cells;
-    if iteration_scopes {
-      if let Some(steps) =
-        (iteration_scopes::PlanIterationScopes { entry, outer }).plan((body, &mut choose))
-      {
-        let plan = select_exits(
-          steps,
-          n,
-          outer,
-          LayoutChoice::ShortenIterationScope,
-          &mut choose,
-        )?;
-        if plan.is_some() {
-          return Ok((entry, plan));
+    if let Some(choose) = &mut choose {
+      if let Some(slots) = entry_return_locals(body, n, locals | entry) {
+        if choose(&body[0], LayoutChoice::EntryReturnLocals) {
+          entry |= slots;
+        }
+      }
+      if iteration_scopes {
+        if let Some(steps) =
+          (iteration_scopes::PlanIterationScopes { entry, outer }).plan((body, &mut *choose))
+        {
+          let plan = select_exits(
+            steps,
+            n,
+            outer,
+            LayoutChoice::ShortenIterationScope,
+            Some(choose),
+          );
+          if plan.is_some() {
+            return (entry, plan);
+          }
         }
       }
     }
     let steps = prototype_steps(body, entry, outer, |_, needed| DeclarationPlan::new(needed));
-    let plan = select_exits(steps, n, outer, LayoutChoice::ShortenScope, choose)?;
-    Ok((entry, plan))
+    let plan = select_exits(steps, n, outer, LayoutChoice::ShortenScope, choose);
+    (entry, plan)
+  }
+}
+
+// The first operand of a logical expression is evaluated before any
+// short-circuit edge. Later operands can allocate on different paths.
+fn first_operand(mut value: &Expr) -> &Expr {
+  while let Expr::Binary("and" | "or", left, ..) = value {
+    value = left;
+  }
+  value
+}
+
+// Only use a register tied to this statement's operand frame. A matching
+// field load elsewhere in the prototype is too weak to end a scope.
+fn reused_frame_base(anchor: &Stmt) -> Option<usize> {
+  match anchor {
+    Stmt::Call { base, .. } => Some(*base),
+    Stmt::If(test, ..) => match first_operand(test) {
+      Expr::Call(.., base) | Expr::Method(.., base) => Some(*base),
+      _ => None,
+    },
+    Stmt::Set(to, from) => match (to.as_slice(), from.as_slice()) {
+      ([Expr::Reg(dst)], [Expr::Table { base, .. }]) if dst == base => Some(*base),
+      ([Expr::Reg(dst)], [Expr::Binary("and" | "or", left, ..)])
+        if matches!(left.as_ref(), Expr::Up(_) | Expr::Global(_)) =>
+      {
+        Some(*dst)
+      }
+      // The table receiver is loaded immediately below the closure.
+      ([Expr::Field(..)], [Expr::Closure { base, .. }]) => base.checked_sub(1),
+      _ => None,
+    },
+    _ => None,
   }
 }
 
 fn select_exits<'a>(
-  steps: Vec<Step<'a>>,
+  mut steps: Vec<Step<'a>>,
   n: &Node,
-  outer: Registers,
+  mut outer: Registers,
   layout: impl Fn(usize) -> LayoutChoice,
-  mut choose: impl FnMut(&Stmt, LayoutChoice) -> bool,
-) -> Result<Option<ScopeExits<'a>>> {
-  let mut selected = Vec::new();
+  mut choose: Option<impl FnMut(&Stmt, LayoutChoice) -> bool>,
+) -> Option<ScopeExits<'a>> {
+  let mut exits = Vec::new();
   let mut last_end = 0;
-  for exit in exits(&steps, outer, n) {
-    let anchor = steps[exit.body.end]
-      .statement
-      .context("scope exit without a following statement")?;
-    if choose(anchor, layout(exit.base)) && last_end <= exit.body.start {
-      last_end = exit.body.end;
-      selected.push(exit);
+  let mut bound = outer;
+  let mut retired = Registers::EMPTY;
+  let stack = Registers::below(usize::from(n.f.signature[3]));
+  for end in 0..steps.len() {
+    if let Some(anchor) = steps[end].statement {
+      let frame = reused_frame_base(anchor);
+      let mut candidates = bound & !outer & stack;
+      if choose.is_none() {
+        candidates &= frame.map_or(Registers::EMPTY, slot);
+      }
+      if candidates != Registers::EMPTY {
+        candidates &= allocations(anchor, n);
+      }
+      for base in candidates.iter() {
+        let released = bound & !Registers::below(base);
+        if released & outer != Registers::EMPTY {
+          continue;
+        }
+        let Some(offset) = scope_start(&steps[last_end..end], released) else {
+          continue;
+        };
+        if !rebound_before_read(&steps[end..], released) {
+          continue;
+        }
+        let start = last_end + offset;
+        let choice = layout(base);
+        // Only infer a scope for a binding introduced by an assignment.
+        // A register first used in a branch could be private to it.
+        let automatic = matches!(choice, LayoutChoice::ShortenScope(_))
+          && matches!(steps[start].statement, Some(Stmt::Set(..)))
+          && frame == Some(base);
+        let change = choose.as_mut().is_some_and(|choose| choose(anchor, choice));
+        if automatic != change {
+          exits.push(start..end);
+          last_end = end;
+          bound &= !released;
+          // An earlier binding cannot move inside a later, disjoint scope.
+          outer = bound;
+          retired |= released;
+          break;
+        }
+      }
+      // Rebind each retired slot at the initializer proven above. It can
+      // now start another scope even when several locals share a slot.
+      if retired != Registers::EMPTY {
+        steps[end].bindings |= anchor.free_registers() & retired;
+      }
     }
+    bound |= steps[end].bindings;
+    retired &= !steps[end].bindings;
   }
-  Ok((!selected.is_empty()).then_some(ScopeExits {
-    steps,
-    exits: selected,
-  }))
+  (!exits.is_empty()).then_some(ScopeExits { steps, exits })
 }
 
 pub(super) fn local_initializers(
@@ -191,31 +263,23 @@ impl Step<'_> {
     &'a self,
     n: &Node,
     frame: &RegisterFrame,
-    retired: Registers,
-    choose: impl FnMut(&Stmt, LayoutChoice) -> bool,
-  ) -> (Registers, ScopeStep<'a>) {
-    let bindings = self.bindings
-      | self
-        .statement
-        .map_or(Registers::EMPTY, |stmt| stmt.free_registers() & retired);
-    let mut choose = choose;
+    mut choose: impl FnMut(&Stmt, LayoutChoice) -> bool,
+  ) -> ScopeStep<'a> {
+    let bindings = self.bindings;
     if let Some(stmt) = self.statement {
       if let Some(guard) =
         block::initialized_guard(stmt, bindings, n, frame, |choice| choose(stmt, choice))
       {
-        return (bindings, ScopeStep::Guard(guard));
+        return ScopeStep::Guard(guard);
       }
     }
     let inline = self
       .statement
       .is_some_and(|stmt| n.can_initialize(stmt, bindings));
-    (
-      bindings,
-      ScopeStep::Statement {
-        statement: self.statement,
-        inline,
-      },
-    )
+    ScopeStep::Statement {
+      statement: self.statement,
+      inline,
+    }
   }
 }
 
@@ -251,6 +315,7 @@ pub(super) fn has_block_locals(stmt: &Stmt) -> bool {
     stmt,
     Stmt::If(..)
       | Stmt::ElseIf(..)
+      | Stmt::Locals(..)
       | Stmt::For(..)
       | Stmt::Each(..)
       | Stmt::While(..)
@@ -576,12 +641,6 @@ fn block_steps(body: &[Stmt], outer: Registers) -> Vec<Step<'_>> {
   steps
 }
 
-pub(super) struct Exit {
-  pub body: Range<usize>,
-  pub released: Registers,
-  pub base: usize,
-}
-
 fn allocation(stmt: &Stmt) -> Option<usize> {
   match stmt {
     Stmt::Call { base, .. } => Some(*base),
@@ -614,11 +673,8 @@ fn allocation(stmt: &Stmt) -> Option<usize> {
   }
 }
 
-fn prepared_test(mut test: &Expr, n: &Node) -> Registers {
-  while let Expr::Binary("and" | "or", first, ..) = test {
-    test = first;
-  }
-  guard::Operand::from_test(test, false, n).map_or(Registers::EMPTY, |operand| {
+fn prepared_test(test: &Expr, n: &Node) -> Registers {
+  guard::Operand::from_test(first_operand(test), false, n).map_or(Registers::EMPTY, |operand| {
     operand.prepared_slots(&n.f.code)
   })
 }
@@ -940,51 +996,39 @@ fn rebound_before_read(body: &[Step<'_>], mut released: Registers) -> bool {
   true
 }
 
-fn exits<'a>(
-  steps: &'a [Step<'_>],
-  outer: Registers,
-  n: &'a Node<'_>,
-) -> impl Iterator<Item = Exit> + 'a {
-  let mut bound = outer;
-  let mut last_declaration = 0;
-  steps.iter().enumerate().flat_map(move |(end, step)| {
-    let before = bound;
-    bound |= step.bindings;
-    if step.bindings != Registers::EMPTY {
-      last_declaration = end + 1;
-    }
-    let candidates = step
-      .statement
-      .filter(|_| before & !outer != Registers::EMPTY)
-      .map_or(Registers::EMPTY, |stmt| allocations(stmt, n) & before);
-    let latest = last_declaration.min(end);
-    (0..usize::from(n.f.signature[3])).filter_map(move |base| {
-      if !candidates.contains(base) {
-        return None;
-      }
-      let released = before & !Registers::below(base);
-      if released & outer != Registers::EMPTY {
-        return None;
-      }
-      let start = steps[..latest]
-        .iter()
-        .position(|step| step.bindings & released != Registers::EMPTY)?;
-      if steps[start..end].iter().any(|step| {
-        step.bindings & !released != Registers::EMPTY
-          || step.statement.is_some_and(|stmt| {
-            // A new binding may reuse a slot that a later closure captures.
-            // Only captures made during this binding's lifetime keep it live.
-            crate::simplify::captures(std::slice::from_ref(stmt)) & released != Registers::EMPTY
-          })
-      }) || !rebound_before_read(&steps[end..], released)
-      {
-        return None;
-      }
-      Some(Exit {
-        body: start..end,
-        released,
-        base,
+fn scope_start(body: &[Step<'_>], released: Registers) -> Option<usize> {
+  let start = body
+    .iter()
+    .position(|step| step.bindings & released != Registers::EMPTY)?;
+  let conflicts = body[start..].iter().any(|step| {
+    step.bindings & !released != Registers::EMPTY
+      // Closing a captured outer local also introduces a fresh binding.
+      // That binding must remain visible after this scope.
+      || matches!(step.statement, Some(Stmt::Close { slots, .. }) if *slots & !released != Registers::EMPTY)
+      || step.statement.is_some_and(|stmt| {
+        // A new binding may reuse a slot that a later closure captures.
+        // Only captures made during this binding's lifetime keep it live.
+        crate::simplify::captures(std::slice::from_ref(stmt)) & released != Registers::EMPTY
       })
-    })
-  })
+  });
+  (!conflicts).then_some(start)
+}
+
+#[test]
+fn a_shortened_scope_cannot_hide_a_rebound_outer_local() {
+  let body = [
+    Stmt::Set(vec![Expr::Reg(1)], vec![Expr::Bool(true)]),
+    Stmt::Close {
+      slots: slot(0),
+      pc: 1,
+      base: 0,
+      live_after: slot(0),
+      kind: crate::ir::CloseKind::Scope(slot(0)),
+    },
+  ];
+  let steps = prototype_steps(&body, Registers::EMPTY, slot(0), |_, needed| {
+    DeclarationPlan::new(needed)
+  });
+  assert_eq!(scope_start(&steps[..1], slot(1)), Some(0));
+  assert_eq!(scope_start(&steps, slot(1)), None);
 }

@@ -375,6 +375,50 @@ print(Keep({active=false}, watch), read())"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/scope_exits.lua"),
+        r#"
+function ready() return true end
+print(Scan({live = true}, function() print("take") return true end))
+function observe(k) print(k) end
+local seen, ordered, watch = Collect(function() return {1, 2} end)()
+print(seen ~= ordered, type(watch()))
+print(MapValues(print, true)())
+function clear() print(value) end
+function publish(old) print(old) end
+value, source = 2, 4
+print(Reset(true))
+current, other = "left", "right"
+Exchange(true)
+print(current, other)
+hooks = {}
+function valid() return false end
+Make(function(k) return k == false end)
+print(hooks.read(), hooks.id())
+local saved
+local read = Rebind(function() return 5 end, function(n, step) saved = step end)
+print(saved(8), read())
+"#
+      ),
+      true,
+    ),
+    (
+      r#"
+function put()
+  do local x = false flag = x end
+  print(flag)
+  do local y = nil flag = y end
+  print(flag)
+  flag = nil
+  print(flag)
+  do local z = 42 flag = z end
+  print(flag)
+end
+put()
+"#,
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/captured_methods.lua"),
         r#"
 local src, dst = {}, {}
