@@ -1,4 +1,6 @@
 //! Raise recovered loop regions into statements.
+mod single_pass;
+
 use super::guards::{self, join_predicates, MAX_GUARD_SETUP};
 use super::lowering::{
   LowerRegion, LowerRetainedRange, RegionBounds, RegionInput, RegionOutput, RetainDeadBlock,
@@ -8,6 +10,7 @@ use super::{
   IterationCaptures, Lift, OptimizationLevel, Stmt,
 };
 use crate::bytecode::Operation;
+
 use crate::pass::Transform;
 use crate::registers::{range, Registers};
 use crate::structure::{
@@ -185,9 +188,10 @@ impl Lift<'_> {
     let has_entry_break = (self.optimization == OptimizationLevel::Roundtrip
       || scope.as_ref().is_some_and(|scope| scope.closes_after_test))
       && self.next_guard_test(head, latch).is_some_and(|test| {
-        self.target(test + 1) == Some(test + 3)
+        let at_tail = test + 3 == latch && self.target(test + 1) == Some(head);
+        (at_tail || self.target(test + 1) == Some(test + 3))
           && self.is_jump(test + 2)
-          && self.target(test + 2) == Some(exit)
+          && (self.target(test + 2) == Some(exit) || (at_tail && self.forwarded_latch_break(latch)))
       });
     Some(while_loop(body, scope, has_entry_break))
   }
@@ -307,6 +311,9 @@ impl Lift<'_> {
     depth: usize,
     threaded: bool,
   ) -> Option<(Stmt, usize)> {
+    if let Some(repeat) = self.literal_repeat(entry, end, depth) {
+      return Some(repeat);
+    }
     if let Some(latch) = self.retained_while_latch(entry, end) {
       if let Some(stmt) = self.try_lift_loop(|lift| lift.lift_while_latch(entry, latch, depth)) {
         return Some((stmt, latch + 1));
@@ -370,7 +377,9 @@ impl Lift<'_> {
       .loop_regions
       .get(&head)
       .is_some_and(|regions| regions.iter().all(|r| r.continuation() < exit));
-    if !shorter && !self.ends_in_return(latch) && self.plain_jump_target(latch - 1) != Some(exit) {
+    let tail_break =
+      self.plain_jump_target(latch - 1) == Some(exit) || self.forwarded_latch_break(latch);
+    if !shorter && !self.ends_in_return(latch) && !tail_break {
       return false;
     }
     (head + 1..latch - 1)
@@ -378,13 +387,26 @@ impl Lift<'_> {
       .any(|jump| self.target(jump) == Some(head) && self.is_jump(jump))
   }
 
+  // A loop ending an if arm has a jump over the else after its latch.
+  // Lua can thread a break straight to that same destination.
+  pub(super) fn forwarded_latch_break(&self, latch: usize) -> bool {
+    latch > 0
+      && self
+        .plain_jump_target(latch + 1)
+        .is_some_and(|join| join > latch + 1 && self.plain_jump_target(latch - 1) == Some(join))
+  }
+
+  // An iterator may share its first instruction with a nested loop
+  // whose exit is the iterator's next step.
+  fn loop_latch(&self, head: usize, end: usize) -> Option<usize> {
+    let outer = *self.loop_headers().get(&head)?;
+    let latch = outer.min(end.checked_sub(1)?);
+    (self.unconditional_back_edge(latch) == Some(head)).then_some(latch)
+  }
+
   fn retained_while_latch(&self, head: usize, end: usize) -> Option<usize> {
-    let latch = *self.loop_headers().get(&head)?;
-    (latch < end
-      && self.unconditional_back_edge(latch) == Some(head)
-      && self.threaded_latch(head, latch)
-      && !self.has_external_entry(head, latch + 1))
-    .then_some(latch)
+    let latch = self.loop_latch(head, end)?;
+    (self.threaded_latch(head, latch) && !self.has_external_entry(head, latch + 1)).then_some(latch)
   }
 
   pub(super) fn iterator_continuation(&self, entry: usize) -> Option<usize> {
@@ -408,12 +430,19 @@ impl Lift<'_> {
       return None;
     }
     let bindings = range(first, first + count);
-    let mut body = self.region(
-      region.body.start,
-      region.body.end,
-      depth,
-      Some(region.continuation),
-    )?;
+    let mut body = if let Some(body) = self
+      .iteration_with_continue(&region, first + count, depth)
+      .or_else(|| self.closed_iterator_body(&region, first + count, depth))
+    {
+      body
+    } else {
+      self.region(
+        region.body.start,
+        region.body.end,
+        depth,
+        Some(region.continuation),
+      )?
+    };
     if self.optimization == OptimizationLevel::Roundtrip {
       if let Some(reserved) =
         self.iteration_reserves_nil(region.body.start, region.body.end, bindings)
@@ -452,7 +481,7 @@ impl Lift<'_> {
     })
   }
 
-  fn try_lift_loop(&mut self, raise: impl FnOnce(&mut Self) -> Option<Stmt>) -> Option<Stmt> {
+  fn try_lift_loop<T>(&mut self, raise: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
     let saved_budget = self.graph_budget;
     let saved_nils = std::mem::take(&mut self.assignment_nils);
     let saved_base = self.entry_assignment_base;

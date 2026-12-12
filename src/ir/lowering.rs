@@ -85,7 +85,12 @@ impl Analyze<(&Lift<'_>, usize, usize, usize, Option<usize>)> for AnalyzeRegionB
       .filter(|ins| matches!(ins.operation, Operation::Jump))
       .and_then(|ins| ins.exit.jump())
       .filter(|&target| {
-        target > end
+        // In a captured repeat, the first closing jump is the successful
+        // until path. Explicit breaks bypass it and the unreachable latch.
+        let repeat_exit = Some(target) == loop_exit
+          && end + 3 == target
+          && lift.literal_repeat_latch(start, target) == Some(end + 2);
+        (target > end && !repeat_exit)
           || back_edge.is_some_and(|(head, latch)| {
             target == head
               && head < start
@@ -93,7 +98,10 @@ impl Analyze<(&Lift<'_>, usize, usize, usize, Option<usize>)> for AnalyzeRegionB
               && lift.unconditional_back_edge(end) == Some(head)
           })
       });
+    let forwarded_exit = loop_exit
+      .filter(|&exit| back_edge.is_some() && exit == end + 1 && lift.forwarded_latch_break(end));
     let exit_targets = graph_exit
+      .or(forwarded_exit)
       .map(|exit| lift.exit_targets(exit))
       .unwrap_or_default();
     RegionBounds {

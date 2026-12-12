@@ -493,7 +493,13 @@ impl Lift<'_> {
         Stmt::If(test.predicate, vec![Stmt::Break], Vec::new()),
       ));
     }
-    if jump > end {
+    // A 5.2 break can share the loop's final close. Its nonzero
+    // jump level distinguishes it from a plain jump to the join.
+    let closing_break = jump == end
+      && Some(end) == loop_exit
+      && self.f.version() == LuaVersion::Lua52
+      && matches!((self.ins(last + 1), self.ins(end)), (Some((22, level, ..)), Some((35, base, ..))) if level == base + 1);
+    if jump > end || closing_break {
       return self.lift_conditional_break(test, bounds);
     }
     if jump <= last {

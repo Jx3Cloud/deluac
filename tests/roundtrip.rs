@@ -2630,7 +2630,7 @@ fn scoped_field_assignments_release_receivers_and_keep_close_bases() -> Result<(
 }
 
 #[test]
-fn solver_reuses_a_continuation_after_branch_local_updates() -> Result<()> {
+fn reuses_a_continuation_after_branch_local_updates_without_search() -> Result<()> {
   let sample = r#"
     function Scan(source, skip, emit)
       local pos = 0
@@ -2668,18 +2668,7 @@ fn solver_reuses_a_continuation_after_branch_local_updates() -> Result<()> {
     assert(result == "kept,first,second")
     return result
   "#;
-  check(sample, exercise, &[])?;
-  let lua = Lua::new();
-  let original = lua.load(sample).into_function()?.dump(true);
-  let chunk = Chunk::decode(&original)?;
-  let solved = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
-  let source = String::from_utf8(solved.source)?;
-  assert!(solved.solved, "{source}");
-  compare_executable(&chunk.main, &solved.compiled.main, &source);
-  assert_eq!(run(source.as_bytes(), exercise)?, run(&original, exercise)?);
-  Ok(())
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -2782,6 +2771,17 @@ fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
   }
   sample.push_str("}\nsink.large = data\nreturn sink\n");
   check_executable_roundtrip(&sample)
+}
+
+#[test]
+fn preserves_single_pass_loops_and_captured_iterator_bindings() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/single_pass_loops.lua"),
+    concat!(
+      include_str!("roundtrip/single_pass_loops_checks.lua"),
+      "\nreturn tostring(text)"
+    ),
+  )
 }
 
 #[test]
