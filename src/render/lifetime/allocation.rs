@@ -156,6 +156,16 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
     {
       return Some(*dst)
     }
+    // A merged LOADNIL can span a retiring slot and a new one.
+    [Expr::Reg(first), ..]
+      if available.contains(*first)
+        && matches!(from.as_slice(), [Expr::Nil])
+        && stmt
+          .local_initializer()
+          .is_some_and(|slots| slots & !available != Registers::EMPTY) =>
+    {
+      return Some(*first)
+    }
     [_, _, ..] => return stmt.call_initializer()?.iter().next(),
     [Expr::Reg(_) | Expr::Up(_) | Expr::Global(_)] => {}
     [Expr::Field(table, key)]
@@ -175,6 +185,31 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
     [Expr::Binary("..", _, _, Some(base))] => Some(*base),
     [value @ Expr::Field(..)] => field_receiver_frame(value),
     _ => operand_frame_base(stmt),
+  }
+}
+
+// Both slots are already occupied. The next declaration reuses the
+// upper slot, so the preceding initializer can start a new scope below it.
+fn adjacent_rebinding(stmt: &Stmt, next: &Stmt, available: Registers) -> Option<usize> {
+  let Stmt::Set(to, from) = stmt else {
+    return None;
+  };
+  let ([Expr::Reg(dst)], [value]) = (to.as_slice(), from.as_slice()) else {
+    return None;
+  };
+  if !available.contains(*dst) || !available.contains(*dst + 1) {
+    return None;
+  }
+  match value {
+    Expr::Nil if next.table_destination() == Some(*dst + 1) => Some(*dst),
+    Expr::Closure { base, .. }
+      if base == dst
+        && matches!(next, Stmt::Set(_, values) if matches!(values.as_slice(), [Expr::Nil]))
+        && next.local_initializer()?.iter().next() == Some(*dst + 1) =>
+    {
+      Some(*dst)
+    }
+    _ => None,
   }
 }
 
@@ -317,11 +352,14 @@ impl Allocation {
     available: Registers,
     search: bool,
   ) -> Self {
-    if let Some(base) = direct_frame(stmt, n, available).or_else(|| {
-      next
-        .and_then(|next| result_frame_after_break(stmt, next))
-        .filter(|&r| available.contains(r))
-    }) {
+    if let Some(base) = direct_frame(stmt, n, available)
+      .or_else(|| adjacent_rebinding(stmt, next?, available))
+      .or_else(|| {
+        next
+          .and_then(|next| result_frame_after_break(stmt, next))
+          .filter(|&r| available.contains(r))
+      })
+    {
       return Allocation {
         candidates: slot(base),
         confirmed: Some(base),

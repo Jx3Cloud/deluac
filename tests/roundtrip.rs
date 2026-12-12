@@ -2774,6 +2774,17 @@ fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
 }
 
 #[test]
+fn releases_call_results_and_splits_nil_declarations_at_scope_exits() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/branch_local_lifetimes.lua"),
+    concat!(
+      include_str!("roundtrip/branch_local_lifetimes_checks.lua"),
+      "\nreturn tostring(reason)"
+    ),
+  )
+}
+
+#[test]
 fn preserves_single_pass_loops_and_captured_iterator_bindings() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/single_pass_loops.lua"),

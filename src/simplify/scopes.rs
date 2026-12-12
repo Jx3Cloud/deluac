@@ -722,6 +722,14 @@ pub(super) fn preserves_declaration_frame(
   };
   match stmt {
     Stmt::Set(to, values) => {
+      // A call staged above the frame can update several existing
+      // locals through the following copies without redeclaring them.
+      if to.len() > 1
+        && to.iter().all(|target| matches!(target, RetainedLocal(_)))
+        && matches!(values.as_slice(), [Spread(value)] if matches!(value.as_ref(), Call(..) | Method(..)))
+      {
+        return values.iter().all(above);
+      }
       to.iter().enumerate().all(|(index, target)| match target {
         // A copy from above the frame assigns to an already active local.
         RetainedLocal(slot) if locals.contains(*slot) && try_capture_scopes => true,

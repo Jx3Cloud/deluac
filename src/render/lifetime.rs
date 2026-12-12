@@ -141,6 +141,7 @@ fn select_exits<'a>(
   mut choose: Option<impl FnMut(&Stmt, LayoutChoice) -> bool>,
 ) -> Option<ScopeExits<'a>> {
   let mut exits = Vec::new();
+  let mut split = Vec::new();
   let mut last_end = 0;
   let mut bound = outer;
   let mut retired = Registers::EMPTY;
@@ -166,14 +167,20 @@ fn select_exits<'a>(
         }
         let start = last_end + offset;
         let choice = layout(base);
-        // Only infer a scope for a binding introduced by an assignment.
-        // A register first used in a branch could be private to it.
         let automatic = matches!(choice, LayoutChoice::ShortenScope(_))
-          && matches!(steps[start].statement, Some(Stmt::Set(..)))
+          && steps[start].introduces_locals(released, anchor)
           && confirmed == Some(base);
         let change = choose.as_mut().is_some_and(|choose| choose(anchor, choice));
         if automatic != change {
-          exits.push(start..end);
+          // Lua can combine adjacent nil declarations across a do
+          // boundary. Keep the lower slots in the enclosing block.
+          let keep = steps[start].bindings & !released;
+          if keep != Registers::EMPTY {
+            steps[start].bindings &= released;
+            steps[start].statement = None;
+            split.push((start, keep));
+          }
+          exits.push(start + split.len()..end + split.len());
           last_end = end;
           bound &= !released;
           // An earlier binding cannot move inside a later, disjoint scope.
@@ -190,6 +197,17 @@ fn select_exits<'a>(
     }
     bound |= steps[end].bindings;
     retired &= !steps[end].bindings;
+  }
+  // Insert after planning so the indices of later anchors stay stable.
+  for (start, bindings) in split.into_iter().rev() {
+    steps.insert(
+      start,
+      Step {
+        bindings,
+        statement: None,
+        initializers: Vec::new(),
+      },
+    );
   }
   (!exits.is_empty()).then_some(ScopeExits { steps, exits })
 }
@@ -233,6 +251,26 @@ pub(super) enum ScopeStep<'a> {
 }
 
 impl Step<'_> {
+  fn introduces_locals(&self, released: Registers, anchor: &Stmt) -> bool {
+    match self.statement {
+      Some(Stmt::Set(..)) => true,
+      // Lua 5.1 can omit nil initialization at function entry.
+      None => matches!(anchor, Stmt::Set(_, values) if matches!(values.as_slice(), [Expr::Nil])),
+      // Both arms must initialize the same local before it is read.
+      Some(Stmt::If(_, yes, no)) => matches!((yes.as_slice(), no.as_slice()),
+        ([a], [b]) if a.local_initializer() == Some(released) && b.local_initializer() == Some(released)),
+      _ => false,
+    }
+  }
+
+  fn nil_declaration(&self) -> bool {
+    self.initializers.is_empty()
+      && self.statement.is_none_or(|stmt| {
+        stmt.local_initializer() == Some(self.bindings)
+          && matches!(stmt, Stmt::Set(_, values) if matches!(values.as_slice(), [Expr::Nil]))
+      })
+  }
+
   pub fn plan<'a>(
     &'a self,
     n: &Node,
@@ -915,8 +953,18 @@ fn scope_start(body: &[Step<'_>], released: Registers) -> Option<usize> {
   let start = body
     .iter()
     .position(|step| step.bindings & released != Registers::EMPTY)?;
-  let conflicts = body[start..].iter().any(|step| {
-    step.bindings & !released != Registers::EMPTY
+  if body[start].bindings & !released != Registers::EMPTY
+    && (!body[start].nil_declaration()
+      || !body[start + 1..].iter().any(|step| {
+        step
+          .statement
+          .is_some_and(|stmt| stmt.free_registers() & released != Registers::EMPTY)
+      }))
+  {
+    return None;
+  }
+  let conflicts = body[start..].iter().enumerate().any(|(index, step)| {
+    index != 0 && step.bindings & !released != Registers::EMPTY
       // Closing a captured outer local also introduces a fresh binding.
       // That binding must remain visible after this scope.
       || matches!(step.statement, Some(Stmt::Close { slots, .. }) if *slots & !released != Registers::EMPTY)

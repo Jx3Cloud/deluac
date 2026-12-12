@@ -1,6 +1,9 @@
 //! Recover consecutive lexical bindings that use the same register frame.
 
-use super::allocation::{guard_call_at, guarded_return_base, operand_frame_base};
+use super::allocation::{
+  branch_local_frame, first_test, guard_call_at, guard_call_base, guarded_return_base,
+  operand_frame_base,
+};
 use super::scopes::preserves_declaration_frame;
 use super::{before, captures, live_in};
 use crate::ir::{Expr, LocalScopeEnd, Stmt};
@@ -192,8 +195,18 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
                   return None;
                 };
                 let previous = declarations.get(*base).copied().flatten()?;
+                let next=body.get(index+1)?;
+                // A chained lookup needs a fresh receiver slot. The
+                // adjacent local has ended when the result is tested
+                // in the lower slot before any intervening statement.
+                let nested = matches!(values.as_slice(), [Expr::Field(table, _)]
+                  if matches!(table.as_ref(), Expr::Global(_) | Expr::Up(_) | Expr::Field(..)));
+                if nested && index>previous.at+1 && declarations.get(*base+1).is_some_and(Option::is_some) &&
+                  matches!(next, Stmt::If(test, ..) if matches!(first_test(test), Expr::Reg(r) | Expr::RetainedLocal(r) if r == base)) {
+                   return Some(*base);
+                }
                 (previous.bindings.count() > 1
-                  && operand_frame_base(body.get(index + 1)?) == Some(*base + 1))
+                  && operand_frame_base(next) == Some(*base + 1))
                 .then_some(*base)
               })
           } else {
@@ -251,14 +264,21 @@ fn concat_frame(statement: &Stmt) -> Option<usize> {
 }
 
 fn guarded_operand_frame(statement: &Stmt) -> Option<usize> {
-  let Stmt::If(
-    test @ (Expr::Reg(_) | Expr::RetainedLocal(_) | Expr::Binary("and" | "or", ..)),
-    yes,
-    no,
-  ) = statement
-  else {
+  let Stmt::If(test, yes, no) = statement else {
     return None;
   };
+  if let Some(base) = guard_call_base(first_test(test))
+    .filter(|&base| test.reads() & !Live::below(base) == Live::EMPTY)
+    .or_else(|| branch_local_frame(test, yes, no))
+  {
+    return Some(base);
+  }
+  if !matches!(
+    test,
+    Expr::Reg(_) | Expr::RetainedLocal(_) | Expr::Binary("and" | "or", ..)
+  ) {
+    return None;
+  }
   let [guarded] = yes.as_slice() else {
     return None;
   };
@@ -419,6 +439,7 @@ fn uses_higher_frame(statement: &Stmt, top: usize) -> bool {
     .is_some_and(|frame| frame >= top)
     || matches!(statement, Stmt::Set(_, values) if matches!(values.as_slice(), [Expr::Closure { base, .. }] if *base >= top))
     || match statement {
+      Stmt::While(setup, test, body, _) => guard_call_at(test, top) || uses(setup) || uses(body),
       Stmt::If(test, yes, no) => guard_call_at(test, top) || uses(yes) || uses(no),
       Stmt::ElseIf(arms, tail) => uses(tail) || arms.iter().any(|(_, arm)| uses(arm)),
       Stmt::Locals(_, body, _) => uses(body),

@@ -36,15 +36,48 @@ pub(crate) fn operand_frame_base(statement: &Stmt) -> Option<usize> {
 // to test a local. Ignore arms without evidence, and reject conflicting
 // bases. Scope recovery may already have wrapped the first statement.
 pub(crate) fn first_arm_frame(yes: &[Stmt], no: &[Stmt]) -> Option<usize> {
-  let mut arms = [yes, no].into_iter().filter_map(|arm| {
-    let mut first = arm.first()?;
-    while let Stmt::Locals(_, body, _) = first {
-      first = body.first()?;
+  common_arm_frame(yes, no, false)
+}
+
+// Only infer fresh locals when the test itself needs no temporary.
+// A field lookup in the guard could otherwise occupy the candidate slot.
+pub(super) fn branch_local_frame(test: &Expr, yes: &[Stmt], no: &[Stmt]) -> Option<usize> {
+  let base = common_arm_frame(yes, no, true)?;
+  lower_test(test, base, Live::EMPTY).then_some(base)
+}
+
+fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usize> {
+  let mut arms = [yes, no].into_iter().filter_map(|mut arm| {
+    while let [Stmt::Locals(_, body, _), ..] = arm {
+      arm = body;
     }
-    // A concatenation stages its operands before assigning the result.
+    let (first, tail) = arm.split_first()?;
+    if let Stmt::If(guard, yes, no) = first {
+      return first_arm_frame(yes, no)
+        .filter(|&base| guard.reads() & !Live::below(base) == Live::EMPTY);
+    }
     if let Stmt::Set(to, values) = first {
-      if let ([Reg(_)], [Binary("..", _, _, base)]) = (to.as_slice(), values.as_slice()) {
-        return *base;
+      if let ([Reg(dst)], [value]) = (to.as_slice(), values.as_slice()) {
+        match value {
+          Binary("..", _, _, base) => return *base,
+          Binary(_, left, _, _) if infer_locals => {
+            if let Call(.., base) | Method(.., base) = left.as_ref() {
+              return Some(*base);
+            }
+          }
+          K(_) | Nil | Bool(_) if infer_locals => {
+            // A literal can introduce a branch local. Require the next
+            // allocation just above it and a later read of its value.
+            let next = match tail.first()? {
+              Stmt::If(_, yes, no) => first_arm_frame(yes, no),
+              stmt => operand_frame_base(stmt),
+            };
+            return (next == Some(*dst + 1)
+              && super::before(tail, Live::EMPTY, Live::EMPTY).contains(*dst))
+            .then_some(*dst);
+          }
+          _ => {}
+        }
       }
     }
     operand_frame_base(first)

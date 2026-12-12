@@ -149,9 +149,11 @@ fn test_frame(statement: &Stmt) -> Option<usize> {
   let Stmt::If(test, yes, no) = statement else {
     return None;
   };
-  guard_call_base(first_test(test)).or_else(|| {
-    first_arm_frame(yes, no).filter(|&base| test.reads() & !Live::below(base) == Live::EMPTY)
-  })
+  guard_call_base(first_test(test))
+    .or_else(|| super::allocation::branch_local_frame(test, yes, no))
+    .or_else(|| {
+      first_arm_frame(yes, no).filter(|&base| test.reads() & !Live::below(base) == Live::EMPTY)
+    })
 }
 
 pub(crate) fn scope_initializers(
