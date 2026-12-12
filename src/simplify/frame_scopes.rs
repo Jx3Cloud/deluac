@@ -5,7 +5,7 @@ use super::scopes::preserves_declaration_frame;
 use super::{before, captures, live_in};
 use crate::ir::{Expr, LocalScopeEnd, Stmt};
 use crate::pass::{Analyze, Plan, Transform};
-use crate::registers::{range, Registers as Live};
+use crate::registers::{range, slot, Registers as Live};
 use std::ops::Range;
 
 pub(super) struct RecoverFrameScopes {
@@ -315,7 +315,12 @@ impl PlanFrameScopes {
     {
       return None;
     }
-    let later_bindings = if computed_frame || self.table_reuse.is_some() {
+    // A table and an adjacent local can share the same inner scope.
+    // Track both until the next allocation reuses the table's slot.
+    let nested_declarations = self.roundtrip
+      && matches!(values.as_slice(), [Expr::Table { .. }])
+      && uses.first().and_then(Stmt::local_initializer) == Some(slot(top));
+    let later_bindings = if computed_frame || self.table_reuse.is_some() || nested_declarations {
       let declarations = frame_declarations(declaration, top, uses)?;
       // Computed initializers can occupy registers that look like
       // temporary writes. Require an allocation above all the inferred

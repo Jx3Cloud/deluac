@@ -687,6 +687,22 @@ impl Lift<'_> {
     let local_target = |target| bounds.target(target);
     if test.is_single() {
       test.predicate = self.branch_predicate(test.last)?;
+      // A false edge back to the loop header skips the assignment. A
+      // short-circuit expression would join at the loop's closing jump.
+      if self.optimization == OptimizationLevel::Roundtrip
+        && test.raw_jump < test.first
+        && test.jump == fall + 1
+      {
+        let tested = match &mut test.predicate {
+          Expr::Unary(UnaryOp::Not, inner) => inner.as_mut(),
+          value => value,
+        };
+        if let Expr::Reg(reg) = tested {
+          if self.graph.value_destination(fall) == Some(*reg) {
+            *tested = Expr::RetainedLocal(*reg);
+          }
+        }
+      }
     }
     let budget = self.graph_budget;
     if self

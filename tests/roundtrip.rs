@@ -5297,7 +5297,7 @@ fn callback_call_frames_end_before_later_locals_reuse_their_slots() -> Result<()
     for i = #result, 1, -1 do result[i].action() end
     return table.concat(trace, ",")
   "#;
-  check_solved_roundtrip(&sample, exercise)
+  check_without_search(&sample, exercise)
 }
 
 #[test]
@@ -18209,6 +18209,67 @@ fn recovers_parallel_field_results_across_lower_register_writes() -> Result<()> 
     return 'checked'
     "#;
   check_without_search(&sample, exercise)
+}
+
+#[test]
+fn keeps_loop_tests_and_captured_initializers_in_their_lexical_scopes() -> Result<()> {
+  let sample = include_str!("corpus/fixtures/loop_bindings.lua");
+  check_without_search(
+    sample,
+    r#"
+      assert(FindValue("abc 123", {"x", "(%d+)"}) == "123")
+      assert(FindValue("abc 123", {"%a+", "x"}) == nil)
+      local items = {7, 4}
+      local function take() return table.remove(items) end
+      assert(Drain(take, 3) == 7 and Drain(take, 5) == 5)
+      local read
+      Replace(1, 11)
+      Release(1, function(callback) read = callback end)
+      Release(1, error)
+      Replace(1, 12)
+      assert(read() == 11)
+      Schedule(false, error, 1)
+      Schedule(true, function(callback)
+        assert(callback() == nil)
+        read = callback
+      end, 13)
+      assert(read() == 13)
+      arg = {"command"}
+      return Commands()
+    "#,
+  )
+}
+
+#[test]
+fn accesses_the_global_arg_under_a_variadic_parent() -> Result<()> {
+  // A chunk built without the Lua 5.1 compatibility table can reference
+  // the global even where recompilation would create an implicit local.
+  let lua = Lua::new();
+  let sample = "function Parent(...) return cmd[1], function() return cmd[2] end end";
+  let mut chunk = Chunk::decode(&lua.load(sample).into_function()?.dump(true))?;
+  fn change_global(f: &mut Function) {
+    for constant in &mut f.constants {
+      if let Constant::String(name) = constant {
+        if name == b"cmd\0" {
+          *name = b"arg\0".to_vec();
+        }
+      }
+    }
+    f.children.iter_mut().for_each(change_global);
+  }
+  change_global(&mut chunk.main);
+  let exercise = r#"
+    arg = {"global", "child"}
+    local direct, read = Parent("local", "hidden")
+    return direct .. "/" .. read()
+  "#;
+  assert_eq!(run(&chunk.encode(chunk.layout)?, exercise)?, "global/child");
+  for level in [OptimizationLevel::Roundtrip, OptimizationLevel::Readable] {
+    let mut source = Vec::new();
+    reconstruct_with_optimization(&chunk, &mut source, level)?;
+    assert_eq!(run(&source, exercise)?, "global/child");
+  }
+  Ok(())
 }
 
 #[test]

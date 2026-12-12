@@ -55,6 +55,7 @@ struct RegisterFrame {
 
 #[derive(Clone)]
 struct Scope {
+  implicit_arg: bool,
   regs: Vec<String>,
   unread_names: Rc<[Option<String>]>,
   cells: HashMap<usize, String>,
@@ -302,7 +303,7 @@ impl Render<'_> {
     self.choices.as_mut()?.choose(stmt, layout)
   }
 
-  fn scope(&self, node: &Node, up: Vec<Binding>) -> Scope {
+  fn scope(&self, node: &Node, up: Vec<Binding>, implicit_arg: bool) -> Scope {
     let mut used = reserved_names(node);
     used.extend(up.iter().map(|u| u.name().to_owned()));
     let f = node.f;
@@ -375,6 +376,7 @@ impl Render<'_> {
       .windows(2)
       .any(|pair| pair.iter().all(|word| word & 63 == 35));
     Scope {
+      implicit_arg,
       regs,
       unread_names,
       cells,
@@ -390,9 +392,9 @@ impl Render<'_> {
     self.out.push_str(s);
     self.out.push('\n')
   }
-  fn global(&mut self, node: &Node, k: usize) -> Result<String> {
+  fn global(&mut self, node: &Node, k: usize, scope: &Scope) -> Result<String> {
     if let Some(n) = global_name(node.f, k) {
-      if !RESERVED.contains(&n) {
+      if !RESERVED.contains(&n) || n == "arg" && !scope.implicit_arg {
         return Ok(n.into());
       }
     }
@@ -467,7 +469,7 @@ impl Render<'_> {
         }
       }
     }
-    let scope = self.scope(child, up);
+    let scope = self.scope(child, up, s.implicit_arg || compatibility_arg(child));
     let buffer = std::mem::take(&mut self.out);
     if !frozen.is_empty() {
       writeln!(self.out, "(function({})", frozen.join(", "))?;
@@ -507,7 +509,7 @@ impl Render<'_> {
           lua_literal(value, self.layout, self.encoding)
         }
       }
-      Global(k) => self.global(n, *k)?,
+      Global(k) => self.global(n, *k, s)?,
       Bool(v) => v.to_string(),
       Nil | PaddedNil => "nil".into(),
       Varargs => "...".into(),
@@ -908,12 +910,14 @@ impl Render<'_> {
           Some(lifetime::LocalBlock::Shortened(exits)) => {
             return self.write_scope_exits(exits, n, s, id, level);
           }
-          Some(lifetime::LocalBlock::Deferred(index)) => {
-            deferred = self.block_statements(&body[..index], n, s, id, level, true)?;
-            scope = &deferred;
-            body = &body[index..];
-          }
           None => {}
+        }
+      }
+      if self.optimization == OptimizationLevel::Roundtrip {
+        if let Some(index) = lifetime::deferred_initializer(body, *slots) {
+          deferred = self.block_statements(&body[..index], n, s, id, level, true)?;
+          scope = &deferred;
+          body = &body[index..];
         }
       }
       let (inner, rest) =
@@ -2012,7 +2016,7 @@ impl Render<'_> {
       let up = (0..n.f.signature[0])
         .map(|i| Binding::Value(format!("__lua_up[{i}][1][__lua_up[{i}][2]]")))
         .collect();
-      let scope = self.scope(n, up);
+      let scope = self.scope(n, up, compatibility_arg(n));
       self.line(0, &format!("functions[\"{id}\"] = function(__lua_up)"));
       self.line(1, &format!("return function({})", params(n, &scope)));
       self.body(n, &scope, id, 2)?;
@@ -2025,6 +2029,12 @@ impl Render<'_> {
     Ok(())
   }
 }
+// Lua 5.1 may introduce an implicit `arg` in a variadic function. Its
+// lexical children inherit the same shadow of the global, unlike a script.
+fn compatibility_arg(n: &Node) -> bool {
+  n.f.version() == LuaVersion::Lua51 && n.f.signature[2] & 2 != 0
+}
+
 const RESERVED: &[&str] = &[
   "H",
   "functions",
@@ -2322,11 +2332,16 @@ pub(super) fn write_node(
         }
       })
       .collect::<Vec<_>>();
-    let scope = r.scope(root, up.iter().cloned().map(Binding::Value).collect());
+    let wrapper = r.helpers || root.f.signature[1] > 0;
+    let scope = r.scope(
+      root,
+      up.iter().cloned().map(Binding::Value).collect(),
+      wrapper && compatibility_arg(root),
+    );
     if !up.is_empty() && !has_environment {
       r.line(0, &format!("local {}", up.join(", ")))
     }
-    if r.helpers || root.f.signature[1] > 0 {
+    if wrapper {
       r.line(
         0,
         &format!("local function __lua_main({})", params(root, &scope)),

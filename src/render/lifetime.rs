@@ -28,7 +28,6 @@ pub(super) enum LocalBlock<'a> {
     rest: &'a [Stmt],
   },
   Shortened(ScopeExits<'a>),
-  Deferred(usize),
 }
 
 pub(super) struct PlanLocalBlock<'stmt, 'context, 'code> {
@@ -73,11 +72,7 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Choose>
     if let Some(plan) = select_exits(steps, n, outer, LayoutChoice::ShortenScope, &mut choose)? {
       return Ok(Some(LocalBlock::Shortened(plan)));
     }
-    Ok(
-      deferred_initializer(body, *bindings, n)
-        .filter(|_| choose(statement, LayoutChoice::DeferLocals))
-        .map(LocalBlock::Deferred),
-    )
+    Ok(None)
   }
 }
 
@@ -691,19 +686,14 @@ fn allocations(stmt: &Stmt, n: &Node) -> Registers {
   }
 }
 
-fn deferred_initializer(body: &[Stmt], bindings: Registers, n: &Node) -> Option<usize> {
+// Delay the declaration until its entire group is initialized. The prefix
+// can reuse these slots for temporaries. A read, capture or partial write
+// before the initializer requires the original enclosing scope.
+pub(super) fn deferred_initializer(body: &[Stmt], bindings: Registers) -> Option<usize> {
   let first_use = body
     .iter()
     .position(|stmt| stmt.free_registers() & bindings != Registers::EMPTY)?;
-  if body[first_use].local_initializer() != Some(bindings) {
-    return None;
-  }
-  // At least one earlier expression actually uses a slot this declaration
-  // would reserve. Its original allocation is evidence of a later binding.
-  body[..first_use]
-    .iter()
-    .any(|stmt| allocations(stmt, n) & bindings != Registers::EMPTY)
-    .then_some(first_use)
+  (first_use > 0 && body[first_use].local_initializer() == Some(bindings)).then_some(first_use)
 }
 
 fn sequential_call_initializers(body: &[Stmt], bindings: Registers) -> Option<&[Stmt]> {

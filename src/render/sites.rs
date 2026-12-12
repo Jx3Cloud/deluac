@@ -149,7 +149,6 @@ pub(super) enum LayoutChoice {
   RetainGuardOperand(usize, usize, bool, usize),
   ContinueGuard(bool, usize),
   ContinueGuardThroughLoop(bool, usize),
-  DeferLocals,
   GuardFallback(usize, usize),
   InitializeGuardResult(bool, usize),
   IterationLocals,

@@ -665,14 +665,12 @@ fn scope_repeat(
   outside: Live,
   reservations: ScopeReservations,
 ) {
-  if let (None, Reg(register)) = (*base, test) {
-    let tested = slot(*register);
-    // The initializer runs before every test. A private binding can stay
-    // inside the repeat, including the until expression that reads it.
-    if tested & (outside | reservations.nil | reservations.captured) == Live::EMPTY
-      && body.first().and_then(Stmt::local_initializer) == Some(tested)
-    {
-      *base = Some(*register + 1);
+  // The first declaration is in scope for the until expression, even
+  // when it compares the private binding with a value from outside.
+  if base.is_none() && (reservations.keep_nil_declarations || matches!(test, Reg(_))) {
+    let tested = test.reads() & !(outside | reservations.nil | reservations.captured);
+    if tested != Live::EMPTY && body.first().and_then(Stmt::local_initializer) == Some(tested) {
+      *base = tested.iter().last().map(|r| r + 1);
     }
   }
   let inputs = test.reads() & !base.map_or(Live::EMPTY, Live::below);

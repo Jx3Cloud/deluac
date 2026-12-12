@@ -26,7 +26,7 @@ pub(super) fn keeps_nil_group(
     Stmt::For(index, ..) | Stmt::Each(index, ..) => {
       matches!(slots.last(), Some(Reg(last)) if index.checked_sub(3) == Some(*last + 1))
     }
-    Stmt::If(test, ..) => {
+    Stmt::If(test, ..) | Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => {
       let inputs = test.reads();
       slots
         .iter()

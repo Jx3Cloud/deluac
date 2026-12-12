@@ -274,6 +274,51 @@ print(step(true), step(false))"#,
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/loop_bindings.lua"),
+        r#"
+print(FindValue("abc 123", {"x", "(%d+)"}))
+print(FindValue("abc 123", {"%a+", "x"}))
+local items = {7, 4}
+local function take() return table.remove(items) end
+print(Drain(take, 3), Drain(take, 5))
+local read
+Replace(1, 11)
+Release(1, function(callback) read = callback end)
+Release(1, error)
+Replace(1, 12)
+arg = {"command"}
+print(read(), Commands())
+Schedule(false, error, 1)
+Schedule(true, function(callback)
+  print(callback())
+  read = callback
+end, 13)
+print(read())"#
+      ),
+      true,
+    ),
+    (
+      r#"function Collect(items, visit)
+  local result
+  do
+    local rows = {}
+    local index = 1
+    for _, item in ipairs(items) do
+      rows[index] = visit(item)
+      index = index + 1
+    end
+    result = rows
+  end
+  return visit(result)
+end
+print(Collect({3, 7}, function(item)
+  if type(item) == "table" then return table.concat(item, ",") end
+  return item + 1
+end))"#,
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/lexical_frames.lua"),
         r#"
 local callbacks = History({3, 5, 7}, false)
