@@ -998,6 +998,59 @@ fn remove_implicit_break_closes(body: &mut Vec<Stmt>, bindings: Live) {
   }
 }
 
+// A forward-declared function can be written directly into its local
+// (Lua 5.1) or created one slot above and then copied down (Lua 5.2).
+fn closure_assignment_start(prefix: &[Stmt], register: usize) -> Option<usize> {
+  let (last, before) = prefix.split_last()?;
+  let closure = |stmt: &Stmt, dst| {
+    matches!(stmt, Stmt::Set(to, from)
+      if to.as_slice() == [Reg(dst)] && matches!(from.as_slice(), [Closure { base, .. }] if *base == dst))
+  };
+  if closure(last, register) {
+    return Some(before.len());
+  }
+  (matches!(last, Stmt::Set(to, from)
+    if to.as_slice() == [Reg(register)] && from.as_slice() == [Reg(register + 1)])
+    && closure(before.last()?, register + 1))
+  .then(|| before.len() - 1)
+}
+
+// Walk back from the first capture. Each declaration must reserve its
+// slot before the closure assignment and share the same scope exit.
+fn forward_closures(
+  prefix: &[Stmt],
+  base: usize,
+  slots: Live,
+  first: usize,
+) -> Option<Vec<PreparedDeclarations>> {
+  let end = base + slots.count();
+  if slots == Live::EMPTY || slots != range(base, end) {
+    return None;
+  }
+  let mut next = prefix.len();
+  let mut groups = Vec::new();
+  for reg in (base..end).rev() {
+    let init = closure_assignment_start(&prefix[..next], reg)?.checked_sub(1)?;
+    let Stmt::Set(to, from) = &prefix[init] else {
+      return None;
+    };
+    if to.as_slice() != [Reg(reg)]
+      || !matches!(from.as_slice(), [RetainedInitializer(x)] if matches!(x.as_ref(), Nil))
+    {
+      return None;
+    }
+    groups.push(PreparedDeclarations {
+      start: init,
+      end: init + 1,
+      bindings: vec![bit(reg)],
+      setup: vec![Stmt::Set(to.clone(), from.clone())],
+    });
+    next = init;
+  }
+  groups.reverse();
+  (next == first).then_some(groups)
+}
+
 fn split_nil_initializer_at_close(body: &mut Vec<Stmt>, close: usize) -> Option<(usize, Live)> {
   let (prefix, tail) = body.split_at_mut(close);
   let [Stmt::Close {
@@ -1017,6 +1070,12 @@ fn split_nil_initializer_at_close(body: &mut Vec<Stmt>, close: usize) -> Option<
   let initializer = prefix[..first_capture]
     .iter()
     .rposition(|stmt| stmt.free_registers().contains(base))?;
+  let forward = closure_assignment_start(&prefix[..=initializer], base)
+    .and_then(|start| start.checked_sub(1))
+    .filter(|&start| {
+      matches!(&prefix[start], Stmt::Set(to, _) if to.last() == Some(&Reg(base)) && to.len() > 1)
+    });
+  let initializer = forward.unwrap_or(initializer);
   let Stmt::Set(targets, values) = &mut prefix[initializer] else {
     return None;
   };
@@ -1045,7 +1104,12 @@ fn split_nil_initializer_at_close(body: &mut Vec<Stmt>, close: usize) -> Option<
   let inner = targets.split_off(base - first);
   let bindings = range(base, base + inner.len());
   *value = RetainedInitializer(Box::new(Nil));
-  body.insert(initializer + 1, Stmt::Set(inner, vec![Nil]));
+  let init = if forward.is_some() {
+    RetainedInitializer(Box::new(Nil))
+  } else {
+    Nil
+  };
+  body.insert(initializer + 1, Stmt::Set(inner, vec![init]));
   Some((initializer + 1, bindings))
 }
 
@@ -1176,7 +1240,12 @@ fn analyze_close_scope(
       })
       .map(|index| (index, vec![slots]))
   };
-  let start = slots.contains(*base).then(single).flatten();
+  let mut prepared =
+    nil_prefix.and_then(|(first, _)| forward_closures(initializers, *base, slots, first));
+  let start = prepared
+    .as_ref()
+    .map(|groups| (groups[0].start, Vec::new()))
+    .or_else(|| slots.contains(*base).then(single).flatten());
   let start = start.or_else(|| {
     // An adjacent group of captures can stand alone when it begins at
     // the close base. A lower initializer can belong to the same block.
@@ -1187,7 +1256,6 @@ fn analyze_close_scope(
       .flatten()
       .filter(|(start, declarations)| start + declarations.len() == capture)
   });
-  let mut prepared = None;
   let start = start
     .or_else(|| {
       if !in_iteration && settings.optimization != OptimizationLevel::Roundtrip {

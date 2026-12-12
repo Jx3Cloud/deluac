@@ -2688,6 +2688,27 @@ fn solver_rebinds_a_register_after_its_closure_scope_ends() -> Result<()> {
 }
 
 #[test]
+fn preserves_forward_closures_across_a_merged_nil_declaration() -> Result<()> {
+  let sample = include_str!("corpus/fixtures/forward_closures.lua");
+  let exercise = r#"
+    local marker = {}
+    assert(Select(marker, true) == marker and Select(marker, false) == false)
+    local read, value = Readers(4)
+    assert(value == 14)
+    local other = Readers(1)
+    local left, right = read(10)
+    assert(left == 18 and right == 2 and other(10) == 12)
+    local current, offset = Open(3)()
+    assert(current == 3 and offset == 6)
+    local sum, n = Recursive()
+    assert(sum(n) == 15)
+    return tostring(sum(4))
+  "#;
+  check_executable_roundtrip(sample)?;
+  check(sample, exercise, &[])
+}
+
+#[test]
 fn reserves_nil_locals_below_a_series_of_closures() -> Result<()> {
   let sample = r#"
     function MakeReaders()

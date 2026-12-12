@@ -241,6 +241,18 @@ fn stock_compiler_and_vm_preserve_evaluation_order_and_scope() -> Result<()> {
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
     (
+      concat!(
+        include_str!("corpus/fixtures/forward_closures.lua"),
+        r#"
+local read, value = Readers(4)
+print(Select(value, true), Select(value, false), read(10))
+print(Open(3)())
+local sum, n = Recursive()
+print(sum(n))"#
+      ),
+      true,
+    ),
+    (
       r#"function Read(row)
   local a, b
   do

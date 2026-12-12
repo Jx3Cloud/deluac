@@ -7,7 +7,7 @@ use super::lowering::RegionBounds;
 use super::origins::{OperandGroup, StatementOrigins};
 use super::prototype::entry_local_slots;
 use super::{regs, Capture, Expr, Lift, Stmt};
-use crate::bytecode::{Arity, BlockInstruction, Exit, Operation, Values};
+use crate::bytecode::{Arity, BlockInstruction, Exit, Operation, RegisterValue, Values};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, Registers};
 use crate::source::OptimizationLevel;
@@ -208,10 +208,17 @@ impl<'code> Lift<'code> {
     // Inlining a return can release the slot of an assigned local.
     let updated_local = self.optimization == OptimizationLevel::Roundtrip
       && single
-      && (pc
-        .checked_sub(1)
-        .is_some_and(|prev| self.write_inputs_above(prev, base) != Registers::EMPTY)
-        || assigned_closure(body, base));
+      && (pc.checked_sub(1).is_some_and(|prev| {
+        // A single result can return a lower local directly. Copying it
+        // up first identifies a distinct binding unless a jump skips the copy.
+        self.write_inputs_above(prev, base) != Registers::EMPTY
+          || self.graph.lift(prev).is_ok_and(|copy| {
+            matches!(copy.operation, Operation::Load {
+              destination, value: RegisterValue::Copy(source)
+            } if destination == base && source < base)
+              && !self.has_external_entry(prev, pc + 1)
+          })
+      }) || assigned_closure(body, base));
     let stored_choice = self.optimization == OptimizationLevel::Roundtrip
       && single
       && AnalyzeReturnedChoice.analyze(ReturnedChoiceInput {

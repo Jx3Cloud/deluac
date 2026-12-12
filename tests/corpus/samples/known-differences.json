@@ -188,7 +188,6 @@
       "lapis/lapis/db/sqlite/model.lua",
       "lapis/lapis/flow.lua",
       "lapis/lapis/moonscript/widget_optimizer.lua",
-      "lapis/lapis/session.lua",
       "lapis/lapis/spec/shared.lua",
       "lapis/lapis/views/error.lua",
       "lapis/lapis/views/layout.lua",
@@ -208,16 +207,6 @@
       "neogit/lua/neogit/lib/color.lua",
       "neotest/lua/neotest/lib/file/init.lua",
       "neotest/lua/neotest/lib/subprocess.lua",
-      "nui.nvim/lua/nui/input/init.lua",
-      "nui.nvim/lua/nui/layout/init.lua",
-      "nui.nvim/lua/nui/line/init.lua",
-      "nui.nvim/lua/nui/menu/init.lua",
-      "nui.nvim/lua/nui/popup/border.lua",
-      "nui.nvim/lua/nui/popup/init.lua",
-      "nui.nvim/lua/nui/split/init.lua",
-      "nui.nvim/lua/nui/table/init.lua",
-      "nui.nvim/lua/nui/text/init.lua",
-      "nui.nvim/lua/nui/tree/init.lua",
       "nvim-cmp/lua/cmp/utils/char.lua",
       "nvim-cmp/lua/cmp/utils/misc.lua",
       "onedark.nvim/lua/onedark/highlights.lua",
@@ -873,8 +862,8 @@
     ]
   },
   {
-    "prototypes": ["main","main.4","main.4.3","main.6"],
-    "counts": {"signature":1,"instructions":4,"constants":0,"child_count":0},
+    "prototypes": ["main.4","main.4.3","main.6"],
+    "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
     "samples": [
       "lapis/lapis/spec/request.lua"
     ]

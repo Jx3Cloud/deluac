@@ -78,15 +78,23 @@ impl Analyze<(&Lift<'_>, usize, Range<usize>)> for AnalyzeNilStatementFrame {
     {
       return frame.end <= self.end && !lift.has_external_entry(clear, frame.end);
     }
+    // A self-capture can start an inner scope in just the last slot.
+    // Keep a merged clear splittable until the close is recovered.
+    if matches!(frame.operation, Operation::Closure { target, bindings, .. }
+      if target == base && (slots.len() == 1 || !bindings.iter().any(
+        |binding| matches!(binding, Ok(Capture::Local(r)) if r + 1 == base))))
+      && lift.graph.lift(frame.end).is_ok_and(|copy| {
+        matches!(copy.operation, Operation::Load {
+          destination, value: RegisterValue::Copy(source)
+        } if source == base && destination + 1 == base)
+          && copy.end <= self.end
+          && !lift.has_external_entry(clear, copy.end)
+      })
+    {
+      return true;
+    }
     if slots.len() == 1 {
-      return matches!(frame.operation, Operation::Closure { target, .. } if target == base)
-        && lift.graph.lift(frame.end).is_ok_and(|copy| {
-          matches!(copy.operation, Operation::Load {
-            destination, value: RegisterValue::Copy(source)
-          } if source == base && destination == slots.start)
-            && copy.end <= self.end
-            && !lift.has_external_entry(clear, copy.end)
-        });
+      return false;
     }
     // The next statement starts above the entire declaration. Its
     // allocation still needs the slots whose nil values are unused.
