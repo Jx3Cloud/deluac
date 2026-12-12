@@ -94,6 +94,7 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
     (frontier
       .analyze((lift, &[next]))
       .or_else(|| self.stored_choice_base(lift, next))
+      .or_else(|| lift.closure_frame_base(next, self.end))
       == Some(source + 1))
     .then_some(source)
   }

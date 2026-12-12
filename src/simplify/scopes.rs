@@ -822,6 +822,7 @@ fn prepare_close_declarations(
             if *dst >= captured_end
               && slots.contains(*dst)
               && (matches!(value, K(_) | Bool(_) | Nil)
+                || matches!(value, RetainedInitializer(v) if matches!(v.as_ref(), Nil))
                 || matches!(value, Closure { base, .. } if base == dst)
                 || matches!(value, Field(receiver, key)
                   if matches!(receiver.as_ref(), Reg(slot) | RetainedLocal(slot) if slot < dst)

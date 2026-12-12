@@ -16828,8 +16828,11 @@ fn list_constructor_does_not_keep_slots_reserved_for_a_later_recursive_local() -
 
 #[test]
 fn field_function_declarations_keep_captured_receivers_and_shared_handlers() -> Result<()> {
+  // A local function stored into the first field still occupies its slot
+  // when the compiler allocates the second closure above it.
+  let sample = include_str!("corpus/fixtures/field_functions.lua");
   check(
-    include_str!("corpus/fixtures/field_functions.lua"),
+    sample,
     r#"
       local target, stored, trace = {}, {}, {}
       local original = setmetatable({}, {__newindex=function(self, key, fn)
@@ -16847,6 +16850,17 @@ fn field_function_declarations_keep_captured_receivers_and_shared_handlers() -> 
       assert(registered() == callbacks)
       return table.concat(trace)
     "#,
+    &[".OnScore = ", ".OnReset("],
+  )?;
+  check_executable_roundtrip(sample)?;
+  check(
+    r#"
+      function InstallDirect(owner)
+        function owner.OnScore() return owner end
+        function owner.OnReset() return owner end
+      end
+    "#,
+    "local t = {} InstallDirect(t) assert(t.OnScore() == t and t.OnReset() == t) return 'ok'",
     &[".OnScore(", ".OnReset("],
   )
 }
@@ -30741,4 +30755,28 @@ fn a_guarded_call_releases_its_results_before_new_captures() -> Result<()> {
     return function() return a, b end
   "#,
   )
+}
+
+#[test]
+fn vararg_frames_reserve_implicit_nil_slots_above_parameters() -> Result<()> {
+  for sample in [
+    "local x; x = get().name; return x",
+    "local x; x = table.name; return x",
+    "function run(...) local x; x = get().name; return x(...) end",
+  ] {
+    check_executable_roundtrip(sample)?;
+  }
+  Ok(())
+}
+
+#[test]
+fn preserve_forward_declarations_before_assigning_a_closure() -> Result<()> {
+  for sample in [
+    "local a = print local f f = function() return a() end return f",
+    "local a = print local f f = function() return a() end local g g = function() return f() end return g",
+    "local m = {} do local a = print local f f = function() return a() end function m.run() return f() end end return m",
+  ] {
+    check_executable_roundtrip(sample)?;
+  }
+  Ok(())
 }

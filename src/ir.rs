@@ -35,7 +35,7 @@ use prototype::entry_method_setup;
 pub(crate) use prototype::{LiftAlternatives, LiftOptions};
 
 use crate::bytecode::{fields, jump_target, Exit, InstructionGraph, Operand, Store};
-use crate::func::{Constant, Function};
+use crate::func::{Constant, Function, LuaVersion};
 use crate::pass::Transform;
 use crate::registers::Registers;
 use crate::source::OptimizationLevel;
@@ -509,13 +509,19 @@ impl<'a> Lift<'a> {
       [Stmt::Close { slots, .. }] => *slots & bindings & private,
       _ => Registers::EMPTY,
     };
-    // Lua's breakstat closes at the base of the loop, including its
-    // hidden control registers, then jumps to the loop's exit.
+    // Lua 5.1 closes the hidden controls too. Lua 5.2 can start at
+    // the visible iterator bindings or just above them when only
+    // body locals need closing.
     let exits_loop = |pc| {
-      self.ins(pc).is_some_and(|i| i.0 == 35 && i.1 == base)
-        && self.ins(pc + 1).is_some_and(|i| i.0 == 22)
+      let Some((35, first, ..)) = self.ins(pc) else {
+        return false;
+      };
+      let iterator_close = self.f.version() == LuaVersion::Lua52
+        && bindings != Registers::EMPTY
+        && (first == base + 3 || first == base + 3 + bindings.count());
+      (first == base || iterator_close)
         && self
-          .target(pc + 1)
+          .plain_jump_target(pc + 1)
           .is_some_and(|target| targets.contains(&target))
     };
     for (pc, word) in self.f.code.iter().enumerate().take(latch - 1).skip(start) {

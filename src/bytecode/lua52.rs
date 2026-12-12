@@ -5,6 +5,7 @@ use super::{fields, jump_target};
 use crate::func::{Constant, Function, LuaVersion, UpvalueBinding};
 use anyhow::{bail, ensure, Context, Result};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 // The shared instruction stream uses Lua 5.1 numbering for common operations.
 // These additional operations have no single-word Lua 5.1 equivalent.
@@ -29,6 +30,54 @@ fn abc(op: usize, a: usize, b: usize, c: usize) -> u32 {
   (op | (a << 6) | (c << 14) | (b << 23)) as u32
 }
 
+struct LoopClose {
+  first_local: usize,
+  captured: bool,
+}
+
+// A loop closing its variables and its body can have two JMPs with the
+// same close level. Track the first body slot separately, so an earlier
+// guard can skip a narrower scope nested inside the loop.
+fn loop_closes(f: &Function, words: &[u32]) -> BTreeMap<usize, LoopClose> {
+  let mut last_capture = [None; 256];
+  let mut closes = BTreeMap::new();
+  for (pc, &word) in words.iter().enumerate() {
+    let (op, base, _, count, bx) = fields(word);
+    let (first_local, latch) = match op {
+      37 => {
+        if let Some(child) = f.children.get(bx) {
+          for binding in child.bindings.iter().flatten() {
+            if let UpvalueBinding::Stack(r) = binding {
+              last_capture[usize::from(*r)] = Some(pc);
+            }
+          }
+        }
+        continue;
+      }
+      32 => (base + 4, pc),
+      34 => (base + 3 + count, pc + 1),
+      _ => continue,
+    };
+    if pc < 2
+      || first_local >= 256
+      || !matches!(fields(words[pc - 1]), (23, a, ..) if a == base + 4)
+    {
+      continue;
+    }
+    if let Some(start) = jump_target(words, latch) {
+      let captured = last_capture[first_local].is_some_and(|at| at >= start);
+      closes.insert(
+        pc,
+        LoopClose {
+          first_local,
+          captured,
+        },
+      );
+    }
+  }
+  closes
+}
+
 // A Lua 5.2 JMP with A > 0 closes registers from A - 1 on the taken
 // edge only. Emit the corresponding CLOSE and return the destination of
 // the following JMP, or None when control can fall through.
@@ -37,20 +86,45 @@ fn emit_close(
   pc: usize,
   a: usize,
   target: usize,
+  loop_close: Option<&LoopClose>,
   code: &mut Vec<u32>,
   start: &mut Option<usize>,
 ) -> Result<Option<usize>> {
   let paired = pc > 0 && matches!(words[pc - 1] & 63, 24..=28);
-  if paired {
-    // Both arms may close the same frame on their way to a join.
-    if target > pc + 1
-      && words.get(target - 1).is_some_and(|&next| {
-        matches!(fields(next), (23, base, ..) if base == a)
-          && jump_target(words, target - 1) == Some(target)
-      })
+  // Lua may thread a scope's closing jump through the jump at the end
+  // of an if arm. The latter is still present in the instruction stream.
+  let threaded = words
+    .get(pc + 1)
+    .is_some_and(|&next| matches!(fields(next), (23, 0, ..)))
+    && jump_target(words, pc + 1) == Some(target);
+  // Share a final close at the join unless the next instruction is
+  // already the jump over an else arm.
+  let closes_at = |from: usize| {
+    words.get(from).is_some_and(|&next| {
+      matches!(fields(next), (23, base, ..) if base == a)
+        && jump_target(words, from) == Some(target)
+    })
+  };
+  if target > pc + 1 && closes_at(target - 1) {
+    let double = closes_at(target - 2);
+    if let Some(scope) =
+      loop_close.filter(|_| double && (target < 3 || !matches!(words[target - 3] & 63, 24..=28)))
     {
+      if target > pc + 2 {
+        return Ok(Some(if scope.captured {
+          target - 2
+        } else {
+          target - 1
+        }));
+      }
+      code.push(abc(35, scope.first_local, 0, 0));
+      return Ok(None);
+    }
+    if paired || !threaded && !double {
       return Ok(Some(target - 1));
     }
+  }
+  if paired {
     let jump = |skip: u32| 22 | ((131_071 + skip) << 14);
     let test = words[pc - 1] & 63;
     if test == 28 {
@@ -64,17 +138,12 @@ fn emit_close(
     *start = Some(code.len());
   }
   code.push(abc(35, a - 1, 0, 0));
-  // Lua may thread a scope's closing jump through the jump at the end
-  // of an if arm. The latter is still present in the instruction stream.
-  let threaded = words
-    .get(pc + 1)
-    .is_some_and(|&next| matches!(fields(next), (23, 0, ..)))
-    && jump_target(words, pc + 1) == Some(target);
   Ok((paired || (target != pc + 1 && !threaded)).then_some(target))
 }
 
 fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
   let words = std::mem::take(&mut f.code);
+  let loops = loop_closes(f, &words);
   // Keep the 5.1 vararg flag convention inside the shared analyses.
   ensure!(f.signature[2] <= 1, "invalid Lua 5.2 vararg flag");
   f.signature[2] *= 2;
@@ -125,8 +194,15 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
         let (jump, base) = match op {
           23 => {
             if a > 0 {
-              let Some(destination) =
-                emit_close(&words, pc, a, target, &mut code, &mut starts[pc])?
+              let Some(destination) = emit_close(
+                &words,
+                pc,
+                a,
+                target,
+                loops.get(&target),
+                &mut code,
+                &mut starts[pc],
+              )?
               else {
                 pc += 1;
                 continue;

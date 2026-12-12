@@ -62,12 +62,30 @@ impl Analyze<(&Lift<'_>, usize, Range<usize>)> for AnalyzeNilStatementFrame {
   fn analyze(&self, (lift, clear, slots): (&Lift<'_>, usize, Range<usize>)) -> bool {
     let base = slots.end;
     let cleared = range(slots.start, base);
-    if slots.len() < 2 || lift.captured_at(clear) & cleared != Registers::EMPTY {
+    if lift.captured_at(clear) & cleared != Registers::EMPTY {
       return false;
     }
     let Ok(frame) = lift.graph.lift(clear + 1) else {
       return false;
     };
+    // Lua 5.1 can write a subsequent closure directly into the last slot
+    // of a nil declaration. Lua 5.2 stages it above the declaration and
+    // copies it down. Both sequences retain the original clear.
+    if matches!(frame.operation, Operation::Closure { target, .. } if target + 1 == base)
+      && (slots.len() == 1 || lift.live_at(frame.pc).contains(slots.start))
+    {
+      return frame.end <= self.end && !lift.has_external_entry(clear, frame.end);
+    }
+    if slots.len() == 1 {
+      return matches!(frame.operation, Operation::Closure { target, .. } if target == base)
+        && lift.graph.lift(frame.end).is_ok_and(|copy| {
+          matches!(copy.operation, Operation::Load {
+            destination, value: RegisterValue::Copy(source)
+          } if source == base && destination == slots.start)
+            && copy.end <= self.end
+            && !lift.has_external_entry(clear, copy.end)
+        });
+    }
     // The next statement starts above the entire declaration. Its
     // allocation still needs the slots whose nil values are unused.
     let following = match frame.operation {

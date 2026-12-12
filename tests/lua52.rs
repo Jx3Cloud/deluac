@@ -241,6 +241,65 @@ fn stock_compiler_and_vm_preserve_evaluation_order_and_scope() -> Result<()> {
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
     (
+      r#"local emit = print
+local f
+f = function(v) return emit(v) end
+f(42)"#,
+      true,
+    ),
+    (
+      r#"local m = {}
+do
+  local emit = print
+  local f
+  f = function() return emit() end
+  function m.run() return f() end
+end
+return m"#,
+      true,
+    ),
+    (
+      r#"local callbacks = {}
+for i, v in ipairs({2, 4, 6}) do
+  local x = v + 1
+  callbacks[i] = function() return v + x end
+end
+print(callbacks[1](), callbacks[2](), callbacks[3]())"#,
+      true,
+    ),
+    (
+      r#"local callbacks = {}
+for i = 1, 3 do
+  local x = i * 2
+  callbacks[i] = function() return i + x end
+end
+print(callbacks[1](), callbacks[2](), callbacks[3]())"#,
+      true,
+    ),
+    (
+      r#"local callbacks = {}
+for i, v in ipairs({1, 2, 3}) do
+  local x = v * 2
+  callbacks[i] = function() return v * x end
+  if v == 2 then break end
+end
+print(callbacks[1](), callbacks[2]())"#,
+      true,
+    ),
+    (
+      r#"local callbacks = {}
+for i = 1, 3 do
+  local x = i * 2
+  if i == 2 then
+    callbacks[i] = function() return i + x end
+  else
+    callbacks[i] = function() return x end
+  end
+end
+print(callbacks[1](), callbacks[2](), callbacks[3]())"#,
+      true,
+    ),
+    (
       r#"local n = ...
 return function(x)
   return print(x, n)
@@ -317,6 +376,10 @@ print(n)"#,
             .arg(&compiler)
             .arg(&input),
         )?;
+        if exact && opt == "-O0" {
+          let text = String::from_utf8_lossy(&bytes);
+          assert!(text.contains("-- Executable bytecode: identical"), "{text}");
+        }
         fs::write(&recovered, &bytes)?;
         assert_eq!(
           execute(lua, &recovered)?,

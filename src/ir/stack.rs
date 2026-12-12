@@ -205,13 +205,13 @@ impl<'code> Lift<'code> {
   ) -> Option<Stmt> {
     let base = returned.first;
     let single = returned.count == Arity::Fixed(1);
-    // Inlining a return can release the slot of a local previously
-    // assigned using higher temporaries.
+    // Inlining a return can release the slot of an assigned local.
     let updated_local = self.optimization == OptimizationLevel::Roundtrip
       && single
-      && pc
+      && (pc
         .checked_sub(1)
-        .is_some_and(|prev| self.write_inputs_above(prev, base) != Registers::EMPTY);
+        .is_some_and(|prev| self.write_inputs_above(prev, base) != Registers::EMPTY)
+        || assigned_closure(body, base));
     let stored_choice = self.optimization == OptimizationLevel::Roundtrip
       && single
       && AnalyzeReturnedChoice.analyze(ReturnedChoiceInput {
@@ -241,6 +241,18 @@ impl<'code> Lift<'code> {
       },
     })
   }
+}
+
+// Keep `return f` after a forward declaration. Returning the closure
+// literal directly would allocate it above the slot reserved for f.
+fn assigned_closure(body: &[Stmt], base: usize) -> bool {
+  let [.., Stmt::Set(slots, initial), Stmt::Set(to, from)] = body else {
+    return false;
+  };
+  slots.last() == Some(&Reg(base))
+    && matches!(initial.as_slice(), [Expr::RetainedInitializer(v)] if matches!(v.as_ref(), Expr::Nil))
+    && to.as_slice() == [Reg(base)]
+    && matches!(from.as_slice(), [Expr::Closure { .. }])
 }
 
 struct PlanCallFrame;

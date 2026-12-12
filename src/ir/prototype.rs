@@ -3,7 +3,7 @@
 use super::lowering::{FunctionOutput, LowerFunction};
 use super::{closed_slots, global_name, names, AssignmentWindowRecovery, Expr, Lift, Node, Stmt};
 use crate::bytecode::{fields, Arity, InstructionGraph, Operation, RegisterValue, Store, Values};
-use crate::func::Function;
+use crate::func::{Function, LuaVersion};
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
 use crate::simplify::{PropagateInitialNil, RecoverCloseScopes, ScopeTerminalCaptures};
@@ -206,8 +206,14 @@ impl<'a> Node<'a> {
     // Lua clears entry locals implicitly. A first write above the parameters
     // leaves an allocated prefix even if no later statement reads it.
     let bare = candidates & (bare | returned_local);
+    // Lua 5.1 leaves entry nil declarations implicit in vararg functions
+    // too, including the main chunk. The compatibility slot is separate.
     let preserve_prefix = optimization == OptimizationLevel::Roundtrip
-      && (self.f.signature[2] == 0 || self.f.signature[2] == 2 && closure_base.is_some());
+      && match self.f.signature[2] {
+        0 => true,
+        2 => self.f.version() == LuaVersion::Lua51 || closure_base.is_some(),
+        _ => unused_compat_arg,
+      };
     if bare == candidates || preserve_prefix && (bare != Registers::EMPTY || first_write.is_some())
     {
       candidates
