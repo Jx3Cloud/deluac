@@ -1,8 +1,8 @@
 //! Recover short-circuit paths that deliver a value to a common register.
 use super::ControlFlowGraph;
 use crate::bytecode::{
-  Arity, BlockInstruction, Exit, InstructionFlow, InstructionGraph, Operation, RegisterCopy, Store,
-  Test, Values,
+  Arity, BlockInstruction, Exit, InstructionFlow, InstructionGraph, Operand, Operation,
+  RegisterCopy, RegisterValue, Store, Test, Values,
 };
 use crate::pass::Analyze;
 use crate::registers::{slot, Registers};
@@ -252,11 +252,11 @@ impl AnalyzeValueRegion<'_, '_> {
       let instruction = self.instructions.lift(pc).ok()?;
       if setup.advance(instruction, self.instructions.at(pc)?.flow) {
         pc = instruction.end;
-      } else if let Some(call_end) = self.argument_call_end(pc, join) {
-        // The call skipped a branch. Any pending constructor may have
-        // escaped on one of its paths.
+      } else if let Some(operand_end) = self.nested_operand_end(pc, join) {
+        // A nested operand can branch. A pending constructor may have
+        // escaped on one of those paths.
         setup = OperandSetup::default();
-        pc = call_end;
+        pc = operand_end;
       } else {
         return Some(pc);
       }
@@ -264,7 +264,10 @@ impl AnalyzeValueRegion<'_, '_> {
     (pc == join).then_some(pc)
   }
 
-  fn argument_call_end(&self, start: usize, end: usize) -> Option<usize> {
+  // A choice can compute a call argument or an index inside the
+  // fallback. Its tests belong to the nested operand when every edge
+  // rejoins before the instruction that consumes the selected slot.
+  fn nested_operand_end(&self, start: usize, end: usize) -> Option<usize> {
     let argument = tested_destination(self.instructions.lift(start).ok()?.operation)?;
     let (mut pc, mut join) = (start, start);
     let mut open_tail = None;
@@ -280,15 +283,34 @@ impl AnalyzeValueRegion<'_, '_> {
         open_tail = None;
         continue;
       }
-      if let Operation::Call {
-        arguments,
-        results: Arity::Fixed(1) | Arity::Open,
-        ..
-      } = instruction.operation
-      {
-        if uses_fixed_argument(arguments, open_tail, argument) && pc >= join {
-          return Some(instruction.end);
-        }
+      let consumes = match instruction.operation {
+        Operation::Call {
+          arguments,
+          results: Arity::Fixed(1) | Arity::Open,
+          ..
+        } => uses_fixed_argument(arguments, open_tail, argument),
+        // GETTABLE can reuse its receiver. GETTABUP has no receiver
+        // temporary and can write directly over its computed key.
+        Operation::Load {
+          destination,
+          value:
+            RegisterValue::Field {
+              table,
+              key: Operand::Register(key),
+            },
+        } => key == argument && table == destination && destination < key,
+        Operation::Load {
+          destination,
+          value:
+            RegisterValue::UpvalueField {
+              key: Operand::Register(key),
+              ..
+            },
+        } => key == argument && destination == key,
+        _ => false,
+      };
+      if consumes && pc >= join {
+        return Some(instruction.end);
       }
       if !instruction
         .value_destination()

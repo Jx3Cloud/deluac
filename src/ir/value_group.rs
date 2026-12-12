@@ -403,6 +403,10 @@ impl ValueGroupContext<'_> {
     }
     if keeps_old_value
       && lift.write_inputs_above(fallback_end - 1, dst) & writes != Registers::EMPTY
+      // SETLIST consumes a temporary in the constructor frame. The
+      // fallback can use higher registers to compute that list entry.
+      && !matches!(lift.graph.lift(join).map(|instruction| instruction.operation),
+        Ok(Operation::List(batch)) if batch.reads_fixed_operand(dst))
       && !matches!(value, Expr::Call(..) | Expr::Method(..)
         if matches!(lift.ins(start), Some((0 | 4..=6 | 11, callee, ..)) if callee == dst)
           && matches!(lift.ins(fallback_end - 1), Some((28, callee, _, 2, _)) if callee == dst))

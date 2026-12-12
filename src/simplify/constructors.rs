@@ -282,7 +282,10 @@ impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
         },
         Stmt::List(r, offset, values)
           if r == owner
-            && entries > 0
+            // Backward propagation can finish the entire list. Accept
+            // the adjacent SETLIST now so an enclosing constructor
+            // can absorb this table during the same sweep.
+            && (entries > 0 || offset_in_suffix == 0)
             && values.len() <= FIELDS_PER_SETLIST
             && values.len() >= entries
             && values[..entries]

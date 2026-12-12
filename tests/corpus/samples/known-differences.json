@@ -250,14 +250,6 @@
     ]
   },
   {
-    "prototypes": ["main"],
-    "counts": {"signature":1,"instructions":1,"constants":1,"child_count":1},
-    "samples": [
-      "kong/kong/plugins/datadog/schema.lua",
-      "kong/kong/plugins/statsd/schema.lua"
-    ]
-  },
-  {
     "prototypes": ["main","main.13"],
     "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
@@ -525,13 +517,6 @@
     "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "neo-tree.nvim/lua/neo-tree/ui/renderer.lua"
-    ]
-  },
-  {
-    "prototypes": ["main","main.0","main.1","main.2"],
-    "counts": {"signature":4,"instructions":4,"constants":4,"child_count":2},
-    "samples": [
-      "neo-tree.nvim/lua/neo-tree/utils/filesize/filesize.lua"
     ]
   },
   {

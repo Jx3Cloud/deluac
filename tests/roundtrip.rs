@@ -2775,6 +2775,17 @@ fn folds_calls_before_their_operand_slots_are_captured() -> Result<()> {
 }
 
 #[test]
+fn rejoins_deep_lists_and_conditional_keys_in_constructor_values() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/nested_list_values.lua"),
+    concat!(
+      include_str!("roundtrip/nested_list_values_checks.lua"),
+      "\nreturn tostring(node.value)"
+    ),
+  )
+}
+
+#[test]
 fn reclaims_guard_and_call_temporaries_across_nested_declarations() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/nested_call_frames.lua"),

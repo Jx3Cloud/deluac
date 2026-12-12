@@ -597,6 +597,14 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/nested_list_values.lua"),
+        include_str!("roundtrip/nested_list_values_checks.lua"),
+        "\nprint(node.value)"
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/nested_call_frames.lua"),
         include_str!("roundtrip/nested_call_frames_checks.lua"),
         "\nprint(out.result)"
