@@ -251,6 +251,18 @@ pub(super) struct PendingDeclarations {
   rebindings: Vec<BranchRebinding>,
 }
 
+pub(super) fn has_block_locals(stmt: &Stmt) -> bool {
+  matches!(
+    stmt,
+    Stmt::If(..)
+      | Stmt::ElseIf(..)
+      | Stmt::For(..)
+      | Stmt::Each(..)
+      | Stmt::While(..)
+      | Stmt::Repeat(..)
+  )
+}
+
 pub(super) struct PlanDeclarations<'stmt> {
   pub statement: &'stmt Stmt,
   pub following: &'stmt [Stmt],
@@ -293,7 +305,8 @@ impl<Choose: FnMut(LayoutChoice) -> bool> Plan<(&mut PendingDeclarations, Choose
       if let Some((slots, initializers)) = find(statement, following, plan.slots) {
         let call_results =
           choice == LayoutChoice::ReuseLocals && branch_call_results(statement, slots);
-        if call_results || select(choice) {
+        // Keep the enclosing declaration as a solver alternative.
+        if call_results || has_block_locals(statement) != select(choice) {
           plan.place(slots, initializers);
         }
       }
@@ -302,7 +315,10 @@ impl<Choose: FnMut(LayoutChoice) -> bool> Plan<(&mut PendingDeclarations, Choose
     for dst in (0..register_count).filter(|&dst| candidates.contains(dst)) {
       let binding = slot(dst);
       if let Some((initializers, mut later)) = branch_rebindings(statement, following, binding) {
-        if select(LayoutChoice::RebindBranchLocal(dst)) {
+        // Lua can omit a nil initialization at function entry. Only split
+        // such a slot by default when the initializer allocates there.
+        let local = index > 0 || branch_allocates_at(statement, dst);
+        if local != select(LayoutChoice::RebindBranchLocal(dst)) {
           plan.place(binding, initializers);
           for binding in &mut later {
             binding.index += index + 1;
@@ -335,7 +351,7 @@ fn first_initializers(
 
 // A call producing multiple locals starts at the first result. Hoisting
 // their declarations would allocate the call above its original frame.
-pub(super) fn branch_call_results(stmt: &Stmt, slots: Registers) -> bool {
+fn branch_call_results(stmt: &Stmt, slots: Registers) -> bool {
   let Stmt::If(_, yes, no) = stmt else {
     return false;
   };
@@ -774,6 +790,26 @@ fn lexical_initializer_sites(
     }
   }
   true
+}
+
+fn branch_allocates_at(stmt: &Stmt, dst: usize) -> bool {
+  let (arms, tail) = branch_arms(stmt);
+  arms
+    .into_iter()
+    .map(|(_, arm)| arm)
+    .chain([tail])
+    .any(|mut body| loop {
+      match body.iter().find(|stmt| stmt.free_registers().contains(dst)) {
+        Some(Stmt::Locals(_, nested, _)) => body = nested,
+        Some(Stmt::Set(to, from)) if to.as_slice() == [Expr::Reg(dst)] => {
+          return matches!(from.as_slice(), [
+            Expr::Call(.., base) | Expr::Method(.., base)
+            | Expr::Table { base, .. } | Expr::Closure { base, .. }
+          ] if *base == dst);
+        }
+        _ => return false,
+      }
+    })
 }
 
 fn branch_rebindings(

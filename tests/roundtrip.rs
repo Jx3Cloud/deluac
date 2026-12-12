@@ -11226,7 +11226,49 @@ fn recovers_shared_terminal_guards_with_and_without_an_explicit_else() -> Result
 }
 
 #[test]
-fn solves_branch_and_loop_locals_reused_by_later_bindings() -> Result<()> {
+fn distinguishes_branch_initializers_from_reserved_entry_slots() -> Result<()> {
+  let sample = r#"
+    function Nested(first, get, emit)
+      if first then
+        local id = get(1)
+        local text = get(id)
+        if text and text ~= "" then emit(text, id) end
+        if not text or text == "" then return end
+      end
+      local id = get(3)
+      local text = id .. "."
+      return function() return text end
+    end
+
+    function Reserved(first, get, emit)
+      local value
+      if first then
+        value = get(1)
+        emit(value)
+      end
+      value = get(2)
+      return function() return value end
+    end
+  "#;
+  let exercise = r#"
+    local events = {}
+    local function get(id) return id + 1 end
+    local function emit(value, key)
+      events[#events + 1] = value .. "/" .. tostring(key)
+    end
+    local read = Nested(true, get, emit)
+    assert(read() == "4." and Nested(false, get, emit)() == "4.")
+    assert(select('#', Nested(true, function() return "" end, emit)) == 0)
+    assert(Reserved(true, get, emit)() == 3 and Reserved(false, get, emit)() == 3)
+    assert(table.concat(events, ",") == "3/2,2/nil")
+    return read()
+  "#;
+  check_executable_roundtrip(sample)?;
+  check(sample, exercise, &[])
+}
+
+#[test]
+fn recovers_branch_and_loop_locals_reused_by_later_bindings() -> Result<()> {
   let sample = r#"
     function Build(mode, load)
       local adapter
@@ -11289,6 +11331,7 @@ fn solves_branch_and_loop_locals_reused_by_later_bindings() -> Result<()> {
     assert(old == nil and read() == "later")
     return table.concat(events, ",")
   "#;
+  check_executable_roundtrip(sample)?;
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
@@ -11296,7 +11339,7 @@ fn solves_branch_and_loop_locals_reused_by_later_bindings() -> Result<()> {
     Chunk::decode(&lua.load(source).into_function()?.dump(true))
   })?;
   let text = String::from_utf8(source.source)?;
-  assert!(source.solved, "{text}");
+  assert_eq!(source.attempts, 0, "{text}");
   assert!(
     text
       .lines()

@@ -145,7 +145,7 @@ The renderer's planners consume the structured IR and the registers declared in 
 
 | Decision | What the renderer can choose | Implementation |
 | --- | --- | --- |
-| Declarations and lexical exits | Place `local` declarations and `do` boundaries where slots become available for reuse. | [PlanLocalBlock](src/render/lifetime.rs#L32) · [PlanDeclarations](src/render/lifetime.rs#L218) |
+| Declarations and lexical exits | Place `local` declarations and `do` boundaries where slots become available for reuse. Prefer branch and loop locals when each use follows an initializer in that block. At function entry, check the original allocation slot before splitting a binding across branches. The solver can also try an enclosing declaration. | [PlanLocalBlock](src/render/lifetime.rs#L32) · [PlanDeclarations](src/render/lifetime.rs#L266) |
 | Guard operand placement | Materialize a receiver, comparison, or tested value in a local when the source layout needs that slot. | [Guard planning](src/render/guard.rs) |
 | Shared branch continuations | Choose a layout for a continuation reached after branch-local setup, including an explicit exit where appropriate. | [PlanConditional](src/render/conditional.rs#L27) · [Continuation analysis](src/render/continuation.rs#L40) |
 | Assignment layout | Choose a source form for parallel writes, indirect targets, and branch-local assignment setup using the original allocation evidence. | [PlanAssignment](src/render/assignment.rs#L65) |

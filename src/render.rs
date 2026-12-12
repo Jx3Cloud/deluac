@@ -713,7 +713,8 @@ impl Render<'_> {
       let needed = stmt.free_registers() & !declared;
       let plan = if self.choices.is_some()
         || self.optimization == OptimizationLevel::Roundtrip
-          && lifetime::branch_call_results(stmt, needed)
+          && needed != Registers::EMPTY
+          && lifetime::has_block_locals(stmt)
       {
         lifetime::PlanDeclarations {
           statement: stmt,
