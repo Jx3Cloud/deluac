@@ -241,6 +241,15 @@ fn stock_compiler_and_vm_preserve_evaluation_order_and_scope() -> Result<()> {
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
     (
+      r#"local function zeros()
+  return {0.0, -0.0, -0.0, 0.0}
+end
+local t = zeros()
+assert(1 / t[1] > 0 and 1 / t[2] < 0 and 1 / t[3] < 0 and 1 / t[4] > 0)
+print(1 / t[1], 1 / t[2])"#,
+      true,
+    ),
+    (
       r#"local function choose(outer, first, second, emit)
   if outer then
     local spare = 0
@@ -592,6 +601,14 @@ Extra(out, row)
 Padded(out, row)
 print(select(3, Tail(out, row, false, 5)))
 print(select(2, Copies(out, row)))"#
+      ),
+      true,
+    ),
+    (
+      concat!(
+        include_str!("corpus/fixtures/threaded_branch_closes.lua"),
+        include_str!("roundtrip/threaded_branch_closes_checks.lua"),
+        "\nprint(value)"
       ),
       true,
     ),

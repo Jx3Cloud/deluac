@@ -387,7 +387,8 @@ impl<'selection> Render<'selection> {
       locals: Registers::below(f.signature[1] as usize),
       planned_initializers: Vec::new(),
       nested_closes,
-      signed_zero_literal: false,
+      // Lua 5.2 interns zero by its bit pattern, keeping both signs.
+      signed_zero_literal: f.version() == LuaVersion::Lua52,
     }
   }
   fn line(&mut self, indent: usize, s: &str) {
@@ -653,7 +654,7 @@ impl<'selection> Render<'selection> {
   fn body(&mut self, n: &Node, s: &Scope, id: &str, level: usize) -> Result<()> {
     let body = n.body.as_ref().context("missing structured body")?;
     let mut scope = s.clone();
-    if self.choices.is_some() {
+    if self.choices.is_some() && n.f.version() == LuaVersion::Lua51 {
       scope.signed_zero_literal =
         value::signed_zero_literal(n, body, self.layout, |stmt, choice| {
           self.choose(stmt, choice).is_some()
@@ -1954,6 +1955,19 @@ impl<'selection> Render<'selection> {
         self.line(level, "while true do");
         self.block(setup, n, s, id, level + 1)?;
         let test = match test {
+          // Lua 5.2 emits a direct branch for a break. Invert each
+          // term so the last operand can feed that jump without NOT.
+          loops::ExitTest::ContinueWhen(condition @ Expr::Binary("and" | "or", ..))
+            if n.f.version() == LuaVersion::Lua52 =>
+          {
+            self.condition(
+              &crate::ir::invert_guard(condition.clone()),
+              n,
+              s,
+              id,
+              level + 1,
+            )?
+          }
           loops::ExitTest::ContinueWhen(condition) => {
             let condition = self.condition(condition, n, s, id, level + 1)?;
             format!("not ({condition})")

@@ -45,10 +45,20 @@ fn repeat_closes(words: &[u32], pc: usize, base: usize, target: usize) -> bool {
     && jump_target(words, pc + 1) == Some(pc + 2)
 }
 
+// Only instructions that start a value in a register can establish
+// the base of a local declaration. A call may discard all its results.
+fn initializer_base(word: u32) -> Option<usize> {
+  match fields(word) {
+    (0..=7 | 11..=22 | 37 | 38, dst, ..) => Some(dst),
+    (29, dst, _, results, _) if results != 1 => Some(dst),
+    _ => None,
+  }
+}
+
 struct LoopClose {
   // Level of the narrower of two jumps threaded to the loop latch.
   inner_base: usize,
-  captured: bool,
+  initialized: Option<usize>,
   captured_above: Option<usize>,
 }
 
@@ -93,7 +103,7 @@ fn nested_loop_close(
   }
   Some(LoopClose {
     inner_base: inner,
-    captured: false,
+    initialized: None,
     captured_above: Some(capture),
   })
 }
@@ -141,7 +151,17 @@ fn loop_closes(f: &Function, words: &[u32]) -> BTreeMap<usize, LoopClose> {
       if level != base + 4 {
         continue;
       }
-      let captured = last_capture[first_local].is_some_and(|at| at >= start);
+      // A guard can run after the binding was initialized but before
+      // the closure captures it. Conversely an earlier arm can have
+      // used this same slot as a temporary before it became a local.
+      let initialized = last_capture[first_local]
+        .filter(|&at| at >= start)
+        .map(|at| {
+          (start..at)
+            .rev()
+            .find(|&pc| initializer_base(words[pc]) == Some(first_local))
+            .unwrap_or(start)
+        });
       // An uncaptured local may occupy the first slot. A capture above
       // it can still prove that a later guard leaves the body scope.
       let captured_above = last_capture[first_local + 1..]
@@ -154,7 +174,7 @@ fn loop_closes(f: &Function, words: &[u32]) -> BTreeMap<usize, LoopClose> {
         pc,
         LoopClose {
           inner_base: first_local,
-          captured,
+          initialized,
           captured_above,
         },
       );
@@ -185,9 +205,12 @@ fn nested_arm_base(
   if first >= close {
     return None;
   }
-  let (0..=7 | 11..=22 | 37 | 38, inner, ..) = fields(words[first]) else {
-    return None;
-  };
+  // An assignment to an enclosing binding can precede the first local.
+  let inner = words[first..close]
+    .iter()
+    .copied()
+    .map_while(initializer_base)
+    .find(|&dst| dst >= outer)?;
   (inner > outer
     && captures[outer..inner].iter().any(Option::is_some)
     && captures[inner..].iter().flatten().any(|&pc| pc >= first))
@@ -236,14 +259,17 @@ fn arm_closes(
     let scope = |&first: &usize| {
       nested_arm_base(words, &captures, first, pc, level - 1).map(|inner| (first, inner))
     };
-    // At a forward join the guard skips both closes. In a while loop
-    // the guard skips the close and the jump over the else arm.
-    let inner = if target == pc + 2 && !matches!(words.get(target).map(|op| op & 63), Some(32 | 34))
-    {
+    // A guard can bypass both closes, even when a third jump skips
+    // the else arm. Otherwise the guard can target the else arm itself.
+    let ends_scope = target == pc + 2 && !loops.contains_key(&target)
+      || target > pc + 3
+        && matches!(words.get(pc + 2).copied().map(fields), Some((23, 0, ..)))
+        && jump_target(words, pc + 2) == Some(target);
+    let inner = if ends_scope {
       guards
         .get(&(level, target))
         .and_then(|starts| starts.iter().rev().find_map(scope))
-    } else if target < pc {
+    } else if target < pc || target > pc + 3 {
       arms.get(&(pc + 2)).and_then(scope)
     } else {
       None
@@ -252,7 +278,7 @@ fn arm_closes(
       nested.insert(pc, entry);
     }
   }
-  let mut exits: BTreeMap<_, (Option<usize>, usize)> = BTreeMap::new();
+  let mut exits: BTreeMap<_, Vec<(Option<usize>, usize)>> = BTreeMap::new();
   let mut shared = BTreeMap::new();
   for (pc, &word) in words.iter().enumerate().rev() {
     let (23, base, ..) = fields(word) else {
@@ -265,14 +291,22 @@ fn arm_closes(
       continue;
     };
     let paired = pc > 0 && matches!(words[pc - 1] & 63, 24..=28);
-    let key = (base, target);
-    if let Some(&(first, close)) = exits.get(&key) {
-      if first.map_or(paired, |start| pc >= start) {
+    // Nested arms can share both the close level and the target.
+    // Once we pass the inner guard, earlier exits use the outer close.
+    let active = exits.entry((base, target)).or_default();
+    while active
+      .last()
+      .is_some_and(|(first, _)| first.is_some_and(|start| pc < start))
+    {
+      active.pop();
+    }
+    if let Some(&(first, close)) = active.last() {
+      if first.is_some() || paired {
         shared.insert(pc, ArmExit::Jump(close));
       }
     }
     if let Some(&(first, inner)) = nested.get(&pc) {
-      exits.insert(key, (Some(first), pc));
+      active.push((Some(first), pc));
       shared.insert(pc, ArmExit::Close(inner));
       continue;
     }
@@ -283,17 +317,17 @@ fn arm_closes(
       Some((23, 0, ..)) if target < pc => {
         // Exits threaded to a while loop's head still pass through the
         // last close immediately before the unconditional back edge.
-        exits.insert(key, (Some(target + 1), pc));
+        active.push((Some(target + 1), pc));
       }
       Some((23, 0, ..)) => {
         // The instruction after the plain jump starts the else arm.
         // Any branch inside the skipped region can share the close,
         // including a plain jump after an assignment or a call.
-        exits.insert(key, (arms.get(&(pc + 2)).copied(), pc));
+        active.push((arms.get(&(pc + 2)).copied(), pc));
       }
       Some((23, other, ..)) if base == other && target > pc + 3 => {
         if let (Some(&first), Some(scope)) = (arms.get(&(pc + 2)), loops.get(&target)) {
-          exits.insert(key, (Some(first), pc));
+          active.push((Some(first), pc));
           shared.insert(pc, ArmExit::Close(scope.inner_base));
         }
       }
@@ -344,7 +378,8 @@ fn emit_close(
           code.push(abc(35, scope.inner_base, 0, 0));
           return Ok(None);
         }
-        let entered = scope.captured_above.is_some_and(|at| at < pc) || !nested && scope.captured;
+        let entered = scope.captured_above.is_some_and(|at| at < pc)
+          || !nested && scope.initialized.is_some_and(|at| at < pc);
         return Ok(Some(if entered { inner } else { inner + 1 }));
       }
       // A conditional can close its own locals immediately before a

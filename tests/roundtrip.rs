@@ -2774,6 +2774,17 @@ fn keeps_the_record_below_a_store_key_beyond_the_rk_limit() -> Result<()> {
 }
 
 #[test]
+fn distinguishes_nested_arm_exits_and_loop_variables_sharing_a_close() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/threaded_branch_closes.lua"),
+    concat!(
+      include_str!("roundtrip/threaded_branch_closes_checks.lua"),
+      "\nreturn tostring(value)"
+    ),
+  )
+}
+
+#[test]
 fn finishes_captured_initializers_before_reusing_arithmetic_slots() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/captured_initializers.lua"),

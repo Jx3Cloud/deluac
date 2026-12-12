@@ -188,7 +188,7 @@ pub(super) fn signed_zero_literal(
   let Some(first) = body.first() else {
     return false;
   };
-  // Stock Lua interns both signs of zero as one literal. When both are
+  // Stock Lua 5.1 interns both signs of zero as one literal. When both are
   // present the negative value must still be produced at runtime.
   !n.f.constants.contains(&Constant::Number(0))
     && n
