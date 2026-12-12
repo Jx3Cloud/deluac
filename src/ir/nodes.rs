@@ -33,7 +33,7 @@ pub(crate) enum Expr {
   RetainedInitializer(Box<Expr>),
   Field(Box<Expr>, Box<Expr>),
   Unary(UnaryOp, Box<Expr>),
-  // Field updates and concatenations retain the first prepared operand slot.
+  // Keep the allocation slot for field updates, copied results and concatenations.
   Binary(&'static str, Box<Expr>, Box<Expr>, Option<usize>),
   // The original call base remains available after folding its operands.
   Call(Box<Expr>, Vec<Expr>, usize),

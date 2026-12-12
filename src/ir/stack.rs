@@ -218,7 +218,8 @@ impl<'code> Lift<'code> {
             } if destination == base && source < base)
               && !self.has_external_entry(prev, pc + 1)
           })
-      }) || assigned_closure(body, base));
+      }) || assigned_closure(body, base)
+        || returned_update(body, base));
     let stored_choice = self.optimization == OptimizationLevel::Roundtrip
       && single
       && AnalyzeReturnedChoice.analyze(ReturnedChoiceInput {
@@ -248,6 +249,17 @@ impl<'code> Lift<'code> {
       },
     })
   }
+}
+
+// A self-update of a retained local already wrote the return slot.
+// Folding it into the return would allocate the arithmetic result above it.
+fn returned_update(body: &[Stmt], base: usize) -> bool {
+  let Some(Stmt::Set(to, from)) = body.last() else {
+    return false;
+  };
+  matches!((to.as_slice(), from.as_slice()),
+    ([Reg(dst)], [Expr::Binary("+" | "-" | "*" | "/" | "%" | "^", left, right, _)])
+      if *dst == base && [left, right].iter().any(|value| matches!(value.as_ref(), Expr::RetainedLocal(r) if *r == base)))
 }
 
 // Keep `return f` after a forward declaration. Returning the closure

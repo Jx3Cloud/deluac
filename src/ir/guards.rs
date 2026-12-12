@@ -336,11 +336,24 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (26, local, _, 1, _) = self.ins(test)? else {
+    let (26, local, _, sense, _) = self.ins(test)? else {
       return None;
     };
     let start = test.checked_sub(1)?;
     let join = self.plain_jump_target(test + 1)?;
+    // A guard skips a whole update. Its first operand is a separate
+    // negated local, tested before the fallback is assigned.
+    if matches!(self.ins(test + 2), Some((19, scratch, input, ..))
+        if scratch == local + 1 && input < local)
+      && matches!(self.ins(test + 3), Some((26, slot, ..)) if slot == local + 1)
+      && (test + 5..join).contains(&self.plain_jump_target(test + 4)?)
+      && self.graph.value_destination(start) == Some(local)
+    {
+      return Some(local);
+    }
+    if sense != 1 {
+      return None;
+    }
     let literal = matches!(self.ins(start), Some((1, into, ..)) if into == local)
       && join == test + 3
       && matches!(self.ins(test + 2), Some((1, into, ..)) if into == local);

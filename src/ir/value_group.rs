@@ -48,6 +48,14 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeTestSetBinding {
       }) => table < source && input == dst,
       Operation::List(batch) => source < batch.table && batch.reads_fixed_operand(dst),
       Operation::Load {
+        destination,
+        value: RegisterValue::Arithmetic { left, right, .. },
+      } => {
+        destination < source
+          && dst == source + 1
+          && (left == Operand::Register(dst) || right == Operand::Register(dst))
+      }
+      Operation::Load {
         value: RegisterValue::Concat { first, last },
         ..
       } => source < first && first < dst && dst <= last,
@@ -170,7 +178,8 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
     if dst >= lift.f.signature[3] as usize
       || lift.crosses_loop_header(first, join)
       || lift.materialized_fallback_binding(first, end).is_some()
-      || single_test_in_place && lift.guard_updates_initialized_local(first) == Some(dst)
+      || (single_test_in_place || matches!(lift.ins(first + 2), Some((19, ..))))
+        && lift.guard_updates_initialized_local(first) == Some(dst)
       || (!operand && lift.discarded_guard_result(&region, end))
       || (!region.has_boolean_tail
         && single_test_in_place
@@ -258,7 +267,11 @@ fn tested_choice_reassignment(lift: &Lift<'_>, region: &ValueRegion) -> Option<u
   else {
     return None;
   };
-  if source != region.result || term.taken != region.continuation || !term.setup.is_empty() {
+  // The first test can also guard a write to a lower slot. Its taken
+  // edge then selects the fallback, instead of supplying the result.
+  let in_place = source == region.result && term.taken == region.continuation;
+  let copied_down = source > region.result && term.taken != region.continuation && !rest.is_empty();
+  if !term.setup.is_empty() || !(in_place || copied_down) {
     return None;
   }
   if rest.is_empty() {
@@ -271,7 +284,7 @@ fn tested_choice_reassignment(lift: &Lift<'_>, region: &ValueRegion) -> Option<u
     && rest.iter().any(|other| {
       other.taken == region.continuation
         && matches!(other.test, ValueTest::Register { on_jump_copy: Some(copy), .. }
-          if copy.source == source + 1 && copy.destination == source)
+          if copy.source == source + 1 && copy.destination == region.result)
     }))
   .then_some(source)
 }

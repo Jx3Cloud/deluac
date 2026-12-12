@@ -560,6 +560,8 @@ fn solver_preserves_receiver_scope_and_parallel_evaluation() -> Result<()> {
   fs::create_dir(&input)?;
   let chunk = input.join("receivers.luac");
   let lua = Lua::new();
+  // The receiver layouts should now match directly. A final signed
+  // zero keeps the CLI search and its per-prototype report exercised.
   let original = lua
     .load(
       r#"
@@ -609,6 +611,10 @@ fn solver_preserves_receiver_scope_and_parallel_evaluation() -> Result<()> {
       receiver[row.slot] = row.value
       callback(row, row.slot)
     end
+    function ReadZero(negative)
+      if negative then return -0.0 end
+      return 0
+    end
   "#,
     )
     .into_function()?
@@ -633,12 +639,12 @@ fn solver_preserves_receiver_scope_and_parallel_evaluation() -> Result<()> {
   assert_eq!(row["status"], "different");
   let differing = row["prototype_differences"].as_array().unwrap();
   assert_eq!(differing.len(), 1);
-  assert_eq!(differing[0]["prototype"], "main.6");
-  assert_eq!(row["ir"]["first_difference"], "main.6");
+  assert_eq!(differing[0]["prototype"], "main.7");
+  assert_eq!(row["ir"]["first_difference"], "main.7");
   let direct = run(&["--source"])?;
   assert!(direct.status.success(), "{:?}", direct.stderr);
   let direct = std::str::from_utf8(&direct.stdout)?;
-  assert!(direct.contains("-- Executable bytecode: different (first at main.6)"));
+  assert!(direct.contains("-- Executable bytecode: different (first at main.7)"));
   assert!(direct
     .lines()
     .any(|line| line.starts_with("-- IR:") && line.contains("resolved=different")));

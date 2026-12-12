@@ -27,6 +27,44 @@ enum InitializerLayout {
   EndBeforeReuse(usize),
 }
 
+impl Lift<'_> {
+  pub(super) fn retains_copied_result(
+    &self,
+    pc: usize,
+    source: usize,
+    bounds: &RegionBounds,
+  ) -> bool {
+    // The next operand begins above a dead result. Folding the copy
+    // into an assignment would release that result one statement early.
+    if self.optimization != OptimizationLevel::Roundtrip
+      || pc <= bounds.start
+      || pc + 1 >= bounds.end
+      || self.live_at(pc + 1) & !Registers::below(source) != Registers::EMPTY
+      || self.graph.value_destination(pc + 1) != Some(source + 1)
+    {
+      return false;
+    }
+    if self.graph.lift(pc - 1).is_ok_and(|step| {
+      matches!(step.operation,
+      Operation::Call { callee, results: Arity::Fixed(1), .. } if callee == source)
+    }) {
+      return !self.has_external_entry(pc - 1, pc + 1);
+    }
+    pc >= bounds.start + 4
+      && matches!(self.ins(pc - 4), Some((23..=25, ..)))
+      && self.plain_jump_target(pc - 3) == Some(pc - 1)
+      && self
+        .graph
+        .lift(pc - 2)
+        .is_ok_and(|load| load.boolean_load(false, true) == Some(source))
+      && self
+        .graph
+        .lift(pc - 1)
+        .is_ok_and(|load| load.boolean_load(true, false) == Some(source))
+      && !self.has_external_entry(pc - 4, pc + 1)
+  }
+}
+
 pub(super) struct AnalyzeStoredBinding {
   pub pc: usize,
   pub end: usize,
@@ -91,6 +129,13 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
       end: self.end,
     };
     let next = self.pc + 1;
+    // A completed constructor can be followed by a single initializer
+    // before the next call frame is established.
+    if lift.graph.value_destination(next) == Some(source + 1)
+      && remaining_record_fields(prefix, stored) == Some(0)
+    {
+      return Some(stored);
+    }
     (frontier
       .analyze((lift, &[next]))
       .or_else(|| self.stored_choice_base(lift, next))

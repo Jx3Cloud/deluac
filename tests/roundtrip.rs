@@ -1518,7 +1518,7 @@ fn recovers_boolean_conversion_after_short_circuiting_without_search() -> Result
 }
 
 #[test]
-fn solver_keeps_field_receivers_reserved_before_calls_and_iterators() -> Result<()> {
+fn keeps_field_receivers_reserved_before_calls_and_iterators_without_search() -> Result<()> {
   let sample = r#"
     function Apply(row, destination, callback)
       local receiver = destination[row.group] or {}
@@ -1562,7 +1562,7 @@ fn solver_keeps_field_receivers_reserved_before_calls_and_iterators() -> Result<
     assert(actual == 'get:known,store:slot,callback,get:missing,callback,get:known,store:batch,1:a,2:b')
     return actual
   "#;
-  check_solved_roundtrip(sample, exercise)
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -1613,7 +1613,7 @@ fn keeps_guard_locals_before_calls_in_nested_branches_without_search() -> Result
 }
 
 #[test]
-fn solver_keeps_arithmetic_operands_reserved_before_later_calls() -> Result<()> {
+fn keeps_arithmetic_operands_reserved_before_later_calls_without_search() -> Result<()> {
   let sample = r#"
     function Update(values, notify)
       local total = 0
@@ -1664,7 +1664,7 @@ fn solver_keeps_arithmetic_operands_reserved_before_later_calls() -> Result<()> 
     assert(actual == 'one:item,lookup:one,one:count,notify,two:item,lookup:two,two:count,notify')
     return actual
   "#;
-  check_solved_roundtrip(sample, exercise)
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -2261,7 +2261,7 @@ fn combines_a_reused_loop_binding_with_a_terminal_break_arm() -> Result<()> {
 }
 
 #[test]
-fn solver_keeps_a_guard_local_and_a_staged_arithmetic_initializer() -> Result<()> {
+fn keeps_a_guard_local_and_a_staged_arithmetic_initializer_without_search() -> Result<()> {
   let sample = r#"
     function Apply(id, option, offset)
       local index = FindIndex(id, option)
@@ -2298,7 +2298,7 @@ fn solver_keeps_a_guard_local_and_a_staged_arithmetic_initializer() -> Result<()
     assert(result == "find2,apply41,find3")
     return result
   "#;
-  check_solved_roundtrip(sample, exercise)
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -5696,7 +5696,7 @@ fn keeps_a_nil_declaration_before_a_guard_using_lower_locals() -> Result<()> {
 }
 
 #[test]
-fn solver_declares_captured_call_results_in_register_order() -> Result<()> {
+fn declares_captured_call_results_in_register_order_without_search() -> Result<()> {
   let sample = r#"
     local visible, sent = true, true
     function QueueWork(view, mode)
@@ -5750,11 +5750,11 @@ fn solver_declares_captured_call_results_in_register_order() -> Result<()> {
     assert(result == "left,right,first,second,queue:left,queue:right,defer")
     return result
   "#;
-  check_solved_roundtrip(sample, exercise)
+  check_without_search(sample, exercise)
 }
 
 #[test]
-fn solver_keeps_a_negation_inside_its_guarded_update() -> Result<()> {
+fn keeps_a_negation_inside_its_guarded_update_without_search() -> Result<()> {
   let sample = r#"
     function WhenAvailable(row, guest, private)
       local owner = not guest
@@ -5804,7 +5804,7 @@ fn solver_keeps_a_negation_inside_its_guarded_update() -> Result<()> {
     check(WhenMissing, {common = "fallback"}, nil, nil, "fallback", "common,commit")
     return "checked"
   "#;
-  check_solved_roundtrip(sample, exercise)
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -10537,7 +10537,7 @@ fn recovers_branch_initializers_without_reserving_slots_early() -> Result<()> {
 }
 
 #[test]
-fn solves_setters_with_locals_live_after_the_store() -> Result<()> {
+fn recovers_setters_with_locals_live_after_the_store_without_search() -> Result<()> {
   let sample = r#"
     local stored
 
@@ -10584,18 +10584,7 @@ fn solves_setters_with_locals_live_after_the_store() -> Result<()> {
     assert(result == "store,record,allocate,replace,number")
     return result
   "#;
-  check(sample, exercise, &[])?;
-  let lua = Lua::new();
-  let original = lua.load(sample).into_function()?.dump(true);
-  let chunk = Chunk::decode(&original)?;
-  let result = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
-  let source = String::from_utf8(result.source)?;
-  assert!(result.solved, "{source}");
-  compare_executable(&chunk.main, &result.compiled.main, &source);
-  assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
-  Ok(())
+  check_without_search(sample, exercise)
 }
 
 #[test]
@@ -10767,7 +10756,7 @@ fn solves_shared_guard_continuations_once() -> Result<()> {
 }
 
 #[test]
-fn solves_locals_retained_across_adjacent_statements() -> Result<()> {
+fn retains_locals_across_adjacent_statements_without_search() -> Result<()> {
   let sample = r#"
     function BeforeCall(read, publish, key, enabled)
       local selected = 0
@@ -10869,7 +10858,7 @@ fn solves_locals_retained_across_adjacent_statements() -> Result<()> {
     assert(result == "end,read,key:id,3,end,info:7,total,display:7,show:8:7,show:0:nil,bucket:miss,bucket:miss,bucket:hit,bucket:hit,info:7,total,info:3,total,info:9,total")
     return result
   "#;
-  check(sample, exercise, &[])?;
+  check_without_search(sample, exercise)?;
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
@@ -10885,7 +10874,7 @@ fn solves_locals_retained_across_adjacent_statements() -> Result<()> {
     Chunk::decode(&lua.load(source).into_function()?.dump(true))
   })?;
   let source = String::from_utf8(solved.source)?;
-  assert!(solved.solved, "{source}");
+  assert!(!solved.solved && solved.attempts == 0, "{source}");
   compare_executable(&input.main, &solved.compiled.main, &source);
   assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
   Ok(())
@@ -11107,7 +11096,7 @@ fn keeps_locals_across_guard_conditions_in_foreign_layouts_without_search() -> R
 }
 
 #[test]
-fn solves_register_placement_of_returned_and_assigned_values() -> Result<()> {
+fn preserves_registers_of_returned_and_assigned_values_without_search() -> Result<()> {
   let sample = r#"
     function ReturnBool(arg, probe)
       local result = false
@@ -11205,7 +11194,7 @@ fn solves_register_placement_of_returned_and_assigned_values() -> Result<()> {
     assert(result == "ready,yes,ready,no,read:x,set:34,width,x:21,pos,size,20:23:31:43")
     return result
   "#;
-  check(sample, exercise, &[])?;
+  check_without_search(sample, exercise)?;
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
@@ -11223,7 +11212,7 @@ fn solves_register_placement_of_returned_and_assigned_values() -> Result<()> {
       Chunk::decode(&lua.load(source).into_function()?.dump(true))
     })?;
     let source = String::from_utf8(solved.source)?;
-    assert!(solved.solved, "{source}");
+    assert!(!solved.solved && solved.attempts == 0, "{source}");
     compare_executable(&input.main, &solved.compiled.main, &source);
     assert_eq!(run(source.as_bytes(), exercise)?, expected);
   }
@@ -18288,6 +18277,40 @@ fn recovers_parallel_field_results_across_lower_register_writes() -> Result<()> 
 }
 
 #[test]
+fn preserves_copied_results_and_releases_reused_arithmetic_slots() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/copied_results.lua"),
+    r#"
+      local trace = {}
+      local function emit(value) trace[#trace + 1] = tostring(value) return value, "unused" end
+      local function read() emit("read") return false, "unused" end
+      assert(CopyThenCall(0, read, emit) == false)
+      assert(CompareThenCall(nil, 3, 3, emit) == true)
+      assert(Adjust(7, 6, emit) == 10)
+      AddOffset(10, -2, emit)
+      assert(Sum(11, read) == 11 and Sum(11, function() return 2 end) == 13)
+      local row = setmetatable({label="row"}, {__index=function(_, key)
+        emit(key)
+        if key == "weight" then return 2 end
+      end})
+      assert(Weight(row, 3, false) == 3)
+      assert(Weight(row, 3, true) == 5)
+      assert(Combined(row, 3) == 5)
+      assert(Combined({}, 3) == 3)
+      local label, count = ReadLength(row)
+      assert(label == "row" and count == 0)
+      function row:active() return false end
+      assert(Flag(row) == "no")
+      function row:active() return 0 end
+      assert(Flag(row) == "yes")
+      local result = table.concat(trace, ",")
+      assert(result == "read,false,true,10,8,read,weight,weight,items")
+      return result
+    "#,
+  )
+}
+
+#[test]
 fn distinguishes_tested_locals_from_branch_temporaries() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/tested_locals.lua"),
@@ -21862,7 +21885,7 @@ fn keeps_nil_locals_when_a_call_assigns_only_the_first_one() -> Result<()> {
 }
 
 #[test]
-fn solver_retains_comparison_result_locals() -> Result<()> {
+fn retains_comparison_result_locals_without_search() -> Result<()> {
   let sample = r#"
     function Scan(source, visit)
       local finished = false
@@ -21902,18 +21925,7 @@ fn solver_retains_comparison_result_locals() -> Result<()> {
     assert(result == "items,items,first=false,items,last=true")
     return result
   "#;
-  check(sample, exercise, &[])?;
-  let lua = Lua::new();
-  let original = lua.load(sample).into_function()?.dump(true);
-  let chunk = Chunk::decode(&original)?;
-  let solved = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
-  let source = String::from_utf8(solved.source)?;
-  assert!(solved.solved, "{source}");
-  compare_executable(&chunk.main, &solved.compiled.main, &source);
-  assert_eq!(run(source.as_bytes(), exercise)?, run(&original, exercise)?);
-  Ok(())
+  check_without_search(sample, exercise)
 }
 
 #[test]

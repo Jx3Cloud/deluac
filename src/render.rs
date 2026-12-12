@@ -1753,7 +1753,13 @@ impl Render<'_> {
     let text = match stmt {
       Stmt::Set(lhs, rhs) => {
         let local = local || s.initializes_here(stmt);
-        if self.choices.is_some() {
+        // A marked arithmetic result has a known temporary, so the
+        // assignment planner can emit its scope even without a search.
+        let staged = self.optimization == OptimizationLevel::Roundtrip
+          && !local
+          && matches!(lhs.as_slice(), [Reg(_)])
+          && matches!(rhs.as_slice(), [Binary(op, _, _, Some(_))] if arithmetic_opcode(op).is_some());
+        if staged || self.choices.is_some() {
           if let Some(plan) = (assignment::PlanAssignment {
             statement: stmt,
             node: n,

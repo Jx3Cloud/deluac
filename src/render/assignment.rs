@@ -175,6 +175,18 @@ fn arithmetic<'a>(
       ]))
     }
     [Reg(target)] if private.contains(*target) => {
+      if let Binary(_, _, _, Some(temporary)) = value {
+        if *temporary > *target
+          && *temporary < frame.register_count
+          && !frame.locals.contains(*temporary)
+        {
+          return Some(Plan::ScopedTemporary {
+            temporary: *temporary,
+            target: *target,
+            value,
+          });
+        }
+      }
       if let Some(temporary) = n.f.code.windows(2).find_map(|words| {
         let (op, temporary, ..) = fields(words[0]);
         (op == opcode

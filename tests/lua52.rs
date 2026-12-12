@@ -274,6 +274,20 @@ print(step(true), step(false))"#,
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/copied_results.lua"),
+        r#"
+local function read() return false, "unused" end
+print(CopyThenCall(0, read, print), CompareThenCall(nil, 1, 2, print))
+Adjust(7, 6, print)
+AddOffset(10, -2, print)
+print(Sum(8, read), Weight({}, 3, true), Combined({weight=2}, 3))
+print(ReadLength({label="row"}))
+print(Flag({active=read}))"#
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/tested_locals.lua"),
         r#"
 local function read() return 5, 6 end

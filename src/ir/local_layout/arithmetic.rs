@@ -75,6 +75,20 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeArithmeticOperandBinding {
         value: RegisterValue::Arithmetic { left, right, .. },
       } if destination == operand => {
         let update = producer.instruction.pc;
+        // A partial result was written below both scratch operands.
+        // Computing the next term reuses the first scratch slot.
+        if let (Operand::Register(first), Operand::Register(second)) = (left, right) {
+          if first > operand + 1
+            && second > operand
+            && update + 2 == self.pc
+            && lift.graph.value_destination(update + 1) == Some(first)
+            && matches!(lift.ins(update + 1), Some((12..=17, ..)))
+            && !producer.read_during_setup
+            && !lift.has_external_entry(update, self.pc + 1)
+          {
+            return true;
+          }
+        }
         if self.updates_local_from_call(lift, update, operand, [left, right]) {
           return true;
         }

@@ -157,7 +157,7 @@ pub(super) enum LayoutChoice {
   RetainTableStore,
   ReuseLocals,
   ReuseIterationLocals,
-  SequentialCallInitializers,
+  PredeclareCallResults,
   SharedContinuation(bool),
   SharedContinuationGuard,
   SharedGuard,

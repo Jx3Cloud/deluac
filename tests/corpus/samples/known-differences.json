@@ -104,8 +104,7 @@
       "lazy.nvim/lua/lazy/view/commands.lua",
       "lua-resty-aws/src/resty/aws/request/signatures/v4.lua",
       "lua-resty-session/lib/resty/session/redis.lua",
-      "nvim-lspconfig/lua/lspconfig/configs/leanls.lua",
-      "nvim-ufo/lua/ufo/preview/init.lua"
+      "nvim-lspconfig/lua/lspconfig/configs/leanls.lua"
     ]
   },
   {
@@ -255,7 +254,7 @@
     "prototypes": ["main.2"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "fidget.nvim/lua/fidget/notification/window.lua",
+      "blink.cmp/lua/blink/cmp/signature/window.lua",
       "lua-resty-openssl/lib/resty/openssl.lua",
       "luarocks/src/luarocks/cmd/new_version.lua",
       "mason.nvim/lua/mason-vendor/zzlib/inflate-bit32.lua",
@@ -284,7 +283,6 @@
     "prototypes": ["main.2","main.6"],
     "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
-      "blink.cmp/lua/blink/cmp/signature/window.lua",
       "lua-resty-aws/src/resty/aws/utils.lua"
     ]
   },
@@ -570,7 +568,6 @@
     "prototypes": ["main.11"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "kong/kong/timing/context.lua",
       "luasnip/lua/luasnip/init.lua",
       "penlight/data.lua"
     ]
@@ -973,8 +970,8 @@
     ]
   },
   {
-    "prototypes": ["main.33","main.38","main.62"],
-    "counts": {"signature":0,"instructions":3,"constants":1,"child_count":0},
+    "prototypes": ["main.62"],
+    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
     "samples": [
       "mini.nvim/lua/mini/git.lua"
     ]

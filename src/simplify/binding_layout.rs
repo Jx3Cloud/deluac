@@ -892,7 +892,7 @@ fn keeps_slot_for_following_use(
       (Stmt::Set(to, from), following_stmt) => {
         let receiver_used = matches!(to.as_slice(), [Field(receiver, _)]
           if matches!(receiver.as_ref(), Reg(src) if src == r));
-        let receiver_before_loop = try_register_lifetimes
+        let receiver_before_loop = (try_register_lifetimes || matches!(value, Field(..)))
           && receiver_used
           && following_stmt.is_some_and(|(stmt, _)| {
             matches!(stmt, Stmt::For(..) | Stmt::Each(..)) && uses_next_slot(stmt, *r)
@@ -911,7 +911,8 @@ fn keeps_slot_for_following_use(
           || following_open_call_at(following, *r + 1)
           || receiver_before_loop)
           && (matches!(value, Call(..) | Method(..) | Field(..) | Global(_) | Up(_))
-            || try_register_lifetimes && matches!(value, Binary("and" | "or", ..)))
+            || (try_register_lifetimes || receiver_used)
+              && matches!(value, Binary("and" | "or", ..)))
           && (matches!((to.as_slice(), from.as_slice()),
             ([Up(_) | Global(_) | Field(..)], [Reg(src)]) if src == r)
             || receiver_used)
@@ -924,10 +925,9 @@ fn keeps_slot_for_following_use(
   // A comparison or scalar update can be the last use of a
   // calculated local. Its slot is still occupied when a later
   // call starts immediately above it.
-  let before_arithmetic_use = try_register_lifetimes
-    && matches!(value, Binary("+" | "-" | "*" | "/" | "%" | "^", ..))
+  let before_arithmetic_use = matches!(value, Binary("+" | "-" | "*" | "/" | "%" | "^", ..))
     && match next {
-      Stmt::If(test, ..) => choice_tests_register(test, *r),
+      Stmt::If(test, ..) => try_register_lifetimes && choice_tests_register(test, *r),
       Stmt::Set(to, from) => matches!((to.as_slice(), from.as_slice()),
         ([Reg(dst)], [value]) if *dst < *r && value.reads().contains(*r)),
       _ => false,

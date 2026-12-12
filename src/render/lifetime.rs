@@ -162,7 +162,7 @@ pub(super) fn local_initializers(
     return initializers;
   }
   sequential_call_initializers(body, slots)
-    .filter(|_| choose(first, LayoutChoice::SequentialCallInitializers))
+    .filter(|_| !choose(first, LayoutChoice::PredeclareCallResults))
     .map_or(0, <[Stmt]>::len)
 }
 

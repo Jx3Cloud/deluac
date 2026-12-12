@@ -57,7 +57,10 @@ impl Lift<'_> {
             Some((19, into, from, ..)) if into == source && from == destination)
           && matches!(self.ins(pc + 1), Some((31, controls, ..)) if controls > source)
           && !self.has_external_entry(pc.saturating_sub(1), pc + 1);
-        if staged_choice || staged_negation {
+        if staged_choice
+          || staged_negation
+          || destination < source && self.retains_copied_result(pc, source, bounds)
+        {
           Expr::RetainedLocal(source)
         } else if list_temporary {
           Reg(source)
@@ -91,9 +94,21 @@ impl Lift<'_> {
           Unary::Not => UnaryOp::Not,
           Unary::Length => UnaryOp::Length,
         };
+        // The length result can go into an outer local while its
+        // short-circuit operand still reserves a slot.
+        let stored = self.optimization == OptimizationLevel::Roundtrip
+          && operator == UnaryOp::Length
+          && destination < register
+          && self.graph.value_destination(pc + 1) == Some(register + 1)
+          && pc >= bounds.start + 3
+          && self.reads_guard_result(pc, register);
         Expr::Unary(
           operator,
-          Box::new(retain_local_operand(register, destination)),
+          Box::new(if stored {
+            Expr::RetainedLocal(register)
+          } else {
+            retain_local_operand(register, destination)
+          }),
         )
       }
       RegisterValue::Concat { first, last } if first < last => {
@@ -111,6 +126,14 @@ impl Lift<'_> {
       RegisterValue::Concat { .. } => return None,
     };
     Some(Stmt::Set(vec![Reg(destination)], vec![value]))
+  }
+
+  fn reads_guard_result(&self, pc: usize, register: usize) -> bool {
+    pc.checked_sub(3).is_some_and(|test| {
+      matches!(self.ins(test), Some((26, slot, _, 1, _)) if slot == register)
+        && self.plain_jump_target(test + 1) == Some(pc)
+        && self.graph.value_destination(pc - 1) == Some(register)
+    })
   }
 
   fn literal_boolean_arm(&self, pc: usize, bounds: &RegionBounds) -> bool {
@@ -287,6 +310,9 @@ impl Lift<'_> {
           && self.prepared_value_base(pc + 1, end) == Some(c + 1);
         let value = if table_after_close
           || assigned_record
+          || self.optimization == OptimizationLevel::Roundtrip
+            && pc >= start + 2
+            && self.local_arithmetic_reassignment(pc - 1) == Some(c)
           || stored_binding == Some(c)
           || assigned_call == Some(c)
           || ordered_value == Some(c)
@@ -459,6 +485,21 @@ impl Lift<'_> {
         if dst == a && constant < 256
           && matches!(self.f.constants.get(constant), Some(Constant::Number(_))))
       && !self.enters_span_after_start(pc - 1, pc);
+    // A preceding arm writes this slot and joins another path at
+    // the test. Preserve the update before the arithmetic reads it.
+    let updated_choice = self.optimization == OptimizationLevel::Roundtrip
+      && pc >= start + 4
+      && (b == a && c < a || c == a && b < a)
+      && self.reads_guard_result(pc, a)
+      && self.graph.value_destination(pc - 4) == Some(a)
+      && self.has_external_entry(pc - 4, pc - 2);
+    let initialized_copy = self.optimization == OptimizationLevel::Roundtrip
+      && pc > start
+      && b == a
+      && c < a
+      && matches!(self.ins(pc - 1), Some((0, into, from, ..)) if into == a && from < a)
+      && self.graph.value_destination(pc + 1) == Some(a + 1)
+      && !self.has_external_entry(pc - 1, pc + 1);
     let guard_result = a + 1;
     let initialized_before_guard = self.optimization == OptimizationLevel::Roundtrip
       && ((b == a && c == guard_result) || (c == a && b == guard_result))
@@ -487,6 +528,8 @@ impl Lift<'_> {
     let binding = AnalyzeArithmeticOperandBinding { start, pc, end };
     let operand = |slot| {
       if ((initializes_result
+        || initialized_copy
+        || updated_choice
         || initialized_before_guard
         || matches!(layout, Some(FieldArithmetic::ResultLocal)))
         && slot == a)
@@ -499,11 +542,19 @@ impl Lift<'_> {
         retain_local_operand(slot, a)
       }
     };
+    // A copy into a lower destination followed by immediate reuse
+    // or a jump needs a temporary that ends with this assignment.
+    let copied = self.optimization == OptimizationLevel::Roundtrip
+      && matches!(self.ins(pc + 1), Some((0, target, result, ..)) if result == a && target < a)
+      && (self.graph.value_destination(pc + 2) == Some(a)
+        || self.plain_jump_target(pc + 2).is_some())
+      && !self.live_at(pc + 2).contains(a)
+      && !self.has_external_entry(pc, pc + 2);
     Expr::Binary(
       operator.symbol(),
       Box::new(operand(b)),
       Box::new(operand(c)),
-      matches!(layout, Some(FieldArithmetic::Temporaries)).then_some(a),
+      (copied || matches!(layout, Some(FieldArithmetic::Temporaries))).then_some(a),
     )
   }
 
