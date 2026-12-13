@@ -167,7 +167,7 @@ impl StagedOperand {
     self.prepared & !self.changed
   }
 
-  fn follow(&mut self, lift: &Lift<'_>, end: usize, tested: &Range<usize>) -> Option<usize> {
+  fn staged_consumer(&self, lift: &Lift<'_>, end: usize, tested: &Range<usize>) -> Option<usize> {
     // The test can belong to an early RHS even when its own destination
     // has no name. Every target of a parallel assignment precedes it.
     let staged = AnalyzeStagedResult {
@@ -205,10 +205,41 @@ impl StagedOperand {
         changed |= lift.graph.at(step.pc)?.possible_writes();
       }
     }
-    for step in lift.graph.lift_block(self.end..end) {
-      let step = step.ok()?;
-      let instruction = lift.graph.at(step.pc)?;
+    None
+  }
+
+  fn follow(&mut self, lift: &Lift<'_>, end: usize, tested: &Range<usize>) -> Option<usize> {
+    if let Some(consumer) = self.staged_consumer(lift, end, tested) {
+      return Some(consumer);
+    }
+    let mut pc = self.end;
+    while pc < end {
+      let step = lift.graph.lift(pc).ok()?;
+      let instruction = lift.graph.at(pc)?;
+      pc = step.end;
+      if pc > end {
+        return None;
+      }
       if instruction.flow.reads.contains(self.result) {
+        // A lookup or call can feed a choice in its own slot. Follow
+        // that value through the join before looking for the consumer.
+        if step.pc == self.end
+          && matches!(step.operation, Operation::Test(_) | Operation::TestSet(_))
+        {
+          let region =
+            AnalyzeValueRegion::new(&lift.graph, lift.blocks.as_ref()).analyze(self.end..end)?;
+          if region.result != self.result || region.continuation <= self.end {
+            return None;
+          }
+          self.changed |= lift.graph.possible_writes(self.end..region.continuation)?;
+          self.end = region.continuation;
+          self.constructor = false;
+          if let Some(consumer) = self.staged_consumer(lift, end, tested) {
+            return Some(consumer);
+          }
+          pc = self.end;
+          continue;
+        }
         if !self.extend(lift, &step) {
           self.verify_consumer(lift, &step, tested)?;
           return Some(step.end);

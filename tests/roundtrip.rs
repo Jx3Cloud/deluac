@@ -3264,6 +3264,138 @@ fn distinguish_an_omitted_copy_from_a_separate_local() -> Result<()> {
 }
 
 #[test]
+fn distinguish_a_staged_operand_from_a_join_at_its_store() -> Result<()> {
+  for tail in [
+    "key",
+    "nil",
+    "false",
+    "17",
+    "'ok'",
+    "src.item",
+    "src.item or key",
+  ] {
+    for value in [
+      tail.to_owned(),
+      format!("src.active and false or {tail}"),
+      format!("src.active or {tail}"),
+    ] {
+      for (dst, rhs) in [
+        ("dst.out", value.clone()),
+        ("dst.out, dst[key]", format!("src.first, {value}")),
+        ("dst.out, saved", format!("src.first, {value}")),
+      ] {
+        for write in [
+          format!("{dst} = {rhs}"),
+          format!("{dst}, keep = {rhs}, keep"),
+        ] {
+          // Repeat after a call so none of the names are new the second time.
+          let source = format!(
+            "local saved = ...
+             return function(dst,src,key,keep,emit)
+               {write}
+               emit(keep)
+               {write}
+             end"
+          );
+          check_executable_roundtrip(&source).with_context(|| source)?;
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn an_omitted_target_respects_the_argument_and_address_slots() -> Result<()> {
+  for args in ["", "..."] {
+    let setup = if args.is_empty() {
+      "local dst,src,keep,key = read()"
+    } else {
+      "local dst,src,keep,key = ..."
+    };
+    for value in ["17", "key", "src.active and false or key"] {
+      for consumer in [
+        "return keep",
+        "return function() return keep end",
+        "src.use(keep)",
+      ] {
+        let source = format!(
+          "return function({args})
+             {setup}
+             dst[key], dst.other, keep = src.current, {value}, keep
+             {consumer}
+           end"
+        );
+        check_executable_roundtrip(&source).with_context(|| source)?;
+      }
+    }
+  }
+  check_executable_roundtrip("return function(dst, keep) dst.out, keep = nil, keep end")
+}
+
+#[test]
+fn saved_addresses_distinguish_conflicts_from_live_local_copies() -> Result<()> {
+  for target in ["dst[key]", "key.out", "key[key]"] {
+    for tail in ["key", "src.active and false or key", "src.next or key"] {
+      for value in ["src.value or fallback", "nil", "src:read(key)"] {
+        for body in [
+          format!("{target}, key = {value}, {tail}"),
+          format!("{target}, dst.last, key = src.first, {value}, {tail}"),
+          format!(
+            "local saved = key {} = {value} emit(saved)",
+            target.replace("key", "saved")
+          ),
+        ] {
+          let source = format!("return function(dst, src, key, fallback, emit) {body} end");
+          check_executable_roundtrip(&source).with_context(|| source)?;
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn an_unchanged_binding_never_names_hidden_iterator_controls() -> Result<()> {
+  for value in ["v", "17", "nil", "src.enabled and false or v"] {
+    for write in [
+      format!("dst.x, v = {value}, v"),
+      format!("dst.x, dst.y, v = src.first, {value}, v"),
+      format!("dst[v], v = {value}, v"),
+    ] {
+      for source in [
+        format!("for v = 1, 4 do {write} end"),
+        format!("for k, v in pairs(items) do {write} end"),
+        format!("for i = 1, 4 do for k, v in pairs(items) do {write} end end"),
+      ] {
+        check_executable_roundtrip(&source).with_context(|| source)?;
+      }
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn indexed_stores_respect_the_rk_limit_at_the_time_of_the_write() -> Result<()> {
+  let prefix = (0..127)
+    .map(|i| format!("dst.k{i} = {i}\n"))
+    .collect::<String>();
+  // The key and the number 1 already exist. Lua 5.1 checks the count
+  // of constants as well as the index when storing a numeric literal.
+  for extra in ["", "dst.k0 = 999", "dst.k0 = 999 dst.k0 = 998"] {
+    for value in ["1", "false", "nil", "'k0'", "'fresh'"] {
+      check_executable_roundtrip(&format!(
+        "return function(dst, keep) {prefix} {extra}
+           dst.k0 = {value}
+           dst.k0, keep = {value}, keep
+         end"
+      ))?;
+    }
+  }
+  Ok(())
+}
+
+#[test]
 fn staged_choices_are_independent_of_assignment_width() -> Result<()> {
   for width in [2, 3, 31, 32, 33, 96] {
     let targets = (0..width)

@@ -2,6 +2,7 @@
 mod order;
 mod unchanged;
 pub(super) use unchanged::AnalyzeUnchangedTarget;
+pub(crate) use unchanged::UnchangedTarget;
 mod window;
 
 pub(super) use order::{ordered_store_source, AnalyzeStoredValueOrder};
@@ -184,12 +185,15 @@ impl Lift<'_> {
     let frame = (self.optimization == OptimizationLevel::Roundtrip)
       .then(|| analysis.analyze(next))
       .flatten();
-    if !frame.as_ref().is_some_and(|frame| frame.reused) && self.continues_assignment(pc, next, end)
-    {
+    let reused_base = frame
+      .as_ref()
+      .filter(|frame| frame.reused)
+      .map(|frame| frame.base);
+    if reused_base.is_none() && self.continues_assignment(pc, next, end) {
       return;
     }
-    if let Some(AssignmentFrame { base, reused: true }) = frame.as_ref() {
-      self.retain_ordered_store_operands(body, origins, *base, next);
+    if let Some(base) = reused_base {
+      self.retain_ordered_store_operands(body, origins, base, next);
     }
     let plan = |frame| {
       PlanParallelAssignment {
@@ -208,7 +212,12 @@ impl Lift<'_> {
           return None;
         }
         let window = AnalyzeAssignmentOperandWindow.analyze((&*self, pc, next))?;
-        PlanAssignmentOperandWindow { lift: self, end }.plan((body, origins, window))
+        PlanAssignmentOperandWindow {
+          lift: self,
+          end,
+          reused_base,
+        }
+        .plan((body, origins, window))
       });
     if let Some(rewrite) = rewrite {
       ApplyParallelAssignment.apply((self, rewrite, body, origins));
@@ -231,7 +240,7 @@ impl Lift<'_> {
       return false;
     };
     later.source + 1 == current.source
-      && later.source >= self.f.incoming_registers()
+      && later.source >= self.f.argument_slots()
       && !order::starts_new_assignment(self, pc, next)
   }
 }
@@ -435,16 +444,24 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
       pc,
       next,
     } = *self;
-    let incoming = lift.f.incoming_registers();
-    let entry_parameters = (origins.starts_at_function_entry() && frame.base >= incoming)
-      .then_some(usize::from(lift.f.signature[1]));
-    let (start, statement) = crate::simplify::parallel_assignment(
+    let incoming = lift.f.argument_slots();
+    let at_entry = origins.starts_at_function_entry() && frame.base >= incoming;
+    let tail = unchanged::AnalyzeStagedTail {
+      first_temporary: frame.base,
+      reused: frame.reused,
+      end: next,
+    };
+    let assignment = crate::simplify::parallel_assignment(
       body,
       frame.base,
-      entry_parameters,
+      at_entry,
+      |count| tail.analyze((lift, body, count)),
       || (lift.live_at(next), lift.captured_at(pc)),
       &lift.f.constants,
     )?;
+    let start = assignment.start;
+    let base = assignment.first_temporary;
+    let mut statement = assignment.statement;
     let origin = origins.operand_at(start)?;
     let first = origin.instruction;
     if lift.has_external_entry(first, next) {
@@ -452,25 +469,27 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
     }
     // A key may already be interned by an enclosing branch, outside these
     // statements. Check the reconstructed assignment in that name order.
-    let mut inputs = slot(frame.base);
-    let preserves_layout = match &statement {
+    let mut inputs = slot(base);
+    let preserves_layout = match &mut statement {
       Stmt::Set(targets, values) => {
         let references = lift.first_constant_references();
-        // The simplifier can still substitute a prepared receiver or key.
-        // Keep its allocation until the last use disappears.
+        if frame.reused && lift.optimization == OptimizationLevel::Roundtrip {
+          targets.retain_address_bindings(base);
+        }
         for target in targets.iter().filter(|t| matches!(t, Expr::Field(..))) {
           inputs |= target.reads();
         }
         // An unwritten entry slot consumed by a store is the initial nil
         // supplied by the VM. Emitting a literal store would lose that slot.
-        let initial_nil = entry_parameters.is_some()
+        let initial_nil = at_entry
           && first == 0
           && matches!(values.first(), Some(Expr::Nil))
           && lift
             .graph
             .possible_writes(first..pc)
-            .is_some_and(|writes| !writes.contains(frame.base));
+            .is_some_and(|writes| !writes.contains(base));
         (frame.reused
+          || assignment.omitted_target
           || initial_nil
           || targets.len() > values.len()
           || AnalyzeParallelNameOrder.analyze((lift, first..next)))
@@ -490,7 +509,7 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
         origin,
         continuation: next,
       },
-      base: frame.base,
+      base,
       statement: statement.with_write_origin(lift.write_origin(first..next, inputs, None)),
     })
   }

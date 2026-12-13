@@ -885,13 +885,21 @@ fn surplus_assignment_values(
   .then_some((start, values))
 }
 
+pub(crate) struct ParallelAssignment {
+  pub start: usize,
+  pub first_temporary: usize,
+  pub statement: Stmt,
+  pub omitted_target: bool,
+}
+
 pub(crate) fn parallel_assignment(
   body: &[Stmt],
   first_temporary: usize,
-  entry_parameters: Option<usize>,
+  at_entry: bool,
+  unchanged_target: impl FnOnce(usize) -> Option<crate::ir::UnchangedTarget>,
   registers_at_end: impl FnOnce() -> (Live, Live),
   constants: &[Constant],
-) -> Option<(usize, Stmt)> {
+) -> Option<ParallelAssignment> {
   let (_, Reg(base)) = single_store(body.last()?)? else {
     return None;
   };
@@ -905,9 +913,13 @@ pub(crate) fn parallel_assignment(
     return None;
   }
   let registers_at_end = std::cell::LazyCell::new(registers_at_end);
+  let tail = unchanged_target(staged_count);
+  let saved_address = tail.and_then(|target| target.saved_address);
+  let first_temporary = saved_address.map_or(first_temporary, |slot| slot.min(first_temporary));
+  let unchanged = tail.map(|target| Reg(target.register));
   if let [target @ (Field(..) | Global(_) | Up(_))] = targets.as_slice() {
-    if first_temporary == base {
-      let start = body.len().checked_sub(2)?;
+    if unchanged.is_none() && first_temporary == base && body.len() >= 2 {
+      let start = body.len() - 2;
       if let Some((Reg(dst), source @ (Reg(from) | RetainedLocal(from)))) =
         single_store(&body[start])
       {
@@ -920,16 +932,18 @@ pub(crate) fn parallel_assignment(
             Stmt::assign(vec![Reg(base)], vec![source.clone()]),
             Stmt::assign(vec![(*target).clone()], vec![RetainedLocal(base)]),
           ];
-          return Some((
+          return Some(ParallelAssignment {
             start,
-            Stmt::Locals(slots, stores, LocalScopeEnd::BeforeReuse),
-          ));
+            first_temporary,
+            statement: Stmt::Locals(slots, stores, LocalScopeEnd::BeforeReuse),
+            omitted_target: false,
+          });
         }
       }
     }
   }
   let scratch = range(first_temporary, base + staged_count);
-  let may_omit_initial_nil = entry_parameters.is_some() && first_temporary == base;
+  let may_omit_initial_nil = at_entry && first_temporary == base;
   let operands = |body: &[Stmt], last_staged_target: Option<&Expr>, last_value_reads: Live| {
     if let Some((start, values)) = staged_assignment_values(
       body,
@@ -997,14 +1011,21 @@ pub(crate) fn parallel_assignment(
         && matches!((targets.last(), values.last()),
           (Some(Reg(dst)), Some(Reg(src) | RetainedLocal(src))) if src == dst)
       {
-        return Some((
+        return Some(ParallelAssignment {
           start,
-          scoped_copies(base, targets.into_iter().cloned().collect(), values),
-        ));
+          first_temporary,
+          statement: scoped_copies(base, targets.into_iter().cloned().collect(), values),
+          omitted_target: false,
+        });
       }
     }
   }
-  let staged = operands(before_stores, targets.last().copied(), Live::EMPTY).or_else(|| {
+  let last_target = if unchanged.is_some() {
+    None
+  } else {
+    targets.last().copied()
+  };
+  let staged = operands(before_stores, last_target, Live::EMPTY).or_else(|| {
     let (live, captured) = *registers_at_end;
     surplus_assignment_values(
       before_stores,
@@ -1014,37 +1035,19 @@ pub(crate) fn parallel_assignment(
       live | captured,
     )
   });
-  let unchanged_parameter = Reg(0);
-  let staged = staged.or_else(|| {
-    let parameters = entry_parameters?;
-    if parameters == 0
-      || first_temporary != base
-      || staged_count < 2
-      || !targets.iter().all(|target| matches!(target, Up(_)))
-    {
-      return None;
-    }
-    let (0, mut values) = staged_assignment_values(before_stores, base, staged_count, false, None)?
-    else {
-      return None;
-    };
-    if !values
-      .iter()
-      .all(|value| matches!(value, Reg(source) | RetainedLocal(source) if *source < parameters))
-    {
-      return None;
-    }
-    // A final parameter assigned to itself emits no store. It still
-    // makes Lua stage all the preceding values and intern their upvalues
-    // from left to right before storing them in reverse order.
-    targets.push(&unchanged_parameter);
-    values.push(unchanged_parameter.clone());
-    Some((0, values))
-  });
+  let mut omitted_target = saved_address.is_some();
   let (producer, values) = if let Some((producer, mut values)) = staged {
-    // The compiler stores the padded values from registers. Supplying
-    // an explicit last nil could instead make the final SETTABLE use RK.
-    if values.len() <= staged_count {
+    // The last target was assigned to itself. Keep that operand to
+    // reproduce the staged copy even after folding its test or lookup.
+    // Plain trailing nils can instead use Lua's assignment padding.
+    if let Some(binding @ Reg(r)) = unchanged.as_ref().filter(|_| {
+      values.len() == staged_count
+        && (saved_address.is_some() || staged_count == 1 || !matches!(values.last(), Some(Nil)))
+    }) {
+      omitted_target = true;
+      targets.push(binding);
+      values.push(RetainedLocal(*r));
+    } else if values.len() <= staged_count {
       use_assignment_padding(&mut values, staged_count);
     }
     (producer, values)
@@ -1130,7 +1133,12 @@ pub(crate) fn parallel_assignment(
       *target = RetainedLocal(*slot);
     }
   }
-  Some((setup_start, Stmt::assign(targets, values)))
+  Some(ParallelAssignment {
+    start: setup_start,
+    first_temporary,
+    statement: Stmt::assign(targets, values),
+    omitted_target,
+  })
 }
 
 fn use_assignment_padding(values: &mut Vec<Expr>, count: usize) {

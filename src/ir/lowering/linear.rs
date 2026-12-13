@@ -75,7 +75,7 @@ fn lower_statement<'code>(
         && lift.f.version() == crate::func::LuaVersion::Lua51
       {
         // The initial declarations have no LOADNIL in Lua 5.1.
-        let first = usize::from(lift.f.signature[1]) + usize::from(lift.f.signature[2] & 1);
+        let first = lift.f.argument_slots();
         if destination >= first + 2 {
           if let Some((continuation, [_, scope])) =
             lift.scoped_field_assignment(pc, bounds.end, first, destination - 1)

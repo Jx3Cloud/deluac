@@ -440,19 +440,24 @@ impl Lift<'_> {
       return None;
     }
     let bindings = range(first, first + count);
-    let mut body = if let Some(body) = self
+    // The index, limit and step (or iterator, state and control) are
+    // hidden throughout this body, including nested loops. Restore the
+    // outer frame even when the proposed loop fails to lift.
+    let outer = self.hidden_slots;
+    self.hidden_slots |= range(region.base, first);
+    let body = self
       .iteration_with_continue(&region, first + count, depth)
       .or_else(|| self.closed_iterator_body(&region, first + count, depth))
-    {
-      body
-    } else {
-      self.region(
-        region.body.start,
-        region.body.end,
-        depth,
-        Some(region.continuation),
-      )?
-    };
+      .or_else(|| {
+        self.region(
+          region.body.start,
+          region.body.end,
+          depth,
+          Some(region.continuation),
+        )
+      });
+    self.hidden_slots = outer;
+    let mut body = body?;
     if self.optimization == OptimizationLevel::Roundtrip {
       if let Some(reserved) =
         self.iteration_reserves_nil(region.body.start, region.body.end, bindings)

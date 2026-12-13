@@ -25,7 +25,7 @@ mod write;
 pub(crate) use values::{logical_terms, shared_choice};
 
 pub(crate) use crate::bytecode::Capture;
-pub(crate) use assignments::AssignmentWindowRecovery;
+pub(crate) use assignments::{AssignmentWindowRecovery, UnchangedTarget};
 pub(crate) use condition::Condition;
 use flow::RegisterLiveness;
 pub(crate) use guards::invert_guard;
@@ -211,6 +211,8 @@ fn loop_close_base(body: &[Stmt]) -> Option<usize> {
 
 struct FirstReferences {
   constants: Vec<usize>,
+  // The first use proving all 256 RK indices have been allocated.
+  rk_full: usize,
   upvalues: Vec<usize>,
 }
 
@@ -222,6 +224,9 @@ struct Lift<'a> {
   assignment_windows: AssignmentWindowRecovery,
   all_captures: Registers,
   possible_cells: Registers,
+  // Compiler-reserved argument and iterator slots are unavailable as
+  // source-level bindings even while their values are live.
+  hidden_slots: Registers,
   open_at: std::cell::OnceCell<Vec<Registers>>,
   loop_headers: std::cell::OnceCell<std::collections::BTreeMap<usize, usize>>,
   loop_regions: std::collections::BTreeMap<usize, Vec<LoopRegion>>,
@@ -240,6 +245,7 @@ impl<'a> Lift<'a> {
     Self {
       f,
       possible_cells: Registers::EMPTY,
+      hidden_slots: crate::registers::range(usize::from(f.signature[1]), f.argument_slots()),
       all_captures: graph.captures_in(0..f.code.len()),
       graph,
       blocks: None,
@@ -321,6 +327,12 @@ impl<'a> Lift<'a> {
         }
       }
       FirstReferences {
+        rk_full: constants
+          .iter()
+          .skip(255)
+          .copied()
+          .min()
+          .unwrap_or(usize::MAX),
         constants,
         upvalues,
       }

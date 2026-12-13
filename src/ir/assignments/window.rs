@@ -57,6 +57,7 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeAssignmentOperandWindow {
 pub(super) struct PlanAssignmentOperandWindow<'lift, 'code> {
   pub lift: &'lift Lift<'code>,
   pub end: usize,
+  pub reused_base: Option<usize>,
 }
 
 impl Plan<(&[Stmt], &StatementOrigins, AssignmentOperandWindow)>
@@ -68,7 +69,11 @@ impl Plan<(&[Stmt], &StatementOrigins, AssignmentOperandWindow)>
     &self,
     (body, origins, window): (&[Stmt], &StatementOrigins, AssignmentOperandWindow),
   ) -> Self::Output {
-    let Self { lift, end } = *self;
+    let Self {
+      lift,
+      end,
+      reused_base,
+    } = *self;
     let include_prepared = lift.assignment_windows == AssignmentWindowRecovery::PreparedOperands;
     let staged = window.staged_results.len();
     if staged < 2 && !include_prepared {
@@ -85,7 +90,15 @@ impl Plan<(&[Stmt], &StatementOrigins, AssignmentOperandWindow)>
     } else {
       0
     };
-    for base in (rhs_base - prepared..=rhs_base).rev() {
+    // A following allocation can reclaim the whole address frame. A
+    // lower write outside this window may just update a separate local.
+    let upper = reused_base
+      .filter(|&base| (rhs_base - prepared..rhs_base).contains(&base))
+      .filter(|&base| {
+        (AnalyzeReusedOperandFrame { base, end }).analyze((lift, window.continuation))
+      })
+      .unwrap_or(rhs_base);
+    for base in (rhs_base - prepared..=upper).rev() {
       let reused = (AnalyzeReusedOperandFrame { base, end }).analyze((lift, window.continuation));
       if !reused && base == rhs_base {
         continue;

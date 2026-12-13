@@ -31,6 +31,31 @@ function keep_value(dst, src, value)
   return value
 end
 
+function stage_before_identity(dst, src, key, keep)
+  dst[key], dst.other, keep = src.current, src.enabled and false or key, keep
+  return keep
+end
+
+function stage_before_capture(...)
+  local dst, src, keep, key = ...
+  dst[key], dst.other, keep = src.current, src.enabled and false or nil, keep
+  return function() return keep end
+end
+
+function stage_saved_key(dst, src, key)
+  local function choose()
+    key = src.next
+    return src.current
+  end
+  dst[key], dst.other, key = choose(), src.enabled or key, key
+  return key
+end
+
+function stage_saved_receiver(dst, src)
+  dst.out, dst = src.current or src.extra, dst
+  return dst
+end
+
 function write_local(dst, src, value)
   local held = src.current or value
   dst.out = src.enabled and false or held

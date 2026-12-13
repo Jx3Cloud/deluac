@@ -1901,24 +1901,7 @@ impl Lift<'_> {
   ) -> Option<(Expr, Registers)> {
     // A later test can use a local introduced inside the preceding arm.
     let predicate = self.branch_predicate(test)?;
-    let (cond, written) = if matches!(self.ins(test), Some((23..=25, ..))) {
-      let setup = (LowerOperandRegion {
-        results: predicate.reads(),
-      })
-      .apply(RegionInput {
-        lift: self,
-        start,
-        end: test,
-        depth: depth + 1,
-        loop_exit: None,
-      })?;
-      if setup.continuation != test {
-        return None;
-      }
-      self.fold_operand_setup(start, test, setup.statements, predicate)?
-    } else {
-      self.inline_operand(start, test, predicate, depth)?
-    };
+    let (cond, written) = self.inline_operand(start, test, predicate, depth)?;
     self.dead_on_edges(test, written).then_some((cond, written))
   }
 
@@ -1929,8 +1912,23 @@ impl Lift<'_> {
     operand: Expr,
     depth: usize,
   ) -> Option<(Expr, Registers)> {
-    let setup = self.region(start, end, depth + 1, None)?;
-    self.fold_operand_setup(start, end, setup, operand)
+    // A choice ending at this boundary still supplies the outside
+    // consumer. Pass its required slots into the nested region so a
+    // single in-place test can be distinguished from a discarded guard.
+    let setup = (LowerOperandRegion {
+      results: operand.reads(),
+    })
+    .apply(RegionInput {
+      lift: self,
+      start,
+      end,
+      depth: depth + 1,
+      loop_exit: None,
+    })?;
+    if setup.continuation != end {
+      return None;
+    }
+    self.fold_operand_setup(start, end, setup.statements, operand)
   }
 
   fn fold_operand_setup(

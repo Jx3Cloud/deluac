@@ -265,12 +265,21 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeStagedResult {
     }
     let discarded_test = first > start && lift.plain_jump_target(first - 1) == Some(first);
     let earlier = lift.continues_assignment(pc - 1, pc, end);
-    // A lone store is also consistent with an independent local.
-    if !earlier
-      && (first == staged && result == top && !discarded_test
-        || lift.optimization != OptimizationLevel::Roundtrip)
-      || lift.has_external_entry(start, pc)
-    {
+    if !earlier {
+      if lift.optimization != OptimizationLevel::Roundtrip {
+        return None;
+      }
+      // Even a lone store can have a previous operand. A saved address
+      // below its source identifies the conflict before the choice.
+      if first == staged && result == top && !discarded_test {
+        let address = result.checked_sub(1)?;
+        if !lift.staged_at(first)?.target_reads.contains(address) {
+          return None;
+        }
+        lift.saved_address(first, pc, address)?;
+      }
+    }
+    if lift.has_external_entry(start, pc) {
       return None;
     }
     Some(first..pc)

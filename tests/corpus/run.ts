@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { assignmentSamples } from "./generated/assignments";
 import { generatedSamples } from "./generated/cases";
 import generatedLua512Differences from "./generated/known-differences-5.1.2.json";
 import generatedLua524Differences from "./generated/known-differences-5.2.4.json";
@@ -42,7 +43,18 @@ function readBaseline(groups: DifferenceGroup[]) {
   return baseline;
 }
 
-async function compileSamples(scratch: string, compiler: string, corpus: SourceCorpus, version: LuaVersion) {
+function sampleBaseline(corpus: SourceCorpus, version: LuaVersion) {
+  const baseline = version === "5.2.4"
+    ? readBaseline(corpus === "generated" ? generatedLua524Differences : sampleLua524Differences)
+    : readBaseline(corpus === "generated" ? generatedDifferences : sampleDifferences);
+  if (version === "5.1.2") {
+    const overrides = readBaseline(corpus === "generated" ? generatedLua512Differences : sampleLua512Differences);
+    for (const [path, differences] of overrides) baseline.set(path, differences);
+  }
+  return baseline;
+}
+
+async function compileSamples(scratch: string, compiler: string, corpus: SourceCorpus, version: LuaVersion, seed?: number) {
   const chunks = join(scratch, "chunks");
   const samples = new Map<string, string>();
   const directories = new Set<string>();
@@ -54,7 +66,8 @@ async function compileSamples(scratch: string, compiler: string, corpus: SourceC
   }
 
   if (corpus === "generated") {
-    for (const { path, source } of generatedSamples()) {
+    const programs = seed === undefined ? generatedSamples() : assignmentSamples(seed);
+    for (const { path, source } of programs) {
       if (samples.has(path)) throw new Error(`Duplicate corpus sample ${path}`);
       const file = join(scratch, "sources", path);
       await prepareParent(file);
@@ -69,13 +82,8 @@ async function compileSamples(scratch: string, compiler: string, corpus: SourceC
   }
   if (!samples.size) throw new Error("No Lua samples found in the selected corpus");
 
-  const baseline = version === "5.2.4"
-    ? readBaseline(corpus === "generated" ? generatedLua524Differences : sampleLua524Differences)
-    : readBaseline(corpus === "generated" ? generatedDifferences : sampleDifferences);
-  if (version === "5.1.2") {
-    const overrides = readBaseline(corpus === "generated" ? generatedLua512Differences : sampleLua512Differences);
-    for (const [path, differences] of overrides) baseline.set(path, differences);
-  }
+  // Seeded programs always require an exact match on the first run.
+  const baseline = seed === undefined ? sampleBaseline(corpus, version) : new Map<string, Differences>();
   for (const path of baseline.keys()) {
     if (!samples.has(path)) throw new Error(`Baseline refers to missing sample ${path}`);
   }
@@ -178,6 +186,7 @@ async function runFixtures() {
 }
 
 const usage = `bun tests/corpus/run.ts <luarocks|generated|all> [--lua-version 5.1.2|5.1.5|5.2.4|all] [--luac PROGRAM] [--solve]
+bun tests/corpus/run.ts generated --seed UINT32 [--lua-version 5.1.2|5.1.5|5.2.4|all] [--luac PROGRAM] [--solve]
 bun tests/corpus/run.ts fixtures
 bun tests/corpus/run.ts bytecode PATH [--luac PROGRAM] [--baseline REPORT.jsonl] [--solve]`;
 
@@ -186,6 +195,7 @@ async function main() {
     chunks: { type: "string" },
     luac: { type: "string" },
     "lua-version": { type: "string" },
+    seed: { type: "string" },
     solve: { type: "boolean" },
     baseline: { type: "string" },
     help: { type: "boolean", short: "h" },
@@ -198,6 +208,14 @@ async function main() {
   const [corpus = values.chunks !== undefined ? "bytecode" : "", input, ...extra] = positionals;
   const compiler = values.luac && /[/\\]/.test(values.luac) ? resolve(values.luac) : values.luac;
   const requestedVersion = values["lua-version"];
+  let seed: number | undefined;
+  if (values.seed !== undefined) {
+    if (corpus !== "generated") throw new Error("--seed requires the generated corpus");
+    if (!/^\d+$/.test(values.seed) || Number(values.seed) > 0xffffffff) {
+      throw new Error("--seed must be a decimal integer between 0 and 4294967295");
+    }
+    seed = Number(values.seed);
+  }
   if (compiler === "" || values.baseline === "") throw new Error("Options require a nonempty path");
   if (extra.length || (input !== undefined && corpus !== "bytecode")) throw new Error(usage);
   if (corpus === "bytecode") {
@@ -241,10 +259,11 @@ async function main() {
       throw new Error(`Expected Lua ${version} from ${sourceCompiler}. Set --luac to a matching compiler.`);
     }
     for (const name of sources) {
-      console.log(`Running ${name} corpus with Lua ${version}`);
-      const reportName = version === defaultLuaVersion ? name : `${name}-${version}`;
+      const suite = seed === undefined ? name : `assignments-${seed}`;
+      console.log(`Running ${suite} corpus with Lua ${version}`);
+      const reportName = version === defaultLuaVersion ? suite : `${suite}-${version}`;
       await runRoundtrip(`${reportName}${values.solve ? "-solved" : ""}.jsonl`, sourceCompiler, (scratch) =>
-        compileSamples(scratch, sourceCompiler, name, version), values.solve);
+        compileSamples(scratch, sourceCompiler, name, version, seed), values.solve);
     }
   }
   if (corpus === "all") {

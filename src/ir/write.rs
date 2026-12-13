@@ -57,6 +57,23 @@ impl AssignmentTargets {
     code.get(self.range()?.clone())
   }
 
+  // Reuse at the same base proves that lower address slots remain
+  // locals. Substituting their definitions would release them early.
+  pub(super) fn retain_address_bindings(&mut self, base: usize) {
+    for target in self.as_mut_slice() {
+      let Expr::Field(table, key) = target else {
+        continue;
+      };
+      for operand in [table.as_mut(), key.as_mut()] {
+        if let Expr::Reg(r) = operand {
+          if *r < base {
+            *operand = Expr::RetainedLocal(*r);
+          }
+        }
+      }
+    }
+  }
+
   // Once substitution removes the last read of an input, the assignment
   // can use its slot as a temporary. Surviving reads must be below it.
   pub fn temporary_base(&self, values: &[Expr]) -> Option<usize> {

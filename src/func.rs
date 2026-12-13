@@ -156,9 +156,16 @@ impl Function {
   }
 
   // Fixed arguments and the legacy Lua 5.1 arg table arrive initialized.
-  // The remaining slots start out nil and can be used by operand frames.
+  // A reserved but uninitialized compatibility slot starts out nil.
   pub(crate) fn incoming_registers(&self) -> usize {
     usize::from(self.signature[1]) + usize::from(self.signature[2] & 4 != 0)
+  }
+
+  // The Lua 5.1 compiler reserves the legacy arg slot even when using
+  // ... clears the flag that would create the table. The normalized
+  // Lua 5.2 vararg flags never set the compatibility bit.
+  pub(crate) fn argument_slots(&self) -> usize {
+    usize::from(self.signature[1]) + usize::from(self.signature[2] & 1)
   }
 
   pub(crate) fn same_prototype_code(&self, other: &Self) -> bool {
