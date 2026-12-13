@@ -3,7 +3,7 @@
 use crate::bytecode::fields;
 use crate::ir::{Expr, Node, Stmt, UnaryOp};
 use crate::registers::{slot, Registers};
-use crate::render::{arithmetic_opcode, comparison_opcode, guard, register_or_constant};
+use crate::render::{arithmetic_opcode, guard, register_or_constant};
 use crate::simplify::{first_arm_frame, first_choice_operand, operand_frame_base};
 
 // Return the code preceding this receiver so another operand can be
@@ -62,80 +62,17 @@ fn field_initializer(value: &Expr, dst: usize, code: &[u32]) -> bool {
   matched
 }
 
-// A value loaded solely for a condition uses the next free register.
-// Match its full receiver chain and the consuming test. Ignore repeated
-// expressions that could refer to different registers.
-fn tested_temporary(first: &Expr, code: &[u32]) -> Option<usize> {
-  let (op, swapped, value, other) = if let Expr::Binary(operator, left, right, _) = first {
-    let (op, swapped) = comparison_opcode(operator)?;
-    (
-      op,
-      swapped,
-      left.as_ref(),
-      Some(register_or_constant(right)?),
-    )
-  } else {
-    (26, false, first, None)
-  };
-  if !matches!(
-    value,
-    Expr::Field(..)
-      | Expr::Global(_)
-      | Expr::Up(_)
-      | Expr::Unary(UnaryOp::Length, _)
-      | Expr::Binary(..)
-  ) {
-    return None;
-  }
-  let mut matched = None;
-  for (pc, &word) in code.iter().enumerate().skip(1) {
-    let (opcode, a, b, c, _) = fields(word);
-    if op != opcode || code.get(pc + 1).is_none_or(|word| word & 63 != 22) {
-      continue;
-    }
-    let dst = match other {
-      None => a,
-      Some(operand) if swapped && operand == b => c,
-      Some(operand) if !swapped && operand == c => b,
-      _ => continue,
+// In a short-circuit assignment such as x = x or y the branch has
+// already become a value. Only use a slot shared by all tests of x.
+fn name_update_slot(name: &Expr, code: &[u32]) -> Option<usize> {
+  let mut matches = code.windows(3).filter_map(|words| {
+    let (26, dst, ..) = fields(words[1]) else {
+      return None;
     };
-    let (load, target, left, right, _) = fields(code[pc - 1]);
-    if target != dst {
-      continue;
-    }
-    let found = match value {
-      Expr::Unary(UnaryOp::Length, item) => load == 20 && register_or_constant(item) == Some(left),
-      Expr::Binary(op, x, y, _) => {
-        arithmetic_opcode(op) == Some(load)
-          && register_or_constant(x) == Some(left)
-          && register_or_constant(y) == Some(right)
-      }
-      _ => loaded_receiver(value, dst, &code[..pc]),
-    };
-    if found {
-      if matched.is_some_and(|earlier| earlier != dst) {
-        return None;
-      }
-      matched = Some(dst);
-    }
-  }
-  matched
-}
-
-// A comparison of two register/constant operands takes no temporary.
-// The first allocation can be on the other side of a short-circuit test.
-fn next_guard_temporary(test: &Expr, code: &[u32]) -> Option<usize> {
-  let Expr::Binary("and" | "or", left, right, _) = test else {
-    return None;
-  };
-  let Expr::Binary(operator, a, b, _) = left.as_ref() else {
-    return None;
-  };
-  comparison_opcode(operator)?;
-  register_or_constant(a)?;
-  register_or_constant(b)?;
-  tested_temporary(first_choice_operand(right), code)
-    .filter(|&r| test.reads() & !Registers::below(r) == Registers::EMPTY)
+    (words[2] & 63 == 22 && loaded_from(words[0], name) == Some(dst)).then_some(dst)
+  });
+  let first = matches.next()?;
+  matches.all(|dst| dst == first).then_some(first)
 }
 
 // Recover the first allocation made while computing a receiver such as
@@ -304,7 +241,7 @@ fn adjacent_rebinding(stmt: &Stmt, next: &Stmt, available: Registers) -> Option<
 fn prepared_test(test: &Expr, n: &Node) -> Registers {
   guard::Operand::from_test(first_choice_operand(test), false, n)
     .map_or(Registers::EMPTY, |operand| {
-      operand.prepared_slots(&n.f.code)
+      operand.assignment_slots(&n.f.code)
     })
 }
 
@@ -425,7 +362,7 @@ impl Allocation {
     if available == Registers::EMPTY {
       return Self::default();
     }
-    let mut evidence = Self::analyze(stmt, next, n, available, search);
+    let mut evidence = Self::analyze(stmt, next, n, available);
     evidence.candidates &= available;
     if !search {
       evidence.candidates &= evidence.confirmed.map_or(Registers::EMPTY, slot);
@@ -433,13 +370,7 @@ impl Allocation {
     evidence
   }
 
-  fn analyze(
-    stmt: &Stmt,
-    next: Option<&Stmt>,
-    n: &Node,
-    available: Registers,
-    search: bool,
-  ) -> Self {
+  fn analyze(stmt: &Stmt, next: Option<&Stmt>, n: &Node, available: Registers) -> Self {
     if let Some(base) = direct_frame(stmt, n, available)
       .or_else(|| adjacent_rebinding(stmt, next?, available))
       .or_else(|| {
@@ -459,34 +390,11 @@ impl Allocation {
         if let Expr::Unary(UnaryOp::Not, inner) = first {
           first = inner;
         }
-        // A call can supply either the guard itself or the first
-        // operand of a comparison. Otherwise require the same frame
-        // at the start of each allocating arm.
-        let operand = match first {
-          Expr::Binary("==" | "~=" | "<" | "<=" | ">" | ">=", left, _, _) => left.as_ref(),
-          _ => first,
-        };
-        if let Some(base) = tested_temporary(first, &n.f.code)
-          .or_else(|| next_guard_temporary(test, &n.f.code))
-          .filter(|&r| first.reads() & !Registers::below(r) == Registers::EMPTY)
-        {
-          return Allocation {
-            candidates: slot(base),
-            confirmed: Some(base),
-          };
-        }
-        let confirmed = match operand {
-          Expr::Call(.., base) | Expr::Method(.., base) => Some(*base),
-          _ => first_arm_frame(yes, no),
-        };
-        if !search && !confirmed.is_some_and(|r| available.contains(r)) {
-          return Self::default();
-        }
         // Testing a local uses no temporary of its own. The first
         // allocation inside the branch can reuse a slot before the test.
         if matches!(first, Expr::Reg(_) | Expr::RetainedLocal(_)) {
-          if let Some(base) =
-            confirmed.filter(|&base| test.reads() & !Registers::below(base) == Registers::EMPTY)
+          if let Some(base) = first_arm_frame(yes, no)
+            .filter(|&base| test.reads() & !Registers::below(base) == Registers::EMPTY)
           {
             return Allocation {
               candidates: slot(base),
@@ -494,10 +402,11 @@ impl Allocation {
             };
           }
         }
-        let candidates = prepared_test(test, n);
+        // An arm cannot confirm a temporary if the test's own terms
+        // disagreed about its base. The solver can still try candidates.
         Allocation {
-          candidates,
-          confirmed: confirmed.filter(|_| candidates.count() == 1),
+          candidates: test.prepared_inputs() & !test.reads(),
+          confirmed: None,
         }
       }
       Stmt::Set(to, from) => match (to.as_slice(), from.as_slice()) {
@@ -509,7 +418,7 @@ impl Allocation {
             // Updating a name from its own previous value tests that
             // name in the first temporary before storing the result.
             Expr::Up(_) | Expr::Global(_) if target == first_choice_operand(test) => {
-              tested_temporary(target, &n.f.code)
+              name_update_slot(target, &n.f.code)
             }
             Expr::Reg(dst) if matches!(left.as_ref(), Expr::Up(_) | Expr::Global(_)) => Some(*dst),
             _ => None,

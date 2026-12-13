@@ -5,11 +5,12 @@ pub(super) mod bindings;
 pub(super) mod loop_break;
 mod operands;
 
+use super::condition::InlinedTest;
 use super::frames::{
   AnalyzeFrameFrontier, AnalyzeInitializerFrame, AnalyzeStoreRun, AnalyzeTestedLocalFrame,
 };
 use super::lowering::{LowerOperandRegion, RegionInput};
-use super::{binary, negate, Constant, Expr, Lift, OptimizationLevel, Stmt};
+use super::{binary, negate, Condition, Constant, Expr, Lift, OptimizationLevel, Stmt};
 use crate::bytecode::lua52::GETTABUP;
 use crate::bytecode::{Arity, Comparison, Exit, Operand, Operation, RegisterValue, Store, Test};
 use crate::pass::{Analyze, Transform};
@@ -207,7 +208,7 @@ impl Lift<'_> {
       } else if let Some((_, cond)) = self.guard_before_jump(test, next, stop, join, depth, &cond) {
         clauses.push((cond, stop, stop));
       } else {
-        clauses.push((cond, test + 2, stop));
+        clauses.push((self.condition(test, cond), test + 2, stop));
       }
       start = next;
     }
@@ -232,7 +233,7 @@ impl Lift<'_> {
     exit: usize,
     depth: usize,
     first_condition: &Expr,
-  ) -> Option<(usize, Expr)> {
+  ) -> Option<(usize, Condition)> {
     if self.optimization != OptimizationLevel::Roundtrip
       || jump <= test + 2
       || self.plain_jump_target(jump) != Some(exit)
@@ -250,7 +251,7 @@ impl Lift<'_> {
         first_condition.clone(),
         |target| if target == exit { jump } else { target },
         next_arm,
-        |lift, start, test| lift.guard_operand(start, test, depth),
+        |lift, start, test| lift.inline_guard_operand(start, test, depth),
       )
       .filter(|(last, _)| last + 2 == jump && self.plain_jump_target(last + 1) == Some(next_arm));
     if condition.is_none() {
@@ -1617,7 +1618,7 @@ impl Lift<'_> {
     depth: usize,
     local_target: impl Fn(usize) -> usize,
     loop_exit: Option<usize>,
-  ) -> Option<(usize, Expr)> {
+  ) -> Option<(usize, Condition)> {
     // Tests inside a loop arm can share the enclosing loop's exit even
     // when the arm ends at an iterator or an alternate branch.
     let last_target = loop_exit.unwrap_or(end).max(end);
@@ -1648,7 +1649,7 @@ impl Lift<'_> {
       condition,
       local_target,
       last_target,
-      |lift, start, test| lift.guard_operand(start, test, depth),
+      |lift, start, test| lift.inline_guard_operand(start, test, depth),
     )
   }
 
@@ -1659,8 +1660,8 @@ impl Lift<'_> {
     first_condition: Expr,
     local_target: impl Fn(usize) -> usize,
     last_target: usize,
-    mut operand: impl FnMut(&mut Self, usize, usize) -> Option<Expr>,
-  ) -> Option<(usize, Expr)> {
+    mut operand: impl FnMut(&mut Self, usize, usize) -> Option<(Expr, Registers)>,
+  ) -> Option<(usize, Condition)> {
     let first_target = self.target(first + 1)?;
     let first_jump = local_target(first_target);
     if first_jump <= first + 2 || first_jump > last_target {
@@ -1669,6 +1670,7 @@ impl Lift<'_> {
     let mut groups = GuardReducer::new();
     groups.push(first + 2, first_jump, first_condition, join_predicates);
     let mut start = first + 2;
+    let mut following = Vec::new();
     let mut best = None;
     // Long dispatch conditions can share one arm across dozens of tests.
     // Bound the resulting expression's nesting depth.
@@ -1695,16 +1697,23 @@ impl Lift<'_> {
       {
         break;
       }
-      let Some(condition) = operand(self, start, test) else {
+      let Some((condition, written)) = operand(self, start, test) else {
         break;
       };
+      following.push(InlinedTest {
+        setup: start..test,
+        base: written.iter().next(),
+      });
       groups.push(fallthrough, jump, condition, join_predicates);
       if let Some((_, condition)) = groups.reduced() {
-        best = Some((test, condition.clone()));
+        best = Some((test, condition.clone(), following.len()));
       }
       start = fallthrough;
     }
-    best
+    // A trial can consume operands beyond the last complete reduction.
+    let (last, expr, accepted) = best?;
+    following.truncate(accepted);
+    Some((last, self.condition_with_terms(first, expr, following)))
   }
 
   pub(super) fn repeat_condition(
@@ -1745,13 +1754,13 @@ impl Lift<'_> {
             }
             base = Some(next_base);
           }
-          Some(condition)
+          Some((condition, written))
         },
       )?;
       if last + 1 != latch {
         return None;
       }
-      condition
+      condition.expr
     };
     self.finish_repeat_test(condition, base)
   }

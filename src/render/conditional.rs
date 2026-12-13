@@ -74,7 +74,7 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> bool> PlanPass<Choose>
     choose(LayoutChoice::TerminalBreakElse).then(|| Plan::Arms {
       arms: arms
         .into_iter()
-        .map(|(test, body)| (Cow::Borrowed(test), body))
+        .map(|(test, body)| (Cow::Borrowed(&test.expr), body))
         .chain([(Cow::Owned(test), body)])
         .collect(),
       otherwise: exit,
@@ -93,11 +93,11 @@ fn continuation_plan<'a>(
     if let [nested] = setup {
       if let Some(&(test, branch)) = branch_arms(nested).0.first() {
         if choose(LayoutChoice::SharedContinuationGuard) {
-          let condition = binary("and", guard.clone(), test.clone());
+          let condition = binary("and", guard.expr.clone(), test.expr.clone());
           let mut arms: Vec<_> = shared
             .arms
             .into_iter()
-            .map(|(test, body)| (Cow::Borrowed(test), body))
+            .map(|(test, body)| (Cow::Borrowed(&test.expr), body))
             .collect();
           arms[shared.setup_arm] = (Cow::Owned(condition), branch);
           return Some(Plan::Arms {
@@ -132,17 +132,17 @@ pub(super) fn shared_guard(stmt: &Stmt) -> Option<(Expr, &[Stmt], &[Stmt])> {
     }
     let mut merged = false;
     let mut condition = if positive {
-      test.clone()
+      test.expr.clone()
     } else {
-      invert_guard(test.clone())
+      invert_guard(test.expr.clone())
     };
     while let [Stmt::If(test, yes, no)] = next {
       let test = if no == shared {
         next = yes;
-        test.clone()
+        test.expr.clone()
       } else if yes == shared {
         next = no;
-        invert_guard(test.clone())
+        invert_guard(test.expr.clone())
       } else {
         break;
       };

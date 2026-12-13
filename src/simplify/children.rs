@@ -5,7 +5,7 @@ use super::{
   before, captures, live_in, simplify, simplify_capture_scope, simplify_expr, through,
   Simplification,
 };
-use crate::ir::{Expr, LocalScopeEnd, Stmt, UnaryOp};
+use crate::ir::{Condition, Expr, LocalScopeEnd, Stmt, UnaryOp};
 use crate::pass::Plan;
 use crate::registers::{range, slot as bit, Registers as Live};
 use crate::source::OptimizationLevel;
@@ -93,7 +93,7 @@ pub(super) fn simplify_children(
           retain_matching_arm_literals(a, b, live | pins | parameters);
         }
         if keep_unused_initializers && loop_outer_slots != Live::EMPTY {
-          if let Binary("==" | "~=" | "<" | "<=" | ">" | ">=", left, right, _) = test {
+          if let Binary("==" | "~=" | "<" | "<=" | ">" | ">=", left, right, _) = &mut test.expr {
             for operand in [left, right] {
               if let Reg(slot) = operand.as_ref() {
                 if [&*a, &*b]
@@ -111,7 +111,7 @@ pub(super) fn simplify_children(
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, b) in arms {
-          simplify_expr(test, pins, constants, optimization);
+          simplify_expr(&mut test.expr, pins, constants, optimization);
           simplify_arm(b, Some(test));
         }
         simplify_arm(tail, None);
@@ -174,13 +174,17 @@ pub(super) fn simplify_children(
           }
           _ => None,
         };
-        b.push(Stmt::If(std::mem::replace(c, Nil), vec![], vec![]));
+        b.push(Stmt::If(
+          Condition::synthetic(std::mem::replace(c, Nil)),
+          vec![],
+          vec![],
+        ));
         simplify(b, across | live, live, pins, settings);
         let Some(Stmt::If(value, _, _)) = b.pop() else {
           unreachable!()
         };
         if keep_unused_initializers && base.is_none() {
-          let mut operand = &value;
+          let mut operand = &value.expr;
           while let Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) = operand {
             operand = inner;
           }
@@ -200,7 +204,7 @@ pub(super) fn simplify_children(
             }
           }
         }
-        *c = value;
+        *c = value.expr;
       }
       Stmt::While(setup, c, b, ..) => {
         simplify(b, across, live, pins, settings);
@@ -220,10 +224,14 @@ pub(super) fn simplify_children(
             tail |= bit(*slot);
           }
         }
-        setup.push(Stmt::If(std::mem::replace(c, Nil), vec![], vec![]));
+        setup.push(Stmt::If(
+          Condition::synthetic(std::mem::replace(c, Nil)),
+          vec![],
+          vec![],
+        ));
         simplify(setup, tail, live, pins, settings);
         if let Some(Stmt::If(value, _, _)) = setup.pop() {
-          *c = value
+          *c = value.expr
         } else {
           unreachable!()
         }

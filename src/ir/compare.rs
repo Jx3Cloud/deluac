@@ -90,13 +90,13 @@ fn resolve_body(body: &mut [Stmt], ids: &[usize]) {
       Stmt::Close { pc, .. } => *pc = 0,
       Stmt::Locals(_, body, _) => resolve_body(body, ids),
       Stmt::If(test, yes, no) => {
-        resolve_expr(test, ids);
+        resolve_expr(&mut test.expr, ids);
         resolve_body(yes, ids);
         resolve_body(no, ids);
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, body) in arms {
-          resolve_expr(test, ids);
+          resolve_expr(&mut test.expr, ids);
           resolve_body(body, ids);
         }
         resolve_body(tail, ids);

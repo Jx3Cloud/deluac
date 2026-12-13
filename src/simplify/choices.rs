@@ -1,7 +1,9 @@
 //! Fold branches into value expressions when the selected value and return arity are preserved.
 use super::suffix::SuffixEdit;
 use crate::ir::results::AnalyzeRegisterResult;
-use crate::ir::{binary, boolean, invert_guard, negate, shared_choice, Expr, Stmt, UnaryOp};
+use crate::ir::{
+  binary, boolean, invert_guard, negate, shared_choice, Condition, Expr, Stmt, UnaryOp,
+};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{slot as bit, Registers as Live};
 use crate::source::OptimizationLevel;
@@ -78,7 +80,10 @@ impl Plan<&[Stmt]> for PlanChoiceArm<'_> {
 // In "condition and x or fallback" assigned to x, both failed
 // tests lead to the same assignment. The other path leaves x intact.
 fn retained_fallback(stmt: &Stmt) -> Option<(usize, Expr)> {
-  let Stmt::If(Binary("or", first, last, _), yes, no) = stmt else {
+  let Stmt::If(guard, yes, no) = stmt else {
+    return None;
+  };
+  let Binary("or", first, last, _) = &guard.expr else {
     return None;
   };
   let (Unary(UnaryOp::Not, value), [assign], []) = (last.as_ref(), yes.as_slice(), no.as_slice())
@@ -100,7 +105,7 @@ fn retained_fallback(stmt: &Stmt) -> Option<(usize, Expr)> {
 impl PlanChoiceArm<'_> {
   // Both lifts end at the same join and the second arm begins inside the
   // first. A matching inner arm therefore represents one continuation.
-  pub fn shared_branch(&self, condition: Expr, mut arm: Vec<Stmt>, shared: Vec<Stmt>) -> Stmt {
+  pub fn shared_branch(&self, condition: Condition, mut arm: Vec<Stmt>, shared: Vec<Stmt>) -> Stmt {
     if self.optimization != OptimizationLevel::Roundtrip
       || shared.is_empty()
       || crate::ir::has_free_break(&arm)
@@ -119,13 +124,13 @@ impl PlanChoiceArm<'_> {
       let (test, branch) = if *no == shared {
         (test, std::mem::take(yes))
       } else {
-        (invert_guard(test), std::mem::take(no))
+        (test.map_expr(invert_guard), std::mem::take(no))
       };
-      let check = binary("and", condition, test);
+      let condition = condition.and(test);
       return if branch.is_empty() {
-        Stmt::If(invert_guard(check), shared, branch)
+        Stmt::If(condition.map_expr(invert_guard), shared, branch)
       } else {
-        Stmt::If(check, branch, shared)
+        Stmt::If(condition, branch, shared)
       };
     }
     // A local introduced by the first guard can be needed by the next.
@@ -143,10 +148,10 @@ impl PlanChoiceArm<'_> {
   pub fn fold_guard_setup(
     &self,
     setup: &[Stmt],
-    test: &Expr,
+    test: &Condition,
     live: Live,
     captures: Live,
-  ) -> Option<Expr> {
+  ) -> Option<Condition> {
     if setup.is_empty() {
       return Some(test.clone());
     }
@@ -200,7 +205,7 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldNilFallbackGuard {
         else {
           return false;
         };
-        if !matches!((table.as_ref(), key.as_ref(), test), (Reg(owner), K(_), Reg(slot)) if *slot == *owner + 1)
+        if !matches!((table.as_ref(), key.as_ref(), &test.expr), (Reg(owner), K(_), Reg(slot)) if *slot == *owner + 1)
         {
           return false;
         }
@@ -226,7 +231,7 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldNilFallbackGuard {
     if matches!(value, Spread(_)) {
       return false;
     }
-    let guard = binary("and", test.clone(), Nil);
+    let guard = binary("and", test.expr.clone(), Nil);
     *value = binary("or", guard, std::mem::replace(value, Nil));
     true
   }
@@ -431,13 +436,13 @@ pub(super) fn simplify_choices(body: &mut Vec<Stmt>, fold_values: bool) {
   for stmt in body.iter_mut() {
     match stmt {
       Stmt::If(test, yes, no) => {
-        NormalizeTest.apply(test);
+        NormalizeTest.apply(&mut test.expr);
         simplify_choices(yes, fold_values);
         simplify_choices(no, fold_values);
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, arm) in arms {
-          NormalizeTest.apply(test);
+          NormalizeTest.apply(&mut test.expr);
           simplify_choices(arm, fold_values);
         }
         simplify_choices(tail, fold_values);

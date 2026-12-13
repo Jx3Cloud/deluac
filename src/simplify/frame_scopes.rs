@@ -276,7 +276,7 @@ fn concat_frame(statement: &Stmt) -> Option<usize> {
       ([Expr::Reg(dst)], [Expr::Binary("..", _, _, Some(base))]) if dst < base => Some(*base),
       _ => None,
     },
-    Stmt::If(test @ Expr::Field(..), yes, no) if no.is_empty() => {
+    Stmt::If(test, yes, no) if no.is_empty() && matches!(test.expr, Expr::Field(..)) => {
       let base = concat_frame(yes.first()?)?;
       (test.reads() & !Live::below(base) == Live::EMPTY).then_some(base)
     }
@@ -295,7 +295,7 @@ fn guarded_operand_frame(statement: &Stmt) -> Option<usize> {
     return Some(base);
   }
   if !matches!(
-    test,
+    &test.expr,
     Expr::Reg(_) | Expr::RetainedLocal(_) | Expr::Binary("and" | "or", ..)
   ) {
     return None;
@@ -355,7 +355,7 @@ impl PlanFrameScopes {
       [Expr::Call(_, _, allocated) | Expr::Method(_, _, _, allocated)] => {
         let tested = self.roundtrip
           && matches!(uses,
-          [Stmt::If(Expr::Reg(r) | Expr::RetainedLocal(r), ..)] if *r == base);
+          [Stmt::If(test, ..)] if matches!(&test.expr, Expr::Reg(r) | Expr::RetainedLocal(r) if *r == base));
         *allocated == base && (tested || uses.iter().any(|stmt| uses_higher_frame(stmt, top)))
       }
       [Expr::Nil | Expr::Bool(_) | Expr::K(_) | Expr::Unary(..) | Expr::Binary(..)] => {

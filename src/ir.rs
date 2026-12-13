@@ -3,6 +3,7 @@
 mod assignments;
 mod branches;
 pub(crate) mod compare;
+mod condition;
 mod constructors;
 pub(crate) mod flow;
 mod frames;
@@ -24,6 +25,7 @@ pub(crate) use values::{logical_terms, shared_choice};
 
 pub(crate) use crate::bytecode::Capture;
 pub(crate) use assignments::AssignmentWindowRecovery;
+pub(crate) use condition::Condition;
 use flow::RegisterLiveness;
 pub(crate) use guards::invert_guard;
 use lowering::{LowerRegion, LoweringSchedule, RegionInput, RegionOutput, RetainDeadBlock};
@@ -677,14 +679,18 @@ impl<'a> Lift<'a> {
       let budget = self.graph_budget;
       if let Some(tail) = self.else_region(next + 1, join, depth + 1, loop_exit) {
         return Some(vec![Stmt::If(
-          literal.unwrap_or(Expr::Bool(true)),
+          Condition::synthetic(literal.unwrap_or(Expr::Bool(true))),
           body,
           tail,
         )]);
       }
       self.graph_budget = budget;
     } else if let Some(literal) = literal {
-      return Some(vec![Stmt::If(literal, body, Vec::new())]);
+      return Some(vec![Stmt::If(
+        Condition::synthetic(literal),
+        body,
+        Vec::new(),
+      )]);
     }
     Some(body)
   }

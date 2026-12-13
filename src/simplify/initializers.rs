@@ -6,7 +6,7 @@ use super::allocation::{first_arm_frame, first_test, guard_call_base};
 use super::frame_scopes::RecoverFrameScopes;
 use super::liveness::{before, live_in, reads};
 use super::scopes::{scope_before_slot_reuse, scope_reused_loop_slots};
-use crate::ir::{negate, Expr, LocalScopeEnd, Stmt};
+use crate::ir::{negate, Condition, Expr, LocalScopeEnd, Stmt};
 use crate::pass::{Plan, Transform};
 use crate::registers::{slot, Registers as Live};
 pub(crate) use captures::captures_reusing_branch_slots;
@@ -152,7 +152,9 @@ fn test_frame(statement: &Stmt) -> Option<usize> {
   let Stmt::If(test, yes, no) = statement else {
     return None;
   };
-  guard_call_base(first_test(test))
+  test
+    .temporary_base()
+    .or_else(|| guard_call_base(first_test(test)))
     .or_else(|| super::allocation::branch_local_frame(test, yes, no))
     .or_else(|| {
       first_arm_frame(yes, no).filter(|&base| test.reads() & !Live::below(base) == Live::EMPTY)
@@ -265,7 +267,7 @@ fn release_before_reloaded_arms(statement: &mut Stmt) {
   let matches_test = |test: &Expr| matches!(test, Reg(r) | RetainedLocal(r) if r==register);
   let predicate = if matches_test(test) {
     value.clone()
-  } else if matches!(test,Unary(crate::ir::UnaryOp::Not | crate::ir::UnaryOp::MaterializedNot,inner) if matches_test(inner))
+  } else if matches!(&test.expr,Unary(crate::ir::UnaryOp::Not | crate::ir::UnaryOp::MaterializedNot,inner) if matches_test(inner))
   {
     negate(value.clone())
   } else {
@@ -298,7 +300,10 @@ fn release_before_reloaded_arms(statement: &mut Stmt) {
     }
     arm
   };
-  *statement = Stmt::If(predicate, overwrite(yes), overwrite(no));
+  test.expr = predicate;
+  *yes = overwrite(yes);
+  *no = overwrite(no);
+  *statement = body.pop().unwrap();
 }
 
 fn scope_statement(
@@ -683,7 +688,7 @@ fn private_call_bindings(
 }
 
 fn scope_ladder(
-  arms: &mut [(Expr, Vec<Stmt>)],
+  arms: &mut [(Condition, Vec<Stmt>)],
   tail: &mut Vec<Stmt>,
   mut earlier: Live,
   reservations: ScopeReservations,
@@ -759,7 +764,7 @@ fn scope_while(
     // Restore the original break condition, including short-circuit
     // tests whose individual branches were inverted during lifting.
     iteration.push(Stmt::If(
-      crate::ir::invert_guard(condition),
+      Condition::synthetic(crate::ir::invert_guard(condition)),
       vec![Stmt::Break],
       vec![],
     ));

@@ -16,7 +16,8 @@ pub(super) fn keeps_nil_group(slots: &[Expr], next: &Stmt) -> bool {
   // A single LOADNIL can introduce several locals or prepare nil operands.
   // Preserve the whole frame when the next operation doesn't consume them.
   let inputs = match next {
-    Stmt::If(test, ..) | Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => test.reads(),
+    Stmt::If(test, ..) => test.reads(),
+    Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => test.reads(),
     Stmt::ElseIf(arms, _) => arms.first().map_or(Live::EMPTY, |(test, _)| test.reads()),
     // Three hidden controls precede the visible loop variable.
     Stmt::For(index, ..) | Stmt::Each(index, ..) if matches!(slots.last(), Some(Reg(last)) if index.checked_sub(3) == Some(*last + 1)) => {

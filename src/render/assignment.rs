@@ -580,7 +580,7 @@ fn guarded_assignment(stmt: &Stmt) -> Option<(usize, &'static str, &Expr, bool)>
         ([], [stmt]) => (stmt, false),
         _ => return None,
       };
-      let (test, sense) = match test {
+      let (test, sense) = match &test.expr {
         Unary(UnaryOp::Not, value) => (value.as_ref(), !sense),
         value => (value, sense),
       };

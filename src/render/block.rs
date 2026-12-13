@@ -82,8 +82,10 @@ fn continuing_guard<'a>(
     let Some(operand) = guard::Operand::from_test(test, right, n) else {
       continue;
     };
-    let slots = operand.retained_slots(&n.f.code, excluded);
-    for dst in (0..frame.register_count).filter(|&dst| slots.contains(dst)) {
+    if let Some(dst) = operand
+      .retained_slot(&n.f.code, test.setup()?, excluded)
+      .filter(|&dst| dst < frame.register_count)
+    {
       if following
         .iter()
         .any(|stmt| stmt.free_registers().contains(dst))
@@ -128,7 +130,7 @@ pub(super) fn initialized_guard<'a>(
   let dst = (0..frame.register_count).find(|&dst| bindings.contains(dst))?;
   // Both arms overwrite the slot before reading it.
   let operand = [false, true].into_iter().find_map(|right| {
-    let operand = guard::materialize(test, right, dst, n, true)?;
+    let operand = guard::materialize(test, test.setup()?, right, dst, n, true)?;
     choose(LayoutChoice::InitializeGuardResult(right, dst)).then_some(operand)
   })?;
   Some(Guard {

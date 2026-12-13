@@ -1,11 +1,11 @@
 //! Find the shared continuation of a conditional with branch-local setup.
 
-use super::branch_arms;
-use crate::ir::{has_free_break, Expr, Stmt};
+use super::{branch_arms, BranchArm};
+use crate::ir::{has_free_break, Stmt};
 use crate::registers::Registers;
 
 pub(super) struct SharedContinuation<'a> {
-  pub arms: Vec<(&'a Expr, &'a [Stmt])>,
+  pub arms: Vec<BranchArm<'a>>,
   pub otherwise: &'a [Stmt],
   pub setup_arm: usize,
   pub local_guards: usize,

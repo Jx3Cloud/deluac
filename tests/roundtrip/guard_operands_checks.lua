@@ -32,3 +32,18 @@ function it:next() return visits + 1 end
 assert(advance(it, 2) == 2 and visits == 2)
 visits = 0
 assert(advance(it, 4) == nil and visits == 2)
+
+-- Both lookups must run. The second lookup can observe a different value.
+for _, initial in ipairs({false, true}) do
+  local reads, emitted = 0, {}
+  local t = setmetatable({item = "a"}, {
+    __index = function(_, key)
+      assert(key == "ready")
+      reads = reads + 1
+      return (reads == 1) == initial
+    end,
+  })
+  show(t, function(value) emitted[#emitted + 1] = value end)
+  assert(reads == 2 and #emitted == 2 and emitted[1] == "a")
+  assert(emitted[2] == (initial and "a" or t))
+end

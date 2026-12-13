@@ -563,7 +563,7 @@ impl Transform<&mut Stmt> for PreserveGuardLocal {
     if !no.is_empty() || !matches!(yes.as_slice(), [Stmt::Return { .. } | Stmt::Break]) {
       return;
     }
-    let tested = match condition {
+    let tested = match &mut condition.expr {
       Expr::Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) => inner.as_mut(),
       condition => condition,
     };

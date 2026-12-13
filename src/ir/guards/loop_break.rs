@@ -134,7 +134,7 @@ impl Plan<&mut Lift<'_>> for PlanLoopBreakGuard<'_> {
         }
       },
       edges.continuation,
-      |lift, start, test| lift.guard_operand(start, test, self.bounds.depth),
+      |lift, start, test| lift.inline_guard_operand(start, test, self.bounds.depth),
     );
     if let Some((_, condition)) = condition.filter(|(last, _)| *last == edges.last_test) {
       let (join, otherwise) = if edges.has_else {

@@ -2,12 +2,13 @@
 
 use super::{
   branch_arms, comparison_opcode, fallback, first_call_slot, fits_expression, logical_terms,
-  operand, register_or_constant, LayoutChoice, Materialization,
+  operand, register_or_constant, BranchArm, LayoutChoice, Materialization,
 };
 use crate::bytecode::fields;
 use crate::bytecode::jump_target;
 use crate::ir::{binary, invert_guard, Expr, Node, Stmt, UnaryOp};
 use crate::registers::{slot, Registers};
+use std::ops::Range;
 
 pub(super) struct GuardedNegation<'a> {
   pub negation: &'a Expr,
@@ -109,13 +110,13 @@ pub(super) fn shared_return(stmt: &Stmt) -> Option<(Expr, &[Stmt])> {
     let [Stmt::If(test, yes, no)] = body else {
       return None;
     };
-    let negate = || invert_guard(test.clone());
+    let negate = || invert_guard(test.expr.clone());
     match (yes.as_slice(), no.as_slice()) {
-      (yes, []) if yes == exit => Some(test.clone()),
+      (yes, []) if yes == exit => Some(test.expr.clone()),
       ([], no) if no == exit => Some(negate()),
       (yes, []) => Some(binary(
         "and",
-        test.clone(),
+        test.expr.clone(),
         exit_condition(yes, exit, depth - 1)?,
       )),
       ([], no) => Some(binary(
@@ -125,7 +126,7 @@ pub(super) fn shared_return(stmt: &Stmt) -> Option<(Expr, &[Stmt])> {
       )),
       (yes, no) if yes == exit => Some(binary(
         "or",
-        test.clone(),
+        test.expr.clone(),
         exit_condition(no, exit, depth - 1)?,
       )),
       (yes, no) if no == exit => Some(binary(
@@ -141,9 +142,9 @@ pub(super) fn shared_return(stmt: &Stmt) -> Option<(Expr, &[Stmt])> {
     return None;
   };
   let (prefix, nested, exit) = match (yes.as_slice(), no.as_slice()) {
-    (exit @ [Stmt::Return { .. }], [Stmt::If(..)]) => (test.clone(), no.as_slice(), exit),
+    (exit @ [Stmt::Return { .. }], [Stmt::If(..)]) => (test.expr.clone(), no.as_slice(), exit),
     ([Stmt::If(..)], exit @ [Stmt::Return { .. }]) => {
-      (invert_guard(test.clone()), yes.as_slice(), exit)
+      (invert_guard(test.expr.clone()), yes.as_slice(), exit)
     }
     _ => return None,
   };
@@ -156,8 +157,8 @@ pub(super) fn break_condition(stmt: &Stmt) -> Option<Expr> {
     return None;
   };
   match (yes.as_slice(), no.as_slice()) {
-    ([Stmt::Break], []) => Some(test.clone()),
-    ([], [Stmt::Break]) => Some(invert_guard(test.clone())),
+    ([Stmt::Break], []) => Some(test.expr.clone()),
+    ([], [Stmt::Break]) => Some(invert_guard(test.expr.clone())),
     _ => None,
   }
 }
@@ -296,45 +297,39 @@ impl<'a> Operand<'a> {
     })
   }
 
-  fn writes<'b>(&'b self, code: &'b [u32]) -> impl Iterator<Item = (usize, usize)> + 'b {
-    code.windows(2).enumerate().filter_map(move |(pc, pair)| {
-      let (op, a, b, c, _) = fields(pair[0]);
-      if op != self.opcode || pair[1] & 63 != 22 {
+  fn slot_at(&self, code: &[u32], setup: &Range<usize>) -> Option<usize> {
+    let pc = setup.end;
+    let (op, a, b, c, _) = fields(*code.get(pc)?);
+    if op != self.opcode || code.get(pc + 1)? & 63 != 22 {
+      return None;
+    }
+    let dst = if let Some(other) = self.compare_with {
+      let (tested, compared) = if self.use_c { (c, b) } else { (b, c) };
+      if tested >= 256 || register_or_constant(other).is_some_and(|rk| rk != compared) {
         return None;
       }
-      let dst = if let Some(other) = self.compare_with {
-        let (tested, compared) = if self.use_c { (c, b) } else { (b, c) };
-        if tested >= 256 || register_or_constant(other).is_some_and(|rk| rk != compared) {
-          return None;
-        }
-        tested
-      } else {
-        a
-      };
-      guard_operand_write(&code[..pc], dst, self.initializer).then_some((pc, dst))
-    })
+      tested
+    } else {
+      a
+    };
+    guard_operand_write(code.get(setup.clone())?, dst, self.initializer).then_some(dst)
   }
 
-  pub(super) fn matching_slot(&self, code: &[u32], dst: usize) -> bool {
-    self.writes(code).any(|(_, slot)| slot == dst)
+  // Only assignments folded into values lack a branch to carry the test site.
+  pub(super) fn assignment_slots(&self, code: &[u32]) -> Registers {
+    (0..code.len())
+      .filter_map(|pc| self.slot_at(code, &(0..pc)))
+      .fold(Registers::EMPTY, |found, dst| found | slot(dst))
   }
 
-  pub(super) fn prepared_slots(&self, code: &[u32]) -> Registers {
-    self
-      .writes(code)
-      .fold(Registers::EMPTY, |found, (_, dst)| found | slot(dst))
-  }
-
-  pub(super) fn retained_slots(&self, code: &[u32], excluded: Registers) -> Registers {
-    self
-      .writes(code)
-      .fold(Registers::EMPTY, |found, (pc, dst)| {
-        if (found | excluded).contains(dst) || !reserves_tested_slot(code, pc, dst) {
-          found
-        } else {
-          found | slot(dst)
-        }
-      })
+  pub(super) fn retained_slot(
+    &self,
+    code: &[u32],
+    setup: &Range<usize>,
+    excluded: Registers,
+  ) -> Option<usize> {
+    let dst = self.slot_at(code, setup)?;
+    (!excluded.contains(dst) && reserves_tested_slot(code, setup.end, dst)).then_some(dst)
   }
 
   pub(super) fn prepare(&self, dst: usize, local: bool) -> Materialization<'a> {
@@ -361,15 +356,14 @@ impl<'a> Operand<'a> {
 
 pub(super) fn materialize<'a>(
   test: &'a Expr,
+  setup: &Range<usize>,
   right_operand: bool,
   dst: usize,
   n: &Node,
   local: bool,
 ) -> Option<Materialization<'a>> {
   let operand = Operand::from_test(test, right_operand, n)?;
-  operand
-    .matching_slot(&n.f.code, dst)
-    .then(|| operand.prepare(dst, local))
+  (operand.slot_at(&n.f.code, setup) == Some(dst)).then(|| operand.prepare(dst, local))
 }
 
 pub(super) enum Placement {
@@ -378,15 +372,13 @@ pub(super) enum Placement {
   AfterTest(Expr),
 }
 
-type Arm<'a> = (&'a Expr, &'a [Stmt]);
-
 pub(super) struct LocalGuard<'a> {
-  pub earlier_arms: Vec<Arm<'a>>,
+  pub earlier_arms: Vec<BranchArm<'a>>,
   pub placement: Placement,
   pub operand: Materialization<'a>,
   pub later_terms: Vec<&'a Expr>,
   pub arm: &'a [Stmt],
-  pub following_arms: Vec<Arm<'a>>,
+  pub following_arms: Vec<BranchArm<'a>>,
   pub otherwise: &'a [Stmt],
 }
 
@@ -427,6 +419,7 @@ pub(super) fn local_guard<'a>(
         arm: arm_index,
         index,
         term,
+        setup: condition.term_setup(index, terms.len()),
         later_terms: &terms[index + 1..],
         call_slots,
       };
@@ -458,6 +451,7 @@ struct GuardTerm<'a, 'terms> {
   arm: usize,
   index: usize,
   term: &'a Expr,
+  setup: Option<&'a Range<usize>>,
   later_terms: &'terms [&'a Expr],
   call_slots: [Option<usize>; 2],
 }
@@ -489,7 +483,7 @@ impl<'a> GuardTerm<'a, '_> {
       .filter(|&dst| !occupied.contains(dst))
       .find_map(|dst| {
         [false, true].into_iter().find_map(|right| {
-          let prepared = materialize(self.term, right, dst, n, true)?;
+          let prepared = materialize(self.term, self.setup?, right, dst, n, true)?;
           choose(self.retained_slot(right, dst)).then_some(prepared)
         })
       })
@@ -514,22 +508,17 @@ impl<'a> GuardTerm<'a, '_> {
     };
     let reads = self.term.reads();
     for (value, right) in [(left, false), (right, true)] {
-      let mut seen = Registers::EMPTY;
-      for dst in operand::stored_field_slots(value, &n.f.code) {
-        if seen.contains(dst)
-          || !private.contains(dst)
-          || reads.contains(dst)
-          || self.carries_slot(dst)
-        {
-          continue;
-        }
-        seen |= slot(dst);
-        if let Some(prepared) = materialize(self.term, right, dst, n, false) {
-          if choose(LayoutChoice::StoreGuardField(
-            self.arm, self.index, right, dst,
-          )) {
-            return Some(prepared);
-          }
+      let Some(dst) = operand::stored_field_slot(value, &n.f.code, self.setup?) else {
+        continue;
+      };
+      if !private.contains(dst) || reads.contains(dst) || self.carries_slot(dst) {
+        continue;
+      }
+      if let Some(prepared) = materialize(self.term, self.setup?, right, dst, n, false) {
+        if choose(LayoutChoice::StoreGuardField(
+          self.arm, self.index, right, dst,
+        )) {
+          return Some(prepared);
         }
       }
     }
@@ -550,10 +539,9 @@ impl<'a> GuardTerm<'a, '_> {
       .fold(occupied, |slots, dst| slots | slot(dst));
     [false, true].into_iter().find_map(|right| {
       let operand = Operand::from_test(self.term, right, n)?;
-      let slots = operand.retained_slots(&n.f.code, unavailable);
-      (0..register_count)
-        .filter(|&dst| slots.contains(dst))
-        .find_map(|dst| choose(self.retained_slot(right, dst)).then(|| operand.prepare(dst, true)))
+      let dst = operand.retained_slot(&n.f.code, self.setup?, unavailable)?;
+      (dst < register_count && choose(self.retained_slot(right, dst)))
+        .then(|| operand.prepare(dst, true))
     })
   }
 }

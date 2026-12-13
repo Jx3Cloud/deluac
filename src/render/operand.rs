@@ -226,35 +226,35 @@ pub(super) fn retained_value<'a>(
   })
 }
 
-pub(super) fn stored_field_slots<'a>(
-  value: &'a Expr,
-  code: &'a [u32],
-) -> impl Iterator<Item = usize> + 'a {
-  // A field result written below its prepared receiver before a comparison
-  // can belong to an existing local.
-  let field = match value {
-    Expr::Field(receiver, key)
-      if matches!(
-        receiver.as_ref(),
-        Expr::Up(_) | Expr::Global(_) | Expr::Field(..) | Expr::Call(..) | Expr::Method(..)
-      ) =>
-    {
-      Some((receiver, key))
-    }
-    _ => None,
+// A field result written below its prepared receiver before this comparison
+// can belong to an existing local.
+pub(super) fn stored_field_slot(
+  value: &Expr,
+  code: &[u32],
+  setup: &std::ops::Range<usize>,
+) -> Option<usize> {
+  if setup.len() < 2 {
+    return None;
+  }
+  let test = setup.end;
+  let Expr::Field(receiver, key) = value else {
+    return None;
   };
-  field.into_iter().flat_map(move |(receiver, key)| {
-    code.windows(4).filter_map(move |words| {
-      let (_, base, ..) = fields(words[0]);
-      let (predicate, _, b, c, _) = fields(words[2]);
-      let (_, dst, ..) = fields(words[1]);
-      (dst < base
-        && receiver_write(words[0], base, receiver)
-        && field_read(words[1], dst, base, key)
-        && (23..=25).contains(&predicate)
-        && (dst == b || dst == c)
-        && words[3] & 63 == 22)
-        .then_some(dst)
-    })
-  })
+  if !matches!(
+    receiver.as_ref(),
+    Expr::Up(_) | Expr::Global(_) | Expr::Field(..) | Expr::Call(..) | Expr::Method(..)
+  ) {
+    return None;
+  }
+  let words = code.get(test - 2..test + 2)?;
+  let (_, base, ..) = fields(words[0]);
+  let (_, dst, ..) = fields(words[1]);
+  let (predicate, _, b, c, _) = fields(words[2]);
+  (dst < base
+    && receiver_write(words[0], base, receiver)
+    && field_read(words[1], dst, base, key)
+    && (23..=25).contains(&predicate)
+    && (dst == b || dst == c)
+    && words[3] & 63 == 22)
+    .then_some(dst)
 }

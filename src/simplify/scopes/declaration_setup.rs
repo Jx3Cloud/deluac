@@ -49,7 +49,7 @@ impl PlanDeclarationSetup {
     let Stmt::If(test, fallback, otherwise) = stmt else {
       return self.copy_assignment(stmt);
     };
-    let Unary(UnaryOp::Not, condition) = test else {
+    let Unary(UnaryOp::Not, condition) = &test.expr else {
       return None;
     };
     let Reg(register) = condition.as_ref() else {

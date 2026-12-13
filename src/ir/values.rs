@@ -577,7 +577,7 @@ impl Lift<'_> {
       join,
       [
         Stmt::Set(vec![Expr::Reg(dst)], vec![selected]),
-        Stmt::If(use_default, fallback, Vec::new()),
+        Stmt::If(self.condition(test_pc, use_default), fallback, Vec::new()),
       ],
     ))
   }

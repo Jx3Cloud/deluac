@@ -31,9 +31,8 @@ pub(super) fn operand_captures(values: &[Expr]) -> Live {
 pub(super) fn new_captures(stmt: &Stmt) -> Live {
   match stmt {
     Stmt::Set(lhs, rhs) => operand_captures(lhs) | operand_captures(rhs),
-    Stmt::If(test, a, b) | Stmt::While(a, test, b, ..) => {
-      expression_captures(test) | captures(a) | captures(b)
-    }
+    Stmt::If(test, a, b) => expression_captures(test) | captures(a) | captures(b),
+    Stmt::While(a, test, b, ..) => expression_captures(test) | captures(a) | captures(b),
     Stmt::ElseIf(arms, tail) => arms.iter().fold(captures(tail), |slots, (test, b)| {
       slots | expression_captures(test) | captures(b)
     }),

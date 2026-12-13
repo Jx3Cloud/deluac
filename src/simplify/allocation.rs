@@ -6,7 +6,10 @@ use Expr::*;
 // A field tested immediately before a return uses a temporary. A
 // return in that arm identifies where allocation started for the test.
 pub(crate) fn guarded_return_base(statement: &Stmt) -> Option<usize> {
-  let Stmt::If(test @ Field(..), yes, no) = statement else {
+  let Stmt::If(test, yes, no) = statement else {
+    return None;
+  };
+  if !matches!(test.expr, Field(..)) {
     return None;
   };
   let ([ret @ Stmt::Return { .. }], []) = (yes.as_slice(), no.as_slice()) else {
@@ -18,6 +21,8 @@ pub(crate) fn guarded_return_base(statement: &Stmt) -> Option<usize> {
 
 pub(crate) fn operand_frame_base(statement: &Stmt) -> Option<usize> {
   match statement {
+    Stmt::If(test, ..) => test.temporary_base(),
+    Stmt::ElseIf(arms, _) => arms.first()?.0.temporary_base(),
     Stmt::Call { base, .. } => Some(*base),
     Stmt::For(first, ..) | Stmt::Each(first, ..) => first.checked_sub(3),
     Stmt::Return {
@@ -343,7 +348,7 @@ pub(super) fn field_store_before_guarded_call(following: &[(Stmt, Live)], slot: 
   let is_lower = |expr: &Expr| lower_rk(expr, slot, Live::EMPTY);
   matches!((to.as_slice(), from.as_slice()), ([Field(table, key)], [value])
     if matches!(table.as_ref(), Up(_)) && is_lower(key) && is_lower(value))
-    && matches!(test, Reg(r) | RetainedLocal(r) if *r < slot)
+    && matches!(&test.expr, Reg(r) | RetainedLocal(r) if *r < slot)
     && [(yes, no), (no, yes)].into_iter().any(|(arm, other)| {
       other.is_empty() && matches!(arm.as_slice(), [Stmt::Call { base, .. }] if *base == slot + 1)
     })

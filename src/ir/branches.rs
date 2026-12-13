@@ -4,7 +4,9 @@ use super::lowering::{LowerRegion, LowerRetainedRange, RegionBounds, RegionInput
 use super::value_group::{
   AnalyzeTestSetBinding, LiftValueGroup, LiftedValueGroup, PlanValueGroup, ValueGroupInput,
 };
-use super::{binary, has_free_break, negate, retained_repeat_test_base, Expr, Lift, Stmt, UnaryOp};
+use super::{
+  binary, has_free_break, negate, retained_repeat_test_base, Condition, Expr, Lift, Stmt, UnaryOp,
+};
 use crate::bytecode::{BlockInstruction, Comparison, Operation, RegisterCopy, Test, TestSet};
 use crate::func::{Constant, LuaVersion};
 use crate::pass::{Analyze, Plan, Transform};
@@ -71,7 +73,7 @@ struct LiftedTest {
   last: usize,
   raw_jump: usize,
   jump: usize,
-  predicate: Expr,
+  predicate: Condition,
 }
 
 impl LiftedTest {
@@ -161,7 +163,10 @@ impl Lift<'_> {
       let (right, _) = self.inline_guard_operand(pc + 1, test, bounds.depth)?;
       let arm = self.region(body, join, bounds.depth + 1, bounds.loop_exit)?;
       let condition = binary("or", Expr::Bool(true), right);
-      Some((Stmt::If(condition, arm, Vec::new()), join))
+      Some((
+        Stmt::If(Condition::synthetic(condition), arm, Vec::new()),
+        join,
+      ))
     })();
     if lifted.is_none() {
       self.graph_budget = budget;
@@ -211,7 +216,7 @@ impl Lift<'_> {
             depth,
             loop_exit,
           })?;
-          Some((Expr::Bool(false), statements))
+          Some((Condition::synthetic(Expr::Bool(false)), statements))
         })
         .collect::<Option<Vec<_>>>()?;
       let tail = self.else_region(otherwise, join, depth, loop_exit)?;
@@ -325,7 +330,14 @@ impl Lift<'_> {
         // Lua 5.1.2 threads the false term past its own branch. Keep
         // the following predicate and common else join in the same if.
         let never = Expr::Unary(UnaryOp::Not, Box::new(Expr::Bool(true)));
-        return Some((Stmt::If(binary("and", never, test), yes, else_arm), join));
+        return Some((
+          Stmt::If(
+            Condition::synthetic(binary("and", never, test)),
+            yes,
+            else_arm,
+          ),
+          join,
+        ));
       }
     }
     let (test, taken) = if let Some((at, outer, taken)) = split {
@@ -344,7 +356,7 @@ impl Lift<'_> {
       let literal = self.folded_string_condition(pc + 1..self.f.code.len());
       (literal.unwrap_or(Expr::Bool(true)), Vec::new())
     };
-    Some((Stmt::If(test, taken, arm), after))
+    Some((Stmt::If(Condition::synthetic(test), taken, arm), after))
   }
 
   fn else_after_skipped_return(
@@ -370,10 +382,11 @@ impl Lift<'_> {
     let budget = self.graph_budget;
     let lifted = (|| {
       let test = if setup.is_empty() {
-        test.clone()
+        test.expr.clone()
       } else {
         let guard = self.next_guard_test(jump + 1, start - 1)?;
-        let (test, written) = self.inline_operand(jump + 1, guard, test.clone(), bounds.depth)?;
+        let (test, written) =
+          self.inline_operand(jump + 1, guard, test.expr.clone(), bounds.depth)?;
         if !self.dead_on_edges(guard, written) {
           return None;
         }
@@ -467,7 +480,7 @@ impl Lift<'_> {
     }
     let (last, predicate) = match self.compound_guard(first, end, depth, local_target, loop_exit) {
       Some(compound) => compound,
-      None => (first, self.predicate(first)?),
+      None => (first, self.condition(first, self.predicate(first)?)),
     };
     let raw_jump = self.target(last + 1)?;
     let jump = local_target(raw_jump);
@@ -532,7 +545,9 @@ impl Lift<'_> {
         && references.get(unused) == Some(&usize::MAX)
         && matches!(self.f.constants.get(unused), Some(Constant::String(_)))
       {
-        let condition = binary("or", negate(test.predicate), Expr::K(unused));
+        let condition = test
+          .predicate
+          .map_expr(|expr| binary("or", negate(expr), Expr::K(unused)));
         return Some(BranchStep::plain(
           fall,
           Stmt::If(condition, Vec::new(), Vec::new()),
@@ -579,11 +594,11 @@ impl Lift<'_> {
     );
     let budget = self.graph_budget;
     let lifted = LiftBranchRegion.apply(BranchInput {
+      condition: self.condition(test, condition),
       lift: self,
       region,
       depth: bounds.depth + 1,
       loop_exit: bounds.loop_exit,
-      condition,
       retain_copy_source: false,
     });
     if lifted.is_none() {
@@ -623,6 +638,10 @@ impl Lift<'_> {
     }
     let budget = self.graph_budget;
     let lifted = LiftBranchRegion.apply(BranchInput {
+      condition: test
+        .predicate
+        .clone()
+        .map_expr(|expr| binary("and", expr, Expr::Bool(false))),
       lift: self,
       region: BranchRegion {
         then_arm: body_start..then_end,
@@ -632,7 +651,6 @@ impl Lift<'_> {
       },
       depth: bounds.depth + 1,
       loop_exit: bounds.loop_exit,
-      condition: binary("and", test.predicate.clone(), Expr::Bool(false)),
       retain_copy_source: false,
     });
     if lifted.is_none() {
@@ -651,7 +669,7 @@ impl Lift<'_> {
     let local_target = |target| bounds.target(target);
     if let Some((after, yes)) = self.terminal_else_break(fall, end, exit, depth, local_target) {
       let condition = if test.is_single() {
-        self.branch_predicate(test.last)?
+        self.condition(test.first, self.branch_predicate(test.last)?)
       } else {
         test.predicate
       };
@@ -662,7 +680,7 @@ impl Lift<'_> {
     }
     if let Some(yes) = self.terminal_shared_break(fall, end, exit, depth, local_target) {
       let condition = if test.is_single() {
-        self.branch_predicate(test.last)?
+        self.condition(test.first, self.branch_predicate(test.last)?)
       } else {
         test.predicate
       };
@@ -676,13 +694,13 @@ impl Lift<'_> {
     // branch of a compound break condition.
     let condition = if self.f.version() == LuaVersion::Lua52 {
       let predicate = if test.is_single() {
-        self.branch_predicate(test.last)?
+        self.condition(test.first, self.branch_predicate(test.last)?)
       } else {
         test.predicate
       };
-      super::invert_guard(predicate)
+      predicate.map_expr(super::invert_guard)
     } else {
-      negate(test.predicate)
+      test.predicate.map_expr(negate)
     };
     Some(BranchStep::plain(
       fall,
@@ -706,7 +724,7 @@ impl Lift<'_> {
     let base = retained_repeat_test_base(&test.predicate);
     Some(BranchStep::plain(
       fall,
-      Stmt::Repeat(repeated, test.predicate, scope, base),
+      Stmt::Repeat(repeated, test.predicate.expr, scope, base),
     ))
   }
 
@@ -727,7 +745,7 @@ impl Lift<'_> {
     let (fall, depth) = (test.fallthrough(), depth + 1);
     let local_target = |target| bounds.target(target);
     if test.is_single() {
-      test.predicate = self.branch_predicate(test.last)?;
+      test.predicate.expr = self.branch_predicate(test.last)?;
       // An explicit guard can jump directly to a loop header or past
       // the enclosing else. A short-circuit assignment would join at
       // the closing jump itself.
@@ -739,7 +757,7 @@ impl Lift<'_> {
           || (test.raw_jump > test.jump
             && self.plain_jump_target(test.jump) == Some(test.raw_jump)))
       {
-        let tested = match &mut test.predicate {
+        let tested = match &mut test.predicate.expr {
           Expr::Unary(UnaryOp::Not, inner) => inner.as_mut(),
           value => value,
         };
@@ -752,7 +770,13 @@ impl Lift<'_> {
     }
     let budget = self.graph_budget;
     if self
-      .inline_guard_before_capture(test.first, start, bounds.depth, body, &mut test.predicate)
+      .inline_guard_before_capture(
+        test.first,
+        start,
+        bounds.depth,
+        body,
+        &mut test.predicate.expr,
+      )
       .is_none()
     {
       self.graph_budget = budget;
@@ -762,11 +786,11 @@ impl Lift<'_> {
       if let Some(region) = self.analyze_branch(test.first..=test.last, bounds) {
         return LiftBranchRegion
           .apply(BranchInput {
+            condition: test.predicate,
             lift: self,
             region,
             depth,
             loop_exit,
-            condition: test.predicate,
             retain_copy_source: false,
           })
           .map(|(statement, continuation)| BranchStep::scoped(continuation, statement));
@@ -820,7 +844,7 @@ impl Lift<'_> {
         }
         let mut inner = self.region(fall, dest - 1, depth, Some(dest))?;
         let scope = self.conditional_scope(&mut inner, head, dest - 1, dest);
-        let mut condition = test.predicate;
+        let mut condition = test.predicate.expr;
         if scope.is_none() && self.optimization == OptimizationLevel::Roundtrip {
           if let Some(next) = self.next_guard_test(fall, dest - 1).filter(|&at| {
             self.plain_jump_target(at + 1) == Some(at + 3)
@@ -926,12 +950,16 @@ impl Lift<'_> {
     };
     if jump > end && Some(jump) == loop_exit {
       let taken = vec![copy_statement(copy, source), Stmt::Break];
-      return Some((Stmt::If(negate(condition), taken, Vec::new()), fall));
+      return Some((
+        Stmt::If(self.condition(pc, negate(condition)), taken, Vec::new()),
+        fall,
+      ));
     }
     if jump < fall || jump > end {
       return None;
     }
 
+    let condition = self.condition(pc, condition);
     let allow_shared = self.graph_budget.is_some();
     if jump == raw_jump {
       if let Some(region) = self.analyze_branch(pc..=pc, bounds) {
@@ -979,7 +1007,7 @@ struct BranchInput<'state, 'code> {
   region: BranchRegion,
   depth: usize,
   loop_exit: Option<usize>,
-  condition: Expr,
+  condition: Condition,
   retain_copy_source: bool,
 }
 
@@ -1004,7 +1032,7 @@ impl Transform<BranchInput<'_, '_>> for LiftBranchRegion {
     let mut else_arm = match region.else_arm {
       Some(BranchElse::Lexical(_)) if then_end < region.then_arm.end => {
         let arms = (then_end..region.then_arm.end)
-          .map(|_| (Expr::Bool(true), Vec::new()))
+          .map(|_| (Condition::synthetic(Expr::Bool(true)), Vec::new()))
           .collect();
         vec![Stmt::ElseIf(arms, vec![Stmt::Empty])]
       }
@@ -1021,7 +1049,7 @@ impl Transform<BranchInput<'_, '_>> for LiftBranchRegion {
     }
     if shared {
       let plan = lift.choice_arm(region.then_arm.start, region.continuation);
-      if let Some(value) = plan.shared_fallback(&condition, &then_arm, &else_arm) {
+      if let Some(value) = plan.shared_fallback(&condition.expr, &then_arm, &else_arm) {
         return Some((value, region.continuation));
       }
       return Some((

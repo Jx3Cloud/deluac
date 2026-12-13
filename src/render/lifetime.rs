@@ -168,7 +168,7 @@ fn select_exits<'a>(
         // arms and check the continuation for reads of the old slots.
         let mut sites = Vec::new();
         let opens_branch = confirmed == Some(base)
-          && matches!(anchor, Stmt::If(Expr::Field(..), ..))
+          && matches!(anchor, Stmt::If(test, ..) if matches!(test.expr, Expr::Field(..)))
           && branch_initializer_sites(anchor, released | retired, &mut sites)
           && !sites.is_empty();
         let rest = if opens_branch {

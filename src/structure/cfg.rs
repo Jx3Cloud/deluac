@@ -123,6 +123,14 @@ impl ControlFlowGraph {
     (self.blocks[id].terminator == pc).then_some(id)
   }
 
+  /// Only the instructions in this block are guaranteed to run immediately
+  /// before the test. A jump to the test itself leaves an empty prefix.
+  pub(crate) fn test_setup(&self, pc: usize) -> Option<Range<usize>> {
+    let id = self.paired_test_block_at(pc)?;
+    self.test_pair(id)?;
+    Some(self.blocks[id].words.start..pc)
+  }
+
   pub(crate) fn has_private_test_set_jump(&self, pc: usize) -> bool {
     self
       .paired_test_block_at(pc)

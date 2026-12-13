@@ -1,5 +1,6 @@
 //! Structured expressions, statements, and function prototypes.
 
+use super::Condition;
 use crate::bytecode::Capture;
 use crate::func::Function;
 use crate::registers::{range, slot, Registers};
@@ -118,8 +119,8 @@ pub(crate) enum Stmt {
   },
   Locals(Registers, Vec<Stmt>, LocalScopeEnd),
   List(usize, usize, Vec<Expr>),
-  If(Expr, Vec<Stmt>, Vec<Stmt>),
-  ElseIf(Vec<(Expr, Vec<Stmt>)>, Vec<Stmt>),
+  If(Condition, Vec<Stmt>, Vec<Stmt>),
+  ElseIf(Vec<(Condition, Vec<Stmt>)>, Vec<Stmt>),
   For(usize, Vec<Expr>, Vec<Stmt>, IterationCaptures),
   Each(usize, usize, Vec<Expr>, Vec<Stmt>, IterationCaptures),
   While(Vec<Stmt>, Expr, Vec<Stmt>, Option<ConditionalScope>),

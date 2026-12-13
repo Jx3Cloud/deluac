@@ -3005,6 +3005,58 @@ fn recovers_field_tests_on_short_circuit_values_and_break_scope_exits() -> Resul
 }
 
 #[test]
+fn repeated_conditions_use_the_register_frame_of_each_occurrence() -> Result<()> {
+  for guard in [
+    "t.ready",
+    "not t.ready",
+    "t.node.ready",
+    "t[k]",
+    "t.ready == 4",
+    "k == t.ready",
+    "t.ready >= k",
+    "t.ready == t.item",
+    "t.ready + 1 > 4",
+    "k < #t",
+    "k + 3 == 4",
+    "k == 3 and t.ready",
+    "k == 4 or not t.ready",
+    "k == 3 and k > 0 and t.ready",
+    "Flag",
+    "up.ready",
+    "t:get()",
+    "k",
+  ] {
+    let inner = format!("local value = t.item\nif {guard} then emit(value) end\nemit(value)");
+    let outer = format!("if {guard} then emit(t) end");
+    // Vary the lifetime separately from the expression. In the first two
+    // layouts the final test can reuse value's slot. In the next two it
+    // cannot. A captured value also requires an explicit close.
+    for body in [
+      format!("do\n{inner}\nend\n{outer}"),
+      format!("{outer}\ndo\n{inner}\nend\n{outer}"),
+      format!("{inner}\n{outer}"),
+      format!("{inner}\n{outer}\nemit(value)"),
+      format!("do\n{inner}\nemit(function() return value end)\nend\n{outer}"),
+      format!(
+        "do local a = t.first
+           do local b = t.second
+             if {guard} then emit(b) end
+             emit(a, b)
+           end
+           if {guard} then emit(a) end
+           emit(a)
+         end
+         {outer}"
+      ),
+    ] {
+      let source = format!("return function(up) return function(t, emit, k)\n{body}\nend end");
+      check_executable_roundtrip(&source).with_context(|| source)?;
+    }
+  }
+  Ok(())
+}
+
+#[test]
 fn preserves_short_circuit_assignments_and_loop_guard_operands() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/guard_operands.lua"),

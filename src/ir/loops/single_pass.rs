@@ -107,7 +107,7 @@ impl Lift<'_> {
       ),
       repeated,
       Stmt::If(
-        negate(Expr::RetainedLocal(flag)),
+        self.condition(test, negate(Expr::RetainedLocal(flag))),
         vec![Stmt::Break],
         Vec::new(),
       ),

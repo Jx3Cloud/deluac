@@ -36,3 +36,12 @@ function advance(it, key)
   end
   return value
 end
+
+function show(t, emit)
+  do
+    local value = t.item
+    if t.ready then emit(value) end
+    emit(value)
+  end
+  if t.ready then emit(t) end
+end

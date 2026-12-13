@@ -15,7 +15,7 @@ mod terminal;
 mod value;
 
 use crate::func::{Constant, Layout, LuaVersion};
-use crate::ir::{global_name, logical_terms, Capture, Expr, Node, Stmt, UnaryOp};
+use crate::ir::{global_name, logical_terms, Capture, Condition, Expr, Node, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan};
 use crate::registers::{range, slot, Registers};
 use crate::source::{lua_literal, prototype, LiteralEncoding, OptimizationLevel};
@@ -186,7 +186,13 @@ fn loop_scopes(mut body: &[Stmt], outer: Registers) -> Vec<(Registers, &[Stmt])>
   scopes
 }
 
-fn branch_arms(stmt: &Stmt) -> (Vec<(&Expr, &[Stmt])>, &[Stmt]) {
+type BranchArm<'a> = (&'a Condition, &'a [Stmt]);
+
+fn arm_expressions<'a>(arms: Vec<BranchArm<'a>>) -> impl Iterator<Item = (&'a Expr, &'a [Stmt])> {
+  arms.into_iter().map(|(test, body)| (&test.expr, body))
+}
+
+fn branch_arms(stmt: &Stmt) -> (Vec<BranchArm<'_>>, &[Stmt]) {
   let mut arms = Vec::new();
   let mut tail = std::slice::from_ref(stmt);
   loop {
@@ -1287,7 +1293,7 @@ impl<'selection> Render<'selection> {
       }
       None => {
         let (arms, tail) = branch_arms(stmt);
-        self.write_if(arms.into_iter(), tail, n, s, id, level)
+        self.write_if(arm_expressions(arms), tail, n, s, id, level)
       }
     }
   }
@@ -1302,7 +1308,7 @@ impl<'selection> Render<'selection> {
   ) -> Result<()> {
     let nested_else = !plan.earlier_arms.is_empty();
     let level = if nested_else {
-      self.write_if_arms(plan.earlier_arms.into_iter(), true, n, s, id, level)?;
+      self.write_if_arms(arm_expressions(plan.earlier_arms), true, n, s, id, level)?;
       self.line(level, "else");
       level + 1
     } else {
@@ -1325,7 +1331,7 @@ impl<'selection> Render<'selection> {
     let mut scope = s.clone();
     scope.locals |= slot(plan.operand.slot);
     let test = guard::and_terms(plan.operand.result, &plan.later_terms);
-    let arms = std::iter::once((&test, plan.arm)).chain(plan.following_arms);
+    let arms = std::iter::once((&test, plan.arm)).chain(arm_expressions(plan.following_arms));
     self.write_if(arms, plan.otherwise, n, &scope, id, inner)?;
     if scoped_block {
       self.line(level, "end");

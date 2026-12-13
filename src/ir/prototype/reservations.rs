@@ -258,7 +258,7 @@ fn leading_operand_frame(statement: &Stmt) -> Option<usize> {
     {
       None
     }
-    Stmt::If(Expr::Reg(_) | Expr::RetainedLocal(_), yes, no) => {
+    Stmt::If(test, yes, no) if matches!(test.expr, Expr::Reg(_) | Expr::RetainedLocal(_)) => {
       // The test uses an existing local. Inspect the first allocation
       // only when every nonempty arm agrees on its base.
       let mut arms = [yes.first(), no.first()].into_iter().flatten();

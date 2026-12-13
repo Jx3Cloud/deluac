@@ -6,8 +6,8 @@ use super::lowering::{
   LowerRegion, LowerRetainedRange, RegionBounds, RegionInput, RegionOutput, RetainDeadBlock,
 };
 use super::{
-  binary, has_free_break, negate, regs, retained_repeat_test_base, ConditionalScope, Expr,
-  IterationCaptures, Lift, OptimizationLevel, Stmt,
+  binary, has_free_break, negate, regs, retained_repeat_test_base, Condition, ConditionalScope,
+  Expr, IterationCaptures, Lift, OptimizationLevel, Stmt,
 };
 use crate::bytecode::Operation;
 
@@ -136,8 +136,15 @@ impl Transform<(&mut Expr, &mut Vec<Stmt>)> for FoldSharedLoopBreak<'_> {
       return;
     };
     let entry = std::mem::replace(condition, Expr::Bool(true));
-    let stop = binary("or", guards::invert_guard(entry), stop);
-    body.splice(..=index, [Stmt::If(stop, vec![Stmt::Break], Vec::new())]);
+    let stop = binary("or", guards::invert_guard(entry), stop.expr);
+    body.splice(
+      ..=index,
+      [Stmt::If(
+        Condition::synthetic(stop),
+        vec![Stmt::Break],
+        Vec::new(),
+      )],
+    );
   }
 }
 
@@ -554,7 +561,7 @@ impl Lift<'_> {
       } => {
         // Keep both closes visible for iteration scope recovery.
         let done = self.complete_loop_range(done, restart, depth, region.continuation)?;
-        body.push(Stmt::If(condition, done, Vec::new()));
+        body.push(Stmt::If(self.condition(first, condition), done, Vec::new()));
         body.extend(self.complete_loop_range(restart, latch, depth, region.continuation)?);
         let scope = self.conditional_scope(&mut body, region.entry, latch, region.continuation);
         Some(Stmt::While(Vec::new(), Expr::Bool(true), body, scope))
@@ -582,7 +589,11 @@ impl Lift<'_> {
       return None;
     }
     if let Some((yes, rest)) = self.while_else_break(&region, depth) {
-      setup.push(Stmt::If(condition, yes, vec![Stmt::Break]));
+      setup.push(Stmt::If(
+        self.condition(first, condition),
+        yes,
+        vec![Stmt::Break],
+      ));
       setup.extend(rest);
       let scope =
         self.conditional_scope(&mut setup, region.entry, region.latch, region.continuation);
@@ -763,8 +774,8 @@ fn while_loop(mut body: Vec<Stmt>, scope: Option<ConditionalScope>, has_entry_br
       return None;
     };
     let (test, arm) = match (&yes[..], &no[..]) {
-      ([inner], []) => (test.clone(), inner),
-      ([], [inner]) => (negate(test.clone()), inner),
+      ([inner], []) => (test.expr.clone(), inner),
+      ([], [inner]) => (negate(test.expr.clone()), inner),
       _ => return None,
     };
     if matches!(arm, Stmt::Break) {

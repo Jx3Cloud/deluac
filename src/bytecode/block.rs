@@ -486,10 +486,15 @@ impl BlockInstruction<'_> {
   }
 }
 
+impl super::Instruction<'_> {
+  pub fn value_destination(&self) -> Option<usize> {
+    self.operation.value_destination(self.exit)
+  }
+}
+
 impl<'a> InstructionGraph<'a> {
   pub fn value_destination(&self, pc: usize) -> Option<usize> {
-    let instruction = self.at(pc)?;
-    instruction.operation.value_destination(instruction.exit)
+    self.at(pc)?.value_destination()
   }
 
   pub fn test_set(&self, pc: usize) -> Option<TestSet> {
