@@ -24,6 +24,23 @@ impl Operand {
   }
 }
 
+impl Store {
+  pub fn target_reads(self) -> Registers {
+    match self {
+      Self::Global { .. } | Self::Upvalue { .. } => Registers::EMPTY,
+      Self::Field { table, key, .. } => slot(table) | key.reads(),
+      Self::UpvalueField { key, .. } => key.reads(),
+    }
+  }
+
+  pub fn value(self) -> Operand {
+    match self {
+      Self::Global { source, .. } | Self::Upvalue { source, .. } => Operand::Register(source),
+      Self::Field { value, .. } | Self::UpvalueField { value, .. } => value,
+    }
+  }
+}
+
 impl RegisterValue {
   fn reads(self) -> Registers {
     match self {
@@ -42,14 +59,7 @@ pub(super) fn flow(operation: Operation<'_>, exit: Exit, end: usize) -> Instruct
   let (reads, writes, skipped_writes) = match operation {
     Operation::Load { destination, value } => (value.reads(), slot(destination), none),
     Operation::Clear { first, last } => (none, range(first, last + 1), none),
-    Operation::Store(store) => {
-      let reads = match store {
-        Store::Upvalue { source, .. } | Store::Global { source, .. } => slot(source),
-        Store::Field { table, key, value } => slot(table) | key.reads() | value.reads(),
-        Store::UpvalueField { key, value, .. } => key.reads() | value.reads(),
-      };
-      (reads, none, none)
-    }
+    Operation::Store(store) => (store.target_reads() | store.value().reads(), none, none),
     Operation::Method {
       destination,
       receiver,

@@ -774,6 +774,14 @@ print(select(2, Copies(out, row)))"#
     ),
     (
       concat!(
+        include_str!("corpus/fixtures/assignment_frames.lua"),
+        include_str!("roundtrip/assignment_frames_checks.lua"),
+        "\nprint(#history)"
+      ),
+      true,
+    ),
+    (
+      concat!(
         include_str!("corpus/fixtures/loop_scopes.lua"),
         include_str!("roundtrip/loop_scopes_checks.lua"),
         "\nprint(calls)"

@@ -755,15 +755,16 @@ fn assignment_setup_writes(setup: &[Stmt]) -> Live {
   })
 }
 
-struct PlanDirectLocalOperand<'a> {
+struct PlanDirectOperand<'a> {
   base: usize,
+  may_omit_initial_nil: bool,
   staged_count: usize,
   live: Live,
   captured: Live,
   constants: &'a [Constant],
 }
 
-impl Plan<(&[Stmt], &Expr)> for PlanDirectLocalOperand<'_> {
+impl Plan<(&[Stmt], &Expr)> for PlanDirectOperand<'_> {
   type Output = Option<(usize, Vec<Expr>)>;
 
   fn plan(&self, (body, value): (&[Stmt], &Expr)) -> Self::Output {
@@ -775,7 +776,7 @@ impl Plan<(&[Stmt], &Expr)> for PlanDirectLocalOperand<'_> {
     {
       return None;
     }
-    // The last RHS assigns straight to a local. Give the setup
+    // The last RHS writes directly to its target. Give the setup
     // simplifier a temporary output so it can fold that value's
     // producers while keeping the other RHS values available.
     let normalized = simplify_assignment_setup(
@@ -786,8 +787,13 @@ impl Plan<(&[Stmt], &Expr)> for PlanDirectLocalOperand<'_> {
       self.captured,
       self.constants,
     );
-    let (0, values) =
-      staged_assignment_values(&normalized, self.base, self.staged_count + 1, false, None)?
+    let (0, values) = staged_assignment_values(
+      &normalized,
+      self.base,
+      self.staged_count + 1,
+      self.may_omit_initial_nil && start == 0,
+      None,
+    )?
     else {
       return None;
     };
@@ -1066,10 +1072,11 @@ pub(crate) fn parallel_assignment(
         });
         (producer, values)
       }
-      None if matches!(target, Reg(slot) if *slot < first_temporary) => {
+      None => {
         let (live, captured) = *registers_at_end;
-        PlanDirectLocalOperand {
+        PlanDirectOperand {
           base,
+          may_omit_initial_nil,
           staged_count,
           live,
           captured,
@@ -1077,7 +1084,6 @@ pub(crate) fn parallel_assignment(
         }
         .plan((before_last, value))?
       }
-      None => return None,
     };
     targets.push(target);
     staged

@@ -8,53 +8,97 @@ use crate::registers::{range, slot, Registers};
 use crate::source::OptimizationLevel;
 use std::ops::Range;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameTable {
+  Constants,
+  Upvalues,
+}
+
+struct TargetReference<'a> {
+  table: NameTable,
+  index: usize,
+  first: usize,
+  references: &'a [usize],
+}
+
+impl<'a> TargetReference<'a> {
+  fn new(lift: &'a Lift<'_>, store: Store) -> Option<Self> {
+    let refs = lift.first_references();
+    let (table, index, references) = match store {
+      Store::Global { name, .. } => (NameTable::Constants, name, &refs.constants),
+      Store::Field { key, .. } | Store::UpvalueField { key, .. } => {
+        (NameTable::Constants, key.constant()?, &refs.constants)
+      }
+      Store::Upvalue { index, .. } => (NameTable::Upvalues, index, &refs.upvalues),
+    };
+    Some(Self {
+      table,
+      index,
+      first: *references.get(index)?,
+      references,
+    })
+  }
+
+  fn at(lift: &'a Lift<'_>, pc: usize) -> Option<Self> {
+    let Operation::Store(store) = lift.graph.at(pc)?.operation else {
+      return None;
+    };
+    Self::new(lift, store)
+  }
+}
+
+// Lua resolves targets from left to right and performs the stores in
+// reverse. New names in increasing order cannot belong to one assignment.
+pub(super) fn starts_new_assignment(lift: &Lift<'_>, current: usize, next: usize) -> bool {
+  let new_name = |pc| TargetReference::at(lift, pc).filter(|name| name.first == pc);
+  matches!((new_name(current), new_name(next)), (Some(a), Some(b)) if a.table == b.table && a.index < b.index)
+}
+
+pub(super) fn target_precedes_operand(
+  lift: &Lift<'_>,
+  store: usize,
+  operand: Range<usize>,
+) -> bool {
+  TargetReference::at(lift, store).is_some_and(|name| {
+    name.table == NameTable::Constants
+      && name.first == store
+      && name.references[name.index + 1..]
+        .iter()
+        .any(|pc| operand.contains(pc))
+  })
+}
+
 pub(super) struct AnalyzeParallelNameOrder;
 
 impl Analyze<(&Lift<'_>, Range<usize>)> for AnalyzeParallelNameOrder {
   type Facts = bool;
 
   fn analyze(&self, (lift, assignment): (&Lift<'_>, Range<usize>)) -> bool {
-    let references = lift.first_references();
     let mut constant = None;
     let mut upvalue = None;
     for pc in assignment.clone() {
-      let Ok(instruction) = lift.graph.lift(pc) else {
+      let Some(target) = TargetReference::at(lift, pc) else {
         continue;
       };
-      let target = match instruction.operation {
-        Operation::Store(Store::Global { name, .. })
-        | Operation::Store(Store::UpvalueField {
-          key: Operand::Constant(name),
-          ..
-        })
-        | Operation::Store(Store::Field {
-          key: Operand::Constant(name),
-          ..
-        }) => Some((name, &references.constants, &mut constant, true)),
-        Operation::Store(Store::Upvalue { index, .. }) => {
-          Some((index, &references.upvalues, &mut upvalue, false))
-        }
-        _ => None,
-      };
-      let Some((index, first, previous, interned)) = target else {
-        continue;
-      };
-      let Some(&reference) = first.get(index) else {
-        continue;
+      let index = target.index;
+      let previous = match target.table {
+        NameTable::Constants => &mut constant,
+        NameTable::Upvalues => &mut upvalue,
       };
       // Targets precede the RHS in source, even when their constants
       // first appear in an operand that reads the same field, or in the
       // store after the values are loaded.
-      let target_precedes_values = interned
-        && reference <= pc
-        && first[index + 1..]
+      let target_precedes_values = target.table == NameTable::Constants
+        && target.first <= pc
+        && target.references[index + 1..]
           .iter()
-          .any(|at| (assignment.start..reference).contains(at));
-      if target_precedes_values || reference == pc && previous.is_some_and(|higher| higher > index)
+          .any(|at| (assignment.start..target.first).contains(at));
+      if target_precedes_values
+        || target.first == pc && previous.is_some_and(|higher| higher > index)
       {
         return true;
       }
-      if reference == pc {
+      if target.first == pc {
         *previous = Some(index);
       }
     }
@@ -75,23 +119,12 @@ fn references_before_store<'a>(
   store: Store,
   pc: usize,
 ) -> Option<(usize, &'a [usize])> {
-  let references = lift.first_references();
-  let (source, target, references) = match store {
-    Store::Global { name, source } => (source, name, &references.constants),
-    Store::Upvalue { index, source } => (source, index, &references.upvalues),
-    Store::UpvalueField {
-      key: Operand::Constant(index),
-      value: Operand::Register(source),
-      ..
-    } => (source, index, &references.constants),
-    Store::Field {
-      table,
-      key: Operand::Constant(index),
-      value: Operand::Register(source),
-    } if table < source => (source, index, &references.constants),
-    _ => return None,
+  let target = TargetReference::new(lift, store)?;
+  let Operand::Register(source) = store.value() else {
+    return None;
   };
-  (references.get(target) == Some(&pc)).then(|| (source, &references[..target]))
+  (target.first == pc && store.target_reads() & !Registers::below(source) == Registers::EMPTY)
+    .then_some((source, &target.references[..target.index]))
 }
 
 pub(in crate::ir) fn ordered_store_source(lift: &Lift<'_>, value: Range<usize>) -> Option<usize> {

@@ -22,7 +22,7 @@ pub(super) use initializers::{
 use paths::{AnalyzeOperandFramePaths, FramePathStep};
 pub(super) use reuse::AnalyzeReusedOperandFrame;
 use std::ops::Range;
-pub(super) use stores::{staged_store, AnalyzeStoreRun};
+pub(super) use stores::{staged_store, AnalyzeStagedResult, AnalyzeStoreRun, StoreRuns};
 
 pub(super) struct AnalyzeFrameFrontier {
   pub reserved: usize,

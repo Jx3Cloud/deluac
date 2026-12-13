@@ -473,6 +473,13 @@ impl Lift<'_> {
     }
     if is_test_set {
       let (statement, continuation) = self.raise_test_set(first, bounds)?;
+      // A conditional copy to an existing local can be the last RHS.
+      // Both exits reach the same instruction, so preceding operands
+      // remain available to the stores that follow it.
+      if matches!(statement, Stmt::Set(..)) && self.plain_jump_target(first + 1) == Some(first + 2)
+      {
+        return Some(BranchStep::value(continuation, statement));
+      }
       return Some(BranchStep::scoped(continuation, statement));
     }
 

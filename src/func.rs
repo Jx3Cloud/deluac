@@ -155,6 +155,12 @@ impl Function {
     }
   }
 
+  // Fixed arguments and the legacy Lua 5.1 arg table arrive initialized.
+  // The remaining slots start out nil and can be used by operand frames.
+  pub(crate) fn incoming_registers(&self) -> usize {
+    usize::from(self.signature[1]) + usize::from(self.signature[2] & 4 != 0)
+  }
+
   pub(crate) fn same_prototype_code(&self, other: &Self) -> bool {
     self.signature == other.signature
       && self.bindings == other.bindings

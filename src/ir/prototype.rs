@@ -77,7 +77,7 @@ impl<'a> Node<'a> {
         _ => {}
       }
     }
-    let incoming = usize::from(f.signature[1]) + usize::from(f.signature[2] & 4 != 0);
+    let incoming = f.incoming_registers();
     let (mut body, retained_suffix) = match recover_function_body(&mut lift) {
       Some(body) => (Some(body.statements), body.retained_suffix),
       None => (None, false),
@@ -440,7 +440,10 @@ impl PrototypeLayout {
     // At entry Lua clears every non-argument stack slot. A captured slot
     // can be changed indirectly. The legacy vararg table and recovered
     // entry bindings keep their own names.
-    let mut entry = entry_after_prefix.map_or(Registers::EMPTY, |end| range(incoming, end));
+    let mut entry = lift
+      .entry_assignment_base
+      .or(entry_after_prefix)
+      .map_or(Registers::EMPTY, |end| range(incoming, end));
     // A single RETURN can read an entry local directly after a loop.
     // Replacing that operand with nil would allocate a fresh result.
     if optimization == OptimizationLevel::Roundtrip {

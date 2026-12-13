@@ -365,7 +365,7 @@ impl Lift<'_> {
   // above the active locals, so keeping the old declaration in scope
   // would move the expression's registers.
   pub(super) fn releases_literal_slot(&self, pc: usize, end: usize, register: usize) -> bool {
-    let incoming = usize::from(self.f.signature[1]) + usize::from(self.f.signature[2] & 4 != 0);
+    let incoming = self.f.incoming_registers();
     let first_at_entry = pc == 0 && register == incoming;
     let follows_call = pc
       .checked_sub(1)

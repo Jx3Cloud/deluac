@@ -207,8 +207,9 @@ fn lower_statement<'code>(
         return Some(Boundary::Continue(group.continuation));
       }
       let [receiver, lookup] = LiftMethodOperands.apply(setup);
-      state.body.push(receiver);
-      lookup
+      // Both assignments come from the same SELF instruction.
+      state.body.push(receiver.at_operands(pc..next));
+      lookup.at_operands(pc..next)
     }
     Operation::Call { .. } | Operation::Vararg(_) => {
       return LowerStack.apply((

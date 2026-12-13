@@ -2,7 +2,7 @@
 mod guard;
 
 use super::assignments::ordered_store_source;
-use super::frames::{staged_store, AnalyzeAdjacentValueFrames, AnalyzeStoreRun};
+use super::frames::{AnalyzeAdjacentValueFrames, AnalyzeStagedResult, AnalyzeStoreRun};
 use super::{
   binary, invert_guard, negate, retain_local_operand, Expr, Lift, OptimizationLevel, Stmt,
 };
@@ -187,21 +187,10 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
         || matches!(lift.ins(join), Some((35, close, ..)) if close > dst)
           && lift.f.version() == crate::func::LuaVersion::Lua52
           && lift.plain_jump_target(first + 1) == Some(join));
-    // A short-circuit expression can be the last RHS. Lua may pad it
-    // with nil before storing the prepared values from highest to lowest.
-    let staged_store = single_test_in_place && {
-      let (start, top) = match lift.graph.lift(join).map(|ins| (ins.end, ins.operation)) {
-        Ok((next, Operation::Clear { first, last })) if first == dst + 1 && next < end => {
-          (next, last)
-        }
-        _ => (join, dst),
-      };
-      (AnalyzeStoreRun { end })
-        .analyze((&*lift, start))
-        .staged_sources
-        .is_some_and(|range| *range.end() == top && *range.start() < dst)
-        || lift.choice_before_stores(join, end, dst)
-    };
+    let staged_store = single_test_in_place
+      && (AnalyzeStagedResult { result: dst, end })
+        .analyze((&*lift, join))
+        .is_some();
     let ordered_store = single_test_in_place
       && lift.optimization == OptimizationLevel::Roundtrip
       && ordered_store_source(lift, first..join) == Some(dst);
@@ -496,46 +485,6 @@ impl ValueGroupContext<'_> {
 }
 
 impl Lift<'_> {
-  // The last RHS may go straight to a local, a field or an upvalue
-  // before Lua writes the staged values in reverse order. Its operands
-  // must be independent of the slot holding the earlier choice.
-  fn choice_before_stores(&self, join: usize, end: usize, dst: usize) -> bool {
-    if self.optimization != OptimizationLevel::Roundtrip || join >= end {
-      return false;
-    }
-    let Ok(next) = self.graph.lift(join) else {
-      return false;
-    };
-    let direct = next.value_destination().is_some_and(|target| target < dst)
-      || matches!(next.operation, Operation::Store(_));
-    if direct && next.end < end {
-      let Ok(store) = self.graph.lift(next.end) else {
-        return false;
-      };
-      return staged_store(store.operation).is_some_and(|write| write.source == dst)
-        && self.graph.at(join).is_some_and(|instruction| {
-          instruction.flow.reads & !Registers::below(dst) == Registers::EMPTY
-        })
-        && !(self.captured_at(join) | self.live_at(store.end)).contains(dst);
-    }
-    if !self.choice_starts_frame(next, dst) {
-      return false;
-    }
-    let Some(test) = self.next_guard_test(next.end, end) else {
-      return false;
-    };
-    let Some(region) =
-      AnalyzeValueRegion::new(&self.graph, self.blocks.as_ref()).analyze(test..end)
-    else {
-      return false;
-    };
-    region.result == dst + 1
-      && (AnalyzeStoreRun { end })
-        .analyze((self, region.continuation))
-        .staged_sources
-        .is_some_and(|range| *range.end() == dst + 1 && range.contains(&dst))
-  }
-
   pub(super) fn materialized_fallback_binding(&self, test: usize, end: usize) -> Option<usize> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;

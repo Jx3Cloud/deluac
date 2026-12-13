@@ -1,5 +1,7 @@
 //! Recover assignment windows from their operand origins and register uses.
 mod order;
+mod unchanged;
+pub(super) use unchanged::AnalyzeUnchangedTarget;
 mod window;
 
 pub(super) use order::{ordered_store_source, AnalyzeStoredValueOrder};
@@ -14,7 +16,8 @@ use crate::registers::{range, slot, Registers};
 use std::ops::RangeInclusive;
 
 use super::frames::{
-  staged_store, AnalyzeFrameFrontier, AnalyzeNumericIteratorFrame, AnalyzeStoreRun,
+  staged_store, AnalyzeFrameFrontier, AnalyzeNumericIteratorFrame, AnalyzeStagedResult,
+  AnalyzeStoreRun,
 };
 use order::AnalyzeParallelNameOrder;
 use window::{AnalyzeAssignmentOperandWindow, PlanAssignmentOperandWindow};
@@ -83,14 +86,19 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
           vec![Expr::RetainedInitializer(Box::new(Expr::Nil))],
         )));
       }
-      if self.lift.nil_store_reuses_top_slot(self.pc, self.end, last) {
-        // The last slot supplies the next store's nil.
+      let split = self.staged_suffix(first, last).or_else(|| {
+        self
+          .lift
+          .nil_store_reuses_top_slot(self.pc, self.end, last)
+          .then_some(last)
+      });
+      if let Some(base) = split {
         return Some(NilAssignment::Split {
           prefix: Stmt::assign(
-            regs(first, count - 1),
+            regs(first, base - first),
             vec![Expr::RetainedInitializer(Box::new(Expr::Nil))],
           ),
-          operand: Stmt::assign(vec![Expr::Reg(last)], vec![Expr::Nil]),
+          operand: Stmt::assign(regs(base, last - base + 1), vec![Expr::Nil]),
         });
       }
     }
@@ -98,6 +106,23 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
       regs(first, count),
       vec![Expr::Nil],
     )))
+  }
+}
+
+impl LiftNilAssignment<'_, '_> {
+  // The compiler can coalesce initialization of locals and staging of
+  // nil operands into one clear. Split only at a proven store boundary.
+  fn staged_suffix(&self, first: usize, last: usize) -> Option<usize> {
+    let Self { lift, pc, end } = *self;
+    let next = lift.graph.at(pc)?.end;
+    let stores = (AnalyzeStagedResult { result: last, end }).analyze((lift, next))?;
+    let mut after = stores.end;
+    let mut base = last;
+    while base > first && lift.continues_assignment(after - 1, after, end) {
+      base -= 1;
+      after = lift.graph.at(after)?.end;
+    }
+    (base > first && AnalyzeParallelNameOrder.analyze((lift, pc..after))).then_some(base)
   }
 }
 
@@ -159,6 +184,10 @@ impl Lift<'_> {
     let frame = (self.optimization == OptimizationLevel::Roundtrip)
       .then(|| analysis.analyze(next))
       .flatten();
+    if !frame.as_ref().is_some_and(|frame| frame.reused) && self.continues_assignment(pc, next, end)
+    {
+      return;
+    }
     if let Some(AssignmentFrame { base, reused: true }) = frame.as_ref() {
       self.retain_ordered_store_operands(body, origins, *base, next);
     }
@@ -193,6 +222,20 @@ struct AnalyzeAssignmentFrame<'lift, 'code> {
   end: usize,
 }
 
+impl Lift<'_> {
+  pub(super) fn continues_assignment(&self, pc: usize, next: usize, end: usize) -> bool {
+    if next >= end {
+      return false;
+    }
+    let (Some(current), Some(later)) = (self.staged_at(pc), self.staged_at(next)) else {
+      return false;
+    };
+    later.source + 1 == current.source
+      && later.source >= self.f.incoming_registers()
+      && !order::starts_new_assignment(self, pc, next)
+  }
+}
+
 impl Analyze<usize> for AnalyzeAssignmentFrame<'_, '_> {
   type Facts = Option<AssignmentFrame>;
 
@@ -217,19 +260,8 @@ impl Analyze<usize> for AnalyzeAssignmentFrame<'_, '_> {
     if let Some(base) = reused {
       return Some(AssignmentFrame { base, reused: true });
     }
-    // A constant field written before a staged nil can be part of the
-    // same assignment even when later stores finish the arm.
-    let staged_nil = following == end
-      && pc >= 2
-      && matches!(lift.ins(pc), Some((9, table, key, source, _))
-        if key >= 256 && source < 256
-          && matches!(lift.ins(pc - 1), Some((9, receiver, key, value, _))
-            if receiver == table && key >= 256 && value >= 256)
-          && matches!(lift.ins(pc - 2), Some((3, first, last, ..))
-            if first == source && last == source));
-    let base = (stores.constant_values || staged_nil)
-      .then(|| lift.terminal_assignment_base(pc, following, end))
-      .flatten()
+    let base = lift
+      .terminal_assignment_base(pc, following, end)
       .or_else(|| {
         if following >= end {
           return None;
@@ -247,9 +279,6 @@ impl Analyze<usize> for AnalyzeAssignmentFrame<'_, '_> {
         // no evidence of register reuse. Try its lowest source only at
         // the end of the register stores. The plan still needs proof
         // from the original constant or upvalue order.
-        if !stores.constant_values || stores.staged_sources.is_some() {
-          return None;
-        }
         let previous = lift.graph.lift(pc.checked_sub(1)?).ok()?.operation;
         let current = lift.graph.lift(pc).ok()?.operation;
         if !matches!(
@@ -406,7 +435,7 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
       pc,
       next,
     } = *self;
-    let incoming = usize::from(lift.f.signature[1]) + usize::from(lift.f.signature[2] & 4 != 0);
+    let incoming = lift.f.incoming_registers();
     let entry_parameters = (origins.starts_at_function_entry() && frame.base >= incoming)
       .then_some(usize::from(lift.f.signature[1]));
     let (start, statement) = crate::simplify::parallel_assignment(
@@ -423,10 +452,28 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
     }
     // A key may already be interned by an enclosing branch, outside these
     // statements. Check the reconstructed assignment in that name order.
+    let mut inputs = slot(frame.base);
     let preserves_layout = match &statement {
       Stmt::Set(targets, values) => {
         let references = lift.first_constant_references();
-        (frame.reused || AnalyzeParallelNameOrder.analyze((lift, first..next)))
+        // The simplifier can still substitute a prepared receiver or key.
+        // Keep its allocation until the last use disappears.
+        for target in targets.iter().filter(|t| matches!(t, Expr::Field(..))) {
+          inputs |= target.reads();
+        }
+        // An unwritten entry slot consumed by a store is the initial nil
+        // supplied by the VM. Emitting a literal store would lose that slot.
+        let initial_nil = entry_parameters.is_some()
+          && first == 0
+          && matches!(values.first(), Some(Expr::Nil))
+          && lift
+            .graph
+            .possible_writes(first..pc)
+            .is_some_and(|writes| !writes.contains(frame.base));
+        (frame.reused
+          || initial_nil
+          || targets.len() > values.len()
+          || AnalyzeParallelNameOrder.analyze((lift, first..next)))
           && crate::simplify::assignment_constants_in_order(
             &body[..start],
             targets,
@@ -444,11 +491,7 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
         continuation: next,
       },
       base: frame.base,
-      statement: statement.with_write_origin(lift.write_origin(
-        first..next,
-        slot(frame.base),
-        None,
-      )),
+      statement: statement.with_write_origin(lift.write_origin(first..next, inputs, None)),
     })
   }
 }

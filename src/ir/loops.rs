@@ -727,7 +727,7 @@ impl Lift<'_> {
         // A nested loop can close its own captures before this loop's
         // latch. Preserve the bindings open at this entry independently.
         (lift.all_captures != Registers::EMPTY).then(|| ConditionalScope {
-          first_local: lift.f.signature[1] as usize + usize::from(lift.f.signature[2] & 4 != 0),
+          first_local: lift.f.incoming_registers(),
           captures: IterationCaptures {
             lexical: Registers::EMPTY,
             carried: lift.captured_at(head),

@@ -3210,6 +3210,86 @@ fn comparisons_keep_materialized_literals_and_joined_operands() -> Result<()> {
 }
 
 #[test]
+fn staged_assignments_keep_the_order_of_address_and_value_effects() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/assignment_frames.lua"),
+    concat!(
+      include_str!("roundtrip/assignment_frames_checks.lua"),
+      "\nreturn tostring(#history)"
+    ),
+  )
+}
+
+#[test]
+fn a_store_boundary_can_split_a_clear_but_keeps_earlier_bindings() -> Result<()> {
+  for value in ["nil", "src.value", "src.value or key", "read(key)", "key"] {
+    for assignment in [
+      format!("local held = {value} dst.p, dst.q = nil, 7 dst.r = held"),
+      format!("dst.r, dst.p, dst.q = {value}, nil, 7"),
+    ] {
+      for body in [
+        assignment.clone(),
+        format!("if src then {assignment} end"),
+        format!("{assignment} dst.next = key"),
+      ] {
+        let source = format!("return function(dst, src, read, key, ...) {body} end");
+        check_executable_roundtrip(&source).with_context(|| source)?;
+      }
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn distinguish_an_omitted_copy_from_a_separate_local() -> Result<()> {
+  for producer in ["nil", "key", "src.x", "src.x and value", "src:get(key)"] {
+    for test in [
+      "key",
+      "src.active",
+      "src:check()",
+      "src[key]",
+      "key > value",
+    ] {
+      for body in [
+        format!("dst.out, value = {producer}, {test} and false or value"),
+        format!("local held = {producer} dst.out = {test} and false or held"),
+        format!("if {test} then end dst.out = {producer}"),
+      ] {
+        let source = format!("return function(dst, src, value, key, ...) {body} end");
+        check_executable_roundtrip(&source).with_context(|| source)?;
+      }
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn staged_choices_are_independent_of_assignment_width() -> Result<()> {
+  for width in [2, 3, 31, 32, 33, 96] {
+    let targets = (0..width)
+      .map(|i| format!("dst.k{i}"))
+      .collect::<Vec<_>>()
+      .join(", ");
+    for choice in [0, width / 2, width - 1] {
+      let values = (0..width)
+        .map(|i| {
+          if i == choice {
+            format!("src.k{i} or fallback")
+          } else {
+            format!("src.k{i}")
+          }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+      check_executable_roundtrip(&format!(
+        "return function(dst, src, fallback) {targets} = {values} end"
+      ))?;
+    }
+  }
+  Ok(())
+}
+
+#[test]
 fn loop_guards_and_captures_keep_their_own_frames() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/loop_scopes.lua"),

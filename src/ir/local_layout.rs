@@ -476,7 +476,7 @@ fn literal_below_iterator(
   // Track the scalar write to the slot immediately below it across the
   // straight-line instructions that can share the iterator's entry block.
   let register = iterator.base.checked_sub(1)?;
-  let incoming = usize::from(lift.f.signature[1]) + usize::from(lift.f.signature[2] & 4 != 0);
+  let incoming = lift.f.incoming_registers();
   if register < incoming {
     return None;
   }

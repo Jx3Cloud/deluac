@@ -4,7 +4,12 @@
 
 use super::{BranchStep, LiftedTest, RegionBounds};
 use crate::bytecode::{BlockInstruction, Exit, Operation, Store};
-use crate::ir::{binary, frames::staged_store, Expr, Lift, Stmt};
+use crate::ir::{
+  assignments::AnalyzeUnchangedTarget,
+  binary,
+  frames::{staged_store, AnalyzeStagedResult},
+  Expr, Lift, Stmt,
+};
 use crate::pass::{Analyze, Plan};
 use crate::registers::{range, slot, Registers};
 use crate::source::OptimizationLevel;
@@ -13,6 +18,7 @@ use std::ops::Range;
 
 enum Value {
   Direct(Store),
+  Unchanged(usize),
   Staged(usize),
 }
 
@@ -23,6 +29,7 @@ struct RejoinedWrite {
 
 struct PlanRejoinedWrite<'a> {
   test: &'a LiftedTest,
+  prefix: &'a [Stmt],
   end: usize,
 }
 
@@ -30,7 +37,7 @@ impl Plan<&Lift<'_>> for PlanRejoinedWrite<'_> {
   type Output = Option<RejoinedWrite>;
 
   fn plan(&self, lift: &Lift<'_>) -> Self::Output {
-    let Self { test, end } = *self;
+    let Self { test, prefix, end } = *self;
     let start = test.raw_jump;
     if lift.optimization != OptimizationLevel::Roundtrip
       || test.jump != start
@@ -49,13 +56,66 @@ impl Plan<&Lift<'_>> for PlanRejoinedWrite<'_> {
 
     let setup = test.predicate.setup()?;
     let tested = setup.start..start - 2;
+    let mut prepared = lift.graph.linear_writes(setup.clone())?;
+    // A previous choice can deliver an operand at the start of this
+    // block. Its output is known even when its arms used different
+    // scratch registers.
+    for stmt in prefix.iter().rev() {
+      let Stmt::Set(targets, _) = stmt else { break };
+      let Some(origin) = targets.range() else { break };
+      if origin.start >= setup.start {
+        continue;
+      }
+      if origin.end == setup.start && !lift.has_external_entry(origin.start, setup.end + 1) {
+        if let [Expr::Reg(slot_index)] = targets.as_slice() {
+          prepared |= slot(*slot_index);
+        }
+      }
+      break;
+    }
+    prepared &= !lift.captured_at(start);
     let first = lift.graph.lift(start).ok()?;
     let (value, operand_end, consumer_end) = if let Operation::Store(store) = first.operation {
       let changed = lift.graph.possible_writes(test.first..start)?;
-      lift.target_precedes_test(&tested, store, start, changed)?;
-      (Value::Direct(store), first.end, first.end)
+      let unchanged = AnalyzeUnchangedTarget {
+        prepared: prepared & !changed,
+        at_entry: setup.start == 0,
+        store: start,
+        end,
+      };
+      if let Some(target) = unchanged.analyze((lift, prefix)) {
+        return (!lift.has_external_entry(test.first, target.continuation)).then_some(
+          RejoinedWrite {
+            operand: start..start,
+            value: Value::Unchanged(target.register),
+          },
+        );
+      }
+      let address = store.target_reads()
+        & prepared
+        & !changed
+        & !(lift.live_at(first.end) | lift.captured_at(start));
+      let consumer = if address != Registers::EMPTY
+        || lift
+          .target_precedes_test(&tested, store, start, changed)
+          .is_some()
+      {
+        first.end
+      } else {
+        let prior = lift.graph.at(first.end)?;
+        let source = staged_store(prior.operation)?.source;
+        if prior.end > end
+          || !(prepared & !changed).contains(source)
+          || lift.live_at(prior.end).contains(source)
+          || lift.graph.at(start)?.flow.reads & !Registers::below(source) != Registers::EMPTY
+        {
+          return None;
+        }
+        prior.end
+      };
+      (Value::Direct(store), first.end, consumer)
     } else {
-      let mut operand = StagedOperand::begin(lift, setup, first, end)?;
+      let mut operand = StagedOperand::begin(lift, setup.end, prepared, first, end)?;
       let consumer = operand.follow(lift, end, &tested)?;
       (Value::Staged(operand.result), operand.end, consumer)
     };
@@ -79,7 +139,8 @@ struct StagedOperand {
 impl StagedOperand {
   fn begin(
     lift: &Lift<'_>,
-    setup: &Range<usize>,
+    test: usize,
+    prepared: Registers,
     first: BlockInstruction<'_>,
     end: usize,
   ) -> Option<Self> {
@@ -97,8 +158,8 @@ impl StagedOperand {
       result,
       end: continuation,
       constructor: matches!(first.operation, Operation::NewTable { .. }),
-      prepared: lift.graph.linear_writes(setup.clone())? & !lift.captured_at(first.pc),
-      changed: lift.graph.possible_writes(setup.end..continuation)?,
+      prepared,
+      changed: lift.graph.possible_writes(test..continuation)?,
     })
   }
 
@@ -107,6 +168,43 @@ impl StagedOperand {
   }
 
   fn follow(&mut self, lift: &Lift<'_>, end: usize, tested: &Range<usize>) -> Option<usize> {
+    // The test can belong to an early RHS even when its own destination
+    // has no name. Every target of a parallel assignment precedes it.
+    let staged = AnalyzeStagedResult {
+      result: self.result,
+      end,
+    };
+    if let Some(stores) = staged.analyze((lift, self.end)) {
+      // The next lower store can consume an earlier operand that
+      // remained available throughout the test and its fallback.
+      if stores.end < end
+        && lift
+          .graph
+          .at(stores.end)
+          .and_then(|step| staged_store(step.operation))
+          .is_some_and(|store| {
+            store.source + 1 == self.result
+              && self.available().contains(store.source)
+              && !(lift.captured_at(stores.end) | lift.live_at(stores.end + 1))
+                .contains(store.source)
+          })
+      {
+        return Some(stores.end + 1);
+      }
+      let mut changed = self.changed | lift.graph.possible_writes(self.end..stores.start)?;
+      for step in lift.graph.lift_block(stores.clone()) {
+        let step = step.ok()?;
+        if let Operation::Store(store) = step.operation {
+          if lift
+            .target_precedes_test(tested, store, step.pc, changed)
+            .is_some()
+          {
+            return Some(stores.end);
+          }
+        }
+        changed |= lift.graph.at(step.pc)?.possible_writes();
+      }
+    }
     for step in lift.graph.lift_block(self.end..end) {
       let step = step.ok()?;
       let instruction = lift.graph.at(step.pc)?;
@@ -209,12 +307,22 @@ impl Lift<'_> {
   ) -> Option<BranchStep> {
     let plan = PlanRejoinedWrite {
       test,
+      prefix,
       end: bounds.end,
     }
     .plan(self)?;
     let Range { start, end } = plan.operand;
     let mut write = match plan.value {
-      Value::Direct(store) => self.lift_store(store, start, bounds, prefix, None),
+      Value::Direct(store) => {
+        let mut statement = self.lift_store(store, start, bounds, prefix, None);
+        if let Stmt::Set(_, values) = &mut statement {
+          if let [Expr::Reg(r)] = values.as_slice() {
+            values[0] = Expr::RetainedLocal(*r);
+          }
+        }
+        statement
+      }
+      Value::Unchanged(param) => Stmt::assign(vec![Expr::Reg(param)], vec![Expr::Reg(param)]),
       Value::Staged(result) => {
         let (value, written) = self.inline_operand(start, end, Expr::Reg(result), bounds.depth)?;
         let exposed =

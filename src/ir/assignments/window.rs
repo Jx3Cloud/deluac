@@ -1,6 +1,7 @@
 //! Connect staged results and prepared destinations to the allocation on exit.
 
 use super::{AssignmentFrame, AssignmentRewrite, PlanParallelAssignment};
+use crate::bytecode::Operation;
 use crate::ir::frames::{staged_store, AnalyzeReusedOperandFrame};
 use crate::ir::origins::StatementOrigins;
 use crate::ir::{Lift, LocalScopeEnd, Stmt};
@@ -29,25 +30,20 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeAssignmentOperandWindow {
   type Facts = Option<AssignmentOperandWindow>;
 
   fn analyze(&self, (lift, pc, next): (&Lift<'_>, usize, usize)) -> Self::Facts {
-    let rhs_base = staged_store(lift.graph.lift(pc).ok()?.operation)?.source;
-    // A descending source extends this assignment even if its store
-    // touches only lower registers than the suffix seen so far.
-    if staged_store(lift.graph.lift(next).ok()?.operation)
-      .is_some_and(|store| store.source + 1 == rhs_base)
-    {
-      return None;
-    }
+    let rhs_base = lift.staged_at(pc)?.source;
     let mut top = rhs_base;
     let mut target_reads = Registers::EMPTY;
-    for store in (0..=pc)
-      .rev()
-      .map_while(|at| staged_store(lift.graph.lift(at).ok()?.operation))
-    {
-      if store.source != top {
-        break;
+    for instruction in (0..=pc).rev().map_while(|at| lift.graph.at(at)) {
+      if let Some(store) = staged_store(instruction.operation).filter(|store| store.source == top) {
+        top += 1;
+        target_reads |= store.target_reads;
+        continue;
       }
-      top += 1;
-      target_reads |= store.target_reads;
+      // A direct final store can use a prepared receiver or key too.
+      if let Operation::Store(store) = instruction.operation {
+        target_reads |= store.target_reads();
+      }
+      break;
     }
     Some(AssignmentOperandWindow {
       last_store: pc,
@@ -90,12 +86,13 @@ impl Plan<(&[Stmt], &StatementOrigins, AssignmentOperandWindow)>
       0
     };
     for base in (rhs_base - prepared..=rhs_base).rev() {
-      if !(AnalyzeReusedOperandFrame { base, end }).analyze((lift, window.continuation)) {
+      let reused = (AnalyzeReusedOperandFrame { base, end }).analyze((lift, window.continuation));
+      if !reused && base == rhs_base {
         continue;
       }
       let plan = PlanParallelAssignment {
         lift,
-        frame: AssignmentFrame { base, reused: true },
+        frame: AssignmentFrame { base, reused },
         pc: window.last_store,
         next: window.continuation,
       };
