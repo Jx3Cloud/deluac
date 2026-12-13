@@ -1,6 +1,6 @@
 [package]
 name = "deluac"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Disassemble and decompile Lua 5.1 and 5.2 bytecode with round-trip verification"
 license = "MIT"

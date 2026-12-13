@@ -87,6 +87,12 @@ cargo run --release -- --roundtrip --roundtrip-details \
 
 The export preserves each original chunk's serialized layout and copies accompanying files byte for byte. If the compiler uses a different Lua number model or a chunk cannot fit its original layout, the export reports the error and removes the partial tree.
 
+## Upgrading from 0.1
+
+Version 0.2 adds Lua 5.2 decoding, disassembly and source reconstruction. Use `--lua-version` to select the compiler release for verification. The bundled VM still runs Lua 5.1 bytecode.
+
+Rust callers that construct `deluac::func::Function` directly must now supply `bindings`. Use `None` for Lua 5.1 and `Some(bindings)` for Lua 5.2, including `Some(Vec::new())` for a Lua 5.2 function with no upvalues. `Chunk::decode` fills this field automatically. Use `Chunk::version()` or `Function::version()` to inspect the dialect.
+
 ## Regression corpus
 
 Select a corpus by name.
@@ -98,7 +104,7 @@ bun tests/corpus/run.ts fixtures
 bun tests/corpus/run.ts all
 ```
 
-- `luarocks` compiles 5,189 checked-in Lua sources from 109 releases with and without debug information for 10,378 chunks. [Sample sources and baseline](tests/corpus/samples/README.md)
+- `luarocks` compiles 5,189 checked-in Lua sources from 109 releases with and without debug information. In deluac 0.2.0, all 10,378 chunks reproduce the executable bytecode on each of Lua 5.1.2, 5.1.5 and 5.2.4 with the default settings. [Sample sources and results](tests/corpus/samples/README.md)
 - `generated` compiles 4,737 generated Lua sources with and without debug information for 9,474 chunks. [Generated corpus](tests/corpus/generated/README.md)
 - `fixtures` runs the Rust round-trip integration tests with the bundled compiler, including runtime and solver checks for the 1,139 operand and replay cases. [Fixture sources](tests/corpus/fixtures)
 - `all` runs the three checked-in suites and checks each suite against its own expectations.
