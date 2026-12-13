@@ -124,13 +124,7 @@ impl Transform<(&Lift<'_>, Vec<Stmt>, Expr)> for FoldConstructorOperand {
     }
     // The expression can hide writes that the simplifier removes. Keep
     // their original slots for the caller's liveness check on each edge.
-    let mut written = Registers::EMPTY;
-    for step in lift.graph.lift_block(self.instructions.clone()) {
-      let flow = lift.graph.at(step.ok()?.pc)?.flow;
-      for (_, writes) in flow.successors.into_iter().flatten() {
-        written |= writes;
-      }
-    }
+    let written = lift.graph.possible_writes(self.instructions.clone())?;
     if written & self.captured != Registers::EMPTY {
       return None;
     }
@@ -145,10 +139,7 @@ impl Transform<(&Lift<'_>, Vec<Stmt>, Expr)> for FoldConstructorOperand {
         }
       }
     }
-    setup.push(Stmt::Return {
-      base: None,
-      values: vec![operand],
-    });
+    setup.push(Stmt::synthetic_return(vec![operand]));
     crate::simplify::block(
       &mut setup,
       &lift.f.constants,

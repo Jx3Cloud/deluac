@@ -124,11 +124,11 @@ fn lower_statement<'code>(
       })
       .apply((first, last))?
       {
-        NilAssignment::Assignment(statement) => statement,
+        NilAssignment::Assignment(statement) => statement.at_operands(pc..next),
         NilAssignment::Split { prefix, operand } => {
           state.body.push(prefix);
           state.origins.restart_operands(state.body.len(), pc);
-          operand
+          operand.at_operands(pc..next)
         }
         NilAssignment::Scoped {
           statements,
@@ -155,7 +155,10 @@ fn lower_statement<'code>(
         completed_constructor = true;
         next = state.replace_operand_group(group, true);
       }
-      step.statement
+      let start = step
+        .replaced_prefix
+        .map_or(pc, |group| group.origin.instruction);
+      step.statement.at_operands(start..next)
     }
     Operation::Method {
       destination,
@@ -192,7 +195,9 @@ fn lower_statement<'code>(
         // Retain the start of its setup across the grouped instructions.
         let returns_values = matches!(group.statement, Stmt::Set(..));
         let tracked = returns_values && state.origins.operand_at(state.body.len()).is_some();
-        state.body.push(group.statement);
+        state
+          .body
+          .push(group.statement.at_operands(pc..group.continuation));
         state.origins.finish_instruction(
           group.continuation,
           state.body.len(),
@@ -255,6 +260,7 @@ fn lower_statement<'code>(
           }),
         }],
       )
+      .at_operands(pc..next)
     }
     _ => return None,
   };
@@ -295,6 +301,9 @@ impl<'code> Transform<(GroupInput<'_, 'code>, ScheduledInstruction<'code>)> for 
       body: &state.body,
       origins: &state.origins,
     })?;
+    let start = step
+      .consumed_prefix
+      .map_or(entry.instruction.pc, |group| group.origin.instruction);
     let next = step.consumed_prefix.map_or(step.continuation, |group| {
       state.replace_operand_group(group, false)
     });
@@ -307,7 +316,7 @@ impl<'code> Transform<(GroupInput<'_, 'code>, ScheduledInstruction<'code>)> for 
         },
         StatementEdit {
           instruction: entry,
-          statement,
+          statement: statement.at_operands(start..entry.instruction.end),
           next,
           completed_constructor: false,
         },

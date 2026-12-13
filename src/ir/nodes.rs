@@ -95,6 +95,38 @@ pub(crate) enum CloseKind {
   ReturnJoin,
 }
 
+// A return or tail call owns the last instruction in this range.
+// Expand it only over producers absorbed by this particular exit.
+#[derive(Debug)]
+pub(crate) struct ReturnSite {
+  pub base: usize,
+  pub(super) instructions: std::ops::Range<usize>,
+}
+
+impl ReturnSite {
+  pub(super) fn at(base: usize, pc: usize) -> Self {
+    Self {
+      base,
+      instructions: pc..pc + 1,
+    }
+  }
+
+  pub fn instructions<'a>(&self, code: &'a [u32]) -> Option<&'a [u32]> {
+    code.get(self.instructions.clone())
+  }
+
+  pub fn through<'a>(&self, code: &'a [u32]) -> Option<&'a [u32]> {
+    code.get(..self.instructions.end)
+  }
+}
+
+// Identical exits in separate arms can still share one continuation.
+impl PartialEq for ReturnSite {
+  fn eq(&self, other: &Self) -> bool {
+    self.base == other.base
+  }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Stmt {
   Set(AssignmentTargets, Vec<Expr>),
@@ -103,9 +135,9 @@ pub(crate) enum Stmt {
     base: usize,
     expression: Expr,
   },
-  // Synthesized returns do not have an original operand base.
+  // Synthesized returns have no original instruction or base.
   Return {
-    base: Option<usize>,
+    site: Option<ReturnSite>,
     values: Vec<Expr>,
   },
   Break,
@@ -130,6 +162,12 @@ pub(crate) enum Stmt {
 }
 
 impl Stmt {
+  // Synthetic consumers participate in substitution without borrowing
+  // allocation evidence from any of the original exits.
+  pub(crate) fn synthetic_return(values: Vec<Expr>) -> Self {
+    Self::Return { site: None, values }
+  }
+
   pub(crate) fn locals(slots: Registers, body: Vec<Stmt>) -> Self {
     Self::Locals(slots, body, LocalScopeEnd::Inferred)
   }
@@ -308,6 +346,15 @@ impl Node<'_> {
 }
 
 impl Expr {
+  // Calls and constructors start at a fresh slot. A plain register
+  // assignment, including a Lua 5.1 closure, has no such requirement.
+  pub(crate) fn frame_base(&self) -> Option<usize> {
+    match self {
+      Expr::Call(.., base) | Expr::Method(.., base) | Expr::Table { base, .. } => Some(*base),
+      _ => None,
+    }
+  }
+
   pub(crate) fn is_boolean(&self) -> bool {
     match self {
       Expr::Bool(_)

@@ -72,6 +72,70 @@ fn only_adjacent_operands_extend_the_instruction_range() {
 }
 
 #[test]
+fn exits_only_absorb_their_own_producers() {
+  use crate::ir::ReturnSite;
+  let returned = |site| Stmt::Return {
+    site,
+    values: vec![Expr::Reg(2)],
+  };
+  let mut first = returned(Some(ReturnSite::at(2, 3)));
+  let mut second = returned(Some(ReturnSite::at(2, 7)));
+  let mut synthetic = returned(None);
+  for exit in [&mut first, &mut second, &mut synthetic] {
+    exit.absorb_write(&set(2, 0, 1..3));
+  }
+  assert_eq!(first, second);
+  let code = [0, 1, 2, 3, 4, 5, 6, 7];
+  let range = |exit: &Stmt| match exit {
+    Stmt::Return {
+      site: Some(site), ..
+    } => site.instructions(&code),
+    _ => None,
+  };
+  assert_eq!(range(&first), Some(&code[1..4]));
+  assert_eq!(range(&second), Some(&code[7..]));
+  assert_eq!(range(&synthetic), None);
+}
+
+#[test]
+fn two_return_sites_keep_their_own_call_and_fallback() -> Result<()> {
+  let bytes = Lua::new()
+    .load(
+      "return function(flag, read, backup)
+        if flag then return (read() or backup()) + 3 end
+        return (read() or backup()) + 4
+      end",
+    )
+    .into_function()?
+    .dump(true);
+  let chunk = Chunk::decode(&bytes)?;
+  let node = Node::lift(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+  let Some([Stmt::If(_, yes, _), second]) = node.body.as_deref() else {
+    anyhow::bail!("expected two exits, got {:?}", node.body);
+  };
+  let mut previous = 0;
+  for exit in [&yes[0], second] {
+    let Stmt::Return {
+      site: Some(site), ..
+    } = exit
+    else {
+      anyhow::bail!("expected a bytecode-backed return");
+    };
+    assert_eq!(site.base, 3);
+    assert!(site.instructions.start >= previous);
+    previous = site.instructions.end;
+    let ops: Vec<_> = site
+      .instructions(&node.f.code)
+      .unwrap()
+      .iter()
+      .map(|word| word & 63)
+      .collect();
+    assert_eq!(ops, [0, 28, 26, 22, 0, 28, 12, 30]);
+  }
+  Ok(())
+}
+
+#[test]
 fn surviving_receiver_and_key_reads_keep_their_bindings() {
   for (table, key) in [(2, 1), (0, 2), (0, 3)] {
     let target = Expr::Field(Box::new(Expr::Reg(table)), Box::new(Expr::Reg(key)));

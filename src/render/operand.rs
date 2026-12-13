@@ -12,7 +12,7 @@ fn following_allocation(stmt: &Stmt) -> Option<usize> {
       [Expr::Call(_, _, base) | Expr::Method(_, _, _, base)] => Some(*base),
       _ => None,
     },
-    Stmt::Return { base, values } if values.len() > 1 => *base,
+    Stmt::Return { site, values } if values.len() > 1 => site.as_ref().map(|s| s.base),
     _ => None,
   }
 }
@@ -40,28 +40,22 @@ fn receiver_write(word: u32, base: usize, receiver: &Expr) -> bool {
   }
 }
 
-fn expression_base(value: &Expr) -> Option<usize> {
-  match value {
-    Expr::Call(_, _, base) | Expr::Method(_, _, _, base) | Expr::Table { base, .. } => Some(*base),
-    _ => None,
-  }
-}
-
 pub(super) fn returned_array_base(code: &[u32], table: usize, count: usize) -> Option<usize> {
   let first = table.checked_sub(count)?;
   // A constructor that copies a contiguous block of older values into its
   // list slots was evaluated after those values were prepared.
-  code
-    .windows(count + 3)
-    .any(|words| {
-      matches!(fields(words[0]), (10, dst, _, 0, _) if dst == table)
-        && matches!(fields(words[count + 1]), (34, dst, len, 1, _) if dst == table && len == count)
-        && matches!(fields(words[count + 2]), (30, dst, 2, ..) if dst == table)
-        && words[1..=count].iter().enumerate().all(|(index, &word)| {
-          matches!(fields(word), (0, dst, src, ..) if dst == table + 1 + index && src == first + index)
-        })
-    })
-    .then_some(first)
+  let [ctor, copies @ .., batch, ret] = code.get(code.len().checked_sub(count + 3)?..)? else {
+    return None;
+  };
+  if !matches!(fields(*ctor), (10, dst, _, 0, _) if dst == table)
+    || !matches!(fields(*batch), (34, dst, len, 1, _) if dst == table && len == count)
+    || !matches!(fields(*ret), (30, dst, 2, ..) if dst == table)
+  {
+    return None;
+  }
+  copies.iter().enumerate().all(|(index, &word)| {
+    matches!(fields(word), (0, dst, src, ..) if dst == table + 1 + index && src == first + index)
+  }).then_some(first)
 }
 
 fn stores_value(word: u32, target: &Expr, source: usize) -> bool {
@@ -137,7 +131,7 @@ pub(super) fn stored_table_receiver<'a>(
   let Expr::K(index) = key.as_ref() else {
     return None;
   };
-  let base = expression_base(receiver)?;
+  let base = receiver.frame_base()?;
   if base + 1 != *table {
     return None;
   }
@@ -181,7 +175,7 @@ pub(super) fn stored_value_slot(target: &Expr, value: &Expr, site: WriteSite<'_>
       && site.keeps_slot(result))
     .then_some(result);
   }
-  let slot = expression_base(value)?;
+  let slot = value.frame_base()?;
   (stores_value(site.word, target, slot)
     && site.keeps_slot(slot)
     && prepares_slot(site.before, value, slot))

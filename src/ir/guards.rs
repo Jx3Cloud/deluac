@@ -659,10 +659,7 @@ impl Lift<'_> {
         if self.enters_span_after_start(prev, test) || !self.dead_on_edges(test, slot(result)) {
           return None;
         }
-        let mut branch = Stmt::Return {
-          base: None,
-          values: vec![condition.clone()],
-        };
+        let mut branch = Stmt::synthetic_return(vec![condition.clone()]);
         if !crate::simplify::substitute_with_cells(
           &mut branch,
           result,
@@ -1968,10 +1965,7 @@ impl Lift<'_> {
       })
       .apply((self, setup, operand));
     }
-    let mut consumer = Stmt::Return {
-      base: None,
-      values: vec![operand],
-    };
+    let mut consumer = Stmt::synthetic_return(vec![operand]);
     let mut written = Registers::EMPTY;
     for stmt in setup.into_iter().rev() {
       let Stmt::Set(lhs, rhs) = stmt else {

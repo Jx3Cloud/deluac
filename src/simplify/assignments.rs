@@ -3,6 +3,7 @@
 use super::allocation::{following_call_at, guard_call_at};
 use super::{live_in, reads, simplify, Simplification};
 use crate::func::Constant;
+use crate::ir::ReturnSite;
 use crate::ir::{Expr, LocalScopeEnd, Stmt};
 use crate::pass::Plan;
 use crate::registers::{range, slot as bit, Registers as Live};
@@ -1256,7 +1257,7 @@ fn staged_indexed_assignment(
         Some((Stmt::If(test, ..), _)) => guard_call_at(test, slot),
         Some((
           Stmt::Return {
-            base: Some(start),
+            site: Some(ReturnSite { base: start, .. }),
             values,
           },
           _,
@@ -1407,7 +1408,7 @@ fn staged_field_assignment(
   // Multiple return values and returned calls occupy temporary slots.
   // A single returned local can still refer directly to a reserved slot.
   let reused_for_return = matches!(following.last(),
-    Some((Stmt::Return { base: Some(slot), values }, _)) if *slot == base
+    Some((Stmt::Return { site: Some(ReturnSite { base: slot, .. }), values }, _)) if *slot == base
       && (values.len() > 1 || matches!(values.as_slice(), [Call(..) | Method(..) | Varargs | Spread(_)])));
   // An assigned call uses the same temporary base after its result has
   // been folded into the destination's existing local slot.

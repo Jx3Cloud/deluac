@@ -5,6 +5,7 @@ mod iteration_scopes;
 
 use super::{block, branch_arms, loop_scopes, LayoutChoice, RegisterFrame};
 use crate::bytecode::fields;
+use crate::ir::ReturnSite;
 use crate::ir::{Expr, LocalScopeEnd, Node, Stmt};
 use crate::pass::Plan;
 use crate::registers::{range, slot, Registers};
@@ -606,7 +607,7 @@ fn entry_return_locals(body: &[Stmt], n: &Node, declared: Registers) -> Option<R
       };
       [(yes, no), (no, yes)].into_iter().find_map(|(arm, other)| {
         let [Stmt::Return {
-          base: Some(base),
+          site: Some(ReturnSite { base, .. }),
           values,
         }] = arm.as_slice()
         else {

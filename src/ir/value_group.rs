@@ -228,7 +228,10 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
         && !operand
         && !staged_store
         && !ordered_store)
-      || ((region.has_boolean_tail || single_test_in_place) && lift.has_external_entry(first, join))
+      || ((region.has_boolean_tail
+        || single_test_in_place
+        || region.terms.iter().any(ValueTerm::rejoins))
+        && lift.has_external_entry(first, join))
     {
       return None;
     }
@@ -255,7 +258,7 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
       captured: lift.captured_at(first),
       depth,
       fallback: &region.fallback,
-      literal_true: region.literal_true.as_ref().map(|operand| operand.start),
+      terms: &region.terms,
     };
     let operands = region
       .terms
@@ -263,10 +266,16 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
       .map(|term| context.plan_operand(lift, term, retained.filter(|_| term.setup.end == first)))
       .collect::<Option<Vec<_>>>()?;
     let fallback = context.plan_fallback(lift, keeps_old_value && !direct_arm_join)?;
+    // A call or table built directly in the result slot proves that
+    // the previous binding there has ended, even if none of the tests
+    // needed a temporary. Preserve that evidence before grouping.
+    let mut inputs = fallback
+      .value
+      .frame_base()
+      .filter(|&base| base == dst)
+      .map_or(Registers::EMPTY, slot);
     let regrouped = (PlanGuardedFallback { region: &region }).plan((&operands, &fallback));
-    let group =
-      ValueGroup::assemble(operands, region.literal_true, fallback, join).or(regrouped)?;
-    let mut inputs = Registers::EMPTY;
+    let group = ValueGroup::assemble(operands, &region.terms, fallback, join).or(regrouped)?;
     for term in &region.terms {
       inputs |= lift.graph.at(term.setup.end)?.flow.reads;
     }
@@ -359,7 +368,7 @@ struct ValueGroupContext<'a> {
   captured: Registers,
   depth: usize,
   fallback: &'a Range<usize>,
-  literal_true: Option<usize>,
+  terms: &'a [ValueTerm],
 }
 
 impl ValueGroupContext<'_> {
@@ -377,6 +386,18 @@ impl ValueGroupContext<'_> {
       fallback,
       ..
     } = *self;
+    if term.rejoins() {
+      // Both exits reach the next operand. Preserve the evaluation and
+      // short-circuit order without using the tested value as the result.
+      let (predicate, _) = lift.inline_guard_operand(term.setup.start, term.setup.end, depth)?;
+      return Some(ValueGroup {
+        instructions: term.setup.start..term.skipped,
+        yes: join,
+        no: term.skipped,
+        value: binary("and", predicate, Expr::Bool(false)),
+        live_hidden_writes: Registers::EMPTY,
+      });
+    }
     let (mut operand, mut jump_on_true) =
       lift.value_test_operand(term, dst, fallback, join, retained)?;
     if let Some(truth) = self.literal_guard_truth(term) {
@@ -386,13 +407,7 @@ impl ValueGroupContext<'_> {
       }
     }
     let (value, writes) = lift.inline_operand(term.setup.start, term.setup.end, operand, depth)?;
-    let copied = match term.test {
-      ValueTest::Register {
-        on_jump_copy: Some(copy),
-        ..
-      } => slot(copy.destination),
-      _ => Registers::EMPTY,
-    };
+    let copied = term.test.copied_slot().map_or(Registers::EMPTY, slot);
     let on_jump = writes | copied;
     if on_jump & captured != Registers::EMPTY {
       return None;
@@ -424,25 +439,24 @@ impl ValueGroupContext<'_> {
   }
 
   fn literal_guard_truth(&self, term: &ValueTerm) -> Option<bool> {
-    let literal = self.literal_true?;
     // These edges select the literal or its fallback. A TESTSET edge can
     // instead return the tested value, so preserve its original polarity.
-    if matches!(
-      term.test,
-      ValueTest::Register {
-        on_jump_copy: Some(_),
-        ..
-      }
-    ) {
+    if term.test.copied_slot().is_some() {
       return None;
     }
-    if term.taken == literal {
-      Some(true)
-    } else if term.taken == self.fallback.start {
-      Some(false)
-    } else {
-      None
-    }
+    self
+      .terms
+      .iter()
+      .filter_map(|term| term.true_operand.as_ref())
+      .find_map(|literal| {
+        if term.taken == literal.start {
+          Some(true)
+        } else if term.taken == literal.end {
+          Some(false)
+        } else {
+          None
+        }
+      })
   }
 
   fn plan_fallback(&self, lift: &mut Lift<'_>, keeps_old_value: bool) -> Option<ValueGroup> {
@@ -463,9 +477,9 @@ impl ValueGroupContext<'_> {
       // CONCAT starts its contiguous operand range in the result slot.
       // The higher registers belong to the same expression.
       && !matches!(&value, Expr::Binary("..", _, _, Some(base)) if *base == dst)
-      && !matches!(value, Expr::Call(..) | Expr::Method(..)
-        if matches!(lift.ins(start), Some((0 | 4..=6 | 11, callee, ..)) if callee == dst)
-          && matches!(lift.ins(fallback_end - 1), Some((28, callee, _, 2, _)) if callee == dst))
+      // A call or constructor starting at the result slot owns its
+      // argument and field slots above the destination.
+      && value.frame_base() != Some(dst)
     {
       // Keep updates distinct when the fallback uses temporaries above
       // the slot holding the selected value.
@@ -693,15 +707,16 @@ struct ValueGroup {
 impl ValueGroup {
   fn assemble(
     operands: Vec<Self>,
-    literal_true: Option<Range<usize>>,
+    terms: &[ValueTerm],
     fallback: Self,
     join: usize,
   ) -> Option<Self> {
     let mut groups = Vec::new();
-    for operand in operands {
+    for (operand, term) in operands.into_iter().zip(terms) {
       operand.merge(&mut groups);
-    }
-    if let Some(instructions) = literal_true {
+      let Some(instructions) = term.true_operand.clone() else {
+        continue;
+      };
       // The jump contributes a true value to its preceding test. The other
       // edge is where that test can still select the fallback.
       Self {
@@ -749,6 +764,55 @@ mod tests {
   use crate::structure::{AnalyzeValueRegion, ControlFlowGraph};
   use anyhow::{Context, Result};
   use mlua::Lua;
+
+  #[test]
+  fn shared_literal_jumps_retain_each_test_and_the_fallback_frame() -> Result<()> {
+    let bytes = Lua::new()
+      .load("return function(p, q, read) return p and true or q and true or read() end")
+      .into_function()?
+      .dump(true);
+    let mut chunk = Chunk::decode(&bytes)?;
+    let function = &mut chunk.main.children[0];
+    // Lua 5.1.2 jumps over the remaining operands to a shared true load.
+    // The bundled compiler emits two separate loads before its tests.
+    let abc = |op: u32, a: u32, b: u32, c: u32| op | (a << 6) | (b << 23) | (c << 14);
+    let jump = |n: u32| 22 | ((131_071 + n) << 14);
+    function.code = vec![
+      abc(26, 0, 0, 0),
+      jump(1),
+      jump(7),
+      abc(26, 1, 0, 0),
+      jump(1),
+      jump(4),
+      abc(0, 3, 2, 0),
+      abc(28, 3, 1, 2),
+      jump(2),
+      abc(2, 3, 0, 1),
+      abc(2, 3, 1, 0),
+      abc(30, 3, 2, 0),
+      abc(30, 0, 1, 0),
+    ];
+    let group = lift_test_group(function)?.context("expected the two guarded literals")?;
+    assert_eq!(group.instructions, 0..11);
+    let Stmt::Set(targets, values) = group.statement else {
+      anyhow::bail!("expected one write");
+    };
+    assert_eq!(targets.temporary_base(&values), Some(3));
+    let [Expr::Binary("or", tests, fallback, _)] = values.as_slice() else {
+      anyhow::bail!("expected a fallback after both tests");
+    };
+    assert!(matches!(fallback.as_ref(), Expr::Call(.., 3)));
+    let Expr::Binary("or", first, second, _) = tests.as_ref() else {
+      anyhow::bail!("expected two ordered operands");
+    };
+    for (reg, operand) in [first, second].into_iter().enumerate() {
+      assert!(
+        matches!(operand.as_ref(), Expr::Binary("and", left, right, _)
+        if **left == Expr::Reg(reg) && **right == Expr::Bool(true))
+      );
+    }
+    Ok(())
+  }
 
   #[test]
   fn larger_group_keeps_liveness_at_an_earlier_operand_exit() -> Result<()> {

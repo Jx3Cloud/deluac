@@ -59,3 +59,23 @@ function update(t, p)
   t.node.x, p = t.ready and false or t:read(p), t.more
   return p
 end
+
+function relay(t, ...)
+  return t.head, t.ready and false or t:read(...), ...
+end
+
+function forward(t, emit, ...)
+  return emit(t.head, t.ready and false or t:read(...), ...)
+end
+
+function store_lazily(receiver, key, read, test, fallback)
+  receiver()[key()] = read() or test() and false or fallback()
+end
+
+function choose_literal(first, second, fallback)
+  return first() and true or second() and true or fallback()
+end
+
+function build_result(head, test, read, ...)
+  return head, (test() and read()) and false or { read(), ... }
+end

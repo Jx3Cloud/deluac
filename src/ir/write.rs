@@ -16,7 +16,7 @@ pub(crate) struct AssignmentTargets {
 pub(super) struct WriteOrigin {
   // The final instruction or the group of tests that delivered the value.
   pub(super) instructions: Range<usize>,
-  // Inputs whose old values are no longer observable after the write.
+  // Operand slots whose old values are no longer observable after the write.
   pub(super) inputs: Registers,
 }
 
@@ -94,12 +94,18 @@ impl Stmt {
   // Only adjacent producers belong to the consumer's instruction range.
   // The consumer still decides which inputs can become temporaries.
   pub(crate) fn absorb_write(&mut self, producer: &Stmt) {
-    let (Self::Set(to, _), Self::Set(from, _)) = (self, producer) else {
-      return;
+    let Self::Set(from, _) = producer else { return };
+    let Some(source) = from.range() else { return };
+    let target = match self {
+      Self::Set(to, _) => to.origin.as_mut().map(|o| &mut o.instructions),
+      Self::Return {
+        site: Some(site), ..
+      } => Some(&mut site.instructions),
+      _ => None,
     };
-    if let (Some(target), Some(source)) = (&mut to.origin, &from.origin) {
-      if source.instructions.end == target.instructions.start {
-        target.instructions.start = source.instructions.start;
+    if let Some(range) = target {
+      if source.end == range.start {
+        range.start = source.start;
       }
     }
   }
@@ -115,6 +121,18 @@ impl Stmt {
       write = write.with_write_origin(origin);
     }
     write
+  }
+
+  // Calls and constructors carry their allocation in the expression.
+  // Keep their position for consumers that also absorb these operands.
+  pub(super) fn at_operands(mut self, instructions: Range<usize>) -> Self {
+    if let Self::Set(targets, _) = &mut self {
+      targets.origin.get_or_insert(WriteOrigin {
+        instructions,
+        inputs: Registers::EMPTY,
+      });
+    }
+    self
   }
 
   pub(super) fn with_write_origin(mut self, origin: WriteOrigin) -> Self {

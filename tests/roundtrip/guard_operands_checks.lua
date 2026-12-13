@@ -77,3 +77,58 @@ do
     assert(table.concat(trace, ",") == "node,ready,read," .. i .. ",more,x,false")
   end
 end
+
+do
+  local function pack(...) return { n = select("#", ...), ... } end
+  local reads = 0
+  local t = { head = "first" }
+  function t:read(...)
+    reads = reads + 1
+    assert(select("#", ...) == 3)
+    return nil, "discard"
+  end
+  for _, ready in ipairs({true, false}) do
+    t.ready = ready
+    local returned = pack(relay(t, false, 7, nil))
+    local passed = forward(t, pack, false, 7, nil)
+    for _, values in ipairs({returned, passed}) do
+      assert(values.n == 5)
+      assert(values[1] == "first" and values[2] == nil)
+      assert(values[3] == false and values[4] == 7 and values[5] == nil)
+    end
+  end
+  assert(reads == 4)
+end
+
+do
+  local trace, target = {}, {}
+  local function step(name, value)
+    return function()
+      trace[#trace + 1] = name
+      return value, "extra"
+    end
+  end
+  local function expect(expected)
+    assert(table.concat(trace, ",") == expected)
+    trace = {}
+  end
+  for _, first in ipairs({false, "present"}) do
+    for _, second in ipairs({false, "accept"}) do
+      local a, b = step("first", first), step("second", second)
+      store_lazily(step("receiver", target), step("key", "x"), a, b, step("rhs", false))
+      assert(target.x == first)
+      expect(first and "receiver,key,first" or "receiver,key,first,second,rhs")
+
+      local picked, extra = choose_literal(a, b, step("rhs", target))
+      local expected = target
+      if first or second then expected = true end
+      assert(picked == expected and extra == nil)
+      expect(first and "first" or second and "first,second" or "first,second,rhs")
+
+      local head, values = build_result(target, a, b, 7, nil, 9)
+      assert(head == target and values[1] == second)
+      assert(values[2] == 7 and values[3] == nil and values[4] == 9)
+      expect(first and "first,second,second" or "first,second")
+    end
+  end
+end

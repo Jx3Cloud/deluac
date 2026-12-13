@@ -26,10 +26,7 @@ impl Plan<CallFrameInput<'_, '_>> for PlanOpenCallFrame {
     let enclosing = Registers::below(frame.base);
     let captured = lift.captured_at(instruction.pc);
     let mut inputs = call.reads() & !enclosing;
-    let mut consumer = Stmt::Return {
-      base: None,
-      values: vec![call.clone()],
-    };
+    let mut consumer = Stmt::synthetic_return(vec![call.clone()]);
     let mut writes = Registers::EMPTY;
     for (index, statement) in body.iter().enumerate().rev() {
       let Stmt::Set(targets, values) = statement else {

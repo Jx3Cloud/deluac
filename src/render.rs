@@ -245,12 +245,12 @@ fn first_call_slot(body: &[Stmt]) -> Option<usize> {
           return Some(*base);
         }
       }
-      Stmt::Return { base, values } => {
+      Stmt::Return { site, values } => {
         return match values.as_slice() {
           [Expr::Spread(call) | Expr::SingleResult(call)]
             if matches!(call.as_ref(), Expr::Call(..) | Expr::Method(..)) =>
           {
-            *base
+            site.as_ref().map(|s| s.base)
           }
           _ => None,
         };

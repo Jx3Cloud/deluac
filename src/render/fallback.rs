@@ -198,7 +198,10 @@ pub(super) fn for_consumer<'a>(
   }
   let code = match statement {
     Stmt::Set(targets, _) => targets.instructions(&node.f.code)?,
-    _ => &node.f.code,
+    Stmt::Return {
+      site: Some(site), ..
+    } => site.instructions(&node.f.code)?,
+    _ => return None,
   };
   materialize(value, code, private, occupied)
 }

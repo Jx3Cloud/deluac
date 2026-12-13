@@ -6,6 +6,7 @@ use super::{
 };
 use crate::bytecode::{fields, Arity, InstructionGraph, Operation, RegisterValue, Store, Values};
 use crate::func::{Function, LuaVersion};
+use crate::ir::ReturnSite;
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
 use crate::simplify::{PropagateInitialNil, RecoverCloseScopes, ScopeTerminalCaptures};
@@ -186,7 +187,7 @@ impl<'a> Node<'a> {
       return Registers::EMPTY;
     };
     if let [Stmt::Return {
-      base: Some(base),
+      site: Some(ReturnSite { base, .. }),
       values,
     }, ..] = body
     {
@@ -509,7 +510,7 @@ fn scope_locals_before_tail_call(f: &Function, body: &mut Vec<Stmt>, entry: &mut
   let incoming = Registers::below(usize::from(f.signature[1]));
   let Some((
     Stmt::Return {
-      base: Some(base),
+      site: Some(ReturnSite { base, .. }),
       values,
     },
     preceding,

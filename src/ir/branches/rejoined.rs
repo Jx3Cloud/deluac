@@ -1,13 +1,14 @@
-//! Recover a tested operand whose two paths reach the same write.
-//! An independent empty branch has the same edges, so the target must
-//! have been prepared before the test.
+//! A test can short-circuit to the same instruction on both paths.
+//! Preserve it as part of an expression only if a target or another
+//! operand of the same consumer was already prepared before the test.
 
 use super::{BranchStep, LiftedTest, RegionBounds};
-use crate::bytecode::{Arity, Exit, Operation, Store};
+use crate::bytecode::{BlockInstruction, Exit, Operation, Store};
 use crate::ir::{binary, frames::staged_store, Expr, Lift, Stmt};
-use crate::pass::Plan;
-use crate::registers::{slot, Registers};
+use crate::pass::{Analyze, Plan};
+use crate::registers::{range, slot, Registers};
 use crate::source::OptimizationLevel;
+use crate::structure::AnalyzeValueRegion;
 use std::ops::Range;
 
 enum Value {
@@ -30,81 +31,172 @@ impl Plan<&Lift<'_>> for PlanRejoinedWrite<'_> {
 
   fn plan(&self, lift: &Lift<'_>) -> Self::Output {
     let Self { test, end } = *self;
-    let start = test.fallthrough();
+    let start = test.raw_jump;
     if lift.optimization != OptimizationLevel::Roundtrip
-      || !test.is_single()
-      || test.raw_jump != start
       || test.jump != start
+      || start < test.fallthrough()
       || start >= end
       || lift.plain_jump_target(test.last + 1)? != start
+      || lift.plain_jump_target(start - 1)? != start
     {
       return None;
     }
-    let mut steps = lift.graph.lift_block(start..end);
-    let first = steps.next()?.ok()?;
-    if first.exit != Exit::Next {
+    // The last term can have coincident exits. The ordinary condition
+    // reducer stops just before it to preserve independent empty arms.
+    if test.fallthrough() < start && lift.next_guard_test(test.fallthrough(), start)? + 2 != start {
       return None;
     }
-    let setup = test.predicate.setup()?;
-    if let Operation::Store(store) = first.operation {
-      lift.target_precedes_test(setup, store, first.pc, Registers::EMPTY)?;
-      return (!lift.has_external_entry(test.first, first.end)).then_some(RejoinedWrite {
-        operand: start..first.end,
-        value: Value::Direct(store),
-      });
-    }
 
-    // Follow the value until its store. It can occupy the same slot
-    // through several computations, including both outputs of SELF
-    // consumed by a fixed-result method call.
-    let result = first.value_destination()?;
-    let mut operand_end = first.end;
-    let mut changed = Registers::EMPTY;
-    for step in steps {
+    let setup = test.predicate.setup()?;
+    let tested = setup.start..start - 2;
+    let first = lift.graph.lift(start).ok()?;
+    let (value, operand_end, consumer_end) = if let Operation::Store(store) = first.operation {
+      let changed = lift.graph.possible_writes(test.first..start)?;
+      lift.target_precedes_test(&tested, store, start, changed)?;
+      (Value::Direct(store), first.end, first.end)
+    } else {
+      let mut operand = StagedOperand::begin(lift, setup, first, end)?;
+      let consumer = operand.follow(lift, end, &tested)?;
+      (Value::Staged(operand.result), operand.end, consumer)
+    };
+    (!lift.has_external_entry(test.first, consumer_end)).then_some(RejoinedWrite {
+      operand: start..operand_end,
+      value,
+    })
+  }
+}
+
+// Track the result independently of the other operands in the frame.
+// A constructor can keep writing fields without replacing its register.
+struct StagedOperand {
+  result: usize,
+  end: usize,
+  constructor: bool,
+  prepared: Registers,
+  changed: Registers,
+}
+
+impl StagedOperand {
+  fn begin(
+    lift: &Lift<'_>,
+    setup: &Range<usize>,
+    first: BlockInstruction<'_>,
+    end: usize,
+  ) -> Option<Self> {
+    let (result, continuation) = match first.operation {
+      Operation::Test(_) | Operation::TestSet(_) => {
+        let region =
+          AnalyzeValueRegion::new(&lift.graph, lift.blocks.as_ref()).analyze(first.pc..end)?;
+        (region.result, region.continuation)
+      }
+      Operation::Closure { target, .. } => (target, first.end),
+      _ if first.operation.open_result().is_some() || first.exit != Exit::Next => return None,
+      _ => (first.value_destination()?, first.end),
+    };
+    Some(Self {
+      result,
+      end: continuation,
+      constructor: matches!(first.operation, Operation::NewTable { .. }),
+      prepared: lift.graph.linear_writes(setup.clone())? & !lift.captured_at(first.pc),
+      changed: lift.graph.possible_writes(setup.end..continuation)?,
+    })
+  }
+
+  fn available(&self) -> Registers {
+    self.prepared & !self.changed
+  }
+
+  fn follow(&mut self, lift: &Lift<'_>, end: usize, tested: &Range<usize>) -> Option<usize> {
+    for step in lift.graph.lift_block(self.end..end) {
       let step = step.ok()?;
-      if step.exit != Exit::Next {
-        return None;
-      }
-      let flow = lift.graph.at(step.pc)?.flow;
-      let [Some((_, writes)), None] = flow.successors else {
-        return None;
-      };
-      if !flow.reads.contains(result) {
-        if writes.contains(result) {
-          return None;
+      let instruction = lift.graph.at(step.pc)?;
+      if instruction.flow.reads.contains(self.result) {
+        if !self.extend(lift, &step) {
+          self.verify_consumer(lift, &step, tested)?;
+          return Some(step.end);
         }
-        changed |= writes;
-        continue;
-      }
-      if step.value_destination() == Some(result) {
-        if matches!(
-          step.operation,
-          Operation::Call {
-            results: Arity::Open,
-            ..
-          }
-        ) {
-          return None;
-        }
-        operand_end = step.end;
-        continue;
-      }
-      let Operation::Store(store) = step.operation else {
-        return None;
-      };
-      if staged_store(step.operation)?.source != result
-        || (lift.live_at(step.end) | lift.captured_at(step.pc)).contains(result)
-        || lift.has_external_entry(test.first, step.end)
+      } else if self.end == step.pc
+        && staged_store(step.operation).is_some_and(|store| {
+          // The final RHS can be written directly into a lower local.
+          // The remaining stores pop previously staged values in reverse.
+          store.source > self.result
+            && self.available().contains(store.source)
+            && !(lift.live_at(step.end) | lift.captured_at(step.pc)).contains(store.source)
+        })
       {
-        return None;
+        return Some(step.end);
+      } else {
+        // A later operand may itself start with a test whose exits rejoin.
+        if matches!(step.operation, Operation::Test(_))
+          && lift.plain_jump_target(step.end) == Some(step.end + 1)
+        {
+          continue;
+        }
+        if instruction.possible_writes().contains(self.result) {
+          return None;
+        }
       }
-      lift.target_precedes_test(setup, store, step.pc, changed | slot(result))?;
-      return Some(RejoinedWrite {
-        operand: start..operand_end,
-        value: Value::Staged(result),
-      });
+      self.changed |= instruction.fallthrough_writes()?;
     }
     None
+  }
+
+  fn extend(&mut self, lift: &Lift<'_>, step: &BlockInstruction<'_>) -> bool {
+    let fills_table = match step.operation {
+      Operation::List(batch) => self.constructor && batch.table == self.result,
+      Operation::Store(Store::Field { table, .. }) => self.constructor && table == self.result,
+      _ => false,
+    };
+    if !fills_table {
+      let Some(dst) = step.value_destination() else {
+        return false;
+      };
+      // A logical operand is adjusted to one result. A call with open
+      // results cannot be hidden in the right side of 'or'.
+      if step.operation.open_result().is_some()
+        || dst > self.result
+        || dst < self.result
+          && (!matches!(step.operation, Operation::Load { .. })
+            || (lift.live_at(step.end) | lift.captured_at(step.pc)).contains(self.result))
+      {
+        return false;
+      }
+      self.result = dst;
+      self.constructor = false;
+    }
+    self.end = step.end;
+    true
+  }
+
+  fn verify_consumer(
+    &self,
+    lift: &Lift<'_>,
+    step: &BlockInstruction<'_>,
+    tested: &Range<usize>,
+  ) -> Option<()> {
+    let result = self.result;
+    let flow = lift.graph.at(step.pc)?.flow;
+    if lift.captured_at(step.pc).contains(result)
+      || flow
+        .successors
+        .iter()
+        .flatten()
+        .any(|(next, writes)| !writes.contains(result) && lift.live_at(*next).contains(result))
+    {
+      return None;
+    }
+    let first = match step.operation {
+      Operation::Store(store) if staged_store(step.operation)?.source == result => {
+        return lift.target_precedes_test(tested, store, step.pc, self.changed);
+      }
+      Operation::Return(values) => values.first,
+      Operation::Call { callee, .. } | Operation::TailCall { callee, .. } => callee,
+      Operation::List(batch) => batch.table,
+      _ => return None,
+    };
+    // The consumer reads a contiguous frame. At least one earlier slot
+    // must still hold a value that was ready before the test.
+    (first < result && self.available() & range(first, result) != Registers::EMPTY).then_some(())
   }
 }
 
@@ -141,7 +233,12 @@ impl Lift<'_> {
     };
     // The test must run once. Both outcomes are falsy so the right
     // operand runs once too and delivers its original value, even nil.
-    let left = binary("and", test.predicate.expr.clone(), Expr::Bool(false));
+    let mut predicate = test.predicate.expr.clone();
+    if test.fallthrough() < start {
+      let (last, _) = self.inline_guard_operand(test.fallthrough(), start - 2, bounds.depth)?;
+      predicate = binary("and", predicate, last);
+    }
+    let left = binary("and", predicate, Expr::Bool(false));
     *value = binary("or", left, std::mem::replace(value, Expr::Nil));
     Some(BranchStep::value(end, write))
   }

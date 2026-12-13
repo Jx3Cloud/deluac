@@ -95,10 +95,7 @@ mod tests {
   #[test]
   fn taking_ordered_operands_carries_their_live_out_to_the_remaining_suffix() {
     let assign = |to, from| Stmt::assign(vec![Expr::Reg(to)], vec![Expr::Reg(from)]);
-    let returned = |r| Stmt::Return {
-      base: Some(r),
-      values: vec![Expr::Reg(r)],
-    };
+    let returned = |r| Stmt::synthetic_return(vec![Expr::Reg(r)]);
     let mut suffix = AnalyzedSuffix::new(3, Live::EMPTY, Live::EMPTY, Live::EMPTY);
     suffix.prepend(returned(2));
     suffix.prepend(assign(2, 1));

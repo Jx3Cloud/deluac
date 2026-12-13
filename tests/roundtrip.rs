@@ -3120,6 +3120,68 @@ fn a_test_with_one_successor_can_belong_to_either_statement() -> Result<()> {
 }
 
 #[test]
+fn preserve_evaluation_across_calls_tables_and_result_lists() -> Result<()> {
+  for guard in ["p", "t[k]", "t:ready()", "t.x < p"] {
+    for fallback in ["nil", "t[k]", "t:get(p)", "(...)", "emit(...)"] {
+      for (prefix, value) in [
+        (String::new(), format!("{guard} and false or {fallback}")),
+        (format!("if {guard} then end"), fallback.to_string()),
+      ] {
+        for body in [
+          format!("return k, {value}, ..."),
+          format!("return k, {value}, {value}, {value}"),
+          format!("return emit(k, {value}, ...)"),
+          format!("t:push(k, {value}, p)"),
+          format!("t.x, p = k, {value}\nemit(p)"),
+          format!("return {{k, {value}, ...}}"),
+          format!("return {{key={value},p}}"),
+        ] {
+          let source = format!(
+            "return function(t, emit, k, p, ...)
+               do local v = t.a emit(v) end
+               {prefix}
+               {body}
+             end"
+          );
+          check_executable_roundtrip(&source).with_context(|| source)?;
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn coincident_exits_inside_a_value_chain_keep_lazy_operands() -> Result<()> {
+  for guard in ["p", "not p", "t.x < k", "t:ready(k)", "(p and t[k])"] {
+    for fallback in [
+      "t[k]",
+      "emit(k)",
+      "{k,p}",
+      "function() return k end",
+      "k or t.y",
+    ] {
+      let value = format!("{guard} and false or {fallback}");
+      for body in [
+        format!("return k, {value}"),
+        format!("return {{p, {value}, ...}}"),
+        format!("t[emit(k)] = t[k] or {value}"),
+        format!("if {guard} then end\nt[emit(k)] = {fallback}"),
+      ] {
+        let source = format!(
+          "return function(t, emit, k, p, ...)
+             do local old = t.value emit(old) end
+             {body}
+           end"
+        );
+        check_executable_roundtrip(&source).with_context(|| source)?;
+      }
+    }
+  }
+  Ok(())
+}
+
+#[test]
 fn preserves_short_circuit_assignments_and_loop_guard_operands() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/guard_operands.lua"),
@@ -5810,6 +5872,47 @@ fn retains_a_negation_that_is_tested_before_its_slot_is_updated() -> Result<()> 
   "#;
   check(sample, exercise, &[])?;
   check_executable_roundtrip(sample)
+}
+
+#[test]
+fn a_value_copy_can_bypass_the_shared_true_load() -> Result<()> {
+  // Lua 5.1.2 compiles "(a or b) and true or fallback()" with a
+  // TESTSET edge that keeps a truthy a. Only the second operand reads
+  // the true literal. The bundled compiler emits a different layout.
+  let lua = Lua::new();
+  let sample = "function Choose(a,b,fallback) return (a or b) and true or fallback() end";
+  let mut chunk = Chunk::decode(&lua.load(sample).into_function()?.dump(true))?;
+  strip_debug(&mut chunk.main);
+  let jump = |distance: u32| 22 | ((131_071 + distance) << 14);
+  chunk.main.children[0].code = vec![
+    abc(27, 3, 0, 1),
+    jump(8),
+    abc(26, 1, 0, 0),
+    jump(1),
+    jump(4),
+    abc(0, 3, 2, 0),
+    abc(28, 3, 1, 2),
+    jump(2),
+    abc(2, 3, 0, 1),
+    abc(2, 3, 1, 0),
+    abc(30, 3, 2, 0),
+    abc(30, 0, 1, 0),
+  ];
+  let exercise = r##"
+    local marker, calls = {}, 0
+    local function fallback() calls = calls + 1 return nil, "extra" end
+    assert(Choose(marker, false, fallback) == marker)
+    assert(Choose(false, marker, fallback) == true and calls == 0)
+    assert(select("#", Choose(nil, false, fallback)) == 1 and calls == 1)
+    return tostring(calls)
+  "##;
+  let expected = run(&chunk.encode(chunk.layout)?, exercise)?;
+  for mode in [OptimizationLevel::Roundtrip, OptimizationLevel::Readable] {
+    let mut recovered = Vec::new();
+    reconstruct_with_optimization(&chunk, &mut recovered, mode)?;
+    assert_eq!(run(&recovered, exercise)?, expected);
+  }
+  Ok(())
 }
 
 #[test]

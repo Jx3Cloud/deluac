@@ -36,7 +36,7 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> bool> Plan<Choose> for PlanReturn<'st
       node: n,
       frame,
     } = *self;
-    let Stmt::Return { base, values } = stmt else {
+    let Stmt::Return { site, values } = stmt else {
       return None;
     };
     if let [value] = values.as_slice() {
@@ -45,8 +45,10 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> bool> Plan<Choose> for PlanReturn<'st
           return Some(ReturnPlan::Materialized(operand));
         }
       }
-      if let Some(target) = *base {
-        if let Some((first, fields)) = returned_array(value, target, n, frame.locals) {
+      if let Some(site) = site {
+        let target = site.base;
+        let code = site.through(&n.f.code)?;
+        if let Some((first, fields)) = returned_array(value, target, code, n, frame.locals) {
           if choose(LayoutChoice::ReturnedArray) {
             return Some(ReturnPlan::Array { first, fields });
           }
@@ -54,7 +56,7 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> bool> Plan<Choose> for PlanReturn<'st
         let bound = frame.locals.contains(target);
         if (bound || matches!(value, Expr::Reg(_) | Expr::RetainedLocal(_)))
           && !(n.captured | frame.cells).contains(target)
-          && return_local_write(&n.f.code, target, value)
+          && return_local_write(code, target, value)
           && choose(LayoutChoice::ReturnLocal)
         {
           return Some(ReturnPlan::Local {
@@ -72,6 +74,7 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> bool> Plan<Choose> for PlanReturn<'st
 fn returned_array<'a>(
   value: &'a Expr,
   target: usize,
+  code: &[u32],
   n: &Node,
   locals: Registers,
 ) -> Option<(usize, &'a [(Option<Expr>, Expr)])> {
@@ -81,7 +84,7 @@ fn returned_array<'a>(
   if *base != target || fields.is_empty() {
     return None;
   }
-  let first = operand::returned_array_base(&n.f.code, target, fields.len())?;
+  let first = operand::returned_array_base(code, target, fields.len())?;
   let locals = locals | n.cells;
   let staged = range(first, target);
   (locals == Registers::below(first)
@@ -115,7 +118,7 @@ pub(super) fn assigned_boolean<'stmt>(
   frame: &RegisterFrame,
 ) -> Option<ReturnPlan<'stmt>> {
   let Stmt::Return {
-    base: Some(target),
+    site: Some(site),
     values,
   } = statement
   else {
@@ -126,12 +129,13 @@ pub(super) fn assigned_boolean<'stmt>(
   };
   // Lua wrote the boolean into an existing local before returning it.
   // Returning the expression directly would allocate above that local.
-  (frame.locals.contains(*target)
-    && !(node.captured | frame.cells).contains(*target)
+  let target = site.base;
+  (frame.locals.contains(target)
+    && !(node.captured | frame.cells).contains(target)
     && value.is_boolean()
-    && return_local_write(&node.f.code, *target, value))
+    && return_local_write(site.through(&node.f.code)?, target, value))
   .then_some(ReturnPlan::Local {
-    target: *target,
+    target,
     value,
     declare: false,
   })
@@ -139,7 +143,7 @@ pub(super) fn assigned_boolean<'stmt>(
 
 fn return_local_write(code: &[u32], dst: usize, value: &Expr) -> bool {
   if matches!(value, Expr::Binary(..)) && value.is_boolean() {
-    return code.windows(3).any(|words| {
+    return code.last_chunk::<3>().is_some_and(|words| {
       operand::boolean_result(words[0], words[1]) == Some(dst)
         && matches!(fields(words[2]), (30, slot, 2, ..) if slot == dst)
     });
@@ -155,7 +159,7 @@ fn return_local_write(code: &[u32], dst: usize, value: &Expr) -> bool {
   ) {
     return false;
   }
-  code.windows(2).any(|words| {
+  code.last_chunk::<2>().is_some_and(|words| {
     if !matches!(fields(words[1]), (30, slot, 2, _, _) if slot == dst) {
       return false;
     }

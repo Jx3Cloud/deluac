@@ -53,6 +53,26 @@ pub(crate) struct Instruction<'a> {
   exit: Exit,
 }
 
+impl Instruction<'_> {
+  // An instruction with a skipped successor can define a different set
+  // of registers on each path. Only a single fallthrough proves a write.
+  pub fn fallthrough_writes(&self) -> Option<Registers> {
+    let [Some((next, writes)), None] = self.flow.successors else {
+      return None;
+    };
+    (next == self.end).then_some(writes)
+  }
+
+  pub fn possible_writes(&self) -> Registers {
+    self
+      .flow
+      .successors
+      .iter()
+      .flatten()
+      .fold(Registers::EMPTY, |slots, (_, writes)| slots | *writes)
+  }
+}
+
 impl<'a> InstructionGraph<'a> {
   pub fn new(function: &'a Function) -> Self {
     let code = &function.code;
@@ -103,6 +123,28 @@ impl<'a> InstructionGraph<'a> {
       .iter()
       .enumerate()
       .filter_map(|(pc, instruction)| instruction.as_ref().map(|instruction| (pc, instruction)))
+  }
+
+  /// Definitions executed on entry through a straight-line prefix.
+  /// The graph skips closure bindings and other payload words.
+  pub fn linear_writes(&self, setup: Range<usize>) -> Option<Registers> {
+    let mut writes = Registers::EMPTY;
+    let mut pc = setup.start;
+    while pc < setup.end {
+      let instruction = self.at(pc)?;
+      writes |= instruction.fallthrough_writes()?;
+      pc = instruction.end;
+    }
+    (pc == setup.end).then_some(writes)
+  }
+
+  /// Include writes on either exit of a conditional instruction.
+  pub fn possible_writes(&self, range: Range<usize>) -> Option<Registers> {
+    self
+      .lift_block(range)
+      .try_fold(Registers::EMPTY, |writes, step| {
+        Some(writes | self.at(step.ok()?.pc)?.possible_writes())
+      })
   }
 
   pub fn block_boundaries(&self) -> BTreeSet<usize> {

@@ -19,6 +19,16 @@ pub(crate) enum ValueTest {
 }
 
 impl ValueTest {
+  pub fn copied_slot(self) -> Option<usize> {
+    match self {
+      Self::Register {
+        on_jump_copy: Some(copy),
+        ..
+      } => Some(copy.destination),
+      _ => None,
+    }
+  }
+
   fn result_on_jump(self) -> Option<usize> {
     match self {
       Self::Register {
@@ -37,24 +47,45 @@ pub(crate) struct ValueTerm {
   pub taken: usize,
   pub skipped: usize,
   pub literal_on_jump: Option<bool>,
+  pub true_operand: Option<Range<usize>>,
   pub test: ValueTest,
+}
+
+impl ValueTerm {
+  pub fn rejoins(&self) -> bool {
+    self.taken == self.skipped
+  }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ValueRegion {
   pub terms: Vec<ValueTerm>,
-  pub literal_true: Option<Range<usize>>,
   pub fallback: Range<usize>,
   pub result: usize,
   pub continuation: usize,
   pub has_boolean_tail: bool,
 }
 
+#[derive(PartialEq, Eq)]
 struct BooleanTail {
   result: usize,
   fallback_end: usize,
   continuation: usize,
-  literal_true: Option<Range<usize>>,
+}
+
+impl BooleanTail {
+  fn mark_literal_edges(&self, terms: &mut [ValueTerm]) -> Option<()> {
+    let join = self.continuation;
+    let mut used = false;
+    for term in terms {
+      // A comparison and several earlier tests can all target this pair.
+      if (join - 2..join).contains(&term.taken) {
+        term.literal_on_jump = Some(term.taken + 1 == join);
+      }
+      used |= term.true_operand.is_some() || term.literal_on_jump.is_some();
+    }
+    used.then_some(())
+  }
 }
 
 pub(crate) struct AnalyzeValueRegion<'graph, 'code> {
@@ -80,76 +111,93 @@ impl Analyze<Range<usize>> for AnalyzeValueRegion<'_, '_> {
   fn analyze(&self, requested: Range<usize>) -> Self::Facts {
     let Range { start: first, end } = requested;
     let mut terms = Vec::new();
+    let mut tail: Option<BooleanTail> = None;
     let (mut start, mut test_pc, mut join) = (first, first, first);
-    let (tail, has_boolean_tail) = loop {
+    let has_boolean_tail = loop {
       if terms.len() >= 24 {
         return None;
       }
       let (test, taken, skipped) = self.test_edges(test_pc)?;
-      if taken <= skipped || taken > end || taken - first > 192 {
+      // A test with coincident exits can still be a required operand
+      // of an earlier choice. A TESTSET can also write on its jump edge.
+      if taken == skipped
+        && (skipped >= join
+          || test.copied_slot().is_some()
+          || !self
+            .instructions
+            .lift(test_pc + 1)
+            .ok()?
+            .has_zero_jump_operand())
+      {
+        return None;
+      }
+      if taken < skipped || taken > end || taken - first > 192 {
         return None;
       }
       join = join.max(taken);
+      // Each jump to a shared literal is an operand at its own position
+      // in the chain. The fallbacks may themselves contain more tests.
+      let true_operand = if let Some(next) = self.literal_true_tail(skipped, end) {
+        if join > next.continuation || tail.as_ref().is_some_and(|old| *old != next) {
+          return None;
+        }
+        join = next.continuation;
+        tail = Some(next);
+        Some(skipped..skipped + 1)
+      } else {
+        None
+      };
+      let next = true_operand.as_ref().map_or(skipped, |operand| operand.end);
       terms.push(ValueTerm {
         setup: start..test_pc,
         taken,
         skipped,
         literal_on_jump: None,
+        true_operand,
         test,
       });
-      start = skipped;
-      test_pc = self.end_of_setup(start, join)?;
-      if test_pc == join {
-        break (None, false);
+      start = next;
+      let limit = tail.as_ref().map_or(join, |tail| tail.fallback_end);
+      test_pc = self.end_of_setup(start, limit)?;
+      if test_pc == limit {
+        break tail.is_some();
       }
-      if self.comparison_result(test_pc, join).is_some_and(|result| {
-        terms
-          .iter()
-          .find(|term| term.taken == join)
-          .is_some_and(|term| {
-            matches!(term.test,
-            ValueTest::Register { on_jump_copy: Some(copy), .. } if copy.destination == result)
-          })
-      }) {
-        // TESTSET supplies the result on the short-circuit edge. The
-        // comparison's tests and loads supply it on the fallback edge.
-        break (None, true);
-      }
-      if let Some(tail) = self.boolean_tail(test_pc, end).or_else(|| {
-        if test_pc == start {
-          self.literal_true_tail(test_pc, end)
-        } else {
-          None
+      // The fallback can be a comparison that writes to the same result
+      // as a TESTSET edge or a preceding jump to a literal.
+      if let Some(result) = self.comparison_result(test_pc, join) {
+        let selected = tail.as_ref().map(|tail| tail.result).or_else(|| {
+          terms
+            .iter()
+            .find(|term| term.taken == join)?
+            .test
+            .copied_slot()
+        });
+        if selected == Some(result) {
+          break true;
         }
-      }) {
-        if join > tail.continuation {
+      }
+      if let Some(next) = self.boolean_tail(test_pc, end) {
+        if join > next.continuation || tail.is_some() {
           return None;
         }
-        join = tail.continuation;
-        break (Some(tail), true);
+        join = next.continuation;
+        tail = Some(next);
+        break true;
       }
     };
 
-    let (result, fallback_end, literal_true) = if let Some(tail) = tail {
-      for term in &mut terms {
-        if (tail.fallback_end + 1..join).contains(&term.taken) {
-          term.literal_on_jump = Some(term.taken + 1 == join);
-        }
-      }
-      if tail.literal_true.is_none() && terms.iter().all(|term| term.literal_on_jump.is_none()) {
+    let (result, fallback_end) = if let Some(tail) = tail {
+      if join != tail.continuation {
         return None;
       }
-      if let Some(literal) = &tail.literal_true {
-        start = literal.end;
-      }
-      (tail.result, tail.fallback_end, tail.literal_true)
+      tail.mark_literal_edges(&mut terms)?;
+      (tail.result, tail.fallback_end)
     } else {
       let term = terms.iter().find(|term| term.taken == join)?;
-      (term.test.result_on_jump()?, join, None)
+      (term.test.result_on_jump()?, join)
     };
     Some(ValueRegion {
       terms,
-      literal_true,
       fallback: start..fallback_end,
       result,
       continuation: join,
@@ -349,7 +397,6 @@ impl AnalyzeValueRegion<'_, '_> {
       result,
       fallback_end: skip_pc,
       continuation: join,
-      literal_true: None,
     })
   }
 
@@ -364,9 +411,19 @@ impl AnalyzeValueRegion<'_, '_> {
     if skip <= jump.end {
       return None;
     }
+    if let Some(tail) = self.boolean_tail(skip, end) {
+      return Some(tail);
+    }
+    // A final comparison can share the LOADBOOL pair. Its jump is
+    // part of the comparison, not an unconditional skip over both loads.
+    let join = skip + 3;
+    if join > end {
+      return None;
+    }
     Some(BooleanTail {
-      literal_true: Some(pc..jump.end),
-      ..self.boolean_tail(skip, end)?
+      result: self.comparison_result(skip - 1, join)?,
+      fallback_end: join,
+      continuation: join,
     })
   }
 }

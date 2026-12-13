@@ -197,18 +197,9 @@ impl Lift<'_> {
     let Some(test) = self.graph.at(pc) else {
       return (Registers::EMPTY, Registers::EMPTY);
     };
-    // Every definition in this single-entry block reaches the test or is
-    // overwritten in the same block. Read edge effects so table list batches
-    // and the extra words of a closure do not hide the producing instruction.
-    let mut defined = Registers::EMPTY;
-    for at in setup {
-      if let Some(producer) = self.graph.at(at) {
-        if let [Some((_, writes)), None] = producer.flow.successors {
-          defined |= writes;
-        }
-      }
-    }
-    defined &= test.flow.reads & !self.captured_at(pc);
+    let defined = self.graph.linear_writes(setup).unwrap_or(Registers::EMPTY)
+      & test.flow.reads
+      & !self.captured_at(pc);
     (defined, self.dead_test_inputs(pc, defined))
   }
 }

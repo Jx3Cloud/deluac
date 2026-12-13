@@ -7,6 +7,7 @@ use super::allocation::{
 };
 use super::assignments::single_store;
 use super::{is_staged_result, live_in, Simplification};
+use crate::ir::ReturnSite;
 use crate::ir::{Expr, Stmt, UnaryOp};
 use crate::registers::Registers as Live;
 use crate::source::OptimizationLevel;
@@ -134,7 +135,7 @@ fn keeps_result_slot(
     if matches!(fallback.as_ref(), RetainedLocal(dst) if dst == r));
   // A direct return can read a local updated by a choice, or a
   // separate result compiled above its prepared operand.
-  let before_choice_return = matches!(next, Stmt::Return { base: Some(base), values }
+  let before_choice_return = matches!(next, Stmt::Return { site: Some(ReturnSite { base, .. }), values }
       if *base == *r && matches!(values.as_slice(), [Reg(dst)] if dst == r))
     && (retains_fallback
       || keep_unused_initializers
@@ -164,7 +165,7 @@ fn uses_next_slot(stmt: &Stmt, register: usize) -> bool {
   match stmt {
     Stmt::For(index, ..) | Stmt::Each(index, ..) => index.checked_sub(3) == Some(register + 1),
     Stmt::Return {
-      base: Some(base),
+      site: Some(ReturnSite { base, .. }),
       values,
     } => *base == register + 1 && !values.is_empty(),
     // A computed assignment target can use the guard's slot as
@@ -336,7 +337,7 @@ fn keeps_branch_slot(r: &usize, value: &Expr, next: &Stmt, settings: &Simplifica
           && !stmt.free_registers().contains(*r)));
       matches!(first, Some(Stmt::Call { base, .. }) if *base == *r + 1)
         || matches!(value, RetainedLocal(_))
-          && matches!(first, Some(Stmt::Return { base: Some(base), .. }) if *base == *r + 1)
+          && matches!(first, Some(Stmt::Return { site: Some(ReturnSite { base, .. }), .. }) if *base == *r + 1)
     }));
   let before_branch_allocation = try_register_lifetimes
     && guard_local
@@ -431,7 +432,7 @@ fn keeps_slot_for_following_use(
             .find(|(stmt, _)| !uses_only_lower_registers(stmt, *r, cells))
             .is_some_and(|(stmt, _)| {
               matches!(stmt,
-              Stmt::Return { base: Some(base), values }
+              Stmt::Return { site: Some(ReturnSite { base, .. }), values }
                 if *base == *r + 1 && values.len() > 1)
             });
         updates_outer_local

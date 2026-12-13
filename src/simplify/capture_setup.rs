@@ -283,10 +283,7 @@ impl Plan<CapturedCallOperands<'_>> for PlanCapturedCallOperands {
     if remaining == Live::EMPTY {
       return None;
     }
-    let mut expression = Stmt::Return {
-      base: None,
-      values: vec![call.clone()],
-    };
+    let mut expression = Stmt::synthetic_return(vec![call.clone()]);
     let mut captures_argument = false;
     let mut index = setup.len();
     while index > 0 {

@@ -222,10 +222,7 @@ fn inline_argument(
   if body.continuation != arg.words.end {
     return None;
   }
-  let mut consumer = Stmt::Return {
-    base: None,
-    values: vec![Expr::Reg(arg.slot)],
-  };
+  let mut consumer = Stmt::synthetic_return(vec![Expr::Reg(arg.slot)]);
   let captured = lift.captured_at(arg.words.start);
   for statement in body.statements.into_iter().rev() {
     let Stmt::Set(to, from) = statement else {

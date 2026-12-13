@@ -1,4 +1,5 @@
 //! Read compiler allocation evidence from the structured IR.
+use crate::ir::ReturnSite;
 use crate::ir::{Expr, Stmt, UnaryOp};
 use crate::registers::{slot as bit, Registers as Live};
 use Expr::*;
@@ -26,11 +27,11 @@ pub(crate) fn operand_frame_base(statement: &Stmt) -> Option<usize> {
     Stmt::Call { base, .. } => Some(*base),
     Stmt::For(first, ..) | Stmt::Each(first, ..) => first.checked_sub(3),
     Stmt::Return {
-      base: Some(base),
+      site: Some(ReturnSite { base, .. }),
       values,
     } if !values.is_empty() && !super::reads(values).contains(*base) => Some(*base),
     Stmt::Set(targets, values) => targets.temporary_base(values).or(match values.as_slice() {
-      [Call(_, _, base) | Method(_, _, _, base) | Table { base, .. }] => Some(*base),
+      [value] => value.frame_base(),
       _ => None,
     }),
     _ => None,

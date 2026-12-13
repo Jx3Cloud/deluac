@@ -320,13 +320,25 @@ impl Lift<'_> {
       // prepared before the test is also evidence when its register
       // reaches the store unchanged.
       let table = receiver?;
-      if (changed | self.live_at(pc + 1) | self.captured_at(pc)).contains(table) {
+      if (changed | self.captured_at(pc)).contains(table) {
         return None;
       }
-      let producer = setup
-        .clone()
-        .rev()
-        .find(|&at| self.graph.value_destination(at) == Some(table))?;
+      let producer = setup.clone().rev().find(|&at| {
+        self
+          .graph
+          .at(at)
+          .is_some_and(|instruction| instruction.possible_writes().contains(table))
+      })?;
+      if self.graph.value_destination(producer) != Some(table) {
+        return None;
+      }
+      // A constructor keeps its table alive for later record and list
+      // fields. Its original capacity can establish this receiver too.
+      if self.live_at(self.graph.at(pc)?.end).contains(table)
+        && !matches!(self.graph.lift(producer).ok()?.operation, Operation::NewTable { record_capacity, .. } if record_capacity > 0)
+      {
+        return None;
+      }
       if reference > setup.end
         && references[..key]
           .iter()

@@ -53,22 +53,24 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> Option<usize>> PlanPass<Choose>
     let first = tail.first()?;
     let declared = frame.locals | node.cells;
     if let Stmt::Return {
-      base: Some(slot),
+      site: Some(site),
       values,
     } = first
     {
       if let [value @ Expr::Binary("and" | "or", ..)] = values.as_slice() {
-        if declared.contains(*slot)
-          && !node.captured.contains(*slot)
+        let slot = site.base;
+        if declared.contains(slot)
+          && !node.captured.contains(slot)
           && first.free_registers() & !declared == Registers::EMPTY
         {
-          if let Some(branch) =
-            assignment::logical_branch(*slot, value, &node.f.code, frame.cells, &mut choose)
-          {
-            return Some(Plan::ReturnFromSlot {
-              slot: *slot,
-              branch,
-            });
+          if let Some(branch) = assignment::logical_branch(
+            slot,
+            value,
+            site.instructions(&node.f.code)?,
+            frame.cells,
+            &mut choose,
+          ) {
+            return Some(Plan::ReturnFromSlot { slot, branch });
           }
         }
       }

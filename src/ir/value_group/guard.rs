@@ -17,7 +17,10 @@ impl Plan<(&[ValueGroup], &ValueGroup)> for PlanGuardedFallback<'_> {
     let region = self.region;
     let join = region.continuation;
     if !region.has_boolean_tail
-      || region.literal_true.is_some()
+      || region
+        .terms
+        .iter()
+        .any(|term| term.true_operand.is_some() || term.rejoins())
       || operands.len() < 2
       || fallback.live_hidden_writes != Registers::EMPTY
     {

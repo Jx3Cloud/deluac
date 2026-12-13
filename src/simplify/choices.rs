@@ -514,9 +514,6 @@ impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn {
     // Separate boolean returns encode control flow. Only combine the arms
     // when short-circuiting preserves the tested value itself.
     let value = retained_value(test, yes, no)?;
-    Some(Stmt::Return {
-      base: None,
-      values: vec![value],
-    })
+    Some(Stmt::synthetic_return(vec![value]))
   }
 }

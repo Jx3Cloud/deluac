@@ -173,7 +173,7 @@ impl<'code> Lift<'code> {
           continuation = resume + 1;
         }
         StackOutput::Statement(Stmt::Return {
-          base: Some(callee),
+          site: Some(super::ReturnSite::at(callee, instruction.pc)),
           values: vec![Expr::Spread(Box::new(call))],
         })
       }
@@ -242,7 +242,7 @@ impl<'code> Lift<'code> {
         _ => false,
       };
     Some(Stmt::Return {
-      base: Some(base),
+      site: Some(super::ReturnSite::at(base, pc)),
       values: if updated_local || stored_choice || entry_local {
         vec![Expr::RetainedLocal(base)]
       } else {

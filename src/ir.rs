@@ -33,7 +33,8 @@ use lowering::{LowerRegion, LoweringSchedule, RegionInput, RegionOutput, RetainD
 pub(super) use nodes::bindings_reach_repeat_test;
 use nodes::retained_repeat_test_base;
 pub(crate) use nodes::{
-  CloseKind, ConditionalScope, Expr, IterationCaptures, LocalScopeEnd, Node, Stmt, UnaryOp,
+  CloseKind, ConditionalScope, Expr, IterationCaptures, LocalScopeEnd, Node, ReturnSite, Stmt,
+  UnaryOp,
 };
 use prototype::entry_method_setup;
 pub(crate) use prototype::{LiftAlternatives, LiftOptions};

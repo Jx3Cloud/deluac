@@ -790,10 +790,10 @@ impl Lift<'_> {
         _ => None,
       })
       .collect::<Option<Vec<_>>>()?;
-    setup.push(Stmt::Return {
-      base: None,
-      values: vec![Expr::Reg(base), expression.clone()],
-    });
+    setup.push(Stmt::synthetic_return(vec![
+      Expr::Reg(base),
+      expression.clone(),
+    ]));
     crate::simplify::block(
       &mut setup,
       &self.f.constants,

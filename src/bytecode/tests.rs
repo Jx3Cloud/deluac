@@ -86,6 +86,13 @@ fn payload_words_belong_to_their_instruction() -> Result<()> {
   assert!(graph.at(closure + 1).is_none());
   assert_eq!(graph.at(closure).unwrap().end, closure + 2);
   assert!(graph.captures_in(closure..closure + 1).contains(*captured));
+  let (_, destination, ..) = fields(chunk.main.code[closure]);
+  assert_eq!(
+    graph.linear_writes(closure..closure + 2),
+    Some(crate::registers::slot(destination))
+  );
+  assert_eq!(graph.linear_writes(closure..closure + 1), None);
+  assert_eq!(graph.linear_writes(closure + 1..closure + 2), None);
 
   let mut chunk = compile(b"return {1, 2}")?;
   let list = chunk
@@ -145,6 +152,8 @@ fn records_conditional_writes_and_open_call_windows() -> Result<()> {
   assert_eq!((taken, skipped), (test + 1, test + 2));
   assert!(writes.contains(result));
   assert!(!skipped_writes.contains(result));
+  assert_eq!(graph.linear_writes(test..test + 1), None);
+  assert_eq!(graph.possible_writes(test..test + 1), Some(writes));
 
   let calls = &chunk.main.children[1];
   let graph = InstructionGraph::new(calls);
