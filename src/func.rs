@@ -4,125 +4,16 @@ pub(crate) mod boolean;
 mod references;
 
 pub const LUA: &[u8; 4] = b"\x1bLua";
-const LUA52_TAIL: &[u8; 6] = b"\x19\x93\r\n\x1a\n";
 
-/// Binary dialect recorded in the chunk. Patch releases share this marker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum LuaVersion {
-  Lua51 = 0x51,
-  Lua52 = 0x52,
-}
-
-impl std::fmt::Display for LuaVersion {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str(match self {
-      Self::Lua51 => "5.1",
-      Self::Lua52 => "5.2",
-    })
-  }
-}
-
-impl LuaVersion {
-  fn parse(input: &[u8]) -> Result<Self> {
-    ensure!(input.starts_with(LUA), "missing Lua signature");
-    let h = input.get(4..12).context("truncated Lua header")?;
-    match (h[0], h[1]) {
-      (0x51, 0) => Ok(Self::Lua51),
-      (0x52, 0) => {
-        ensure!(
-          input.get(12..18) == Some(LUA52_TAIL),
-          "invalid Lua 5.2 header tail"
-        );
-        Ok(Self::Lua52)
-      }
-      _ => bail!("unsupported Lua version/format {:02x}/{}", h[0], h[1]),
-    }
-  }
-
-  fn header_len(self) -> usize {
-    match self {
-      Self::Lua51 => 12,
-      Self::Lua52 => 18,
-    }
-  }
-}
-
-/// The six scalar settings shared by Lua 5.1 and 5.2. Sizes are bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Layout {
-  pub little_endian: bool,
-  pub int: u8,
-  pub size_t: u8,
-  pub instruction: u8,
-  pub number: u8,
-  pub integral: bool,
-}
-
-impl Layout {
-  pub fn parse(input: &[u8]) -> Result<Self> {
-    Ok(Self::parse_header(input)?.0)
-  }
-
-  fn parse_header(input: &[u8]) -> Result<(Self, LuaVersion)> {
-    let version = LuaVersion::parse(input)?;
-    let h = &input[4..12];
-    ensure!(h[2] <= 1 && h[7] <= 1, "invalid Lua header flags");
-    ensure!(
-      [2, 4, 8].contains(&h[3]) && [2, 4, 8].contains(&h[4]),
-      "unsupported int/size_t widths {}/{}",
-      h[3],
-      h[4]
-    );
-    ensure!(
-      [4, 8].contains(&h[5]),
-      "unsupported instruction width {}",
-      h[5]
-    );
-    ensure!(
-      [4, 8].contains(&h[6]) || (h[7] == 1 && [1, 2].contains(&h[6])),
-      "unsupported number width {}",
-      h[6]
-    );
-    let layout = Self {
-      little_endian: h[2] == 1,
-      int: h[3],
-      size_t: h[4],
-      instruction: h[5],
-      number: h[6],
-      integral: h[7] == 1,
-    };
-    Ok((layout, version))
-  }
-
-  fn header(self, version: LuaVersion) -> Vec<u8> {
-    let mut header = vec![
-      27,
-      76,
-      117,
-      97,
-      version as u8,
-      0,
-      self.little_endian as u8,
-      self.int,
-      self.size_t,
-      self.instruction,
-      self.number,
-      self.integral as u8,
-    ];
-    if version == LuaVersion::Lua52 {
-      header.extend_from_slice(LUA52_TAIL);
-    }
-    header
-  }
-}
+mod layout;
+pub use layout::{Layout, LuaVersion};
 
 pub struct Chunk {
   pub layout: Layout,
   pub main: Function,
 }
 
-/// A Lua 5.2 closure captures a stack slot or an enclosing upvalue.
+/// A Lua 5.2 or 5.3 closure captures a stack slot or an enclosing upvalue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpvalueBinding {
   Stack(u8),
@@ -131,7 +22,10 @@ pub enum UpvalueBinding {
 
 #[derive(Clone)]
 pub struct Function {
-  pub source: Vec<u8>, // serialized bytes including the terminator, empty means inherited
+  /// Dialect of the original instruction words, shared by all children.
+  pub version: LuaVersion,
+  /// Includes a trailing zero in memory. Empty means the source was omitted.
+  pub source: Vec<u8>,
   pub first_line: u64,
   pub last_line: u64,
   pub signature: [u8; 4], // upvalues, parameters, vararg flags, stack
@@ -148,10 +42,16 @@ pub struct Function {
 
 impl Function {
   pub fn version(&self) -> LuaVersion {
-    if self.bindings.is_some() {
-      LuaVersion::Lua52
-    } else {
-      LuaVersion::Lua51
+    self.version
+  }
+
+  // Lua 5.3 initializes the first upvalue on load even for a dumped
+  // function with multiple upvalues. Lua 5.2 only does so for one.
+  pub(crate) fn environment_slot(&self) -> Option<usize> {
+    match self.version {
+      LuaVersion::Lua52 if self.signature[0] == 1 => Some(0),
+      LuaVersion::Lua53 if self.signature[0] > 0 => Some(0),
+      _ => None,
     }
   }
 
@@ -163,13 +63,14 @@ impl Function {
 
   // The Lua 5.1 compiler reserves the legacy arg slot even when using
   // ... clears the flag that would create the table. The normalized
-  // Lua 5.2 vararg flags never set the compatibility bit.
+  // Lua 5.2 and 5.3 vararg flags never set the compatibility bit.
   pub(crate) fn argument_slots(&self) -> usize {
     usize::from(self.signature[1]) + usize::from(self.signature[2] & 1)
   }
 
   pub(crate) fn same_prototype_code(&self, other: &Self) -> bool {
-    self.signature == other.signature
+    self.version == other.version
+      && self.signature == other.signature
       && self.bindings == other.bindings
       && self.code == other.code
       && self.constants == other.constants
@@ -180,13 +81,16 @@ impl Function {
     let (op, a, ..) = crate::bytecode::fields(*self.code.get(pc)?);
     // An eligible entry instruction writes at A or above. Earlier slots
     // can hold locals initialized to nil by the VM on function entry.
-    (self.signature[2] & 4 == 0 && matches!(op, 0..=6 | 10..=21 | 37)).then_some(a)
+    (self.signature[2] & 4 == 0
+      && (matches!(op, 0..=6 | 10 | 11 | 37) || crate::bytecode::is_operator(op)))
+    .then_some(a)
   }
 
   /// Compare executable instructions while allowing a differing suffix that
   /// control flow cannot reach. Callers must also compare Lua number models.
   pub fn differs_only_after_last_reachable_instruction(&self, other: &Self) -> bool {
-    self.signature == other.signature
+    self.version == other.version
+      && self.signature == other.signature
       && self.bindings == other.bindings
       && self.constants == other.constants
       && self.children.len() == other.children.len()
@@ -212,8 +116,35 @@ impl Function {
 pub enum Constant {
   Nil,
   Bool(bool),
-  Number(u64), // original bits, including integer and NaN payloads
+  /// Original lua_Number bits, including NaN payloads.
+  Number(u64),
+  /// Signed lua_Integer value in a Lua 5.3 chunk.
+  Integer(i64),
+  /// A string including its terminating zero, also for Lua 5.3 short strings.
   String(Vec<u8>),
+  /// Lua 5.3 writes a distinct tag for long strings. Its threshold is a
+  /// build option independent of the length prefix in the chunk.
+  LongString(Vec<u8>),
+}
+
+impl Constant {
+  /// Both string kinds use the same in-memory representation.
+  pub fn as_string(&self) -> Option<&[u8]> {
+    match self {
+      Self::String(bytes) | Self::LongString(bytes) => Some(bytes),
+      _ => None,
+    }
+  }
+
+  // A literal constant other than nil or a boolean is always truthy
+  // and takes a constant slot even when used as a condition.
+  pub(crate) fn is_truthy_literal(&self) -> bool {
+    self.is_number() || self.as_string().is_some()
+  }
+
+  pub(crate) fn is_number(&self) -> bool {
+    matches!(self, Self::Integer(_) | Self::Number(_))
+  }
 }
 
 struct Reader<'a> {
@@ -254,6 +185,21 @@ impl<'a> Reader<'a> {
   }
 
   fn string(&mut self) -> Result<Vec<u8>> {
+    if self.version == LuaVersion::Lua53 {
+      let size = match self.byte()? {
+        0 => return Ok(Vec::new()),
+        0xff => {
+          let size = self.unsigned(self.layout.size_t)?;
+          ensure!(size >= 0xff, "invalid extended Lua string length");
+          size
+        }
+        n => u64::from(n),
+      };
+      // The prefix counts a terminator which is absent on the wire.
+      let mut bytes = self.take((size - 1).try_into()?)?.to_vec();
+      bytes.push(0);
+      return Ok(bytes);
+    }
     let n = self.unsigned(self.layout.size_t)?;
     let data = self.take(n.try_into()?)?;
     ensure!(
@@ -274,10 +220,25 @@ impl<'a> Reader<'a> {
     Ok(values)
   }
 
+  fn bindings(&mut self) -> Result<Vec<UpvalueBinding>> {
+    self.list(|r| {
+      Ok(match r.byte()? {
+        0 => UpvalueBinding::Outer(r.byte()?),
+        1 => UpvalueBinding::Stack(r.byte()?),
+        _ => bail!("invalid upvalue binding"),
+      })
+    })
+  }
+
   fn function(&mut self, depth: usize) -> Result<Function> {
     ensure!(depth < 200, "excessive Lua prototype nesting");
     let lua51 = self.version == LuaVersion::Lua51;
-    let mut source = if lua51 { self.string()? } else { Vec::new() };
+    let lua53 = self.version == LuaVersion::Lua53;
+    let mut source = if self.version == LuaVersion::Lua52 {
+      Vec::new()
+    } else {
+      self.string()?
+    };
     let first_line = self.int()?;
     let last_line = self.int()?;
     let mut signature = [0; 4];
@@ -289,33 +250,38 @@ impl<'a> Reader<'a> {
         0 => Constant::Nil,
         1 => Constant::Bool(r.byte()? != 0),
         3 => Constant::Number(r.unsigned(r.layout.number)?),
-        4 => {
+        19 if lua53 => {
+          let width = r.layout.integer.context("missing integer width")?;
+          let shift = 64 - 8 * width;
+          Constant::Integer(((r.unsigned(width)? << shift) as i64) >> shift)
+        }
+        tag @ (4 | 20) if tag == 4 || lua53 => {
           let s = r.string()?;
           ensure!(!s.is_empty(), "null string constant");
-          Constant::String(s)
+          if tag == 4 {
+            Constant::String(s)
+          } else {
+            Constant::LongString(s)
+          }
         }
         t => bail!("unknown constant type {t}"),
       })
     })?;
+    // The 5.3 format moved the bindings before the nested prototypes.
+    let mut bindings = lua53.then(|| self.bindings()).transpose()?;
     let children = self.list(|r| r.function(depth + 1))?;
-    let bindings = if lua51 {
-      None
-    } else {
-      let bindings = self.list(|r| {
-        Ok(match r.byte()? {
-          0 => UpvalueBinding::Outer(r.byte()?),
-          1 => UpvalueBinding::Stack(r.byte()?),
-          _ => bail!("invalid upvalue binding"),
-        })
-      })?;
-      signature[0] = bindings.len().try_into().context("too many upvalues")?;
+    if self.version == LuaVersion::Lua52 {
+      bindings = Some(self.bindings()?);
       source = self.string()?;
-      Some(bindings)
-    };
+    }
+    if let Some(bindings) = &bindings {
+      signature[0] = bindings.len().try_into().context("too many upvalues")?;
+    }
     let lines = self.list(Self::int)?;
     let locals = self.list(|r| Ok((r.string()?, r.int()?, r.int()?)))?;
     let upvalues = self.list(Self::string)?;
     Ok(Function {
+      version: self.version,
       source,
       first_line,
       last_line,
@@ -337,12 +303,10 @@ impl Chunk {
   }
 
   pub fn decode(input: &[u8]) -> Result<Self> {
-    let (layout, version) = Layout::parse_header(input)?;
-    let mut reader = Reader {
-      data: &input[version.header_len()..],
-      layout,
-      version,
-    };
+    let mut reader = Reader::from_header(input)?;
+    let main_upvalues = (reader.version == LuaVersion::Lua53)
+      .then(|| reader.byte())
+      .transpose()?;
     let main = reader
       .function(0)
       .with_context(|| format!("decoding Lua at byte {}", input.len() - reader.data.len()))?;
@@ -351,25 +315,29 @@ impl Chunk {
       "{} trailing bytes in Lua chunk",
       reader.data.len()
     );
-    Ok(Self { layout, main })
+    ensure!(
+      main_upvalues.is_none_or(|n| n == main.signature[0]),
+      "inconsistent main upvalue count"
+    );
+    Ok(Self {
+      layout: reader.layout,
+      main,
+    })
   }
 
   /// Serialize for an explicitly supplied Lua VM layout. Never derive field
   /// sizes from Rust types. Different arithmetic models need a matching VM.
   pub fn encode(&self, target: Layout) -> Result<Vec<u8>> {
-    let data = target.header(self.version());
-    let layout = Layout::parse(&data)?;
+    let mut writer = Writer::with_header(target, self.version())?;
     ensure!(
-      (self.layout.number, self.layout.integral) == (layout.number, layout.integral),
+      self.layout.same_number_model(target),
       "Lua number model differs: chunk {:?}, VM {:?}",
       self.layout,
-      layout
+      target
     );
-    let mut writer = Writer {
-      data,
-      layout,
-      version: self.version(),
-    };
+    if self.version() == LuaVersion::Lua53 {
+      writer.data.push(self.main.signature[0]);
+    }
     writer.function(&self.main)?;
     Ok(writer.data)
   }
@@ -405,14 +373,55 @@ impl Writer {
   }
 
   fn string(&mut self, bytes: &[u8]) -> Result<()> {
-    self.unsigned(self.layout.size_t, bytes.len() as u64)?;
-    self.data.extend_from_slice(bytes);
+    ensure!(
+      bytes.is_empty() || bytes.last() == Some(&0),
+      "unterminated Lua string"
+    );
+    let compact = self.version == LuaVersion::Lua53;
+    if compact && bytes.len() < 0xff {
+      self.data.push(bytes.len() as u8);
+    } else {
+      if compact {
+        self.data.push(0xff);
+      }
+      self.unsigned(self.layout.size_t, bytes.len() as u64)?;
+    }
+    let contents = if compact {
+      bytes.strip_suffix(&[0]).unwrap_or(bytes)
+    } else {
+      bytes
+    };
+    self.data.extend_from_slice(contents);
+    Ok(())
+  }
+
+  fn bindings(&mut self, f: &Function) -> Result<()> {
+    let bindings = f
+      .bindings
+      .as_deref()
+      .context("missing prototype bindings")?;
+    ensure!(
+      bindings.len() == usize::from(f.signature[0]),
+      "inconsistent upvalue count"
+    );
+    self.int(bindings.len() as u64)?;
+    for binding in bindings {
+      self.data.extend(match *binding {
+        UpvalueBinding::Outer(index) => [0, index],
+        UpvalueBinding::Stack(index) => [1, index],
+      });
+    }
     Ok(())
   }
 
   fn function(&mut self, f: &Function) -> Result<()> {
     ensure!(f.version() == self.version, "mixed Lua prototype versions");
-    if self.version == LuaVersion::Lua51 {
+    ensure!(
+      f.bindings.is_some() == self.version.has_bindings(),
+      "inconsistent prototype bindings for Lua {}",
+      self.version
+    );
+    if self.version != LuaVersion::Lua52 {
       self.string(&f.source)?;
     }
     self.int(f.first_line)?;
@@ -433,28 +442,42 @@ impl Writer {
           self.data.push(3);
           self.unsigned(self.layout.number, *bits)?;
         }
-        Constant::String(s) => {
-          self.data.push(4);
+        Constant::Integer(value) => {
+          let width = self
+            .layout
+            .integer
+            .context("integer constant requires Lua 5.3")?;
+          self.data.push(19);
+          let bits = if width == 4 {
+            u64::from(
+              i32::try_from(*value).context("integer constant exceeds target width")? as u32,
+            )
+          } else {
+            *value as u64
+          };
+          self.unsigned(width, bits)?;
+        }
+        Constant::String(s) | Constant::LongString(s) => {
+          ensure!(!s.is_empty(), "null string constant");
+          let long = matches!(constant, Constant::LongString(_));
+          ensure!(
+            !long || self.version == LuaVersion::Lua53,
+            "long string tag requires Lua 5.3"
+          );
+          self.data.push(if long { 20 } else { 4 });
           self.string(s)?;
         }
       }
+    }
+    if self.version == LuaVersion::Lua53 {
+      self.bindings(f)?;
     }
     self.int(f.children.len() as u64)?;
     for child in &f.children {
       self.function(child)?;
     }
-    if let Some(bindings) = &f.bindings {
-      ensure!(
-        bindings.len() == usize::from(f.signature[0]),
-        "inconsistent upvalue count"
-      );
-      self.int(bindings.len() as u64)?;
-      for binding in bindings {
-        self.data.extend(match *binding {
-          UpvalueBinding::Outer(index) => [0, index],
-          UpvalueBinding::Stack(index) => [1, index],
-        });
-      }
+    if self.version == LuaVersion::Lua52 {
+      self.bindings(f)?;
       self.string(&f.source)?;
     }
     self.int(f.lines.len() as u64)?;

@@ -265,7 +265,7 @@ fn prefix_result(
     .rev()
     .copied()
     .map(fields)
-    .take_while(|(op, ..)| (12..=17).contains(op))
+    .take_while(|(op, ..)| crate::bytecode::Arithmetic::decode(*op).is_some())
     .find(|(_, a, ..)| *a == intermediate)?;
   (op == prefix && choose(LayoutChoice::ArithmeticPrefix(intermediate)).is_some())
     .then_some(intermediate)

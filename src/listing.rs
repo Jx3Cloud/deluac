@@ -1,3 +1,4 @@
+use crate::bytecode::normalize::{prototype_opcode, BNOT, IDIV};
 use crate::func::{Chunk, Constant, Function, Layout, LuaVersion, UpvalueBinding};
 use anyhow::{ensure, Context, Result};
 use std::io::Write;
@@ -43,12 +44,22 @@ const OPCODES: [&str; 38] = [
   "VARARG",
 ];
 
-const OPCODES52: [&str; 40] = [
+const PROTOTYPE_OPCODES: [&str; 40] = [
   "MOVE", "LOADK", "LOADKX", "LOADBOOL", "LOADNIL", "GETUPVAL", "GETTABUP", "GETTABLE", "SETTABUP",
   "SETUPVAL", "SETTABLE", "NEWTABLE", "SELF", "ADD", "SUB", "MUL", "DIV", "MOD", "POW", "UNM",
   "NOT", "LEN", "CONCAT", "JMP", "EQ", "LT", "LE", "TEST", "TESTSET", "CALL", "TAILCALL", "RETURN",
   "FORLOOP", "FORPREP", "TFORCALL", "TFORLOOP", "SETLIST", "CLOSURE", "VARARG", "EXTRAARG",
 ];
+
+fn mnemonic(version: LuaVersion, op: usize) -> Option<&'static str> {
+  if version == LuaVersion::Lua51 {
+    return OPCODES.get(op).copied();
+  }
+  match prototype_opcode(version, op)? {
+    op @ IDIV..=BNOT => Some(["IDIV", "BAND", "BOR", "BXOR", "SHL", "SHR", "BNOT"][op - IDIV]),
+    op => PROTOTYPE_OPCODES.get(op).copied(),
+  }
+}
 
 pub(crate) fn quoted(bytes: &[u8]) -> String {
   let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
@@ -98,7 +109,8 @@ pub(crate) fn literal(k: &Constant, layout: Layout) -> String {
   match k {
     Constant::Nil => "nil".into(),
     Constant::Bool(b) => b.to_string(),
-    Constant::String(s) => quoted(s),
+    Constant::String(s) | Constant::LongString(s) => quoted(s),
+    Constant::Integer(n) => n.to_string(),
     Constant::Number(n) if layout.integral => {
       let shift = 64 - 8 * layout.number;
       (((n << shift) as i64) >> shift).to_string()
@@ -114,7 +126,7 @@ pub(crate) fn literal(k: &Constant, layout: Layout) -> String {
       // The shortest round-trip float format uses an exponent for extreme
       // magnitudes. Lua also accepts whole numbers without a fractional part.
       let mut text = format!("{value:?}");
-      if text.ends_with(".0") {
+      if layout.integer.is_none() && text.ends_with(".0") {
         text.truncate(text.len() - 2);
       }
       text
@@ -176,30 +188,29 @@ pub fn listing(chunk: &Chunk, line: Option<u64>, out: &mut impl Write) -> Result
           format!("K{}", v - 256)
         }
       };
-      let lua52 = f.version() == LuaVersion::Lua52;
-      let opcodes: &[&str] = if lua52 { &OPCODES52 } else { &OPCODES };
+      let bound = f.version().has_bindings();
       let mut code = f.code.iter().copied().enumerate();
       while let Some((pc, w)) = code.next() {
         let op = (w & 63) as usize;
-        let mnemonic = *opcodes
-          .get(op)
+        let mnemonic = mnemonic(f.version(), op)
           .with_context(|| format!("unknown opcode {op} in {id} at {pc}"))?;
         let (a, b, c, bx) = ((w >> 6) & 255, w >> 23, (w >> 14) & 511, w >> 14);
         let dest = pc as i64 + 1 + i64::from(bx) - 131071;
         let operands = match mnemonic {
-          "LOADNIL" if lua52 => format!("R{a} R{}", a + b),
-          "MOVE" | "LOADNIL" | "UNM" | "NOT" | "LEN" => format!("R{a} R{b}"),
+          "LOADNIL" if bound => format!("R{a} R{}", a + b),
+          "MOVE" | "LOADNIL" | "UNM" | "BNOT" | "NOT" | "LEN" => format!("R{a} R{b}"),
           "LOADK" | "GETGLOBAL" | "SETGLOBAL" => format!("R{a} K{bx}"),
           "GETUPVAL" | "SETUPVAL" => format!("R{a} U{b}"),
           "GETTABUP" => format!("R{a} U{b} {}", rk(c)),
           "SETTABUP" => format!("U{a} {} {}", rk(b), rk(c)),
           "GETTABLE" | "SELF" => format!("R{a} R{b} {}", rk(c)),
-          "SETTABLE" | "ADD" | "SUB" | "MUL" | "DIV" | "MOD" | "POW" => {
+          "SETTABLE" | "ADD" | "SUB" | "MUL" | "DIV" | "MOD" | "POW" | "IDIV" | "BAND" | "BOR"
+          | "BXOR" | "SHL" | "SHR" => {
             format!("R{a} {} {}", rk(b), rk(c))
           }
           "CONCAT" => format!("R{a} R{b} R{c}"),
-          "JMP" if lua52 && a != 0 => format!("close R{} -> {dest}", a - 1),
-          "TFORLOOP" if lua52 => format!("R{a} -> {dest}"),
+          "JMP" if bound && a != 0 => format!("close R{} -> {dest}", a - 1),
+          "TFORLOOP" if bound => format!("R{a} -> {dest}"),
           "JMP" | "FORLOOP" | "FORPREP" => format!("R{a} -> {dest}"),
           "EQ" | "LT" | "LE" => format!("{a} {} {}", rk(b), rk(c)),
           "TEST" | "TFORCALL" | "TFORLOOP" => format!("R{a} {c}"),
@@ -212,7 +223,7 @@ pub fn listing(chunk: &Chunk, line: Option<u64>, out: &mut impl Write) -> Result
         };
         let source = f.lines.get(pc).map(u64::to_string).unwrap_or_default();
         writeln!(out, "{pc:6} [{source}] {mnemonic:10} {operands}")?;
-        if !lua52 && op == 34 && c == 0 {
+        if !bound && op == 34 && c == 0 {
           let (pc, block) = code.next().context("missing SETLIST block")?;
           writeln!(out, "{pc:6}    BLOCK      {block}")?;
         }

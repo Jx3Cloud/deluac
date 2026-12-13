@@ -93,15 +93,23 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
     }
     let reads = lift.graph.at(self.pc)?.flow.reads;
     let stored = reads.iter().last()?;
-    // Lua 5.2 can use a constant directly in SETTABUP. A global store
-    // that reads a literal from a register before its frame is reused
-    // needs the local even when this is its only read.
-    if lift.f.version() == crate::func::LuaVersion::Lua52
-      && prefix.last()?.literal_initializer() == Some(stored)
-      && matches!(
-        lift.graph.lift(self.pc).ok()?.operation,
-        Operation::Store(Store::Global { .. })
-      )
+    // A literal that fits in SETTABUP needs no temporary. An index
+    // outside the RK range forces a load, so in that case only a frame
+    // above the stored slot can distinguish a local from a temporary.
+    let global_literal = match lift.graph.at(self.pc)?.operation {
+      Operation::Store(Store::Global { .. }) if lift.f.version().uses_environment_upvalue() => {
+        AnalyzeRegisterResult
+          .analyze(prefix.last()?)
+          .filter(|(slot, _)| *slot == stored)
+          .and_then(|(_, value)| match value {
+            Expr::K(index) => Some(*index < 256),
+            Expr::Bool(_) | Expr::Nil => Some(lift.prefers_staged_nil_or_boolean(self.pc)),
+            _ => None,
+          })
+      }
+      _ => None,
+    };
+    if global_literal == Some(true)
       && (AnalyzeReusedOperandFrame {
         base: stored,
         end: self.end,
@@ -111,6 +119,7 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
       return Some(stored);
     }
     let source = match prefix.last()? {
+      _ if global_literal.is_some() => stored,
       Stmt::If(_, yes, no) => {
         let (source, _) = AnalyzeRegisterResult.analyze(yes.as_slice())?;
         let (other, _) = AnalyzeRegisterResult.analyze(no.as_slice())?;
@@ -186,7 +195,7 @@ impl AnalyzeStoredBinding {
     let choice =
       AnalyzeValueRegion::new(&lift.graph, lift.blocks.as_ref()).analyze(start..self.end)?;
     let fallback = lift.graph.lift(choice.fallback.start).ok()?;
-    // Lua 5.1 loads a receiver and then its field. Lua 5.2 can read
+    // Lua 5.1 loads a receiver and then its field. Lua 5.2 and 5.3 read
     // the field of a captured table directly into the choice slot.
     let Operation::Load { destination, value } = fallback.operation else {
       return None;
@@ -227,9 +236,15 @@ impl AnalyzeStoredBinding {
       .find(|&(slot, _)| slot <= receiver)
       .is_some_and(|(slot, value)| {
         slot == receiver
-          && (matches!(value, Expr::Call(.., base) | Expr::Method(.., base) if *base == receiver)
-            || matches!(value, Expr::Field(..))
-              && value.reads() & !Registers::below(receiver) == Registers::EMPTY)
+          && match value {
+            Expr::Call(.., base) | Expr::Method(.., base) => *base == receiver,
+            Expr::Reg(source) | Expr::RetainedLocal(source) => *source < receiver,
+            Expr::Global(_) | Expr::Up(_) => true,
+            // The lookup can replace its own receiver or a wide constant
+            // loaded into the same slot. Higher slots belong to the store.
+            Expr::Field(..) => value.reads() & !Registers::below(receiver + 1) == Registers::EMPTY,
+            _ => false,
+          }
       });
     (initialized || self.initializes_record_above_receiver(lift, receiver))
       && (AnalyzeFrameFrontier {
@@ -701,7 +716,10 @@ impl Lift<'_> {
     // The clear opens a local above the result that the comparison
     // uses to update an older binding.
     join <= end
-      && matches!(self.ins(producer), Some((12..=17, dst, ..)) if dst == result)
+      && self
+        .graph
+        .arithmetic(producer)
+        .is_some_and(|(dst, ..)| dst == result)
       && matches!(self.ins(pc + 1), Some((23..=25, _, left, right, _))
         if (left == result && right < result) || (right == result && left < result))
       && self.plain_jump_target(pc + 2) == Some(join)
@@ -868,7 +886,7 @@ impl Lift<'_> {
       // A single captured binding can own the last block when CLOSE
       // starts at that exact slot, including after reuse of an earlier one.
       let closes_one = closes == slot(base);
-      // Lua 5.2 can give consecutive branch and block exits the same
+      // Lua 5.2 and 5.3 can give branch and block exits the same
       // close level. The inner exit can hide the capture at the join.
       let closes_final_block = (returns_outer
         || results == 1 && next + 1 == end && (closes.count() > 1 || closes_one))

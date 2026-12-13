@@ -118,13 +118,12 @@ impl UseSite {
         self.earlier_effect = true; // the right operand can be skipped
         self.visit(b, level + 1);
       }
-      Field(a, b)
-      | Binary(
-        "==" | "~=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/" | "%" | "^",
-        a,
-        b,
-        _,
-      ) => {
+      Binary("..", a, b, _) => {
+        // CONCAT uses an ordered register range instead of two RK operands.
+        self.visit(a, level + 1);
+        self.visit(b, level + 1)
+      }
+      Field(a, b) | Binary(_, a, b, _) => {
         if let Some(lhs) = self.native_register(a) {
           // A native local used by GETTABLE or an RK operation has no
           // load instruction. It is read after the other operand's setup.
@@ -142,10 +141,6 @@ impl UseSite {
           self.visit(a, level + 1);
           self.visit(b, level + 1);
         }
-      }
-      Binary(_, a, b, _) => {
-        self.visit(a, level + 1);
-        self.visit(b, level + 1)
       }
       Unary(_, a) | Spread(a) | SingleResult(a) => self.visit(a, level + 1),
       Method(f, _, args, _) => {

@@ -48,7 +48,8 @@ impl Plan<&CallFrameInput<'_, '_>> for PlanCapturedCallFrame {
       && lift.plain_jump_target(continuation + 1).is_some_and(
         |target| matches!(lift.ins(target), Some((4 | 5, into, ..)) if into == callee),
       );
-    if results == 1 {
+    let reuses_closed_slot = results == 0 && future_capture == Registers::EMPTY;
+    let require_argument_capture = if results == 1 {
       let next = lift.graph.lift(continuation).ok()?;
       let consumes_result = match next.operation {
         Operation::Test(Test::Truth { register, .. }) => register == callee,
@@ -68,30 +69,35 @@ impl Plan<&CallFrameInput<'_, '_>> for PlanCapturedCallFrame {
         } => source == callee && destination < callee && !lift.live_at(next.end).contains(callee),
         _ => false,
       };
-      if !concatenates_result
-        && !feeds_field
-        && !returns_after_truth_test
-        && (!consumes_result || arguments == 0 || future_capture == Registers::EMPTY)
-      {
-        return None;
+      if !concatenates_result && !feeds_field && !returns_after_truth_test {
+        if arguments == 0 || future_capture == Registers::EMPTY {
+          return None;
+        }
+        // The first closure in a call's arguments can open a lifetime
+        // spanning the result. Fold its complete setup before a later
+        // capture turns an argument slot into a separate local.
+        !consumes_result
+      } else {
+        false
       }
-    }
-    let reuses_closed_slot = results == 0 && future_capture == Registers::EMPTY;
-    let before_guard_or_exit = results == 0
-      && (discarded_call_before_guard_or_exit(
-        lift,
-        instruction.pc,
-        continuation,
-        callee,
-        arguments,
-      ) || discarded_call_before_receiver_chain(
-        lift,
-        instruction.pc,
-        continuation,
-        callee,
-        arguments,
-      ));
-    if results == 0 && arguments == 0 && !reuses_closed_slot && !before_guard_or_exit {
+    } else {
+      !reuses_closed_slot
+        && !discarded_call_before_guard_or_exit(
+          lift,
+          instruction.pc,
+          continuation,
+          callee,
+          arguments,
+        )
+        && !discarded_call_before_receiver_chain(
+          lift,
+          instruction.pc,
+          continuation,
+          callee,
+          arguments,
+        )
+    };
+    if require_argument_capture && arguments == 0 {
       return None;
     }
     // A closure in another region can capture a slot that this call
@@ -105,7 +111,7 @@ impl Plan<&CallFrameInput<'_, '_>> for PlanCapturedCallFrame {
       cells: Registers::EMPTY,
       constants: &lift.f.constants,
       optimization: lift.optimization,
-      require_argument_capture: results == 0 && !reuses_closed_slot && !before_guard_or_exit,
+      require_argument_capture,
     })?;
     let origin = input.origins.operand_at(start)?;
     if lift.has_external_entry(origin.instruction, continuation)

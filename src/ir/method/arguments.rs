@@ -160,9 +160,7 @@ impl Plan<&mut MethodCallInput<'_, '_>> for PlanBranchedMethod {
     let Operand::Constant(key) = input.setup.key else {
       return None;
     };
-    let Constant::String(name) = lift.f.constants.get(key)? else {
-      return None;
-    };
+    let name = lift.f.constants.get(key)?.as_string()?;
     let name = crate::source::field_identifier(lift.f, name)?.to_owned();
     let frame = AnalyzeBranchedMethod {
       base,
@@ -286,7 +284,7 @@ fn numeric_indices(lift: &Lift<'_>, pc: usize) -> Registers {
 fn numeric_expression(value: &Expr, numeric: Registers, constants: &[Constant]) -> bool {
   match value {
     Expr::Reg(register) | Expr::RetainedLocal(register) => numeric.contains(*register),
-    Expr::K(index) => matches!(constants.get(*index), Some(Constant::Number(_))),
+    Expr::K(index) => constants.get(*index).is_some_and(Constant::is_number),
     Expr::Unary(UnaryOp::Minus, value) => numeric_expression(value, numeric, constants),
     Expr::Binary("+" | "-" | "*", left, right, _) => {
       numeric_expression(left, numeric, constants) && numeric_expression(right, numeric, constants)

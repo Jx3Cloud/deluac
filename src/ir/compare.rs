@@ -8,6 +8,7 @@ enum Key<'a> {
   Nil,
   Bool(bool),
   Number(u64),
+  Integer(i64),
   String(&'a [u8]),
 }
 impl<'a> From<&'a Constant> for Key<'a> {
@@ -16,7 +17,8 @@ impl<'a> From<&'a Constant> for Key<'a> {
       Constant::Nil => Self::Nil,
       Constant::Bool(value) => Self::Bool(*value),
       Constant::Number(value) => Self::Number(*value),
-      Constant::String(value) => Self::String(value),
+      Constant::Integer(value) => Self::Integer(*value),
+      Constant::String(value) | Constant::LongString(value) => Self::String(value),
     }
   }
 }
@@ -128,9 +130,7 @@ pub struct IrComparison {
 /// Compare the IR received by the renderer. The resolved comparison uses
 /// constant values and preserves register, scope and capture information.
 pub fn compare_ir(left: &Chunk, right: &Chunk, optimization: OptimizationLevel) -> IrComparison {
-  if left.version() != right.version()
-    || (left.layout.number, left.layout.integral) != (right.layout.number, right.layout.integral)
-  {
+  if left.version() != right.version() || !left.layout.same_number_model(right.layout) {
     return IrComparison {
       first_difference: Some("main".to_owned()),
       ..IrComparison::default()

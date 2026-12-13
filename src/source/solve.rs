@@ -45,10 +45,6 @@ fn has_capture_scope(node: &Node<'_>, path: &str, differences: &HashSet<String>)
       .any(|(index, child)| has_capture_scope(child, &format!("{path}.{index}"), differences))
 }
 
-fn number_model(chunk: &Chunk) -> (u8, bool) {
-  (chunk.layout.number, chunk.layout.integral)
-}
-
 /// Enumerate assignments in order of increasing changes to the default layout.
 fn layouts(sites: usize) -> impl Iterator<Item = Vec<usize>> {
   (1..=sites).flat_map(move |count| {
@@ -96,7 +92,7 @@ pub fn solve_roundtrip_with_encoding(
     attempts: 0,
     solved: false,
   };
-  if number_model(original) != number_model(&result.compiled) {
+  if !original.layout.same_number_model(result.compiled.layout) {
     return Ok(result);
   }
   let differences = differing_functions(&original.main, &result.compiled.main);
@@ -217,7 +213,7 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
       return false;
     };
     if self.original.version() != compiled.version()
-      || number_model(self.original) != number_model(&compiled)
+      || !self.original.layout.same_number_model(compiled.layout)
     {
       return false;
     }

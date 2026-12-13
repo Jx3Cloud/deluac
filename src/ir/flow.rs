@@ -65,7 +65,7 @@ impl Lift<'_> {
         }
         continue;
       }
-      let (op, _, _, c, bx) = self.ins(pc)?;
+      let (op, _, _, c, _) = self.ins(pc)?;
       let next = match op {
         2 if c != 0 => pc + 2,
         22 => local_target(self.target(pc)?),
@@ -84,16 +84,15 @@ impl Lift<'_> {
         }
         29 | 30 => continue, // A returning path cannot reach the continuation.
         31..=33 => return None,
-        34 if c == 0 => pc + 2,
-        36 => pc + 1 + usize::from(self.f.children.get(bx)?.signature[0]),
-        // Count straight-line runs as one step. Stop at the other pending
-        // path even if its entry lies in the middle of this run.
-        // Reading or writing an upvalue field also falls through. Only
-        // LOADKX in the extended instruction set carries an extra word.
-        0..=37 | crate::bytecode::lua52::GETTABUP | crate::bytecode::lua52::SETTABUP => {
-          self.next_control()[pc + 1].min(*pending.first()?)
+        // Count straight-line runs as one step, skipping instruction
+        // payloads. Stop at a pending path even in the middle of a run.
+        _ => {
+          let instruction = self.graph.lift(pc).ok()?;
+          if instruction.exit != Exit::Next {
+            return None;
+          }
+          self.next_control()[instruction.end].min(*pending.first()?)
         }
-        _ => return None,
       };
       if Some(next) == loop_exit {
         continue;
@@ -111,14 +110,11 @@ impl Lift<'_> {
       let end = self.f.code.len();
       let mut next = vec![end; end + 1];
       for pc in (0..end).rev() {
-        let (op, _, _, c, _) = fields(self.f.code[pc]);
-        next[pc] = if matches!(op, 22..=27 | 29..=33 | 36 | crate::bytecode::lua52::LOADKX..)
-          || (op == 2 && c != 0)
-          || (op == 34 && c == 0)
-        {
-          pc
-        } else {
-          next[pc + 1]
+        // Only real instruction starts have a successor. A payload
+        // word may contain any low bits, including a branch opcode.
+        next[pc] = match self.graph.lift(pc) {
+          Ok(instruction) if instruction.exit == Exit::Next => next[instruction.end],
+          _ => pc,
         };
       }
       next
@@ -281,7 +277,8 @@ impl Lift<'_> {
   // Lua can prepare operands above an active local, then patch the
   // expression's destination to that local when it emits the assignment.
   pub(super) fn write_inputs_above(&self, pc: usize, dest: usize) -> Registers {
-    if !matches!(self.ins(pc), Some((0 | 6 | 12..=21, slot, ..)) if slot == dest) {
+    if !matches!(self.ins(pc), Some((op, slot, ..)) if slot == dest && (matches!(op, 0 | 6) || crate::bytecode::is_operator(op)))
+    {
       return Registers::EMPTY;
     }
     self.instruction_flow(pc).map_or(Registers::EMPTY, |flow| {
@@ -700,8 +697,8 @@ impl Lift<'_> {
     // copying an earlier result from its temporary into another local.
     let base = register + 1;
     pc + 1 < end
-      && matches!(self.ins(producer), Some((12..=21, target, ..) | (28, target, _, 2, _))
-        if target == base)
+      && matches!(self.ins(producer), Some((op, target, _, results, _))
+        if target == base && (crate::bytecode::is_operator(op) || op == 28 && results == 2))
       && matches!(self.ins(pc + 1), Some((0, dst, src, ..)) if src == base && dst < register)
       && !self.has_external_entry(producer, pc + 2)
   }
@@ -749,9 +746,8 @@ impl Lift<'_> {
           .value_destination(at)
           .is_none_or(|slot| slot < base)
       })?;
-      let (op, dst, _, _, _) = self.ins(store)?;
-      (matches!(op, 12..=17) && dst < limit && self.write_inputs_above(store, dst).contains(base))
-        .then_some(store + 1)
+      let (dst, ..) = self.graph.arithmetic(store)?;
+      (dst < limit && self.write_inputs_above(store, dst).contains(base)).then_some(store + 1)
     };
     update(start, register)
       .and_then(|next| update(next, base))
@@ -787,7 +783,7 @@ impl Lift<'_> {
       && matches!(self.ins(test), Some((26, tested, _, 1, _)) if tested == operand)
       && self.plain_jump_target(test + 1) == Some(update)
       && matches!(self.ins(test + 2), Some((1, into, ..)) if into == operand)
-      && matches!(self.ins(update), Some((12..=17, into, left, right, _))
+      && matches!(self.graph.arithmetic(update), Some((into, left, right))
         if into == register
           && ((left == register && right == operand) || (right == register && left == operand)))
       && !self.has_external_entry(pc, update + 1)

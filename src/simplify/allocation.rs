@@ -214,7 +214,6 @@ fn lower_test(condition: &Expr, limit: usize, cells: Live) -> bool {
 pub(super) fn uses_only_lower_registers(stmt: &Stmt, limit: usize, cells: Live) -> bool {
   let local = |register| register < limit && !cells.contains(register);
   let rk = |operand: &Expr| lower_rk(operand, limit, cells);
-  let binary_rk = |expr: &Expr, operators: &[&str]| matches!(expr, Binary(op, a, b, _) if operators.contains(op) && rk(a) && rk(b));
   match stmt {
     Stmt::Set(targets, values) => match (targets.as_slice(), values.as_slice()) {
       ([Reg(r)], [value]) if local(*r) => {
@@ -222,7 +221,9 @@ pub(super) fn uses_only_lower_registers(stmt: &Stmt, limit: usize, cells: Live) 
           || matches!(value, Bool(_) | Nil)
           || matches!(value, Field(table, key)
             if matches!(table.as_ref(), Reg(r) | RetainedLocal(r) if local(*r)) && rk(key))
-          || binary_rk(value, &["+", "-", "*", "/", "%", "^"])
+          || value
+            .arithmetic_operands()
+            .is_some_and(|(a, b)| rk(a) && rk(b))
       }
       ([Field(table, key)], [value]) => {
         matches!(table.as_ref(), Reg(r) | RetainedLocal(r) if local(*r)) && rk(key) && rk(value)

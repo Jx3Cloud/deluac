@@ -1,4 +1,4 @@
-use crate::func::{Constant, Function};
+use crate::func::Function;
 use crate::listing::{matches_quoted_bytes, quoted_text};
 use anyhow::{ensure, Context, Result};
 use encoding_rs::{Encoding, GB18030, UTF_8};
@@ -124,7 +124,7 @@ pub fn legacy_path_alternative(path: &str) -> Option<Cow<'_, str>> {
 fn infer(f: &Function) -> (&'static Encoding, &'static Encoding) {
   fn count(f: &Function, utf8: &mut usize, gb18030: &mut usize) {
     for k in &f.constants {
-      let Constant::String(raw) = k else { continue };
+      let Some(raw) = k.as_string() else { continue };
       let bytes = raw.strip_suffix(&[0]).unwrap_or(raw);
       if bytes.is_ascii() {
         continue;

@@ -63,7 +63,17 @@ pub(crate) fn shared_choice(
     let mut suffix = Vec::new();
     logical_terms(extended, operator, &mut whole);
     logical_terms(shared, operator, &mut suffix);
-    let (head, rest) = whole.strip_suffix(suffix.as_slice())?.split_first()?;
+    let (prefix, tail) = whole.split_at_checked(whole.len().checked_sub(suffix.len())?)?;
+    // The independently lifted fallback can prove an existing binding
+    // where the longer path only recorded a register read. Use that
+    // stronger constraint when both paths read the same slot.
+    if !tail.iter().zip(suffix).all(|(&value, fallback)| {
+      value == fallback
+        || matches!((value, fallback), (Expr::Reg(a), Expr::RetainedLocal(b)) if a == b)
+    }) {
+      return None;
+    }
+    let (head, rest) = prefix.split_first()?;
     rest.iter().fold((*head).clone(), |left, right| {
       binary(operator, left, (*right).clone())
     })

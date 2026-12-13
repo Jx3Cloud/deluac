@@ -45,8 +45,7 @@ pub(super) fn keeps_consumed_binding(
       // another update and then a read into a lower local. Inlining
       // would evaluate the whole chain above the live input.
       if settings.branch_inputs.contains(*r)
-        && matches!(value, Binary("+" | "-" | "*" | "/" | "%" | "^", left, ..)
-          if matches!(left.as_ref(), Reg(slot) if slot == r))
+        && matches!(value.arithmetic_operands(), Some((Reg(slot), _)) if slot == r)
         && dst <= r
         && matches!(consumer, Binary(..))
         && consumer.reads().contains(*r)
@@ -88,7 +87,7 @@ fn keeps_result_slot(
       Call(_, _, base) | Method(_, _, _, base) => {
         base > r
           && matches!(next, Stmt::Set(_, values) if matches!(values.as_slice(),
-            [Binary("+" | "-" | "*" | "/" | "%" | "^", ..)]))
+            [value] if value.arithmetic_operands().is_some()))
       }
       Reg(source) => source > r && is_staged_result(remaining, *source, true),
       _ => false,
@@ -492,8 +491,7 @@ fn keeps_slot_for_following_use(
   let field = keep_unused_initializers
     && matches!(value, Field(receiver, key)
       if lower_rk(receiver, *r, cells) && lower_rk(key, *r, cells));
-  let before_arithmetic_use = (field
-    || matches!(value, Binary("+" | "-" | "*" | "/" | "%" | "^", ..)))
+  let before_arithmetic_use = (field || value.arithmetic_operands().is_some())
     && match next {
       Stmt::If(test, ..) => try_register_lifetimes && choice_tests_register(test, *r),
       Stmt::Set(to, from) => matches!((to.as_slice(), from.as_slice()),
@@ -575,7 +573,7 @@ fn retained_across_update(r: usize, value: &Expr, next: &Stmt, following: &[(Stm
     // A statement call starts at the next free slot. For other
     // initializers require an intervening local, since adjacent
     // arithmetic operands can be part of the same expression.
-    Binary("+" | "-" | "*" | "/" | "%" | "^", ..) => {
+    _ if expr.arithmetic_operands().is_some() => {
       (*dst + 1 < r || matches!(later, Stmt::Call { .. }))
         && matches!(value, Binary(..))
         && expr.reads().contains(r)

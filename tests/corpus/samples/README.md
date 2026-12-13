@@ -10,22 +10,23 @@ byte-identical duplicates and files that require syntax beyond Lua 5.1.
 
 The runner decompiles each chunk and recompiles the result with the same compiler release.
 An exact match requires identical function signatures, instructions, constants, child prototypes
-and Lua 5.2 upvalue bindings. The comparison ignores debug metadata.
+and the upvalue bindings stored in Lua 5.2 and 5.3 prototypes. The comparison ignores debug metadata.
 
 | Compiler | Exact by default | Exact with `--solve` |
 | --- | ---: | ---: |
 | Lua 5.1.2 | 10,378 | 10,378 |
 | Lua 5.1.5 | 10,378 | 10,378 |
 | Lua 5.2.4 | 10,378 | 10,378 |
+| Lua 5.3.6 | 10,378 | 10,378 |
 
 All 5,189 files match in both debug and stripped form on each release. The first reconstruction
 matches in every case, so `--solve` performs no additional searches. Separately, decoding and
 serializing each original chunk reproduces its bytes, including any debug information.
 
-All three baselines are empty. Any new executable difference fails the regression check.
-[Lua 5.1.5 baseline](known-differences.json) · [Lua 5.1.2 overrides](known-differences-5.1.2.json) · [Lua 5.2.4 baseline](known-differences-5.2.4.json)
+All four baselines are empty. Any new executable difference fails the regression check.
+[Lua 5.1.5 baseline](known-differences.json) · [Lua 5.1.2 overrides](known-differences-5.1.2.json) · [Lua 5.2.4 baseline](known-differences-5.2.4.json) · [Lua 5.3.6 baseline](known-differences-5.3.6.json)
 
-To reproduce the results, put `luac5.1.2`, `luac5.1` (5.1.5) and `luac5.2` (5.2.4) on `PATH`
+To reproduce the results, put `luac5.1.2`, `luac5.1` (5.1.5), `luac5.2` (5.2.4) and `luac5.3` (5.3.6) on `PATH`
 and run these commands from the repository root.
 
 ```sh

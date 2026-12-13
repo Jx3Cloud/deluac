@@ -184,7 +184,9 @@ fn guard_operand_write(code: &[u32], slot: usize, value: &Expr) -> bool {
     .rev()
     .copied()
     .map(fields)
-    .take_while(|(op, _, _, c, _)| matches!(op, 0..=6 | 11..=21) || *op == 28 && *c == 2)
+    .take_while(|(op, _, _, c, _)| {
+      matches!(op, 0..=6 | 11) || crate::bytecode::is_operator(*op) || *op == 28 && *c == 2
+    })
     .find(|(_, a, ..)| *a == slot);
   match (write, value) {
     (Some((4, _, b, ..)), Expr::Up(up)) => b == *up,

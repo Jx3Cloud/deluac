@@ -1,7 +1,7 @@
 //! Identify the last operand when assigning a local to itself emitted no copy.
 
 use super::order::{ordered_store_source, target_precedes_operand};
-use crate::bytecode::{Operation, RegisterValue, Store};
+use crate::bytecode::{Arity, Operation, RegisterValue, Store, Values};
 use crate::func::{Constant, LuaVersion};
 use crate::ir::constructors::remaining_record_fields;
 use crate::ir::{Expr, Lift, Stmt};
@@ -109,14 +109,16 @@ impl Analyze<(&Lift<'_>, &[Stmt], usize)> for AnalyzeStagedTail {
       return None;
     }
     let first = self.end.checked_sub(count)?;
-    let Operation::Store(store) = lift.graph.at(first)?.operation else {
-      return None;
-    };
-    if let Store::Field { table, .. } = store {
+    let store = lift.graph.at(first)?.operation;
+    if let Operation::Store(Store::Field { table, .. }) = store {
       // Outer keys can fill the RK range before any instruction uses
       // them. Let the constructor keep its outstanding record stores.
-      if remaining_record_fields(&body[..body.len().checked_sub(count)?], table)
-        .is_some_and(|remaining| remaining > 0)
+      if lift
+        .lowering
+        .get()
+        .is_some_and(|schedule| schedule.may_initialize_record(first))
+        || remaining_record_fields(&body[..body.len().checked_sub(count)?], table)
+          .is_some_and(|remaining| remaining > 0)
       {
         return None;
       }
@@ -129,19 +131,30 @@ impl Analyze<(&Lift<'_>, &[Stmt], usize)> for AnalyzeStagedTail {
       // Later reuse above the copy identifies an independent local.
       return (!self.reused || self.first_temporary <= saved).then_some(target);
     }
-    self.verify_direct_operand(lift, first, store)?;
+    self.verify_direct_operand(lift, first, store, count)?;
     Some(target)
   }
 }
 
 impl AnalyzeStagedTail {
-  fn verify_direct_operand(&self, lift: &Lift<'_>, first: usize, store: Store) -> Option<()> {
+  fn verify_direct_operand(
+    &self,
+    lift: &Lift<'_>,
+    first: usize,
+    store: Operation<'_>,
+    count: usize,
+  ) -> Option<()> {
     let top = lift.staged_at(first)?.source;
-    // A normalized Lua 5.2 global is an indexed write through _ENV.
+    // A normalized Lua 5.2 or 5.3 global is an indexed write through _ENV.
     let indexed = match store {
-      Store::Field { .. } | Store::UpvalueField { .. } => true,
-      Store::Global { .. } => lift.f.version() == LuaVersion::Lua52,
-      Store::Upvalue { .. } => false,
+      Operation::Store(Store::Field { .. } | Store::UpvalueField { .. }) => true,
+      Operation::Store(Store::Global { .. }) => lift.f.version().uses_environment_upvalue(),
+      Operation::Store(Store::Upvalue { .. }) => false,
+      Operation::Load {
+        value: RegisterValue::Copy(_),
+        ..
+      } if self.reused && count > 1 => false,
+      _ => return None,
     };
     if first == 0 {
       // Lua 5.1 can omit the initial clear of a fresh nil slot.
@@ -149,8 +162,25 @@ impl AnalyzeStagedTail {
         .then_some(());
     }
     let producer = lift.graph.at(first - 1)?;
-    if !producer.fallthrough_writes()?.contains(top) {
+    // A jump past the load makes the slot a join of distinct values.
+    if !producer.fallthrough_writes()?.contains(top)
+      || lift.has_external_entry(first - 1, first + 1)
+    {
       return None;
+    }
+    if matches!(store, Operation::Load { .. }) {
+      // A scalar can target the last local directly. A separate MOVE
+      // from a reused operand slot means the scalar was not last. Calls
+      // and multiple results always need their own operand frame.
+      return matches!(
+        producer.operation,
+        Operation::Load { .. }
+          | Operation::Vararg(Values {
+            count: Arity::Fixed(1),
+            ..
+          })
+      )
+      .then_some(());
     }
     let direct = match producer.operation {
       Operation::Load {
@@ -165,8 +195,13 @@ impl AnalyzeStagedTail {
         // even if that number already has a small constant index.
         indexed
           && index < 256
-          && (lift.f.version() == LuaVersion::Lua52
-            || matches!(lift.f.constants.get(index), Some(Constant::String(_)))
+          && (lift.f.version() != LuaVersion::Lua51
+            || lift
+              .f
+              .constants
+              .get(index)
+              .and_then(Constant::as_string)
+              .is_some()
             || lift.first_references().rk_full >= self.end
             || index == 255 && lift.first_references().rk_full == first - 1)
       }
@@ -174,15 +209,10 @@ impl AnalyzeStagedTail {
         value: RegisterValue::Boolean(_),
         ..
       }
-      | Operation::Clear { .. } => {
-        // Lua only interns these literals for an indexed write while
-        // another entry would still fit in the RK operand.
-        indexed && lift.first_references().rk_full >= self.end
-      }
+      | Operation::Clear { .. } => indexed && lift.prefers_staged_nil_or_boolean(self.end),
       _ => false,
     };
-    // A jump past the load makes the slot a join of distinct values.
-    (direct && !lift.has_external_entry(first - 1, first + 1)).then_some(())
+    direct.then_some(())
   }
 }
 

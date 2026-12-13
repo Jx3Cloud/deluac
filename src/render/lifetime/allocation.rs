@@ -37,6 +37,11 @@ fn arithmetic_frame(mut value: &Expr) -> Option<usize> {
 
 fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
   if let Stmt::Locals(bindings, body, _) = stmt {
+    // A new lexical block can reuse a slot before evaluating any
+    // calls. The first declaration gives its exact allocation base.
+    if body.first()?.local_initializer() == Some(*bindings) {
+      return bindings.iter().next();
+    }
     let Stmt::Set(_, values) = body.first()? else {
       return None;
     };
@@ -69,12 +74,11 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
     _ => return None,
   }
   match from.as_slice() {
-    // Lua 5.2 fixes CLOSURE at the next free register. In 5.1 it can
+    // Lua 5.2 and 5.3 fix CLOSURE at the next free register. In 5.1 it can
     // write directly to an existing local, but storing the function
     // in a table or upvalue still requires a temporary.
     [Expr::Closure { base, .. }]
-      if n.f.version() == crate::func::LuaVersion::Lua52
-        || !matches!(to.as_slice(), [Expr::Reg(_)]) =>
+      if n.f.version().closure_uses_fresh_slot() || !matches!(to.as_slice(), [Expr::Reg(_)]) =>
     {
       Some(*base)
     }

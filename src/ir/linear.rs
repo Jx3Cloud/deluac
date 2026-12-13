@@ -18,7 +18,7 @@ pub(super) fn field(t: Expr, k: Expr) -> Expr {
 }
 
 // A forward declaration can hold a function that is copied into
-// another local. Lua 5.2 first copies the newly allocated closure
+// another local. Lua 5.2 and 5.3 first copy the new closure
 // down from the next slot. Both writes belong to the original binding.
 fn forwarded_closure(prefix: &[Stmt], source: usize) -> bool {
   let (allocation, prefix) = match prefix {
@@ -115,6 +115,7 @@ impl Lift<'_> {
       RegisterValue::Unary { operator, register } => {
         let operator = match operator {
           Unary::Minus => UnaryOp::Minus,
+          Unary::BitNot => UnaryOp::BitNot,
           Unary::Not if self.optimization == OptimizationLevel::Roundtrip => {
             UnaryOp::MaterializedNot
           }
@@ -531,7 +532,7 @@ impl Lift<'_> {
       && ((b == a && c >= 256) || (c == a && b >= 256))
       && matches!(self.ins(pc - 1), Some((1, dst, _, _, constant))
         if dst == a && constant < 256
-          && matches!(self.f.constants.get(constant), Some(Constant::Number(_))))
+          && self.f.constants.get(constant).is_some_and(Constant::is_number))
       && !self.enters_span_after_start(pc - 1, pc);
     // A preceding arm writes this slot and joins another path at
     // the test. Preserve the update before the arithmetic reads it.
@@ -607,9 +608,7 @@ impl Lift<'_> {
   }
 
   fn field_arithmetic(&self, pc: usize, start: usize, end: usize) -> Option<FieldArithmetic> {
-    let (12..=17, base, left, right, _) = self.ins(pc)? else {
-      return None;
-    };
+    let (base, left, right) = self.graph.arithmetic(pc)?;
     let setup = pc.checked_sub(3)?;
     if setup < start || pc + 1 >= end || left != base || right <= base || right >= 256 {
       return None;

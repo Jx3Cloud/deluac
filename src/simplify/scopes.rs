@@ -465,7 +465,7 @@ fn scope_bindings(slots: Live, kind: &CloseKind) -> Option<Live> {
   }
 }
 
-// Lua 5.2 can thread a branch exit through the enclosing block's close.
+// Lua 5.2 and 5.3 can thread a branch exit through the enclosing block's close.
 // Both jumps then name the lower register. Keep a binding already open
 // on entry (or read before assignment) for the outer close.
 fn separate_arm_close(arm: &mut [Stmt], following: Option<&Stmt>, open: Live, on_break: Live) {
@@ -1225,7 +1225,7 @@ fn remove_implicit_break_closes(body: &mut Vec<Stmt>, bindings: Live) {
 }
 
 // A forward-declared function can be written directly into its local
-// (Lua 5.1) or created one slot above and then copied down (Lua 5.2).
+// (Lua 5.1) or created one slot above and then copied down (Lua 5.2 and 5.3).
 fn closure_assignment_start(prefix: &[Stmt], register: usize) -> Option<usize> {
   let (last, before) = prefix.split_last()?;
   let closure = |stmt: &Stmt, dst| {

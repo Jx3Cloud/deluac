@@ -20,7 +20,7 @@ pub(super) use initializers::{
   AnalyzeAdjacentValueFrames, AnalyzeConditionOperandFrame, AnalyzeReassignedInitializerFrame,
 };
 use paths::{AnalyzeOperandFramePaths, FramePathStep};
-pub(super) use reuse::AnalyzeReusedOperandFrame;
+pub(super) use reuse::{AnalyzeCallContinuation, AnalyzeReusedOperandFrame};
 use std::ops::Range;
 pub(super) use stores::{staged_store, AnalyzeStagedResult, AnalyzeStoreRun, StoreRuns};
 
@@ -72,8 +72,8 @@ impl Analyze<(&Lift<'_>, usize, Range<usize>)> for AnalyzeNilStatementFrame {
       return false;
     };
     // Lua 5.1 can write a subsequent closure directly into the last slot
-    // of a nil declaration. Lua 5.2 stages it above the declaration and
-    // copies it down. Both sequences retain the original clear.
+    // of a nil declaration. Lua 5.2 and 5.3 stage it above the group and
+    // copy it down. Both sequences retain the original clear.
     if matches!(frame.operation, Operation::Closure { target, .. } if target + 1 == base)
       && (slots.len() == 1 || lift.live_at(frame.pc).contains(slots.start))
     {

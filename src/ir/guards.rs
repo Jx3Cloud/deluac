@@ -11,7 +11,7 @@ use super::frames::{
 };
 use super::lowering::{LowerOperandRegion, RegionInput};
 use super::{binary, negate, Condition, Constant, Expr, Lift, OptimizationLevel, Stmt};
-use crate::bytecode::lua52::GETTABUP;
+use crate::bytecode::normalize::GETTABUP;
 use crate::bytecode::{Arity, Comparison, Exit, Operand, Operation, RegisterValue, Store, Test};
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
@@ -939,7 +939,9 @@ impl Lift<'_> {
     // Updating an older local uses no new slot. Look for the first prepared
     // expression, following the else edge if the update ends the first arm.
     let base = match op {
-      12..=17 if source == dest && value >= 256 => self.prepared_value_base(start + 1, end),
+      _ if self.graph.arithmetic(start).is_some() && source == dest && value >= 256 => {
+        self.prepared_value_base(start + 1, end)
+      }
       1 | 2
         if self.optimization == OptimizationLevel::Roundtrip
           && (op == 1 || value == 0)
@@ -988,9 +990,7 @@ impl Lift<'_> {
     let (23..=25, _, left, right, _) = self.ins(test)? else {
       return None;
     };
-    let (12..=17, result, ..) = self.ins(test.checked_sub(1)?)? else {
-      return None;
-    };
+    let (result, ..) = self.graph.arithmetic(test.checked_sub(1)?)?;
     if left != result && right != result {
       return None;
     }
@@ -1255,11 +1255,29 @@ impl Lift<'_> {
   }
 
   fn prepared_base(&self, start: usize, end: usize, staged_stores: bool) -> Option<usize> {
+    // A key beyond the RK range can be loaded into the register
+    // where the lookup will put its result. Treat the pair as one
+    // field access when locating the start of an operand frame.
+    let step = self.graph.at(start)?;
+    let start = match step.operation {
+      Operation::Load {
+        destination,
+        value: RegisterValue::Constant(index),
+      } if index >= 256
+        && step.end < end
+        && matches!(self.ins(step.end), Some((6 | GETTABUP, dst, _, key, _))
+            if dst == destination && key == destination)
+        && !self.has_external_entry(start, step.end + 1) =>
+      {
+        step.end
+      }
+      _ => start,
+    };
     let (first, base, last, ..) = self.ins(start)?;
     self.graph.value_destination(start)?;
     let roundtrip = self.optimization == OptimizationLevel::Roundtrip;
     let computes_value =
-      matches!(first, 12..=21) && !self.graph.at(start)?.flow.reads.contains(base);
+      crate::bytecode::is_operator(first) && !self.graph.at(start)?.flow.reads.contains(base);
     let mut constructor_slots = Registers::EMPTY;
     let mut prepared = if staged_stores && first == 3 {
       range(base, last + 1)
@@ -1587,10 +1605,11 @@ impl Lift<'_> {
           }
           Some((1, dst, _, _, k)) if !jump_on_truthy => {
             dst == register
-              && matches!(
-                self.f.constants.get(k),
-                Some(Constant::Number(_) | Constant::String(_))
-              )
+              && self
+                .f
+                .constants
+                .get(k)
+                .is_some_and(Constant::is_truthy_literal)
           }
           Some((2, dst, 1, 0, _)) if !jump_on_truthy && dst == register => {
             let materialized = matches!(prev.checked_sub(1).and_then(|i| self.ins(i)),

@@ -171,21 +171,6 @@ impl Scope {
   }
 }
 
-fn loop_scopes(mut body: &[Stmt], outer: Registers) -> Vec<(Registers, &[Stmt])> {
-  let mut scopes = Vec::new();
-  let mut locals = Registers::EMPTY;
-  while let Some((Stmt::Locals(slots, inner, end), prefix)) = body.split_last() {
-    if *slots & outer != Registers::EMPTY || *end == crate::ir::LocalScopeEnd::BeforeReuse {
-      break;
-    }
-    scopes.push((locals, prefix));
-    locals = *slots;
-    body = inner;
-  }
-  scopes.push((locals, body));
-  scopes
-}
-
 type BranchArm<'a> = (&'a Condition, &'a [Stmt]);
 
 fn arm_expressions<'a>(arms: Vec<BranchArm<'a>>) -> impl Iterator<Item = (&'a Expr, &'a [Stmt])> {
@@ -211,10 +196,7 @@ fn branch_arms(stmt: &Stmt) -> (Vec<BranchArm<'_>>, &[Stmt]) {
 }
 
 fn arithmetic_opcode(op: &str) -> Option<usize> {
-  ["+", "-", "*", "/", "%", "^"]
-    .iter()
-    .position(|&name| name == op)
-    .map(|i| i + 12)
+  crate::bytecode::Arithmetic::opcode(op)
 }
 
 fn comparison_opcode(op: &str) -> Option<(usize, bool)> {
@@ -389,8 +371,9 @@ impl<'selection> Render<'selection> {
       locals: Registers::below(f.signature[1] as usize),
       planned_initializers: Vec::new(),
       nested_closes,
-      // Lua 5.2 interns zero by its bit pattern, keeping both signs.
-      signed_zero_literal: f.version() == LuaVersion::Lua52,
+      // Only the 5.1 compiler needs a workaround for interning both
+      // signs of zero together. Lua 5.3 can emit UNM for -0.0.
+      signed_zero_literal: f.version() != LuaVersion::Lua51,
     }
   }
   fn line(&mut self, indent: usize, s: &str) {
@@ -404,7 +387,7 @@ impl<'selection> Render<'selection> {
         return Ok(n.into());
       }
     }
-    if node.f.version() == LuaVersion::Lua52 {
+    if node.f.version().uses_environment_upvalue() {
       return Ok(format!(
         "_ENV[{}]",
         lua_literal(
@@ -526,10 +509,11 @@ impl<'selection> Render<'selection> {
       Spread(v) => sub(v)?,
       SingleResult(v) => format!("({})", sub(v)?),
       Unary(op, v) => {
-        let rhs = operand(v, sub(v)?, 7, false);
+        let rhs = operand(v, sub(v)?, UNARY_PRECEDENCE, false);
         match op {
           UnaryOp::Minus if rhs.starts_with('-') => format!("- {rhs}"),
           UnaryOp::Minus => format!("-{rhs}"),
+          UnaryOp::BitNot => format!("~{rhs}"),
           UnaryOp::Not | UnaryOp::MaterializedNot => format!("not {rhs}"),
           UnaryOp::Length => format!("#{rhs}"),
         }
@@ -542,9 +526,9 @@ impl<'selection> Render<'selection> {
         format!("{left} {op} {right}")
       }
       Field(t, k) => {
-        // Parentheses force Lua 5.2 to fetch the upvalue before a computed
+        // Parentheses force the upvalue read to precede a computed
         // key or right-hand side can replace it.
-        let table = if n.f.version() == LuaVersion::Lua52 && matches!(t.as_ref(), Up(_)) {
+        let table = if n.f.version().uses_environment_upvalue() && matches!(t.as_ref(), Up(_)) {
           format!("({})", sub(t)?)
         } else {
           prefix(t, sub(t)?)
@@ -725,8 +709,7 @@ impl<'selection> Render<'selection> {
           && lifetime::has_block_locals(stmt)
       {
         lifetime::PlanDeclarations {
-          statement: stmt,
-          following: &body[index + 1..],
+          body,
           index,
           needed,
           register_count: scope.regs.len(),
@@ -1187,7 +1170,7 @@ impl<'selection> Render<'selection> {
       // A neutral alternative keeps the literal's load and jump sense.
       if self.optimization == OptimizationLevel::Roundtrip
         && !jump_on_truth
-        && matches!(value.as_ref(), Expr::K(index) if matches!(n.f.constants.get(*index), Some(Constant::Number(_) | Constant::String(_))))
+        && matches!(value.as_ref(), Expr::K(index) if n.f.constants.get(*index).is_some_and(Constant::is_truthy_literal))
       {
         let literal = self.expr(value, n, s, id, d)?;
         return Ok(format!("not ({literal} or false)"));
@@ -1197,7 +1180,12 @@ impl<'selection> Render<'selection> {
       // Lua's conditional emitter absorbs the last NOT into TEST. Give it
       // a second NOT, then invert the test's jump list with a neutral operand
       // so the expression still has the truth value of the original NOT.
-      let value = operand(value, self.expr(value, n, s, id, d)?, 7, false);
+      let value = operand(
+        value,
+        self.expr(value, n, s, id, d)?,
+        UNARY_PRECEDENCE,
+        false,
+      );
       let neutral = if jump_on_truth {
         "and true"
       } else {
@@ -1968,10 +1956,10 @@ impl<'selection> Render<'selection> {
         self.line(level, "while true do");
         self.block(setup, n, s, id, level + 1)?;
         let test = match test {
-          // Lua 5.2 emits a direct branch for a break. Invert each
+          // Lua 5.2 and 5.3 branch directly to a break. Invert each
           // term so the last operand can feed that jump without NOT.
           loops::ExitTest::ContinueWhen(condition @ Expr::Binary("and" | "or", ..))
-            if n.f.version() == LuaVersion::Lua52 =>
+            if n.f.version().branches_to_break() =>
           {
             self.condition(
               &crate::ir::invert_guard(condition.clone()),
@@ -2060,25 +2048,31 @@ fn params(n: &Node, s: &Scope) -> String {
 }
 fn key<'a>(n: &'a Node, k: &Expr) -> Option<&'a str> {
   let Expr::K(i) = k else { return None };
-  let Constant::String(s) = n.f.constants.get(*i)? else {
-    return None;
-  };
+  let s = n.f.constants.get(*i)?.as_string()?;
   crate::source::field_identifier(n.f, s)
 }
+// Lua 5.3 inserts bitwise operators between comparisons and concatenation.
+// The relative order of the earlier dialects' operators stays the same.
+const UNARY_PRECEDENCE: u8 = 11;
+
 fn precedence(e: &Expr) -> u8 {
   match e {
     Expr::Binary(op, _, _, _) => match *op {
       "or" => 1,
       "and" => 2,
       "==" | "~=" | "<" | "<=" | ">" | ">=" => 3,
-      ".." => 4,
-      "+" | "-" => 5,
-      "*" | "/" | "%" => 6,
-      "^" => 8,
+      "|" => 4,
+      "~" => 5,
+      "&" => 6,
+      "<<" | ">>" => 7,
+      ".." => 8,
+      "+" | "-" => 9,
+      "*" | "/" | "//" | "%" => 10,
+      "^" => 12,
       _ => unreachable!(),
     },
-    Expr::Unary(..) => 7,
-    _ => 9,
+    Expr::Unary(..) => UNARY_PRECEDENCE,
+    _ => 13,
   }
 }
 fn binary_operands(op: &str, prec: u8) -> ((u8, bool), (u8, bool)) {
@@ -2086,7 +2080,7 @@ fn binary_operands(op: &str, prec: u8) -> ((u8, bool), (u8, bool)) {
   (
     (prec, right_assoc || prec == 3),
     (
-      if op == "^" { 7 } else { prec },
+      if op == "^" { UNARY_PRECEDENCE } else { prec },
       !right_assoc && !matches!(op, "and" | "or"),
     ),
   )
@@ -2100,7 +2094,7 @@ fn operand(e: &Expr, text: String, level: u8, group_equal: bool) -> String {
   // The VM stores negative numbers as constants. In source the minus is
   // a unary operator, so e.g. a negative base must be grouped before '^'.
   let child = if matches!(e, Expr::K(_)) && text.starts_with('-') {
-    7
+    UNARY_PRECEDENCE
   } else {
     precedence(e)
   };
@@ -2127,7 +2121,7 @@ pub(super) fn fits_expression(value: &Expr) -> bool {
     let grouped = |value: &Expr, (level, same)| {
       // A negative numeric constant can render as a unary expression.
       let prec = if matches!(value, Expr::K(_)) {
-        7
+        UNARY_PRECEDENCE
       } else {
         precedence(value)
       };
@@ -2148,7 +2142,7 @@ pub(super) fn fits_expression(value: &Expr) -> bool {
             child(right, 1 + grouped(right, r))
           }
       }
-      Expr::Unary(_, value) => child(value, 1 + grouped(value, (7, false))),
+      Expr::Unary(_, value) => child(value, 1 + grouped(value, (UNARY_PRECEDENCE, false))),
       Expr::Field(receiver, key) => {
         child(receiver, usize::from(!is_prefix(receiver))) && child(key, 1)
       }
@@ -2317,13 +2311,13 @@ pub(super) fn write_node(
   };
   r.factories(root, "0", false)?;
   let factories = std::mem::take(&mut r.out);
-  let lua52 = root.f.version() == LuaVersion::Lua52;
-  let has_environment = lua52 && root.f.signature[0] == 1;
+  let uses_env = root.f.version().uses_environment_upvalue();
+  let environment = root.f.environment_slot();
   if root.body.is_some() {
     let mut taken = reserved_names(root);
     let up = (0..root.f.signature[0])
       .map(|i| {
-        if has_environment {
+        if Some(usize::from(i)) == environment {
           "_ENV".to_owned()
         } else {
           allocate(format!("upvalue{}", i + 1), &mut taken)
@@ -2336,8 +2330,9 @@ pub(super) fn write_node(
       up.iter().cloned().map(Binding::Value).collect(),
       wrapper && compatibility_arg(root),
     );
-    if !up.is_empty() && !has_environment {
-      r.line(0, &format!("local {}", up.join(", ")))
+    let unbound = &up[usize::from(environment.is_some())..];
+    if !unbound.is_empty() {
+      r.line(0, &format!("local {}", unbound.join(", ")))
     }
     if wrapper {
       r.line(
@@ -2356,7 +2351,7 @@ pub(super) fn write_node(
     r.env = true;
     let cells = (0..root.f.signature[0])
       .map(|i| {
-        if has_environment {
+        if Some(usize::from(i)) == environment {
           "[0] = H.reference(function() return _ENV end, function(v) _ENV = v end)".to_owned()
         } else {
           format!("[{i}] = {{{{}}, 1}}")
@@ -2373,7 +2368,7 @@ pub(super) fn write_node(
     writeln!(out, "local __lua_select = select")?;
   }
   if r.env || r.helpers {
-    if lua52 {
+    if uses_env {
       writeln!(out, "local function __lua_env() return _ENV end")?;
     } else {
       writeln!(out, "local __lua_env = getfenv")?;
@@ -2401,7 +2396,7 @@ end
     encoding.output.write(out, &factories)?;
     // Isolate helper locals from script globals such as 'type' and 'unpack'.
     writeln!(out, "do")?;
-    if lua52 {
+    if uses_env {
       writeln!(
         out,
         "local unpack, select, rawset = table.unpack, select, rawset"
@@ -2417,6 +2412,9 @@ end
       )?;
     }
     out.write_all(include_bytes!("source_runtime.lua"))?;
+    if root.f.version() == LuaVersion::Lua53 {
+      out.write_all(include_bytes!("source/numeric_for.lua"))?;
+    }
     writeln!(out, "end\n")?;
   }
   encoding.output.write(out, &r.out)?;

@@ -11,7 +11,7 @@ use deluac::{func::Chunk, listing::listing};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
-/// Disassemble a Lua 5.1 or 5.2 chunk or reconstruct source from local scripts.
+/// Disassemble a Lua 5.1, 5.2 or 5.3 chunk or reconstruct source from local scripts.
 #[derive(Parser)]
 #[command(version)]
 #[command(group(clap::ArgGroup::new("reconstruction").args(["source", "roundtrip"])))]
@@ -158,7 +158,7 @@ fn write_source(
   solve: bool,
 ) -> Result<()> {
   let Some(compiler) = compilers.for_chunk(chunk)? else {
-    ensure!(!solve, "{}", roundtrip::MISSING_COMPILER);
+    ensure!(!solve, "{}", roundtrip::missing_compiler(chunk.version()));
     return deluac::source::write_unverified_source(chunk, out, optimization, encoding);
   };
   let label = compiler.label();

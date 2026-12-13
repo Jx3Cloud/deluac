@@ -129,19 +129,18 @@ fn arithmetic_closure_start(body: &[Stmt], capture: usize, pins: Live) -> Option
   else {
     return None;
   };
-  let (Reg(base), Binary("+" | "-" | "*" | "/" | "%" | "^", left, right, _)) =
-    single_store(body.get(capture + 1)?)?
-  else {
+  let (Reg(base), value) = single_store(body.get(capture + 1)?)? else {
     return None;
   };
+  let (left, right) = value.arithmetic_operands()?;
   let (Field(table, key), Reg(stored)) = single_store(body.get(capture + 2)?)? else {
     return None;
   };
   if base != stored
     || closure != allocation
     || *closure != *base + 1
-    || !matches!(&**left, Reg(r) if r == base)
-    || !matches!(&**right, Reg(r) if r == closure)
+    || !matches!(left, Reg(r) if r == base)
+    || !matches!(right, Reg(r) if r == closure)
     || !matches!(&**table, Reg(r) | RetainedLocal(r) if r < base)
     || !matches!(&**key, K(_))
     || pins & !Live::below(*base) != Live::EMPTY

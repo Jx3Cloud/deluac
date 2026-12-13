@@ -6,7 +6,6 @@ use super::linear::field;
 use super::lowering::RegionBounds;
 use super::{entry_method_setup, regs, retain_local_operand, rk, Expr, Lift, Stmt};
 use crate::bytecode::{Arity, Operand, Operation, RegisterValue, Values};
-use crate::func::Constant;
 use crate::pass::{Plan, Transform};
 use crate::registers::{range, Registers};
 use Expr::Reg;
@@ -31,9 +30,7 @@ impl MethodSetup {
     else {
       return None;
     };
-    let Constant::String(bytes) = lift.f.constants.get(name)? else {
-      return None;
-    };
+    let bytes = lift.f.constants.get(name)?.as_string()?;
     crate::source::field_identifier(lift.f, bytes)?;
     // A method name outside the RK constant range is loaded immediately
     // above SELF's two reserved slots. The argument frame can reuse it.
@@ -125,9 +122,7 @@ impl PlanMethodCall {
     {
       return None;
     }
-    let Constant::String(name) = lift.f.constants.get(key)? else {
-      return None;
-    };
+    let name = lift.f.constants.get(key)?.as_string()?;
     let name = crate::source::field_identifier(lift.f, name)?.to_owned();
     let call_pc = (start + 1..input.bounds.end.min(start + 32)).find(|&pc| {
       lift

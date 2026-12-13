@@ -1,8 +1,9 @@
 //! Partition decoded instructions into ordered blocks and standalone transfers.
 
 use super::super::{local_layout::AnalyzeIteratorLocals, Lift};
-use crate::bytecode::{BlockInstruction, Exit, Operation};
+use crate::bytecode::{BlockInstruction, Exit, Instruction, Operand, Operation, Store};
 use crate::pass::Analyze;
+use crate::registers::{slot, Registers};
 
 #[derive(Clone, Copy)]
 pub(super) struct ScheduledInstruction<'code> {
@@ -22,6 +23,7 @@ struct Position {
   group: usize,
   offset: usize,
   loop_entry: bool,
+  record_store: bool,
 }
 
 pub(in crate::ir) struct LoweringSchedule<'code> {
@@ -30,6 +32,14 @@ pub(in crate::ir) struct LoweringSchedule<'code> {
 }
 
 impl<'code> LoweringSchedule<'code> {
+  pub(in crate::ir) fn may_initialize_record(&self, pc: usize) -> bool {
+    self
+      .positions
+      .get(pc)
+      .and_then(Option::as_ref)
+      .is_some_and(|position| position.record_store)
+  }
+
   pub(super) fn group_at(&self, pc: usize) -> Option<(&Group<'code>, usize, bool)> {
     let position = self.positions.get(pc)?.as_ref()?;
     Some((
@@ -37,6 +47,51 @@ impl<'code> LoweringSchedule<'code> {
       position.offset,
       position.loop_entry,
     ))
+  }
+}
+
+// NEWTABLE's record count is an upper bound. Carry it through a
+// straight-line run so large or nested constructors do not require
+// searching back through every earlier field for each store.
+struct PendingRecords {
+  active: Registers,
+  remaining: [u64; 256],
+}
+
+impl PendingRecords {
+  fn advance(&mut self, step: &Instruction, boundary: bool) -> bool {
+    if boundary {
+      self.active = Registers::EMPTY;
+    }
+    let mut used = step.flow.reads | step.possible_writes();
+    let mut field = false;
+    match step.operation {
+      Operation::NewTable {
+        target,
+        record_capacity,
+      } if record_capacity > 0 => {
+        self.remaining[target] = record_capacity;
+        self.active |= slot(target);
+        used &= !slot(target);
+      }
+      Operation::Store(Store::Field { table, key, value })
+        if self.active.contains(table)
+          && key != Operand::Register(table)
+          && value != Operand::Register(table) =>
+      {
+        field = true;
+        self.remaining[table] -= 1;
+        if self.remaining[table] > 0 {
+          used &= !slot(table);
+        }
+      }
+      Operation::List(batch) => used &= !slot(batch.table),
+      _ => {}
+    }
+    // An overwritten register or a table read outside its constructor
+    // no longer owns an outstanding record count.
+    self.active &= !used;
+    field
   }
 }
 
@@ -51,11 +106,17 @@ impl<'code> Analyze<&Lift<'code>> for AnalyzeLoweringSchedule {
     let heads = lift.loop_headers();
     let mut groups = Vec::new();
     let mut positions = vec![None; lift.f.code.len()];
-    for (pc, _) in lift.graph.iter() {
+    let mut records = PendingRecords {
+      active: Registers::EMPTY,
+      remaining: [0; 256],
+    };
+    for (pc, step) in lift.graph.iter() {
       let Ok(instruction) = lift.graph.lift(pc) else {
         continue;
       };
       let loop_entry = heads.contains_key(&pc) || lift.loop_regions.contains_key(&pc);
+      let boundary = loop_entry || starts.contains(&pc);
+      let record_store = records.advance(step, boundary);
       let entry = ScheduledInstruction {
         instruction,
         structured_operands: instruction.has_structured_operands(lift.f),
@@ -79,12 +140,13 @@ impl<'code> Analyze<&Lift<'code>> for AnalyzeLoweringSchedule {
           group: groups.len(),
           offset: 0,
           loop_entry,
+          record_store,
         });
         groups.push(Group::Transfer(entry));
         continue;
       }
       let group_index = groups.len();
-      if !loop_entry && !starts.contains(&pc) {
+      if !boundary {
         if let Some(Group::Linear(run)) = groups.last_mut() {
           if run
             .last()
@@ -94,6 +156,7 @@ impl<'code> Analyze<&Lift<'code>> for AnalyzeLoweringSchedule {
               group: group_index - 1,
               offset: run.len(),
               loop_entry,
+              record_store,
             });
             run.push(entry);
             continue;
@@ -104,6 +167,7 @@ impl<'code> Analyze<&Lift<'code>> for AnalyzeLoweringSchedule {
         group: groups.len(),
         offset: 0,
         loop_entry,
+        record_store,
       });
       groups.push(Group::Linear(vec![entry]));
     }
@@ -123,6 +187,29 @@ mod tests {
   use anyhow::{Context, Result};
   use mlua::Lua;
   use std::rc::Rc;
+
+  #[test]
+  fn nested_list_batches_preserve_the_outer_record_count() -> Result<()> {
+    let numbers = (0..263)
+      .map(|n| n.to_string())
+      .collect::<Vec<_>>()
+      .join(",");
+    let source = format!(
+      "local t = {{numbers = {{{numbers}}}, ready = true, done = false}}; t.more = 1; return t"
+    );
+    let bytes = Lua::new().load(source).into_function()?.dump(true);
+    let chunk = Chunk::decode(&bytes)?;
+    let lift = Lift::new(&chunk.main, OptimizationLevel::Roundtrip);
+    let schedule = AnalyzeLoweringSchedule.analyze(&lift);
+    let fields = lift
+      .graph
+      .iter()
+      .filter(|(_, step)| matches!(step.operation, Operation::Store(Store::Field { .. })))
+      .map(|(pc, _)| schedule.may_initialize_record(pc))
+      .collect::<Vec<_>>();
+    assert_eq!(fields, [true, true, true, false]);
+    Ok(())
+  }
 
   #[test]
   fn bounded_lowering_can_resume_inside_a_linear_run() -> Result<()> {

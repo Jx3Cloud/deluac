@@ -10,6 +10,7 @@ use std::collections::HashSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UnaryOp {
   Minus,
+  BitNot,
   Not,
   Length,
   // A NOT instruction negates a value. Its result can feed a separate test.
@@ -360,7 +361,16 @@ impl Node<'_> {
 }
 
 impl Expr {
-  // Both supported bytecode formats use nine-bit RK operands. Only
+  pub(crate) fn arithmetic_operands(&self) -> Option<(&Expr, &Expr)> {
+    match self {
+      Expr::Binary(op, left, right, _) if crate::bytecode::Arithmetic::opcode(op).is_some() => {
+        Some((left, right))
+      }
+      _ => None,
+    }
+  }
+
+  // All supported bytecode formats use nine-bit RK operands. Only
   // indexed constants can be immediate. A folded LOADBOOL or LOADNIL
   // literal came from a register even if its value looks constant.
   pub(crate) fn as_rk(&self) -> Option<Operand> {

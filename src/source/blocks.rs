@@ -1,10 +1,10 @@
 //! Emit the register-based Lua fallback from lifted bytecode blocks.
 use super::{identifier, lua_literal, LiteralEncoding};
 use crate::bytecode::{
-  Arity, BlockInstruction, Capture, Exit, InstructionGraph, ListBatch, Operand, Operation,
-  RegisterValue, Store, Test, Unary, Values,
+  Arithmetic, Arity, BlockInstruction, Capture, Exit, InstructionGraph, ListBatch, Operand,
+  Operation, RegisterValue, Store, Test, Unary, Values,
 };
-use crate::func::{Constant, Function, Layout};
+use crate::func::{Constant, Function, Layout, LuaVersion};
 use crate::listing::quoted;
 use anyhow::{bail, ensure, Context, Result};
 use std::io::Write;
@@ -57,7 +57,7 @@ impl BlockRenderer<'_> {
   }
 
   fn global(&self, i: usize) -> Result<String> {
-    let Some(Constant::String(s)) = self.function.constants.get(i) else {
+    let Some(s) = self.function.constants.get(i).and_then(Constant::as_string) else {
       bail!("expected string global K{i} in {}", self.id)
     };
     // A Lua module may replace the current environment partway through a block.
@@ -87,7 +87,12 @@ impl BlockRenderer<'_> {
 
   fn field(&self, base: usize, key: Operand) -> Result<String> {
     if let Operand::Constant(index) = key {
-      if let Some(Constant::String(name)) = self.function.constants.get(index) {
+      if let Some(name) = self
+        .function
+        .constants
+        .get(index)
+        .and_then(Constant::as_string)
+      {
         if let Some(name) = super::field_identifier(self.function, name) {
           return Ok(format!("r[{base}].{name}"));
         }
@@ -111,15 +116,19 @@ impl BlockRenderer<'_> {
         operator,
         left,
         right,
-      } => format!(
-        "{} {} {}",
-        self.operand(left)?,
-        operator.symbol(),
-        self.operand(right)?
-      ),
+      } => {
+        let mut left = self.operand(left)?;
+        // Negative constants acquire a unary minus in source. Power
+        // binds more tightly than this sign, even in the block fallback.
+        if operator == Arithmetic::Power && left.starts_with('-') {
+          left = format!("({left})");
+        }
+        format!("{left} {} {}", operator.symbol(), self.operand(right)?)
+      }
       RegisterValue::Unary { operator, register } => {
         let prefix = match operator {
           Unary::Minus => "-",
+          Unary::BitNot => "~",
           Unary::Not => "not ",
           Unary::Length => "#",
         };
@@ -218,6 +227,12 @@ impl BlockRenderer<'_> {
             choose(format!("{prefix}r[{register}]"), taken, skipped)
           }
         }
+      }
+      Operation::ForPrepare(base) if self.function.version() == LuaVersion::Lua53 => {
+        let limit = base + 1;
+        let step = base + 2;
+        let target = dest()?;
+        format!("r[{base}], r[{limit}], r[{step}] = H.forprep(r[{base}], r[{limit}], r[{step}])\n    return {target}")
       }
       Operation::ForPrepare(base) => {
         let step = base + 2;

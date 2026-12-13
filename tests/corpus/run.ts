@@ -5,17 +5,24 @@ import { assignmentSamples } from "./generated/assignments";
 import { generatedSamples } from "./generated/cases";
 import generatedLua512Differences from "./generated/known-differences-5.1.2.json";
 import generatedLua524Differences from "./generated/known-differences-5.2.4.json";
+import generatedLua536Differences from "./generated/known-differences-5.3.6.json";
 import generatedDifferences from "./generated/known-differences.json";
 import { differenceKinds, readRoundtripRows, type DifferenceCounts } from "../../tools/roundtrip-report";
 import sampleLua512Differences from "./samples/known-differences-5.1.2.json";
 import sampleLua524Differences from "./samples/known-differences-5.2.4.json";
+import sampleLua536Differences from "./samples/known-differences-5.3.6.json";
 import sampleDifferences from "./samples/known-differences.json";
 
 const project = resolve(import.meta.dir, "../..");
 const working = join(project, "target/corpus");
 const sampleDirectory = join(import.meta.dir, "samples");
 const defaultLuaVersion = "5.1.5";
-const compilers = { "5.1.2": "luac5.1.2", "5.1.5": "luac5.1", "5.2.4": "luac5.2" };
+const compilers = {
+  "5.1.2": "luac5.1.2",
+  "5.1.5": "luac5.1",
+  "5.2.4": "luac5.2",
+  "5.3.6": "luac5.3",
+};
 
 type Differences = {
   prototypes: string[];
@@ -44,9 +51,13 @@ function readBaseline(groups: DifferenceGroup[]) {
 }
 
 function sampleBaseline(corpus: SourceCorpus, version: LuaVersion) {
-  const baseline = version === "5.2.4"
-    ? readBaseline(corpus === "generated" ? generatedLua524Differences : sampleLua524Differences)
-    : readBaseline(corpus === "generated" ? generatedDifferences : sampleDifferences);
+  const baselines = {
+    "5.1.2": { generated: generatedDifferences, luarocks: sampleDifferences },
+    "5.1.5": { generated: generatedDifferences, luarocks: sampleDifferences },
+    "5.2.4": { generated: generatedLua524Differences, luarocks: sampleLua524Differences },
+    "5.3.6": { generated: generatedLua536Differences, luarocks: sampleLua536Differences },
+  };
+  const baseline = readBaseline(baselines[version][corpus]);
   if (version === "5.1.2") {
     const overrides = readBaseline(corpus === "generated" ? generatedLua512Differences : sampleLua512Differences);
     for (const [path, differences] of overrides) baseline.set(path, differences);
@@ -185,8 +196,8 @@ async function runFixtures() {
   if (exit !== 0) throw new Error(`Fixture tests exited with status ${exit}`);
 }
 
-const usage = `bun tests/corpus/run.ts <luarocks|generated|all> [--lua-version 5.1.2|5.1.5|5.2.4|all] [--luac PROGRAM] [--solve]
-bun tests/corpus/run.ts generated --seed UINT32 [--lua-version 5.1.2|5.1.5|5.2.4|all] [--luac PROGRAM] [--solve]
+const usage = `bun tests/corpus/run.ts <luarocks|generated|all> [--lua-version ${Object.keys(compilers).join("|")}|all] [--luac PROGRAM] [--solve]
+bun tests/corpus/run.ts generated --seed UINT32 [--lua-version ${Object.keys(compilers).join("|")}|all] [--luac PROGRAM] [--solve]
 bun tests/corpus/run.ts fixtures
 bun tests/corpus/run.ts bytecode PATH [--luac PROGRAM] [--baseline REPORT.jsonl] [--solve]`;
 
@@ -254,7 +265,7 @@ async function main() {
     if (!sourceCompiler) throw new Error(`Could not find ${sourceProgram}. Set --luac to a Lua ${version} compiler.`);
     const probe = Bun.spawnSync([sourceCompiler, "-v"]);
     const banner = probe.stdout.toString() + probe.stderr.toString();
-    const detectedVersion = banner.match(/\bLua (5\.[12]\.\d+)\b/)?.[1];
+    const detectedVersion = banner.match(/\bLua (5\.[123]\.\d+)\b/)?.[1];
     if (!probe.success || detectedVersion !== version) {
       throw new Error(`Expected Lua ${version} from ${sourceCompiler}. Set --luac to a matching compiler.`);
     }

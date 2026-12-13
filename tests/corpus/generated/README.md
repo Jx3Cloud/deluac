@@ -11,8 +11,9 @@ The generator produces 4,737 cases that vary short-circuit guards, assignments, 
 | Lua 5.1.2 | 9,474 | 9,474 |
 | Lua 5.1.5 | 9,474 | 9,474 |
 | Lua 5.2.4 | 9,474 | 9,474 |
+| Lua 5.3.6 | 9,474 | 9,474 |
 
-All three baselines are empty. Every chunk must decode and serialize byte for byte and reproduce the executable bytecode on recompilation. The runner checks the [Lua 5.1.2 overrides](known-differences-5.1.2.json) and the [Lua 5.2.4 baseline](known-differences-5.2.4.json) separately.
+All four baselines are empty. Every chunk must decode and serialize byte for byte and reproduce the executable bytecode on recompilation. The runner checks the [Lua 5.1.2 overrides](known-differences-5.1.2.json), [Lua 5.2.4 baseline](known-differences-5.2.4.json) and [Lua 5.3.6 baseline](known-differences-5.3.6.json) separately.
 
 ## Seeded assignment checks
 
@@ -25,7 +26,7 @@ bun tests/corpus/run.ts generated --seed 20261214 --lua-version all --solve
 
 The [assignment generator](assignments.ts) produces 1,500 distinct programs per seed. It varies the number of destinations, address expressions, short-circuit choices, calls, missing operands, varargs and surrounding scopes. Each compiler must reproduce all 3,000 debug and stripped chunks exactly. The fixed suite and its reports stay unchanged.
 
-Seeded reports use `target/corpus/assignments-<seed>.jsonl` for Lua 5.1.5. The other compilers append `-5.1.2` or `-5.2.4` before the extension. Runs with `--solve` append `-solved`.
+Seeded reports use `target/corpus/assignments-<seed>.jsonl` for Lua 5.1.5. The other compilers append `-5.1.2`, `-5.2.4` or `-5.3.6` before the extension. Runs with `--solve` append `-solved`.
 
 The last number in a report path is the one-based program number. To print program 53 for the seed above, run
 

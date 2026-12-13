@@ -16,8 +16,9 @@ impl Chunk {
   /// must agree. Debug information and unreferenced constants are outside this
   /// comparison.
   pub fn matches_after_resolving_references(&self, other: &Self) -> bool {
-    self.main.bindings == other.main.bindings
-      && (self.layout.number, self.layout.integral) == (other.layout.number, other.layout.integral)
+    self.version() == other.version()
+      && self.main.bindings == other.main.bindings
+      && self.layout.same_number_model(other.layout)
       && match_prototype(&self.main, &other.main, &identity_bindings(&self.main)).is_some()
   }
 }
@@ -28,7 +29,8 @@ fn identity_bindings(function: &Function) -> Vec<usize> {
 
 fn match_prototype(left: &Function, right: &Function, upvalues: &[usize]) -> Option<()> {
   let len = left.code.len();
-  if left.signature != right.signature
+  if left.version() != right.version()
+    || left.signature != right.signature
     || len == 0
     || len != right.code.len()
     || left.children.len() != right.children.len()
@@ -43,11 +45,11 @@ fn match_prototype(left: &Function, right: &Function, upvalues: &[usize]) -> Opt
     upvalues,
   };
   let mut child_maps = vec![None; left.children.len()];
-  if left.version() == LuaVersion::Lua52 {
-    // Compare the original 5.2 positions, before expanding jumps and closures.
+  if left.version().has_bindings() {
+    // Compare the original word positions, before expanding jumps and closures.
     for (pc, (&a, &b)) in left.code.iter().zip(&right.code).enumerate() {
       let loadkx = pc > 0 && left.code[pc - 1] & 63 == 2;
-      if !references.matches_lua52_word(a, b, loadkx) {
+      if !references.matches_prototype_word(left.version(), a, b, loadkx) {
         return None;
       }
     }
@@ -206,12 +208,22 @@ struct References<'a> {
 }
 
 impl References<'_> {
-  fn matches_lua52_word(&self, left: u32, right: u32, loadkx: bool) -> bool {
+  fn matches_prototype_word(
+    &self,
+    version: LuaVersion,
+    left: u32,
+    right: u32,
+    loadkx: bool,
+  ) -> bool {
     let (op, a, b, c, bx) = fields(left);
     let (other_op, ra, rb, rc, rbx) = fields(right);
     if op != other_op {
       return false;
     }
+    use crate::bytecode::normalize::{prototype_opcode, IDIV, SHR};
+    let Some(op) = prototype_opcode(version, op) else {
+      return false;
+    };
     let same_b = || self.operand(Operand::decode(b), rb);
     let same_c = || self.operand(Operand::decode(c), rc);
     match op {
@@ -220,7 +232,7 @@ impl References<'_> {
       6 => a == ra && self.upvalues.get(b) == Some(&rb) && same_c(),
       7 | 12 => a == ra && b == rb && same_c(),
       8 => self.upvalues.get(a) == Some(&ra) && same_b() && same_c(),
-      10 | 13..=18 | 24..=26 => a == ra && same_b() && same_c(),
+      10 | 13..=18 | 24..=26 | IDIV..=SHR => a == ra && same_b() && same_c(),
       39 if loadkx => self.constant((left >> 6) as usize, (right >> 6) as usize),
       _ => left == right,
     }

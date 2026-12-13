@@ -98,7 +98,11 @@ impl<'a> WriteSite<'a> {
 
   fn keeps_slot(&self, slot: usize) -> bool {
     match self.after.first().copied().map(fields) {
-      Some((0..=6 | 10..=21 | 28 | 36 | 37, a, ..)) => a == slot + 1,
+      Some((op, a, ..))
+        if matches!(op, 0..=6 | 10 | 11 | 28 | 36 | 37) || crate::bytecode::is_operator(op) =>
+      {
+        a == slot + 1
+      }
       Some((23..=26, ..)) => self.reserved.contains(slot),
       _ => false,
     }
@@ -120,7 +124,7 @@ fn prepares_slot(code: &[u32], value: &Expr, slot: usize) -> bool {
     .rev()
     .copied()
     .take_while(|word| !matches!(word & 63, 22..=27 | 29..=33 | 35..=37))
-    .find(|word| matches!(fields(*word), (0..=6 | 10..=21 | 28, dst, ..) if dst == slot))
+    .find(|word| matches!(fields(*word), (op, dst, ..) if dst == slot && (matches!(op, 0..=6 | 10 | 11 | 28) || crate::bytecode::is_operator(op))))
     .is_some_and(|word| receiver_write(word, slot, value))
 }
 

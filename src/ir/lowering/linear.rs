@@ -249,9 +249,9 @@ fn lower_statement<'code>(
         vec![Expr::Closure {
           base: target,
           prototype,
-          // In Lua 5.2 a closure always starts in a fresh slot. A
+          // In Lua 5.2 and 5.3 a closure always starts in a fresh slot. A
           // self-capture therefore declares a recursive local function.
-          recursive_declaration: lift.f.version() == crate::func::LuaVersion::Lua52
+          recursive_declaration: lift.f.version().closure_uses_fresh_slot()
             && captures.contains(&Capture::Local(target)),
           captures,
           tested: lift.graph.lift(next).is_ok_and(|i| match i.operation {

@@ -185,7 +185,7 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
           .plain_jump_target(join)
           .is_some_and(|after| after > join + 1 || after <= first)
         || matches!(lift.ins(join), Some((35, close, ..)) if close > dst)
-          && lift.f.version() == crate::func::LuaVersion::Lua52
+          && lift.f.version().closes_on_jump()
           && lift.plain_jump_target(first + 1) == Some(join));
     let staged_store = single_test_in_place
       && (AnalyzeStagedResult { result: dst, end })
@@ -628,7 +628,7 @@ impl Lift<'_> {
     }
     // A numeric for also reserves its three hidden registers immediately
     // above the locals. Its control values can require operand setup.
-    matches!(self.ins(start), Some((0..=2 | 4..=6 | 11..=21, first, ..)) if first == base)
+    matches!(self.ins(start), Some((op, first, ..)) if first == base && (matches!(op, 0..=2 | 4..=6 | 11) || crate::bytecode::is_operator(op)))
       && (start + 1..end.min(start + 32))
         .find(|&pc| {
           self

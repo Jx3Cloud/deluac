@@ -1,8 +1,8 @@
-//! Translate Lua 5.2 instructions into the register operations used by the
+//! Translate Lua 5.2 and 5.3 instructions into the register operations used by the
 //! analysis passes. Serialization, listings and exact comparisons always use
 //! the original words and prototype bindings.
 use super::{fields, jump_target};
-use crate::func::{Constant, Function, LuaVersion, UpvalueBinding};
+use crate::func::{Function, LuaVersion, UpvalueBinding};
 use anyhow::{bail, ensure, Context, Result};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -13,14 +13,34 @@ pub(crate) const GETTABUP: usize = 38;
 pub(crate) const SETTABUP: usize = 39;
 pub(crate) const LOADKX: usize = 40;
 
+// The prototype-based encodings share the operand formats and control
+// flow of Lua 5.2. Translate only the six opcode bits before inspecting
+// jumps. The seven additional operations keep distinct codes all the
+// way into the instruction graph.
+pub(crate) const IDIV: usize = 41;
+pub(crate) const SHR: usize = 46;
+pub(crate) const BNOT: usize = 47;
+
+pub(crate) fn prototype_opcode(version: LuaVersion, op: usize) -> Option<usize> {
+  match (version, op) {
+    (LuaVersion::Lua52, 0..=39) | (LuaVersion::Lua53, 0..=15) => Some(op),
+    (LuaVersion::Lua53, 16 | 17) => Some(op + 1), // MOD, POW
+    (LuaVersion::Lua53, 18) => Some(16),          // DIV
+    (LuaVersion::Lua53, 19..=24) => Some(IDIV + op - 19),
+    (LuaVersion::Lua53, 25) => Some(19), // UNM
+    (LuaVersion::Lua53, 26) => Some(BNOT),
+    (LuaVersion::Lua53, 27..=46) => Some(op - 7), // NOT through EXTRAARG
+    _ => None,
+  }
+}
+
 impl Function {
   pub(crate) fn for_lift(&self) -> Result<Cow<'_, Self>> {
     if self.version() == LuaVersion::Lua51 {
       return Ok(Cow::Borrowed(self));
     }
     let mut main = self.clone();
-    // The 5.2 loader supplies the environment to a chunk with one upvalue.
-    let environment = (main.signature[0] == 1).then_some(0);
+    let environment = main.environment_slot();
     normalize(&mut main, environment)?;
     Ok(Cow::Owned(main))
   }
@@ -34,7 +54,7 @@ fn jump_forward(skip: u32) -> u32 {
   22 | ((131_071 + skip) << 14)
 }
 
-// Lua 5.2 closes captured locals on both paths through a repeat test.
+// Lua 5.2 and 5.3 close captured locals on both paths of a repeat test.
 // On failure the closing JMP goes back to the loop head. On success
 // another closing JMP falls through to the next statement.
 fn repeat_closes(words: &[u32], pc: usize, base: usize, target: usize) -> bool {
@@ -82,7 +102,7 @@ fn patch_jump(code: &mut [u32], at: usize, target: usize) -> Result<()> {
 // the base of a local declaration. A call may discard all its results.
 fn initializer_base(word: u32) -> Option<usize> {
   match fields(word) {
-    (0..=7 | 11..=22 | 37 | 38, dst, ..) => Some(dst),
+    (0..=7 | 11..=22 | 37 | 38 | IDIV..=BNOT, dst, ..) => Some(dst),
     (29, dst, _, results, _) if results != 1 => Some(dst),
     _ => None,
   }
@@ -124,7 +144,7 @@ fn nested_loop_close(
     .find(|&pc| closes_body(pc) && matches!(words[pc - 1] & 63, 24..=28))?;
   // Only instructions that begin an expression with a register write
   // can establish the inner level. Stores and tests carry other operands.
-  let (0..=7 | 11..=22 | 37 | 38, inner, ..) = fields(words[guard + 1]) else {
+  let (0..=7 | 11..=22 | 37 | 38 | IDIV..=BNOT, inner, ..) = fields(words[guard + 1]) else {
     return None;
   };
   let captured = |slot: &Option<usize>| slot.is_some_and(|at| at >= start);
@@ -370,7 +390,7 @@ fn arm_closes(
   shared
 }
 
-// A Lua 5.2 JMP with A > 0 closes registers from A - 1 on the taken
+// A Lua 5.2 or 5.3 JMP with A > 0 closes registers from A - 1 on the taken
 // edge only. Emit the corresponding CLOSE and return the destination of
 // the following JMP, or None when control can fall through.
 fn emit_close(
@@ -444,13 +464,24 @@ fn emit_close(
 }
 
 fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
-  let words = std::mem::take(&mut f.code);
+  let mut words = std::mem::take(&mut f.code);
+  for (pc, word) in words.iter_mut().enumerate() {
+    let op = (*word & 63) as usize;
+    let mapped = prototype_opcode(f.version(), op)
+      .with_context(|| format!("unexpected Lua {} opcode {op} at {pc}", f.version()))?;
+    *word = (*word & !63) | mapped as u32;
+  }
   let loops = loop_closes(f, &words);
   let arms = arm_closes(f, &words, &loops);
   let mut repeats = repeat_restarts(&words);
-  // Keep the 5.1 vararg flag convention inside the shared analyses.
-  ensure!(f.signature[2] <= 1, "invalid Lua 5.2 vararg flag");
-  f.signature[2] *= 2;
+  // Lua 5.3.2 and 5.3.3 distinguish a declared but unused vararg (2)
+  // from one read by the function (1). Both need '...' in source.
+  // Map them to the Lua 5.1 convention only on the analysis copy.
+  f.signature[2] = match (f.version(), f.signature[2]) {
+    (_, 0) => 0,
+    (_, 1) | (LuaVersion::Lua53, 2) => 2,
+    (version, flag) => bail!("invalid Lua {version} vararg flag {flag}"),
+  };
   let mut starts = vec![None; words.len() + 1];
   let mut jumps = Vec::new();
   let mut code = Vec::with_capacity(words.len());
@@ -459,9 +490,7 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
       return None;
     }
     let k = key.checked_sub(256)?;
-    let Constant::String(name) = f.constants.get(k)? else {
-      return None;
-    };
+    let name = f.constants.get(k)?.as_string()?;
     let name = crate::source::identifier(name)?;
     (!matches!(name, "_ENV" | "goto")).then_some(k)
   };
@@ -475,7 +504,7 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
       Ok(next >> 6)
     };
     match op {
-      0 | 1 => code.push(word),
+      0 | 1 | IDIV..=BNOT => code.push(word),
       2 => {
         let constant = extra()?;
         code.extend([abc(LOADKX, a, 0, 0), constant]);
@@ -494,7 +523,7 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
         _ => abc(SETTABUP, a, b, c),
       }),
       23 | 32 | 33 | 35 => {
-        let mut target = jump_target(&words, pc).context("invalid Lua 5.2 jump")?;
+        let mut target = jump_target(&words, pc).context("invalid Lua jump")?;
         if op == 23 && target < pc && a > 0 && matches!(words[pc - 1] & 63, 24..=27) {
           if let Some(group) = repeats
             .get_mut(&(target, a))
@@ -587,10 +616,7 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
       }
       37 => {
         code.push(abc(36, a, b, c));
-        let child = f
-          .children
-          .get(bx)
-          .context("unknown Lua 5.2 child prototype")?;
+        let child = f.children.get(bx).context("unknown Lua child prototype")?;
         for binding in child
           .bindings
           .as_deref()
@@ -605,7 +631,7 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
         }
       }
       3 | 5 | 7 | 9..=22 | 24..=31 | 38 => code.push(word - 1),
-      _ => bail!("unexpected Lua 5.2 opcode {op} at {pc}"),
+      _ => bail!("unexpected prototype opcode {op} at {pc}"),
     }
     pc += 1;
   }

@@ -32467,3 +32467,14 @@ fn keeps_the_local_tested_before_a_conditional_fallback() -> Result<()> {
     "#,
   )
 }
+
+#[path = "stock/reuse.rs"]
+mod reuse;
+
+#[test]
+fn copied_results_and_nested_declarations_preserve_operand_frames() -> Result<()> {
+  for program in reuse::CASES {
+    check_executable_roundtrip(program)?;
+  }
+  Ok(())
+}

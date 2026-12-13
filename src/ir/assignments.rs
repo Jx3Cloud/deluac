@@ -11,14 +11,13 @@ pub(crate) use window::AssignmentWindowRecovery;
 use super::origins::{OperandGroup, StatementOrigins};
 use super::{regs, Expr, Lift, LocalScopeEnd, OptimizationLevel, Stmt};
 use crate::bytecode::{Operation, RegisterValue};
-use crate::func::LuaVersion;
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, slot, Registers};
 use std::ops::RangeInclusive;
 
 use super::frames::{
-  staged_store, AnalyzeFrameFrontier, AnalyzeNumericIteratorFrame, AnalyzeStagedResult,
-  AnalyzeStoreRun,
+  staged_store, AnalyzeCallContinuation, AnalyzeFrameFrontier, AnalyzeNumericIteratorFrame,
+  AnalyzeStagedResult, AnalyzeStoreRun,
 };
 use order::AnalyzeParallelNameOrder;
 use window::{AnalyzeAssignmentOperandWindow, PlanAssignmentOperandWindow};
@@ -57,10 +56,10 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
         });
       }
     }
-    // Lua 5.2 emits explicit clears for entry locals. If the following
+    // Lua 5.2 and 5.3 emit explicit clears for entry locals. If the following
     // frame starts immediately above the cleared slots, trimming even a
     // never-read slot shifts every local and closure in that frame.
-    if self.lift.f.version() == LuaVersion::Lua52
+    if self.lift.f.version() != crate::func::LuaVersion::Lua51
       && self.lift.optimization == OptimizationLevel::Roundtrip
       && self.pc == 0
       && first == usize::from(self.lift.f.signature[1])
@@ -311,7 +310,7 @@ impl Lift<'_> {
     let (op, base, table, key, _) = self.ins(start)?;
     let next = match op {
       6 if table < base && (key < base || key >= 256) => start + 1,
-      crate::bytecode::lua52::GETTABUP if key < base || key >= 256 => start + 1,
+      crate::bytecode::normalize::GETTABUP if key < base || key >= 256 => start + 1,
       4 | 5 => {
         let indexed_upvalue = op == 4
           && matches!(self.ins(start + 1), Some((4, into, ..)) if into == base + 1)
@@ -578,14 +577,14 @@ impl Lift<'_> {
     end: usize,
     include_field_receiver: bool,
   ) -> Option<usize> {
-    use crate::bytecode::lua52::{GETTABUP, SETTABUP};
+    use crate::bytecode::normalize::{GETTABUP, SETTABUP};
     let (op, base, b, c, _) = self.ins(pc)?;
     match op {
       // A read-modify-write on a captured field uses the same temporary
       // for the lookup, arithmetic, and final store. Its key stays live.
       GETTABUP
         if pc + 2 < end
-          && matches!(self.ins(pc + 1), Some((12..=17, dst, src, ..)) if dst == base && src == base)
+          && matches!(self.graph.arithmetic(pc + 1), Some((dst, src, _)) if dst == base && src == base)
           && matches!(self.ins(pc + 2), Some((SETTABUP, table, key, src, _))
           if table == b && key == c && src == base) =>
       {
@@ -611,8 +610,19 @@ impl Lift<'_> {
               .then_some(base);
             }
             (6 | 11, dst, receiver, ..) if dst == base && receiver == base => {}
-            (0 | 1 | 3..=6 | 10..=21 | 28, dst, ..) if dst > base => {}
+            (op, dst, ..)
+              if dst > base
+                && (matches!(op, 0 | 1 | 3..=6 | 10 | 11 | 28)
+                  || crate::bytecode::is_operator(op)) => {}
             (2, dst, _, 0, _) if dst > base => {}
+            (23..=27 | 37, ..) => {
+              return AnalyzeCallContinuation {
+                start: pc,
+                base,
+                end,
+              }
+              .analyze((self, at));
+            }
             (9, table, ..) | (34, table, _, 1.., _) if table > base => {}
             _ => break,
           }
@@ -692,7 +702,7 @@ impl Lift<'_> {
   fn terminal_assignment_base(&self, pc: usize, next: usize, end: usize) -> Option<usize> {
     let base = match self.ins(pc)? {
       (0, dst, source, ..) if dst < source => source,
-      (9 | crate::bytecode::lua52::SETTABUP, _, _, source, _) if source < 256 => source,
+      (9 | crate::bytecode::normalize::SETTABUP, _, _, source, _) if source < 256 => source,
       (7 | 8, source, ..) => source,
       _ => return None,
     };
@@ -717,7 +727,10 @@ impl Lift<'_> {
           && next + 1 == end
           && pc >= 2
           && matches!(self.ins(pc - 1), Some((9, _, _, high, _)) if high == base + 1)
-          && matches!(self.ins(pc - 2), Some((12..=17, into, ..)) if into == base + 1) =>
+          && self
+            .graph
+            .arithmetic(pc - 2)
+            .is_some_and(|(into, ..)| into == base + 1) =>
       {
         Some(base)
       }

@@ -88,7 +88,8 @@ impl PlanDeclarationSetup {
     let captured = operand_captures(values);
     if captured != Registers::EMPTY {
       let closure_setup = matches!(values.as_slice(), [Closure { .. }])
-        || self.try_capture_scopes && matches!(values.as_slice(), [Call(..) | Method(..)]);
+        || matches!(values.as_slice(), [Call(.., slot) | Method(.., slot)]
+          if self.try_capture_scopes || matches!(targets.as_slice(), [Reg(dst)] if dst == slot));
       if !closure_setup || captured & !(self.open | Registers::below(base)) != Registers::EMPTY {
         return None;
       }

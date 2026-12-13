@@ -80,7 +80,7 @@ impl Lift<'_> {
       {
         end - 3
       }
-      LuaVersion::Lua52 if matches!(self.ins(end - 2), Some((26, r, _, 0, ..)) if r == flag) => {
+      LuaVersion::Lua52 | LuaVersion::Lua53 if matches!(self.ins(end - 2), Some((26, r, _, 0, ..)) if r == flag) => {
         end - 2
       }
       _ => return None,
@@ -119,7 +119,7 @@ impl Lift<'_> {
     ])
   }
 
-  // Lua 5.2 can thread a closing jump straight to the iterator step.
+  // Lua 5.2 and 5.3 can thread a closing jump to the iterator step.
   // A single close ends the repeat. With three closes the other two
   // end the surrounding body and the iterator bindings respectively.
   pub(super) fn closed_iterator_body(
@@ -128,7 +128,7 @@ impl Lift<'_> {
     first: usize,
     depth: usize,
   ) -> Option<Vec<Stmt>> {
-    if self.f.version() != LuaVersion::Lua52 || self.optimization != OptimizationLevel::Roundtrip {
+    if !self.f.version().closes_on_jump() || self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
     let start = region.body.start;

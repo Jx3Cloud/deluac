@@ -24,6 +24,8 @@ pub(super) enum CompilerVersion {
   Lua515,
   #[value(name = "5.2.4")]
   Lua524,
+  #[value(name = "5.3.6")]
+  Lua536,
 }
 
 impl CompilerVersion {
@@ -32,6 +34,7 @@ impl CompilerVersion {
       Self::Lua512 => "5.1.2",
       Self::Lua515 => "5.1.5",
       Self::Lua524 => "5.2.4",
+      Self::Lua536 => "5.3.6",
     }
   }
 }
@@ -41,6 +44,7 @@ pub(super) enum Compilers<'a> {
   Auto {
     bundled: Compiler<'a>,
     lua52: OnceCell<Result<Compiler<'a>>>,
+    lua53: OnceCell<Result<Compiler<'a>>>,
   },
 }
 
@@ -53,6 +57,7 @@ impl<'a> Compilers<'a> {
       (Some(path), _) => path,
       (None, Some(CompilerVersion::Lua512)) => Path::new("luac5.1.2"),
       (None, Some(CompilerVersion::Lua524)) => Path::new("luac5.2"),
+      (None, Some(CompilerVersion::Lua536)) => Path::new("luac5.3"),
       (None, Some(CompilerVersion::Lua515)) => {
         return Ok(Self::Selected(Compiler::Bundled(Lua::new())))
       }
@@ -60,6 +65,7 @@ impl<'a> Compilers<'a> {
         return Ok(Self::Auto {
           bundled: Compiler::Bundled(Lua::new()),
           lua52: OnceCell::new(),
+          lua53: OnceCell::new(),
         })
       }
     };
@@ -69,9 +75,17 @@ impl<'a> Compilers<'a> {
   pub(super) fn for_chunk(&self, chunk: &Chunk) -> Result<Option<&Compiler<'a>>> {
     let compiler = match self {
       Self::Selected(compiler) => compiler,
-      Self::Auto { bundled, .. } if chunk.version() == LuaVersion::Lua51 => bundled,
-      Self::Auto { lua52, .. } => {
-        let compiler = lua52.get_or_init(|| Compiler::external(Path::new("luac5.2"), None));
+      Self::Auto {
+        bundled,
+        lua52,
+        lua53,
+      } => {
+        let (slot, program) = match chunk.version() {
+          LuaVersion::Lua51 => return Ok(Some(bundled)),
+          LuaVersion::Lua52 => (lua52, "luac5.2"),
+          LuaVersion::Lua53 => (lua53, "luac5.3"),
+        };
+        let compiler = slot.get_or_init(|| Compiler::external(Path::new(program), None));
         match compiler {
           Ok(compiler) => compiler,
           Err(e)
@@ -98,8 +112,9 @@ impl<'a> Compilers<'a> {
   }
 }
 
-pub(super) const MISSING_COMPILER: &str =
-  "Lua 5.2 verification requires luac5.2 on PATH or --luac PROGRAM";
+pub(super) fn missing_compiler(version: LuaVersion) -> String {
+  format!("Lua {version} verification requires luac{version} on PATH or --luac PROGRAM")
+}
 
 pub(super) enum Compiler<'a> {
   Bundled(Lua),
@@ -227,6 +242,7 @@ fn compiler_version(program: &Path) -> Option<String> {
       version
         .strip_prefix("5.1.")
         .or_else(|| version.strip_prefix("5.2."))
+        .or_else(|| version.strip_prefix("5.3."))
         .filter(|patch| !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit()))
         .map(|_| version.to_owned())
     })
@@ -328,7 +344,9 @@ fn compare(
   options: &Options<'_>,
 ) -> Result<Value> {
   let original = Chunk::decode(bytes).context("decode original chunk")?;
-  let compiler = compilers.for_chunk(&original)?.context(MISSING_COMPILER)?;
+  let compiler = compilers
+    .for_chunk(&original)?
+    .with_context(|| missing_compiler(original.version()))?;
   let binary_identical = original.encode(original.layout)? == bytes;
   let (recompiled, solver) = if options.solve {
     let result = solve_roundtrip_with_encoding(&original, options.encoding, |source| {
@@ -353,8 +371,7 @@ fn compare(
       .context("compile reconstructed Lua source")?;
     (recompiled, None)
   };
-  let same_number_model = (original.layout.number, original.layout.integral)
-    == (recompiled.layout.number, recompiled.layout.integral);
+  let same_number_model = original.layout.same_number_model(recompiled.layout);
   ensure!(
     original.version() == recompiled.version(),
     "verification compiler produced Lua {}, expected Lua {}",

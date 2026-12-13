@@ -10,6 +10,55 @@ use crate::pass::Analyze;
 use crate::registers::{slot, Registers};
 use crate::structure::AnalyzeValueRegion;
 
+/// A conditional argument can hide the call that reuses an assignment's
+/// operand frame. Every path must consume the same prepared callee, and
+/// none can inspect it or change an enclosing binding along the way.
+pub(in crate::ir) struct AnalyzeCallContinuation {
+  pub start: usize,
+  pub base: usize,
+  pub end: usize,
+}
+
+impl Analyze<(&Lift<'_>, usize)> for AnalyzeCallContinuation {
+  type Facts = Option<usize>;
+
+  fn analyze(&self, (lift, branch): (&Lift<'_>, usize)) -> Self::Facts {
+    let mut call = None;
+    let entries = [branch];
+    let below_arguments = Registers::below(self.base + 1);
+    AnalyzeOperandFramePaths.analyze((lift, entries.as_slice(), |pc| {
+      if pc >= self.end {
+        return None;
+      }
+      let step = lift.graph.at(pc)?;
+      match step.operation {
+        Operation::Call { callee, .. } | Operation::TailCall { callee, .. }
+          if callee == self.base =>
+        {
+          if *call.get_or_insert(pc) != pc {
+            return None;
+          }
+          return Some(FramePathStep::Exit);
+        }
+        Operation::Load { .. }
+        | Operation::Clear { .. }
+        | Operation::Method { .. }
+        | Operation::Test(_)
+        | Operation::TestSet(_)
+        | Operation::Jump
+        | Operation::Call { .. }
+        | Operation::Vararg(_)
+        | Operation::NewTable { .. } => {}
+        _ => return None,
+      }
+      (!step.flow.reads.contains(self.base)
+        && step.possible_writes() & below_arguments == Registers::EMPTY)
+        .then_some(FramePathStep::Follow)
+    }))?;
+    (!lift.has_external_entry(self.start, call? + 1)).then_some(self.base)
+  }
+}
+
 pub(in crate::ir) struct AnalyzeReusedOperandFrame {
   pub base: usize,
   pub end: usize,

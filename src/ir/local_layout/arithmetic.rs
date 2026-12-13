@@ -9,9 +9,7 @@ use crate::source::OptimizationLevel;
 
 impl Lift<'_> {
   pub(in crate::ir) fn local_arithmetic_reassignment(&self, pc: usize) -> Option<usize> {
-    let (12..=17, local, left, right, _) = self.ins(pc)? else {
-      return None;
-    };
+    let (local, left, right) = self.graph.arithmetic(pc)?;
     // If the other operand is above the next slot, there is a local
     // between the inputs. The lower input cannot be a free temporary.
     let higher = local + 2..256;
@@ -25,7 +23,7 @@ impl Lift<'_> {
     (temporary > local
       && temporary < 256
       && constant >= 256
-      && matches!(self.ins(producer), Some((12..=17, dst, left, right, _))
+      && matches!(self.graph.arithmetic(producer), Some((dst, left, right))
         if dst == temporary && (left == local || right == local)))
     .then_some(local)
   }
@@ -107,8 +105,10 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeArithmeticOperandBinding {
           if first > operand + 1
             && second > operand
             && update + 2 == self.pc
-            && lift.graph.value_destination(update + 1) == Some(first)
-            && matches!(lift.ins(update + 1), Some((12..=17, ..)))
+            && lift
+              .graph
+              .arithmetic(update + 1)
+              .is_some_and(|(dst, ..)| dst == first)
             && !producer.read_during_setup
             && !lift.has_external_entry(update, self.pc + 1)
           {

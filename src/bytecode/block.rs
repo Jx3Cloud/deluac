@@ -138,16 +138,49 @@ impl Operand {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
 pub(crate) enum Arithmetic {
-  Add,
+  Add = 12,
   Subtract,
   Multiply,
   Divide,
   Modulo,
   Power,
+  FloorDivide = super::normalize::IDIV,
+  BitAnd,
+  BitOr,
+  BitXor,
+  ShiftLeft,
+  ShiftRight,
 }
 
 impl Arithmetic {
+  const ALL: [Self; 12] = [
+    Self::Add,
+    Self::Subtract,
+    Self::Multiply,
+    Self::Divide,
+    Self::Modulo,
+    Self::Power,
+    Self::FloorDivide,
+    Self::BitAnd,
+    Self::BitOr,
+    Self::BitXor,
+    Self::ShiftLeft,
+    Self::ShiftRight,
+  ];
+
+  pub fn decode(opcode: usize) -> Option<Self> {
+    Self::ALL.into_iter().find(|&op| op as usize == opcode)
+  }
+
+  pub fn opcode(symbol: &str) -> Option<usize> {
+    Self::ALL
+      .into_iter()
+      .find(|op| op.symbol() == symbol)
+      .map(|op| op as usize)
+  }
+
   pub fn symbol(self) -> &'static str {
     match self {
       Self::Add => "+",
@@ -156,6 +189,12 @@ impl Arithmetic {
       Self::Divide => "/",
       Self::Modulo => "%",
       Self::Power => "^",
+      Self::FloorDivide => "//",
+      Self::BitAnd => "&",
+      Self::BitOr => "|",
+      Self::BitXor => "~",
+      Self::ShiftLeft => "<<",
+      Self::ShiftRight => ">>",
     }
   }
 }
@@ -163,6 +202,7 @@ impl Arithmetic {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unary {
   Minus,
+  BitNot,
   Not,
   Length,
 }
@@ -497,6 +537,18 @@ impl<'a> InstructionGraph<'a> {
     self.at(pc)?.value_destination()
   }
 
+  /// Operand layout for a binary arithmetic instruction. Return the RK
+  /// encoding so callers can compare slots across adjacent instructions.
+  pub fn arithmetic(&self, pc: usize) -> Option<(usize, usize, usize)> {
+    match self.at(pc)?.operation {
+      Operation::Load {
+        destination,
+        value: RegisterValue::Arithmetic { left, right, .. },
+      } => Some((destination, left.encoded(), right.encoded())),
+      _ => None,
+    }
+  }
+
   pub fn test_set(&self, pc: usize) -> Option<TestSet> {
     match self.at(pc)?.operation {
       Operation::TestSet(test) => Some(test),
@@ -561,12 +613,12 @@ pub(super) fn decode(
   let operation = match op {
     0 => load(RegisterValue::Copy(b)),
     1 => load(RegisterValue::Constant(bx)),
-    super::lua52::LOADKX => load(RegisterValue::Constant(code[pc + 1] as usize)),
-    super::lua52::GETTABUP => load(RegisterValue::UpvalueField {
+    super::normalize::LOADKX => load(RegisterValue::Constant(code[pc + 1] as usize)),
+    super::normalize::GETTABUP => load(RegisterValue::UpvalueField {
       index: b,
       key: rk(c),
     }),
-    super::lua52::SETTABUP => Operation::Store(Store::UpvalueField {
+    super::normalize::SETTABUP => Operation::Store(Store::UpvalueField {
       index: a,
       key: rk(b),
       value: rk(c),
@@ -605,17 +657,14 @@ pub(super) fn decode(
       receiver: b,
       key: rk(c),
     },
-    12..=17 => load(RegisterValue::Arithmetic {
-      operator: [
-        Arithmetic::Add,
-        Arithmetic::Subtract,
-        Arithmetic::Multiply,
-        Arithmetic::Divide,
-        Arithmetic::Modulo,
-        Arithmetic::Power,
-      ][op - 12],
+    12..=17 | super::normalize::IDIV..=super::normalize::SHR => load(RegisterValue::Arithmetic {
+      operator: Arithmetic::decode(op)?,
       left: rk(b),
       right: rk(c),
+    }),
+    super::normalize::BNOT => load(RegisterValue::Unary {
+      operator: Unary::BitNot,
+      register: b,
     }),
     18..=20 => load(RegisterValue::Unary {
       operator: [Unary::Minus, Unary::Not, Unary::Length][op - 18],

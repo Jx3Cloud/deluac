@@ -78,7 +78,7 @@ fn record_can_follow(
   // overlap list entries must keep its original position after the flush.
   let non_numeric = matches!(**key, Bool(_))
     || matches!(**key, K(i)
-      if matches!(constants.get(i), Some(Constant::String(_) | Constant::Bool(_))));
+      if matches!(constants.get(i), Some(Constant::String(_) | Constant::LongString(_) | Constant::Bool(_))));
   non_numeric
     || *list_length.get_or_insert_with(|| fields.iter().filter(|(key, _)| key.is_none()).count())
       % FIELDS_PER_SETLIST

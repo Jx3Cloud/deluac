@@ -6,7 +6,7 @@ use std::ops::Range;
 
 mod block;
 mod effects;
-pub(crate) mod lua52;
+pub(crate) mod normalize;
 pub(crate) use block::{
   Arithmetic, Arity, BlockInstruction, Capture, ClosureBindings, Comparison, Exit, ListBatch,
   Operand, Operation, RegisterCopy, RegisterValue, Store, Test, TestSet, Unary, Values,
@@ -25,6 +25,12 @@ pub(crate) fn fields(word: u32) -> (usize, usize, usize, usize, usize) {
     ((word >> 14) & 511) as usize,
     (word >> 14) as usize,
   )
+}
+
+/// A scalar operator that writes A, including unary operations and concatenation.
+/// These are normalized opcodes, independent of the original file dialect.
+pub(crate) fn is_operator(op: usize) -> bool {
+  matches!(op, 18..=21 | normalize::BNOT) || Arithmetic::decode(op).is_some()
 }
 
 pub(crate) fn jump_target(code: &[u32], pc: usize) -> Option<usize> {
@@ -86,7 +92,7 @@ impl<'a> InstructionGraph<'a> {
         continue;
       }
       let extra = match op {
-        lua52::LOADKX => 1,
+        normalize::LOADKX => 1,
         34 if c == 0 => 1,
         36 => match function.children.get(bx) {
           Some(child) => usize::from(child.signature[0]),

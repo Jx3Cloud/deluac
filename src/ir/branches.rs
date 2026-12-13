@@ -305,8 +305,11 @@ impl Lift<'_> {
     let taken_start = split.as_ref().map_or(start, |(at, ..)| *at);
     let literal_prefix = taken_start < pc
       && (owns_prefix
-        || (start..pc).all(|at| self.ins(at).is_some_and(|i| matches!(i.0, 0..=21 | 28)))
-          && !self.cuts_loop(start, pc));
+        || (start..pc).all(|at| {
+          self
+            .ins(at)
+            .is_some_and(|i| matches!(i.0, 0..=11 | 28) || crate::bytecode::is_operator(i.0))
+        }) && !self.cuts_loop(start, pc));
     let prefix_condition = literal_prefix
       .then(|| self.folded_string_condition(taken_start..pc))
       .flatten();
@@ -520,11 +523,11 @@ impl Lift<'_> {
         Stmt::If(test.predicate, vec![Stmt::Break], Vec::new()),
       ));
     }
-    // A 5.2 break can share the loop's final close. Its nonzero
+    // A Lua 5.2 or 5.3 break can share the loop's final close. Its nonzero
     // jump level distinguishes it from a plain jump to the join.
     let closing_break = jump == end
       && Some(end) == loop_exit
-      && self.f.version() == LuaVersion::Lua52
+      && self.f.version().closes_on_jump()
       && matches!((self.ins(last + 1), self.ins(end)), (Some((22, level, ..)), Some((35, base, ..))) if level == base + 1);
     if jump > end || closing_break {
       return self.lift_conditional_break(test, bounds);
@@ -557,7 +560,12 @@ impl Lift<'_> {
       let unused = index + 1;
       if references.get(index) == Some(&last)
         && references.get(unused) == Some(&usize::MAX)
-        && matches!(self.f.constants.get(unused), Some(Constant::String(_)))
+        && self
+          .f
+          .constants
+          .get(unused)
+          .and_then(Constant::as_string)
+          .is_some()
       {
         let condition = test
           .predicate
@@ -708,10 +716,10 @@ impl Lift<'_> {
         [Stmt::If(condition, yes, Vec::new()), Stmt::Break],
       ));
     }
-    // Lua 5.2 jumps straight from each test to the loop exit. Invert
+    // Lua 5.2 and 5.3 jump from each test to the loop exit. Invert
     // the individual tests to avoid materializing a NOT before the last
     // branch of a compound break condition.
-    let condition = if self.f.version() == LuaVersion::Lua52 {
+    let condition = if self.f.version().branches_to_break() {
       let predicate = if test.is_single() {
         self.condition(test.first, self.branch_predicate(test.last)?)
       } else {

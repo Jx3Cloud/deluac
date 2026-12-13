@@ -40,7 +40,7 @@ use prototype::entry_method_setup;
 pub(crate) use prototype::{LiftAlternatives, LiftOptions};
 
 use crate::bytecode::{fields, jump_target, Exit, InstructionGraph, Operand, Store};
-use crate::func::{Constant, Function, LuaVersion};
+use crate::func::{Constant, Function};
 use crate::pass::Transform;
 use crate::registers::Registers;
 use crate::source::OptimizationLevel;
@@ -271,6 +271,14 @@ impl<'a> Lift<'a> {
     self.optimization == OptimizationLevel::Roundtrip
       || self.assignment_windows != AssignmentWindowRecovery::Disabled
   }
+  // Lua 5.3.3 and later intern nil and boolean RK operands even after
+  // the first 256 constants. A direct store would then use LOADK.
+  // A staged LOADBOOL/LOADNIL spelling also works on earlier 5.3
+  // releases, where a full constant window can force the same load.
+  fn prefers_staged_nil_or_boolean(&self, end: usize) -> bool {
+    self.f.version() == crate::func::LuaVersion::Lua53 || self.first_references().rk_full >= end
+  }
+
   fn first_constant_references(&self) -> &[usize] {
     &self.first_references().constants
   }
@@ -286,7 +294,7 @@ impl<'a> Lift<'a> {
             *first = (*first).min(pc);
           }
         };
-        use crate::bytecode::lua52::{GETTABUP, LOADKX, SETTABUP};
+        use crate::bytecode::normalize::{GETTABUP, LOADKX, SETTABUP};
         match op {
           1 | 5 | 7 => mark(bx),
           LOADKX => {
@@ -312,7 +320,7 @@ impl<'a> Lift<'a> {
             }
           }
           6 | 11 if c >= 256 => mark(c - 256),
-          9 | 12..=17 | 23..=25 => {
+          _ if matches!(op, 9 | 23..=25) || crate::bytecode::Arithmetic::decode(op).is_some() => {
             if b >= 256 {
               mark(b - 256);
             }
@@ -535,19 +543,19 @@ impl<'a> Lift<'a> {
       [Stmt::Close { slots, .. }] => *slots & bindings & private,
       _ => Registers::EMPTY,
     };
-    // Lua 5.1 closes the hidden controls too. Lua 5.2 can start at
+    // Lua 5.1 closes the hidden controls too. Lua 5.2 and 5.3 start at
     // the visible iterator bindings or just above them when only
     // body locals need closing.
     let exits_loop = |pc| {
       let Some((35, first, ..)) = self.ins(pc) else {
         return false;
       };
-      let iterator_close = self.f.version() == LuaVersion::Lua52
+      let iterator_close = self.f.version().closes_on_jump()
         && bindings != Registers::EMPTY
         && (first == base + 3 || first == base + 3 + bindings.count());
       // A nested break can close just the arm's locals on its way out.
       // The unreachable scope close identifies their original base.
-      let local_exit = self.f.version() == LuaVersion::Lua52
+      let local_exit = self.f.version().closes_on_jump()
         && first >= base
         && matches!(self.ins(pc+2), Some((35, local, ..)) if local==first);
       (first == base || iterator_close || local_exit)
@@ -635,7 +643,7 @@ impl<'a> Lift<'a> {
     let count = (0..first)
       .rev()
       .take_while(|&index| {
-        references[index] == usize::MAX && matches!(self.f.constants[index], Constant::String(_))
+        references[index] == usize::MAX && self.f.constants[index].as_string().is_some()
       })
       .count();
     (first - count..first)
@@ -649,7 +657,7 @@ impl<'a> Lift<'a> {
       .windows(2)
       .zip(&self.f.constants)
       .filter_map(|(pcs, constant)| {
-        (pcs[0] == usize::MAX && matches!(constant, Constant::String(_)) && arm.contains(&pcs[1]))
+        (pcs[0] == usize::MAX && constant.as_string().is_some() && arm.contains(&pcs[1]))
           .then_some(pcs[1])
       })
       .max()
@@ -739,8 +747,6 @@ impl<'a> Lift<'a> {
 }
 
 pub(crate) fn global_name(f: &Function, k: usize) -> Option<&str> {
-  let Constant::String(s) = f.constants.get(k)? else {
-    return None;
-  };
+  let s = f.constants.get(k)?.as_string()?;
   crate::source::identifier(s)
 }

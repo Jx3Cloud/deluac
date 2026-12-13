@@ -259,8 +259,9 @@ fn returned_update(body: &[Stmt], base: usize) -> bool {
     return false;
   };
   matches!((to.as_slice(), from.as_slice()),
-    ([Reg(dst)], [Expr::Binary("+" | "-" | "*" | "/" | "%" | "^", left, right, _)])
-      if *dst == base && [left, right].iter().any(|value| matches!(value.as_ref(), Expr::RetainedLocal(r) if *r == base)))
+    ([Reg(dst)], [value])
+      if *dst == base && value.arithmetic_operands().is_some_and(|(left, right)|
+        [left, right].into_iter().any(|value| matches!(value, Expr::RetainedLocal(r) if *r == base))))
 }
 
 // Keep `return f` after a forward declaration. Returning the closure

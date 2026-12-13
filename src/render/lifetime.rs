@@ -3,7 +3,7 @@
 mod allocation;
 mod iteration_scopes;
 
-use super::{block, branch_arms, loop_scopes, LayoutChoice, RegisterFrame};
+use super::{block, branch_arms, LayoutChoice, RegisterFrame};
 use crate::bytecode::fields;
 use crate::ir::ReturnSite;
 use crate::ir::{Expr, LocalScopeEnd, Node, Stmt};
@@ -72,7 +72,12 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
       }
     }
     let outer = scope.locals | n.cells;
-    let mut steps = block_steps(std::slice::from_ref(statement), outer | n.captured);
+    // A known end is an upper bound for this scope. A later pass
+    // can expose an earlier reuse by folding a field receiver.
+    if pinned(*bindings, body, outer, n.captured) {
+      return None;
+    }
+    let mut steps = block_steps(body, *bindings, outer, n.captured);
     // Shortening the block also closes locals placed here by the enclosing
     // declaration plan. Check their uses before moving the end of the block.
     for step in &mut steps {
@@ -128,7 +133,21 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
         }
       }
     }
-    let steps = prototype_steps(body, entry, outer, |_, needed| DeclarationPlan::new(needed));
+    // A shortened lifetime elsewhere in the function must not hoist
+    // nested declarations into the enclosing register frame.
+    let mut pending = PendingDeclarations::default();
+    let steps = prototype_steps(body, entry, outer, |index, needed| {
+      if needed == Registers::EMPTY || !has_block_locals(&body[index]) {
+        return DeclarationPlan::new(needed);
+      }
+      PlanDeclarations {
+        body,
+        index,
+        needed,
+        register_count: usize::from(n.f.signature[3]),
+      }
+      .plan((&mut pending, |_| false))
+    });
     let plan = select_exits(steps, n, outer, LayoutChoice::ShortenScope, choose);
     (entry, plan)
   }
@@ -145,7 +164,6 @@ fn select_exits<'a>(
   let mut split = Vec::new();
   let mut last_end = 0;
   let mut bound = outer;
-  let mut retired = Registers::EMPTY;
   let stack = Registers::below(usize::from(n.f.signature[3]));
   for end in 0..steps.len() {
     if let Some(anchor) = steps[end].statement {
@@ -155,7 +173,6 @@ fn select_exits<'a>(
         candidates,
         confirmed,
       } = Allocation::at(anchor, next, n, available, choose.is_some());
-      let mut binds_in_arm = false;
       for base in candidates.iter() {
         let released = bound & !Registers::below(base);
         if released & outer != Registers::EMPTY {
@@ -164,22 +181,9 @@ fn select_exits<'a>(
         let Some(offset) = scope_start(&steps[last_end..end], released) else {
           continue;
         };
-        // A field test can reuse the old frame before either arm
-        // declares its own locals. Keep those declarations in their
-        // arms and check the continuation for reads of the old slots.
-        let mut sites = Vec::new();
-        let opens_branch = confirmed == Some(base)
-          && matches!(anchor, Stmt::If(test, ..) if matches!(test.expr, Expr::Field(..)))
-          && branch_initializer_sites(anchor, released | retired, &mut sites)
-          && !sites.is_empty();
-        let rest = if opens_branch {
-          &steps[end + 1..]
-        } else {
-          &steps[end..]
-        };
-        if !rebound_before_read(rest, released | retired) {
+        let Some(rebindings) = plan_rebindings(&steps[end..], released) else {
           continue;
-        }
+        };
         let start = last_end + offset;
         let choice = layout(base);
         let automatic = matches!(choice, LayoutChoice::ShortenScope(_))
@@ -200,22 +204,16 @@ fn select_exits<'a>(
           bound &= !released;
           // An earlier binding cannot move inside a later, disjoint scope.
           outer = bound;
-          retired |= released;
-          if opens_branch {
-            binds_in_arm = true;
-            steps[end].initializers.extend(sites);
+          for (offset, plan) in rebindings {
+            let step = &mut steps[end + offset];
+            step.bindings |= plan.slots;
+            step.initializers.extend(plan.initializers);
           }
           break;
         }
       }
-      // Rebind each retired slot at the initializer proven above. It can
-      // now start another scope even when several locals share a slot.
-      if retired != Registers::EMPTY && !binds_in_arm {
-        steps[end].bindings |= anchor.free_registers() & retired;
-      }
     }
     bound |= steps[end].bindings;
-    retired &= !steps[end].bindings;
   }
   // Insert after planning so the indices of later anchors stay stable.
   for (start, bindings) in split.into_iter().rev() {
@@ -355,8 +353,7 @@ pub(super) fn has_block_locals(stmt: &Stmt) -> bool {
 }
 
 pub(super) struct PlanDeclarations<'stmt> {
-  pub statement: &'stmt Stmt,
-  pub following: &'stmt [Stmt],
+  pub body: &'stmt [Stmt],
   pub index: usize,
   pub needed: Registers,
   pub register_count: usize,
@@ -369,12 +366,13 @@ impl<Choose: FnMut(LayoutChoice) -> bool> Plan<(&mut PendingDeclarations, Choose
 
   fn plan(&self, (pending, mut select): (&mut PendingDeclarations, Choose)) -> Self::Output {
     let Self {
-      statement,
-      following,
+      body,
       index,
       needed,
       register_count,
     } = *self;
+    let statement = &body[index];
+    let following = &body[index + 1..];
     let mut plan = DeclarationPlan::new(needed);
     pending.rebindings.retain(|binding| {
       if binding.index == index {
@@ -616,7 +614,7 @@ fn entry_return_locals(body: &[Stmt], n: &Node, declared: Registers) -> Option<R
         (other.is_empty()
           && matches!(
             values.as_slice(),
-            [Expr::Binary("+" | "-" | "*" | "/" | "%" | "^", ..)]
+            [value] if value.arithmetic_operands().is_some()
           ))
         .then_some(*base)
       })
@@ -664,9 +662,41 @@ fn prototype_steps(
     .collect()
 }
 
-fn block_steps(body: &[Stmt], outer: Registers) -> Vec<Step<'_>> {
+// A closure in another scope may use the same register for a
+// different binding. Only captures of this binding pin its lifetime.
+fn pinned(slots: Registers, body: &[Stmt], outer: Registers, captured: Registers) -> bool {
+  slots & outer != Registers::EMPTY
+    || slots & captured != Registers::EMPTY
+      && crate::simplify::captures(body) & slots != Registers::EMPTY
+}
+
+pub(super) fn scope_layers(
+  mut body: &[Stmt],
+  mut locals: Registers,
+  outer: Registers,
+  captured: Registers,
+) -> Vec<(Registers, &[Stmt])> {
+  let mut scopes = Vec::new();
+  while let Some((Stmt::Locals(slots, inner, end), prefix)) = body.split_last() {
+    if *end == LocalScopeEnd::BeforeReuse || pinned(*slots, inner, outer, captured) {
+      break;
+    }
+    scopes.push((locals, prefix));
+    locals = *slots;
+    body = inner;
+  }
+  scopes.push((locals, body));
+  scopes
+}
+
+fn block_steps(
+  body: &[Stmt],
+  bindings: Registers,
+  outer: Registers,
+  captured: Registers,
+) -> Vec<Step<'_>> {
   let mut steps = Vec::new();
-  for (slots, mut body) in loop_scopes(body, outer) {
+  for (slots, mut body) in scope_layers(body, bindings, outer, captured) {
     if slots != Registers::EMPTY {
       let mut statement = None;
       if let Some((first, rest)) = body.split_first() {
@@ -789,6 +819,10 @@ fn lexical_initializer_sites(
     // conditional must initialize a new binding before reading it.
     let initialized = match stmt {
       Stmt::Locals(slots, body, _) => lexical_initializer_sites(body, used, nested | *slots, sites),
+      Stmt::For(..) | Stmt::Each(..) => iteration_body(stmt).is_some_and(|(body, occupied)| {
+        used & occupied == Registers::EMPTY
+          && lexical_initializer_sites(body, used, Registers::EMPTY, sites)
+      }),
       _ => branch_initializer_sites(stmt, used, sites),
     };
     if !initialized {
@@ -853,7 +887,21 @@ fn branch_rebindings(
 fn scope_rebindings(body: &[Stmt], candidates: Registers) -> Option<(Registers, Vec<*const Stmt>)> {
   let mut bindings = Registers::EMPTY;
   let mut initializers = Vec::new();
-  for register in (0..256).filter(|&register| candidates.contains(register)) {
+  // Nested blocks can introduce several slots in a single initializer.
+  // Keep the whole set together whenever all its uses are accounted for.
+  if candidates != Registers::EMPTY
+    && lexical_initializer_sites(body, candidates, Registers::EMPTY, &mut initializers)
+    && !initializers.is_empty()
+  {
+    return Some((candidates, initializers));
+  }
+  initializers.clear();
+  // Fall back to independent declarations for the unambiguous subsets.
+  for (site, slots) in first_initializers(body, candidates) {
+    initializers.push(site);
+    bindings |= slots;
+  }
+  for register in (candidates & !bindings).iter() {
     let binding = slot(register);
     let start = initializers.len();
     if lexical_initializer_sites(body, binding, Registers::EMPTY, &mut initializers)
@@ -934,35 +982,59 @@ pub(super) fn while_assignment<'a>(
   .then_some((condition, body))
 }
 
-fn rebound_before_read(body: &[Step<'_>], mut released: Registers) -> bool {
+// Every use after the proposed exit must refer to a new binding. A local
+// declared inside an arm or a nested block ends there, so the slot remains
+// available until an unconditional declaration in the enclosing block.
+fn plan_rebindings(
+  body: &[Step<'_>],
+  mut released: Registers,
+) -> Option<Vec<(usize, DeclarationPlan)>> {
+  let mut placements = Vec::new();
   let frame = released;
-  for step in body {
+  for (index, step) in body.iter().enumerate() {
     released &= !step.bindings;
-    let Some(stmt) = step.statement else { continue };
-    let used = stmt.free_registers() & released;
-    if used != Registers::EMPTY {
-      // A declaration can combine released slots with fresh bindings,
-      // provided they account for every target of the initializer.
-      if stmt.local_initializer() != Some(used | step.bindings) {
-        // A shorter declaration may have already reused the first
-        // slot of a later call's result group. Require a fresh call
-        // frame covering all remaining uses of the original bindings.
-        let Some(results) = stmt.call_initializer() else {
-          return false;
-        };
-        if results & !(frame | step.bindings) != Registers::EMPTY
-          || used & !results != Registers::EMPTY
-        {
-          return false;
-        }
-      }
-      released &= !used;
-    }
     if released == Registers::EMPTY {
       break;
     }
+    let Some(stmt) = step.statement else { continue };
+    let used = stmt.free_registers() & released;
+    if used == Registers::EMPTY {
+      continue;
+    }
+    if matches!(
+      stmt,
+      Stmt::Locals(..) | Stmt::If(..) | Stmt::ElseIf(..) | Stmt::For(..) | Stmt::Each(..)
+    ) {
+      let mut nested = DeclarationPlan::new(Registers::EMPTY);
+      if !lexical_initializer_sites(
+        std::slice::from_ref(stmt),
+        used,
+        Registers::EMPTY,
+        &mut nested.initializers,
+      ) || nested.initializers.is_empty()
+      {
+        return None;
+      }
+      placements.push((index, nested));
+      continue;
+    }
+    // A declaration can combine released slots with fresh bindings,
+    // provided they account for every target of the initializer.
+    if stmt.local_initializer() != Some(used | step.bindings) {
+      // A shorter declaration may have already reused the first
+      // slot of a later call's result group. Require a fresh call
+      // frame covering all remaining uses of the original bindings.
+      let results = stmt.call_initializer()?;
+      if results & !(frame | step.bindings) != Registers::EMPTY
+        || used & !results != Registers::EMPTY
+      {
+        return None;
+      }
+    }
+    placements.push((index, DeclarationPlan::new(used)));
+    released &= !used;
   }
-  true
+  Some(placements)
 }
 
 fn scope_start(body: &[Step<'_>], released: Registers) -> Option<usize> {
@@ -1010,4 +1082,46 @@ fn a_shortened_scope_cannot_hide_a_rebound_outer_local() {
   });
   assert_eq!(scope_start(&steps[..1], slot(1)), Some(0));
   assert_eq!(scope_start(&steps, slot(1)), None);
+}
+
+#[test]
+fn a_loop_initializer_cannot_bind_a_read_after_the_loop() {
+  let pair = || {
+    Stmt::assign(
+      vec![Expr::Reg(4), Expr::Reg(5)],
+      vec![Expr::Call(Box::new(Expr::Global(0)), vec![], 4)],
+    )
+  };
+  let loop_stmt = Stmt::For(
+    3,
+    vec![Expr::K(1), Expr::K(2), Expr::K(1)],
+    vec![pair()],
+    crate::ir::IterationCaptures {
+      lexical: Registers::EMPTY,
+      carried: Registers::EMPTY,
+      reusable: Registers::EMPTY,
+      live_at_exit: Registers::EMPTY,
+    },
+  );
+  let body = [
+    loop_stmt,
+    pair(),
+    Stmt::synthetic_return(vec![Expr::Reg(5)]),
+  ];
+  let released = slot(4) | slot(5);
+  let mut steps = prototype_steps(&body, Registers::EMPTY, released, |_, needed| {
+    DeclarationPlan::new(needed)
+  });
+  let plans = plan_rebindings(&steps, released).unwrap();
+  let Stmt::For(_, _, inner, _) = &body[0] else {
+    unreachable!()
+  };
+  let [(0, nested), (1, outer)] = &plans[..] else {
+    panic!("expected two declarations")
+  };
+  assert_eq!(nested.slots, Registers::EMPTY);
+  assert_eq!(nested.initializers, [std::ptr::from_ref(&inner[0])]);
+  assert_eq!(outer.slots, released);
+  steps.remove(1);
+  assert!(plan_rebindings(&steps, released).is_none());
 }

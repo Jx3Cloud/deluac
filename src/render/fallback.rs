@@ -46,7 +46,8 @@ fn matches_test(word: u32, opcode: usize, slot: usize, operator: &str) -> bool {
 fn writes_result(word: u32, slot: usize) -> bool {
   match fields(word) {
     (3, start, end, ..) => (start..=end).contains(&slot),
-    (0..=1 | 4..=6 | 10..=20, dst, ..) | (2, dst, _, 0, _) | (28, dst, _, 2, _) => dst == slot,
+    (op, dst, ..) if op != 21 && crate::bytecode::is_operator(op) => dst == slot,
+    (0..=1 | 4..=6 | 10 | 11, dst, ..) | (2, dst, _, 0, _) | (28, dst, _, 2, _) => dst == slot,
     _ => false,
   }
 }

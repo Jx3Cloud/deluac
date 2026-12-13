@@ -497,7 +497,9 @@ fn prepared_assignment_targets(
         if matches!(operand, Reg(local) | RetainedLocal(local) if local == dst) {
           return None;
         }
-        if matches!(operand, Reg(slot) | RetainedLocal(slot) if *slot == next)
+        // Only a temporary can be the saved copy for this conflict.
+        // A receiver or key retained by a later frame is a local.
+        if matches!(operand, Reg(slot) if *slot == next)
           && matches!(saved, Some(Reg(local) | RetainedLocal(local)) if local == dst)
         {
           // Retain the binding that the compiler copied for this conflict.
@@ -552,8 +554,7 @@ pub(crate) fn assignment_constants_in_order(
           && constants
             .iter()
             .position(|constant| {
-              matches!(constant, Constant::String(bytes)
-            if crate::source::identifier(bytes) == Some(name.as_str()))
+              constant.as_string().and_then(crate::source::identifier) == Some(name.as_str())
             })
             .is_some_and(&mut *check)
           && args.iter().all(|arg| visit(arg, constants, check))
@@ -666,7 +667,7 @@ fn staged_assignment_values(
           Some(Field(..) | Global(_) | Up(_) | Table { .. } | Unary(..) | Binary("..", ..)) => true,
           // Comparisons materialize a boolean in the operand frame.
           Some(Binary("==" | "~=" | "<" | "<=" | ">" | ">=", ..)) => true,
-          Some(Binary("+" | "-" | "*" | "/" | "%" | "^", left, right, _)) => {
+          Some(Binary(op, left, right, _)) if crate::bytecode::Arithmetic::opcode(op).is_some() => {
             !matches!((&**left, &**right), (K(_), K(_)))
           }
           // A runtime choice joins in a register even when its fallback
@@ -1305,7 +1306,15 @@ fn staged_indexed_assignment(
       && matches!(targets.as_slice(), [Field(left, left_key), Field(right, right_key)]
         if matches!((&**left, &**right, &**left_key, &**right_key),
           (Reg(a), Reg(b), K(x), K(y)) if *a == slot && *b == slot + 1 && x < y));
-    if reuses(slot) || nonlocal_pair {
+    // Loading an interned boolean or nil with LOADK proves the key
+    // overflowed an RK operand. A local initializer would use LOADBOOL
+    // or LOADNIL. The address frame is temporary even at a final return.
+    let wide_key = matches!(value, K(index) if *index >= 256
+      && matches!(settings.constants.get(*index), Some(Constant::Bool(_) | Constant::Nil)))
+      && targets
+        .iter()
+        .any(|t| matches!(t, Field(_, key) if matches!(&**key, Reg(r) if *r == slot)));
+    if reuses(slot) || nonlocal_pair || wide_key {
       base_confirmed = true;
       break;
     }
@@ -1364,8 +1373,11 @@ fn ordered_method_fields(targets: &[&Expr], values: &[Expr], constants: &[Consta
     return false;
   };
   args.is_empty()
-    && matches!(constants.get(key + targets.len()), Some(Constant::String(bytes))
-      if crate::source::identifier(bytes) == Some(name.as_str()))
+    && constants
+      .get(key + targets.len())
+      .and_then(Constant::as_string)
+      .and_then(crate::source::identifier)
+      == Some(name.as_str())
     && targets.iter().enumerate().all(|(offset, target)| {
       matches!(target, Field(table, field)
         if matches!(table.as_ref(), Reg(slot) if slot == register)

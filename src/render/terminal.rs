@@ -1,6 +1,6 @@
 //! Choose layouts for terminal returns and loops before emitting Lua text.
 
-use super::{assignment, conditional, loop_scopes, LayoutChoice, RegisterFrame};
+use super::{assignment, conditional, lifetime::scope_layers, LayoutChoice, RegisterFrame};
 use crate::ir::{has_free_break, Expr, Node, Stmt};
 use crate::pass::Plan as PlanPass;
 use crate::registers::Registers;
@@ -138,7 +138,12 @@ impl<'a, Choose: FnOnce(LayoutChoice) -> bool> PlanPass<Choose> for PlanReturnin
     // A repeat's suffix declarations can stay in scope for its until
     // test. The same locals are visible in a guarded return inside the loop.
     let outer_test = test.reads() & tail[0].free_registers();
-    let scopes = loop_scopes(body, locals | captured | outer_test | exit.free_registers());
+    let scopes = scope_layers(
+      body,
+      Registers::EMPTY,
+      locals | outer_test | exit.free_registers(),
+      captured,
+    );
     let mut pending = locals;
     let mut groups = Vec::with_capacity(scopes.len());
     for (bindings, body) in scopes {

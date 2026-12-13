@@ -92,7 +92,7 @@ pub(crate) struct ReleaseGuardTemporaries {
 
 impl ReleaseGuardTemporaries {
   fn fold(&self, prior: &Stmt, guard: &mut Stmt, earlier: Live, after: Live) -> bool {
-    let (Stmt::Set(to, from), Stmt::If(_, yes, no)) = (prior, &*guard) else {
+    let (Stmt::Set(to, from), Stmt::If(test, yes, no)) = (prior, &*guard) else {
       return false;
     };
     let (
@@ -102,20 +102,35 @@ impl ReleaseGuardTemporaries {
     else {
       return false;
     };
-    if earlier.contains(*r) || super::through(guard, after, Live::ALL).contains(*r) {
+    // A previous use can belong to a scope that has already ended.
+    // The test records which inputs were written in its own setup,
+    // uncaptured at the test and dead on both outgoing edges.
+    if self.occupied.contains(*r)
+      || earlier.contains(*r) && !test.prepared_inputs().contains(*r)
+      || super::through(guard, after, Live::ALL).contains(*r)
+    {
       return false;
     }
-    let reuses = [yes, no].into_iter().any(|arm| match arm.first() {
-      Some(Stmt::Locals(slots, ..)) => slots.contains(*r),
-      Some(stmt) => {
-        // A closure can be copied down to an existing binding. Its
-        // allocation still identifies the first free slot in the arm.
+    let reuses = [yes, no].into_iter().any(|arm| {
+      let mut first = arm.first();
+      while let Some(Stmt::Locals(slots, body, _)) = first {
+        if slots.contains(*r) {
+          return true;
+        }
+        first = body.first();
+      }
+      // A closure can be copied down to an existing binding. Its
+      // allocation still identifies the first free slot in the arm.
+      first.is_some_and(|stmt| {
         matches!(stmt, Stmt::Set(_, values) if matches!(values.as_slice(), [Closure { base, .. }] if base == r))
           || super::operand_frame_base(stmt) == Some(*r)
-      }
-      None => false,
+      })
     });
-    reuses && super::substitute(guard, *r, value, self.captured)
+    if !reuses || !super::substitute(guard, *r, value, self.captured) {
+      return false;
+    }
+    guard.absorb_write(prior);
+    true
   }
 }
 
@@ -340,7 +355,27 @@ fn scope_statement(
       if reservations.keep_nil_declarations && *end == LocalScopeEnd::Inferred {
         scope_capture_initializers(slots, body, earlier | later, reservations.captured);
       }
-      scope_suffix(body, earlier | later | *slots, ScopeKind::Arm, reservations);
+      let outside = earlier | later | *slots;
+      // NEWTABLE can start a fresh scope even when a later closure reuses
+      // the slot. If this block already owns that allocation, process only
+      // its suffix so that the same table is not declared a second time.
+      if *end == LocalScopeEnd::BeforeReuse
+        && body
+          .first()
+          .and_then(Stmt::table_destination)
+          .is_some_and(|dst| *slots == slot(dst))
+      {
+        let mut suffix = body.split_off(1);
+        scope_suffix(
+          &mut suffix,
+          outside | body[0].free_registers(),
+          ScopeKind::Arm,
+          reservations,
+        );
+        body.extend(suffix);
+      } else {
+        scope_suffix(body, outside, ScopeKind::Arm, reservations);
+      }
     }
     Stmt::If(test, yes, no) => scope_if_arms(yes, no, live | test.reads(), after, reservations),
     Stmt::ElseIf(arms, tail) => scope_ladder(arms, tail, live, reservations),
@@ -387,8 +422,15 @@ fn scope_capture_initializers(
     if pending == Live::EMPTY {
       break;
     }
-    // A prior branch may have used one of the later locals as a temporary.
-    let used = statement.free_registers();
+    // A loop can use a later capture slot as an iteration local. The
+    // loop analysis already proved it dead on entry and exit and free
+    // of captures in the body. The bounds still run in the outer scope.
+    let used = match statement {
+      Stmt::For(_, bounds, _, captures) | Stmt::Each(_, _, bounds, _, captures) => {
+        statement.free_registers() & !captures.reusable | reads(bounds)
+      }
+      _ => statement.free_registers(),
+    };
     if used & pending != Live::EMPTY {
       return;
     }
@@ -849,5 +891,39 @@ pub(crate) fn count_scoped_nil(body: &[Stmt], counts: &mut [usize; 256]) {
       }
       _ => {}
     }
+  }
+}
+
+#[test]
+fn captured_bindings_start_after_an_independent_loop_local() {
+  let bindings = slot(0) | slot(5);
+  for (reusable, bound, split) in [
+    (slot(5), K(0), true),
+    (Live::EMPTY, K(0), false),
+    (slot(5), Reg(5), false),
+  ] {
+    let write = |r| Stmt::assign(vec![Reg(r)], vec![Nil]);
+    let mut body = vec![
+      write(0),
+      Stmt::For(
+        4,
+        vec![K(0), bound, K(0)],
+        vec![write(5)],
+        crate::ir::IterationCaptures {
+          lexical: Live::EMPTY,
+          carried: slot(0),
+          reusable,
+          live_at_exit: slot(0),
+        },
+      ),
+      write(5),
+    ];
+    let mut scope = bindings;
+    scope_capture_initializers(&mut scope, &mut body, Live::EMPTY, bindings);
+    assert_eq!(scope, if split { slot(0) } else { bindings });
+    assert_eq!(
+      matches!(&body[2], Stmt::Locals(slots, _, LocalScopeEnd::Shared) if *slots == slot(5)),
+      split
+    );
   }
 }

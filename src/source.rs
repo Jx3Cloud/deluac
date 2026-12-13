@@ -37,7 +37,7 @@ pub fn reconstruct_with_optimization(
   out: &mut impl Write,
   optimization: OptimizationLevel,
 ) -> Result<()> {
-  if chunk.version() == LuaVersion::Lua52 {
+  if chunk.version() != LuaVersion::Lua51 {
     return write_unverified_source(chunk, out, optimization, EncodingOptions::default());
   }
   let lua = mlua::Lua::new();
@@ -142,9 +142,18 @@ pub(crate) fn valid_identifier(name: &str) -> bool {
 }
 
 pub(super) fn lua_literal(k: &Constant, layout: Layout, encoding: LiteralEncoding) -> String {
+  // Lua parses the decimal magnitude of the minimum signed integer
+  // as a float. The hexadecimal representation uses integer wraparound.
+  match (k, layout.integer) {
+    (Constant::Integer(i64::MIN), Some(8)) => return "0x8000000000000000".into(),
+    (Constant::Integer(n), Some(4)) if *n == i64::from(i32::MIN) => return "0x80000000".into(),
+    _ => {}
+  }
   let value = literal(k, layout);
   if matches!(k, Constant::Number(_)) {
     return match value.as_str() {
+      "inf" if layout.integer.is_some() => "1e999".into(),
+      "-inf" if layout.integer.is_some() => "-1e999".into(),
       "inf" => "(1/0)".into(),
       "-inf" => "(-1/0)".into(),
       "NaN" => "(0/0)".into(),
@@ -152,7 +161,7 @@ pub(super) fn lua_literal(k: &Constant, layout: Layout, encoding: LiteralEncodin
       _ => value,
     };
   }
-  if let Constant::String(raw) = k {
+  if let Some(raw) = k.as_string() {
     let bytes = raw.strip_suffix(&[0]).unwrap_or(raw);
     return encoding.string_literal(bytes, value);
   }

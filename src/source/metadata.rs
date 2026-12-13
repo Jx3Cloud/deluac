@@ -18,6 +18,9 @@ pub(super) fn write_header(
     "big"
   };
   let number = if layout.integral { "integer" } else { "float" };
+  let integer = layout
+    .integer
+    .map_or_else(String::new, |width| format!(", integer={width}"));
   let level = match optimization {
     OptimizationLevel::Roundtrip => "-O0",
     OptimizationLevel::Readable => "-O3",
@@ -29,7 +32,7 @@ pub(super) fn write_header(
   )?;
   writeln!(
     out,
-    "-- Original layout (byte widths): endian={endian}, int={}, size_t={}, instruction={}, number={} ({number})",
+    "-- Original layout (byte widths): endian={endian}, int={}, size_t={}, instruction={}, number={} ({number}){integer}",
     layout.int, layout.size_t, layout.instruction, layout.number
   )?;
   Ok(())
@@ -54,8 +57,7 @@ pub fn write_verified_source(
         out,
         "-- Executable bytecode and IR: incompatible Lua version"
       )?;
-    } else if (layout.number, layout.integral) != (compiled.layout.number, compiled.layout.integral)
-    {
+    } else if !layout.same_number_model(compiled.layout) {
       writeln!(out, "-- Executable bytecode: different number model")?;
       writeln!(out, "-- IR: incomparable number model")?;
     } else {
