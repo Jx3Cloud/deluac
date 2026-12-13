@@ -238,7 +238,7 @@ fn lower_statement<'code>(
           _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
-      Stmt::Set(
+      Stmt::assign(
         vec![Expr::Reg(target)],
         vec![Expr::Closure {
           base: target,

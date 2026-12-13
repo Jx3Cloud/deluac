@@ -5,10 +5,9 @@ use super::{
   Materialization, RegisterFrame,
 };
 use crate::bytecode::fields;
-use crate::func::Function;
 use crate::ir::{binary, invert_guard, Expr, Node, Stmt, UnaryOp};
 use crate::pass::Plan as PlanPass;
-use crate::registers::{slot, Registers};
+use crate::registers::Registers;
 use std::borrow::Cow;
 use Expr::*;
 
@@ -84,6 +83,7 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> Option<usize>> PlanPass<Choose>
     let Stmt::Set(targets, values) = statement else {
       return None;
     };
+    let code = targets.instructions(&n.f.code).unwrap_or_default();
     let targets = targets.as_slice();
     let [value] = values.as_slice() else {
       return None;
@@ -99,11 +99,11 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> Option<usize>> PlanPass<Choose>
         }
       }
     }
-    if let Some(plan) = arithmetic(targets, value, n, frame, local, &mut choose) {
+    if let Some(plan) = arithmetic(targets, value, code, n.captured, frame, local, &mut choose) {
       return Some(plan);
     }
-    if let ([Reg(target)], Binary(operator @ ("and" | "or"), ..)) = (targets, value) {
-      return logical(*target, operator, value, n, frame, local, &mut choose);
+    if let [Reg(target)] = targets {
+      return logical(*target, value, code, n.captured, frame, local, &mut choose);
     }
     if let [Field(receiver, key)] = targets {
       if matches!(receiver.as_ref(), Call(..) | Method(..) | Table { .. }) {
@@ -122,7 +122,8 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> Option<usize>> PlanPass<Choose>
 fn arithmetic<'a>(
   targets: &'a [Expr],
   value: &'a Expr,
-  n: &Node,
+  code: &[u32],
+  captured: Registers,
   frame: &RegisterFrame,
   local: bool,
   choose: &mut impl FnMut(LayoutChoice) -> Option<usize>,
@@ -131,7 +132,7 @@ fn arithmetic<'a>(
     return None;
   };
   let opcode = arithmetic_opcode(operator)?;
-  let private = frame.locals & !(n.captured | n.cells);
+  let private = frame.locals & !(captured | frame.cells);
   if local {
     let ([Reg(dst)], Some(input @ 0..=255), Some(other)) = (
       targets,
@@ -141,8 +142,8 @@ fn arithmetic<'a>(
       return None;
     };
     // Both inputs are available before snapshotting the left operand.
-    if !n.captured.contains(*dst)
-      && n.f.code.windows(2).any(|pair| {
+    if !captured.contains(*dst)
+      && code.last_chunk::<2>().is_some_and(|pair| {
         matches!(fields(pair[0]), (0, a, b, ..) if a == *dst && b == input)
           && matches!(fields(pair[1]), (op, a, b, c, _) if op == opcode && a == *dst && b == *dst && c == other)
       })
@@ -164,7 +165,7 @@ fn arithmetic<'a>(
       if !private.contains(*receiver) || (key < 256 && !private.contains(key)) {
         return None;
       }
-      let result = field_result(&n.f.code, opcode, private, *receiver, key, choose)?;
+      let result = field_result(code, opcode, private, *receiver, key, choose)?;
       Some(Plan::Writes(vec![
         Write::register(result, Cow::Borrowed(value), false),
         Write {
@@ -187,7 +188,7 @@ fn arithmetic<'a>(
           });
         }
       }
-      if let Some(temporary) = n.f.code.windows(2).find_map(|words| {
+      if let Some(temporary) = code.last_chunk::<2>().and_then(|words| {
         let (op, temporary, ..) = fields(words[0]);
         (op == opcode
           && temporary > *target
@@ -208,8 +209,7 @@ fn arithmetic<'a>(
         return None;
       };
       let prefix = arithmetic_opcode(prefix)?;
-      let intermediate =
-        prefix_result(&n.f.code, (prefix, opcode), *target, right, private, choose)?;
+      let intermediate = prefix_result(code, (prefix, opcode), *target, right, private, choose)?;
       Some(Plan::Writes(vec![
         Write::register(intermediate, Cow::Borrowed(left), false),
         Write::register(
@@ -231,23 +231,15 @@ fn field_result(
   key: usize,
   choose: &mut impl FnMut(LayoutChoice) -> Option<usize>,
 ) -> Option<usize> {
-  let mut seen = Registers::EMPTY;
-  for words in code.windows(2) {
-    let (op, dst, ..) = fields(words[0]);
-    if op == opcode
-      && private.contains(dst)
-      && dst != receiver
-      && dst != key
-      && !seen.contains(dst)
-      && matches!(fields(words[1]), (9, a, b, c, _) if a == receiver && b == key && c == dst)
-    {
-      seen |= slot(dst);
-      if choose(LayoutChoice::FieldResult(dst)).is_some() {
-        return Some(dst);
-      }
-    }
-  }
-  None
+  let [result, store] = *code.last_chunk()?;
+  let (op, dst, ..) = fields(result);
+  (op == opcode
+    && private.contains(dst)
+    && dst != receiver
+    && dst != key
+    && matches!(fields(store), (9, a, b, c, _) if a == receiver && b == key && c == dst)
+    && choose(LayoutChoice::FieldResult(dst)).is_some())
+  .then_some(dst)
 }
 
 fn prefix_result(
@@ -258,65 +250,59 @@ fn prefix_result(
   private: Registers,
   choose: &mut impl FnMut(LayoutChoice) -> Option<usize>,
 ) -> Option<usize> {
-  let mut seen = Registers::EMPTY;
-  let right_reads = right.reads();
-  let right_operand = register_or_constant(right);
-  for (pc, word) in code.iter().copied().enumerate() {
-    let (op, dst, intermediate, operand, _) = fields(word);
-    if op != opcode
-      || dst != target
-      || !private.contains(intermediate)
-      || seen.contains(intermediate)
-      || right_reads.contains(intermediate)
-      || right_operand.is_some_and(|rk| rk != operand)
-      || !code[..pc]
-        .iter()
-        .rev()
-        .copied()
-        .map(fields)
-        .take_while(|(op, ..)| (12..=17).contains(op))
-        .find(|(_, a, ..)| *a == intermediate)
-        .is_some_and(|(op, ..)| op == prefix)
-    {
-      continue;
-    }
-    seen |= slot(intermediate);
-    if choose(LayoutChoice::ArithmeticPrefix(intermediate)).is_some() {
-      return Some(intermediate);
-    }
+  let (&word, inputs) = code.split_last()?;
+  let (op, dst, intermediate, operand, _) = fields(word);
+  if op != opcode
+    || dst != target
+    || !private.contains(intermediate)
+    || right.reads().contains(intermediate)
+    || register_or_constant(right).is_some_and(|rk| rk != operand)
+  {
+    return None;
   }
-  None
+  let (op, ..) = inputs
+    .iter()
+    .rev()
+    .copied()
+    .map(fields)
+    .take_while(|(op, ..)| (12..=17).contains(op))
+    .find(|(_, a, ..)| *a == intermediate)?;
+  (op == prefix && choose(LayoutChoice::ArithmeticPrefix(intermediate)).is_some())
+    .then_some(intermediate)
 }
 
 fn logical<'a>(
   target: usize,
-  operator: &'static str,
   value: &'a Expr,
-  n: &Node,
+  code: &[u32],
+  captured: Registers,
   frame: &RegisterFrame,
   local: bool,
   choose: &mut impl FnMut(LayoutChoice) -> Option<usize>,
 ) -> Option<Plan<'a>> {
+  let Binary(operator @ ("and" | "or"), ..) = value else {
+    return None;
+  };
   let mut terms = Vec::new();
   logical_terms(value, operator, &mut terms);
   if local {
-    if let Some(plan) = guarded_negation(target, operator, &terms, n, frame, choose) {
+    if let Some(plan) = guarded_negation(target, operator, &terms, code, frame, choose) {
       return Some(plan);
     }
   }
-  let cuts =
-    if local && terms.len() > 2 && has_logical_initializer_boundary(&n.f.code, target, operator) {
-      2..terms.len()
-    } else if !local
-      && matches!(terms.first(), Some(Field(..)))
-      && !(n.captured | frame.cells).contains(target)
-      && terms[1..].iter().all(|term| !term.reads().contains(target))
-      && has_field_assignment_boundary(&n.f.code, target, operator)
-    {
-      1..2
-    } else {
-      0..0
-    };
+  let cuts = if local && terms.len() > 2 && has_logical_initializer_boundary(code, target, operator)
+  {
+    2..terms.len()
+  } else if !local
+    && matches!(terms.first(), Some(Field(..)))
+    && !(captured | frame.cells).contains(target)
+    && terms[1..].iter().all(|term| !term.reads().contains(target))
+    && has_field_assignment_boundary(code, target, operator)
+  {
+    1..2
+  } else {
+    0..0
+  };
   let cuts: Vec<_> = cuts
     .filter(|&cut| choose(LayoutChoice::LogicalAssignmentSplit(cut)).is_some())
     .collect();
@@ -339,7 +325,7 @@ fn logical<'a>(
       .collect();
     return Some(Plan::Writes(writes));
   }
-  logical_branch(target, value, n.f, frame.cells, choose)
+  logical_branch(target, value, code, frame.cells, choose)
     .map(|value| Plan::Branch { target, value })
 }
 
@@ -347,16 +333,16 @@ fn guarded_negation<'a>(
   target: usize,
   operator: &'static str,
   terms: &[&'a Expr],
-  n: &Node,
+  code: &[u32],
   frame: &RegisterFrame,
   choose: &mut impl FnMut(LayoutChoice) -> Option<usize>,
 ) -> Option<Plan<'a>> {
   let scratch = target + 1;
-  if scratch >= frame.register_count || (frame.locals | n.cells).contains(scratch) {
+  if scratch >= frame.register_count || (frame.locals | frame.cells).contains(scratch) {
     return None;
   }
   let (cut, guard::GuardedNegation { negation, update }) = (1..terms.len()).find_map(|cut| {
-    let candidate = guard::guarded_negation(operator, &terms[cut..], target, &n.f.code)?;
+    let candidate = guard::guarded_negation(operator, &terms[cut..], target, code)?;
     choose(LayoutChoice::StageGuardNegation(cut)).map(|_| (cut, candidate))
   })?;
   let initial = combine(operator, terms[0].clone(), &terms[1..cut]);
@@ -384,7 +370,7 @@ fn combine(operator: &'static str, first: Expr, tail: &[&Expr]) -> Expr {
 pub(super) fn logical_branch(
   target: usize,
   value: &Expr,
-  f: &Function,
+  code: &[u32],
   cells: Registers,
   mut choose: impl FnMut(LayoutChoice) -> Option<usize>,
 ) -> Option<ValueBranch> {
@@ -392,7 +378,7 @@ pub(super) fn logical_branch(
     return None;
   }
   let mut selected = None;
-  for (index, (test, yes, no)) in logical_value_branches(value, f, target)
+  for (index, (test, yes, no)) in logical_value_branches(value, code, target)
     .into_iter()
     .enumerate()
   {
@@ -444,7 +430,7 @@ fn has_field_assignment_boundary(code: &[u32], dst: usize, op: &str) -> bool {
   })
 }
 
-fn logical_value_branches(value: &Expr, f: &Function, dst: usize) -> Vec<(Expr, Expr, Expr)> {
+fn logical_value_branches(value: &Expr, code: &[u32], dst: usize) -> Vec<(Expr, Expr, Expr)> {
   use crate::bytecode::fields;
   use Expr::{Binary, Bool, Closure, Table};
   let Binary(op @ ("and" | "or"), left, right, _) = value else {
@@ -455,7 +441,7 @@ fn logical_value_branches(value: &Expr, f: &Function, dst: usize) -> Vec<(Expr, 
       // A constructor or closure is always truthy, so the other arm
       // cannot run after evaluating it.
       let copied = || {
-        f.code.windows(2).any(|words| {
+        code.windows(2).any(|words| {
           matches!(fields(words[0]), (0, to, from, ..) if to == dst && from > dst)
             && words[1] & 63 == 22
         })
@@ -469,10 +455,9 @@ fn logical_value_branches(value: &Expr, f: &Function, dst: usize) -> Vec<(Expr, 
         } => {
           // CLOSURE can write the destination directly. Its upvalue
           // binding words precede the jump over the fallback.
-          f.code.iter().enumerate().any(|(pc, &word)| {
+          code.iter().enumerate().any(|(pc, &word)| {
             matches!(fields(word), (36, slot, _, _, child) if slot == dst && child == *prototype)
-              && f
-                .code
+              && code
                 .get(pc + 1 + captures.len())
                 .is_some_and(|word| word & 63 == 22)
           }) || copied()
@@ -489,7 +474,7 @@ fn logical_value_branches(value: &Expr, f: &Function, dst: usize) -> Vec<(Expr, 
     }
   }
   let truth = *op == "or";
-  if !f.code.iter().any(|&word| {
+  if !code.iter().any(|&word| {
     matches!(fields(word), (2, slot, literal, 0, _) if slot == dst && literal == usize::from(truth))
   }) {
     return Vec::new();

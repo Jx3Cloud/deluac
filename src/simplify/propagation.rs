@@ -6,7 +6,7 @@ use Expr::*;
 pub(super) fn operands(s: &mut Stmt, mut visit: impl FnMut(&mut Expr)) {
   match s {
     Stmt::Set(lhs, rhs) => {
-      for dst in lhs {
+      for dst in lhs.as_mut_slice() {
         if let Field(t, k) = dst {
           visit(t);
           visit(k)

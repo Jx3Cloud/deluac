@@ -173,7 +173,7 @@ impl PlanChoiceArm<'_> {
     if dst != other {
       return None;
     }
-    Some(Stmt::Set(
+    Some(Stmt::assign(
       vec![Reg(dst)],
       vec![shared_choice(test, &full, &right, true)?],
     ))
@@ -244,10 +244,12 @@ pub(super) struct PlanAssignedChoice {
   pub optimization: OptimizationLevel,
 }
 
-impl Plan<(&Expr, &[Stmt], &[Stmt])> for PlanAssignedChoice {
+impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice {
   type Output = Option<Stmt>;
 
-  fn plan(&self, (test, yes, no): (&Expr, &[Stmt], &[Stmt])) -> Self::Output {
+  fn plan(&self, (condition, yes, no): (&Condition, &[Stmt], &[Stmt])) -> Self::Output {
+    let arms = [yes, no];
+    let test = &condition.expr;
     let Self {
       pins,
       parameters,
@@ -332,7 +334,7 @@ impl Plan<(&Expr, &[Stmt], &[Stmt])> for PlanAssignedChoice {
     } else {
       return None;
     };
-    Some(Stmt::Set(vec![Reg(dst)], vec![value]))
+    Some(Stmt::assigned_choice(dst, value, condition, arms))
   }
 }
 

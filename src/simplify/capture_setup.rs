@@ -493,8 +493,8 @@ mod tests {
   fn keeps_the_wide_key_and_any_receiver_setup_with_the_closure() {
     fn store(receiver: usize) -> [Stmt; 3] {
       [
-        Stmt::Set(vec![Reg(4)], vec![K(260)]),
-        Stmt::Set(
+        Stmt::assign(vec![Reg(4)], vec![K(260)]),
+        Stmt::assign(
           vec![Reg(5)],
           vec![Closure {
             base: 5,
@@ -504,7 +504,7 @@ mod tests {
             tested: false,
           }],
         ),
-        Stmt::Set(
+        Stmt::assign(
           vec![Field(Box::new(Reg(receiver)), Box::new(Reg(4)))],
           vec![Reg(5)],
         ),
@@ -517,7 +517,7 @@ mod tests {
       Some(0)
     );
 
-    let mut with_receiver_load = vec![Stmt::Set(vec![Reg(3)], vec![Global(0)])];
+    let mut with_receiver_load = vec![Stmt::assign(vec![Reg(3)], vec![Global(0)])];
     with_receiver_load.extend(store(3));
     assert_eq!(
       loaded_field_closure_start(&with_receiver_load, 2, captures, false),

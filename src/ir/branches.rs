@@ -1,4 +1,6 @@
 //! Lift verified branch boundaries while preserving lexical arm scopes.
+mod rejoined;
+
 use super::guards::loop_break::PlanLoopBreakGuard;
 use super::lowering::{LowerRegion, LowerRetainedRange, RegionBounds, RegionInput, RegionOutput};
 use super::value_group::{
@@ -554,6 +556,11 @@ impl Lift<'_> {
         ));
       }
     }
+    let budget = self.graph_budget;
+    if let Some(value) = self.rejoined_value(&test, bounds, body) {
+      return Some(value);
+    }
+    self.graph_budget = budget;
     if let Some(value) = self.guarded_update(first, last, jump, depth, &test.predicate) {
       return Some(BranchStep::plain(jump, value));
     }
@@ -941,7 +948,7 @@ impl Lift<'_> {
         ),
         None => source,
       };
-      return Some((Stmt::Set(vec![destination], vec![value]), jump));
+      return Some((Stmt::assign(vec![destination], vec![value]), jump));
     }
     let condition = match sense {
       Some(true) => negate(source.clone()),
@@ -1099,5 +1106,5 @@ fn copy_operand(copy: RegisterCopy, retain: bool) -> Expr {
 }
 
 fn copy_statement(copy: RegisterCopy, value: Expr) -> Stmt {
-  Stmt::Set(vec![Expr::Reg(copy.destination)], vec![value])
+  Stmt::assign(vec![Expr::Reg(copy.destination)], vec![value])
 }

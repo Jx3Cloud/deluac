@@ -94,7 +94,7 @@ mod tests {
 
   #[test]
   fn taking_ordered_operands_carries_their_live_out_to_the_remaining_suffix() {
-    let assign = |to, from| Stmt::Set(vec![Expr::Reg(to)], vec![Expr::Reg(from)]);
+    let assign = |to, from| Stmt::assign(vec![Expr::Reg(to)], vec![Expr::Reg(from)]);
     let returned = |r| Stmt::Return {
       base: Some(r),
       values: vec![Expr::Reg(r)],

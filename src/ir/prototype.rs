@@ -317,7 +317,7 @@ impl PrototypeLayout {
     if f.signature[2] & 4 != 0 {
       body.insert(
         0,
-        Stmt::Set(
+        Stmt::assign(
           vec![Reg(usize::from(f.signature[1]))],
           vec![Expr::LegacyArgs],
         ),

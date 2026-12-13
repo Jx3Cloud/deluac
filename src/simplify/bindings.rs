@@ -63,7 +63,7 @@ impl Transform<(&mut Stmt, SuffixEdit<'_>)> for TrimNilGroup<'_, '_> {
     let across =
       through(consumer, live_out, window.on_break) | window.pins | window.settings.parameters;
     let count = targets.len();
-    targets.retain(|target| match target {
+    targets.regroup().retain(|target| match target {
       Reg(register) => {
         across.contains(*register)
           || (window.live.contains(*register)
@@ -187,6 +187,7 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
     if store_field_function(consumer, register, value, cells)
       || substitute_with_cells(consumer, register, value, window.pins, cells)
     {
+      consumer.absorb_write(statement);
       ScalarChange::Substituted
     } else {
       ScalarChange::Unchanged

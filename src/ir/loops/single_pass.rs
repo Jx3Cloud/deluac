@@ -101,7 +101,7 @@ impl Lift<'_> {
       Some(Stmt::Repeat(body, Expr::Bool(true), None, None))
     })?;
     Some(vec![
-      Stmt::Set(
+      Stmt::assign(
         vec![Expr::Reg(flag)],
         vec![Expr::RetainedInitializer(Box::new(Expr::Bool(false)))],
       ),

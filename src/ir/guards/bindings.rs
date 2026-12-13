@@ -137,7 +137,7 @@ fn retain_writes(body: &mut [Stmt], locals: Registers) {
   for stmt in body {
     match stmt {
       Stmt::Set(targets, _) => {
-        for target in targets {
+        for target in targets.as_mut_slice() {
           if let Reg(reg) = target {
             if locals.contains(*reg) {
               *target = Expr::RetainedLocal(*reg);

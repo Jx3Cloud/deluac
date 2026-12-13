@@ -127,7 +127,9 @@ impl ControlFlowGraph {
   /// before the test. A jump to the test itself leaves an empty prefix.
   pub(crate) fn test_setup(&self, pc: usize) -> Option<Range<usize>> {
     let id = self.paired_test_block_at(pc)?;
-    self.test_pair(id)?;
+    // TESTSET can also end in a private jump. Its conditional copy is
+    // outside this setup, and is handled separately by value lifting.
+    self.paired_jump(id)?;
     Some(self.blocks[id].words.start..pc)
   }
 

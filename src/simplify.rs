@@ -77,7 +77,7 @@ impl Transform<&mut [Stmt]> for PropagateInitialNil {
       }
       match stmt {
         Stmt::Set(to, _) => {
-          for dst in to {
+          for dst in to.iter() {
             if let Reg(r) | RetainedLocal(r) = dst {
               fresh &= !bit(*r);
             }

@@ -47,3 +47,33 @@ for _, initial in ipairs({false, true}) do
   assert(reads == 2 and #emitted == 2 and emitted[1] == "a")
   assert(emitted[2] == (initial and "a" or t))
 end
+
+do
+  local trace, reads = {}, 0
+  local function log(value) trace[#trace + 1] = tostring(value) end
+  local target = setmetatable({}, {
+    __newindex = function(_, key, value) log(key) log(value) end,
+  })
+  local source = setmetatable({}, {
+    __index = function(_, key)
+      log(key)
+      if key == "ready" then
+        reads = reads + 1
+        return reads % 2 == 0
+      end
+      if key == "node" then return target end
+      if key == "read" then
+        return function(_, p) log(p) return false, "extra" end
+      end
+      return key
+    end,
+    __newindex = function(_, key, value) log(key) log(value) end,
+  })
+  publish(source, log, 42)
+  assert(table.concat(trace, ",") == "item,ready,out,42,item,ready,out,true")
+  for i = 1, 2 do
+    trace = {}
+    assert(update(source, i) == "more")
+    assert(table.concat(trace, ",") == "node,ready,read," .. i .. ",more,x,false")
+  end
+end

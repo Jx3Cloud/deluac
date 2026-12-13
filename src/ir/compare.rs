@@ -81,7 +81,7 @@ fn resolve_body(body: &mut [Stmt], ids: &[usize]) {
   for stmt in body {
     match stmt {
       Stmt::Set(to, from) => {
-        resolve_exprs(to, ids);
+        resolve_exprs(to.as_mut_slice(), ids);
         resolve_exprs(from, ids);
       }
       Stmt::Return { values, .. } | Stmt::List(_, _, values) => resolve_exprs(values, ids),

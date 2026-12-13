@@ -63,7 +63,7 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> Option<usize>> PlanPass<Choose>
           && first.free_registers() & !declared == Registers::EMPTY
         {
           if let Some(branch) =
-            assignment::logical_branch(*slot, value, node.f, frame.cells, &mut choose)
+            assignment::logical_branch(*slot, value, &node.f.code, frame.cells, &mut choose)
           {
             return Some(Plan::ReturnFromSlot {
               slot: *slot,

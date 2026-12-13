@@ -249,16 +249,14 @@ impl Lift<'_> {
   // Prove each scratch slot is overwritten or the function returns before a
   // read. Open captures can observe changes outside the instruction stream.
   pub(super) fn dead_on_edges(&self, test: usize, slots: Registers) -> bool {
-    if slots == Registers::EMPTY {
-      return true;
-    }
-    if slots & self.captured_at(test) != Registers::EMPTY {
-      return false;
-    }
+    slots == Registers::EMPTY || self.dead_test_inputs(test, slots) == slots
+  }
+
+  pub(super) fn dead_test_inputs(&self, test: usize, inputs: Registers) -> Registers {
     let Some(dest) = self.target(test + 1) else {
-      return false;
+      return Registers::EMPTY;
     };
-    self.dead_from(vec![(test + 2, slots), (dest, slots)])
+    inputs & !(self.captured_at(test) | self.live_at(test + 2) | self.live_at(dest))
   }
 
   pub(super) fn dead_from(&self, edges: Vec<(usize, Registers)>) -> bool {

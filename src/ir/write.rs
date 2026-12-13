@@ -1,0 +1,187 @@
+//! Preserve the instruction range and operand slots of a write through substitution.
+use super::{Condition, Expr, Lift, Stmt};
+use crate::registers::{slot, Registers};
+use std::ops::{Deref, Range};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Debug)]
+pub(crate) struct AssignmentTargets {
+  expressions: Vec<Expr>,
+  origin: Option<WriteOrigin>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct WriteOrigin {
+  // The final instruction or the group of tests that delivered the value.
+  pub(super) instructions: Range<usize>,
+  // Inputs whose old values are no longer observable after the write.
+  pub(super) inputs: Registers,
+}
+
+impl PartialEq for AssignmentTargets {
+  fn eq(&self, other: &Self) -> bool {
+    self.expressions == other.expressions
+  }
+}
+
+impl Deref for AssignmentTargets {
+  type Target = [Expr];
+
+  fn deref(&self) -> &[Expr] {
+    self.as_slice()
+  }
+}
+
+impl AssignmentTargets {
+  pub fn as_slice(&self) -> &[Expr] {
+    &self.expressions
+  }
+
+  pub fn as_mut_slice(&mut self) -> &mut [Expr] {
+    &mut self.expressions
+  }
+
+  // Splitting or joining whole stores breaks the one-to-one correspondence.
+  pub fn regroup(&mut self) -> &mut Vec<Expr> {
+    self.origin = None;
+    &mut self.expressions
+  }
+
+  pub(crate) fn range(&self) -> Option<&Range<usize>> {
+    Some(&self.origin.as_ref()?.instructions)
+  }
+
+  pub fn instructions<'a>(&self, code: &'a [u32]) -> Option<&'a [u32]> {
+    code.get(self.range()?.clone())
+  }
+
+  // Once substitution removes the last read of an input, the assignment
+  // can use its slot as a temporary. Surviving reads must be below it.
+  pub fn temporary_base(&self, values: &[Expr]) -> Option<usize> {
+    let origin = self.origin.as_ref()?;
+    let mut reads = Registers::EMPTY;
+    for expr in self
+      .iter()
+      .filter(|t| !matches!(t, Expr::Reg(_)))
+      .chain(values)
+    {
+      reads |= expr.reads();
+    }
+    let base = (origin.inputs & !reads).iter().next()?;
+    if self
+      .iter()
+      .any(|target| matches!(target, Expr::Reg(dst) if *dst > base))
+    {
+      return None;
+    }
+    (reads & !Registers::below(base) == Registers::EMPTY).then_some(base)
+  }
+}
+
+impl Stmt {
+  pub(crate) fn assign(targets: Vec<Expr>, values: Vec<Expr>) -> Self {
+    Self::Set(
+      AssignmentTargets {
+        expressions: targets,
+        origin: None,
+      },
+      values,
+    )
+  }
+
+  // Only adjacent producers belong to the consumer's instruction range.
+  // The consumer still decides which inputs can become temporaries.
+  pub(crate) fn absorb_write(&mut self, producer: &Stmt) {
+    let (Self::Set(to, _), Self::Set(from, _)) = (self, producer) else {
+      return;
+    };
+    if let (Some(target), Some(source)) = (&mut to.origin, &from.origin) {
+      if source.instructions.end == target.instructions.start {
+        target.instructions.start = source.instructions.start;
+      }
+    }
+  }
+
+  pub(crate) fn assigned_choice(
+    dst: usize,
+    value: Expr,
+    condition: &Condition,
+    arms: [&[Stmt]; 2],
+  ) -> Self {
+    let mut write = Self::assign(vec![Expr::Reg(dst)], vec![value]);
+    if let Some(origin) = condition.write_origin(dst, arms) {
+      write = write.with_write_origin(origin);
+    }
+    write
+  }
+
+  pub(super) fn with_write_origin(mut self, origin: WriteOrigin) -> Self {
+    if let Self::Set(targets, _) = &mut self {
+      targets.origin = Some(origin);
+    }
+    self
+  }
+}
+
+impl Lift<'_> {
+  pub(super) fn write_origin(
+    &self,
+    instructions: Range<usize>,
+    inputs: Registers,
+    result: Option<usize>,
+  ) -> WriteOrigin {
+    // An in-place write kills the original value even when the result is live.
+    let outputs = result.map_or(Registers::EMPTY, slot);
+    let live = self.live_at(instructions.end) & !outputs;
+    let mut exposed = self.captured_at(instructions.start);
+    if instructions.end < self.f.code.len() {
+      exposed |= self.captured_at(instructions.end);
+    }
+    WriteOrigin {
+      instructions,
+      inputs: inputs & !(live | exposed),
+    }
+  }
+
+  pub(super) fn track_choice(&self, instructions: Range<usize>, statement: Stmt) -> Stmt {
+    let Stmt::Set(targets, _) = &statement else {
+      return statement;
+    };
+    let result = match targets.as_slice() {
+      [Expr::Reg(result)] => Some(*result),
+      [_] => None,
+      _ => return statement,
+    };
+    let mut inputs = targets
+      .origin
+      .as_ref()
+      .map_or(Registers::EMPTY, |site| site.inputs);
+    for step in self.graph.lift_block(instructions.clone()) {
+      let Ok(step) = step else { return statement };
+      if matches!(
+        step.operation,
+        crate::bytecode::Operation::Test(_) | crate::bytecode::Operation::TestSet(_)
+      ) {
+        let Some(test) = self.graph.at(step.pc) else {
+          return statement;
+        };
+        inputs |= test.flow.reads;
+      }
+    }
+    let origin = self.write_origin(instructions, inputs, result);
+    statement.with_write_origin(origin)
+  }
+
+  pub(super) fn track_write(&self, pc: usize, statement: Stmt) -> Stmt {
+    let Some(instruction) = self.graph.at(pc) else {
+      return statement;
+    };
+    statement.with_write_origin(self.write_origin(
+      pc..instruction.end,
+      instruction.flow.reads,
+      instruction.value_destination(),
+    ))
+  }
+}

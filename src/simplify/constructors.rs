@@ -191,13 +191,13 @@ impl<I: Iterator<Item = Stmt>> Transform<(&mut Stmt, I)> for ConstructorPlan {
         for next in following {
           match next {
             Stmt::Set(mut to, mut from) => {
-              let key = match to.pop().unwrap() {
+              let key = match to.regroup().pop().unwrap() {
                 Reg(_) => None,
                 Field(_, key) => Some(*key),
                 _ => unreachable!(),
               };
               fields.push((key, from.pop().unwrap()));
-              fields.extend(to.into_iter().map(|_| (None, Nil)));
+              fields.extend(to.iter().map(|_| (None, Nil)));
             }
             Stmt::List(_, _, values) => {
               fields.extend(values.into_iter().skip(*entries).map(|v| (None, v)));

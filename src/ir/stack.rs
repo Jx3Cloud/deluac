@@ -109,9 +109,10 @@ impl Transform<StackInput<'_, '_>> for LiftStackOperation {
             StackOutput::OpenResult
           }
           Arity::Fixed(0) => StackOutput::Empty,
-          Arity::Fixed(count) => {
-            StackOutput::Statement(Stmt::Set(regs(results.first, count), vec![Expr::Varargs]))
-          }
+          Arity::Fixed(count) => StackOutput::Statement(Stmt::assign(
+            regs(results.first, count),
+            vec![Expr::Varargs],
+          )),
         };
         Some(StackStep {
           continuation: instruction.end,
@@ -185,7 +186,7 @@ impl<'code> Lift<'code> {
         expression: call,
       }),
       Some(Arity::Fixed(count)) => {
-        StackOutput::Statement(Stmt::Set(regs(callee, count), vec![call]))
+        StackOutput::Statement(Stmt::assign(regs(callee, count), vec![call]))
       }
     };
     Some(StackStep {

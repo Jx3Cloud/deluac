@@ -182,7 +182,7 @@ fn staged_assignment(
   let before_copies = &body[..body.len() - copied];
   if copied > 1 {
     if let Some((start, values)) = staged_nil_padding(before_copies, *base, copied, temps) {
-      return Some((start, Stmt::Set(targets, values)));
+      return Some((start, Stmt::assign(targets, values)));
     }
   }
   let staged_values = |statements: &[Stmt]| {
@@ -210,7 +210,7 @@ fn staged_assignment(
           if last + 1 == *held && held < base && !assigned.contains(*held) {
             targets.push(RetainedLocal(*held));
             values.push(RetainedLocal(*held));
-            return Some((start, Stmt::Set(targets, values)));
+            return Some((start, Stmt::assign(targets, values)));
           }
         }
       }
@@ -222,7 +222,7 @@ fn staged_assignment(
       {
         return Some((start, scoped_copies(*base, targets, values)));
       }
-      return Some((start, Stmt::Set(targets, values)));
+      return Some((start, Stmt::assign(targets, values)));
     }
   }
   // The preceding pass may already have inlined the last value into its
@@ -236,7 +236,7 @@ fn staged_assignment(
   let mut values = staged_values(&earlier[start..])?;
   targets.push(target.clone());
   values.push(value.clone());
-  Some((start, Stmt::Set(targets, values)))
+  Some((start, Stmt::assign(targets, values)))
 }
 
 // A parallel assignment would write the final local directly. Staging
@@ -244,7 +244,7 @@ fn staged_assignment(
 fn scoped_copies(base: usize, targets: Vec<Expr>, values: Vec<Expr>) -> Stmt {
   let end = base + targets.len();
   let registers = base..end;
-  let mut statements = vec![Stmt::Set(registers.clone().map(Reg).collect(), values)];
+  let mut statements = vec![Stmt::assign(registers.clone().map(Reg).collect(), values)];
   statements.extend(
     targets
       .into_iter()
@@ -256,7 +256,7 @@ fn scoped_copies(base: usize, targets: Vec<Expr>, values: Vec<Expr>) -> Stmt {
         } else {
           target
         };
-        Stmt::Set(vec![target], vec![Reg(source)])
+        Stmt::assign(vec![target], vec![Reg(source)])
       }),
   );
   Stmt::Locals(range(base, end), statements, LocalScopeEnd::BeforeReuse)
@@ -351,7 +351,7 @@ fn staged_result_assignment(
   {
     return None;
   }
-  Some((producer, Stmt::Set(targets, values.to_vec())))
+  Some((producer, Stmt::assign(targets, values.to_vec())))
 }
 
 // With local receivers, Lua can stage the first value and write the second
@@ -415,7 +415,7 @@ fn staged_local_field_pair(
   }
   Some((
     body.len() - 3,
-    Stmt::Set(
+    Stmt::assign(
       vec![left.clone(), right.clone()],
       vec![first.clone(), last.clone()],
     ),
@@ -729,7 +729,7 @@ fn simplify_assignment_setup(
     })
     .collect();
   if let Some((slot, value)) = final_value {
-    setup.push(Stmt::Set(vec![Reg(slot)], vec![value.clone()]));
+    setup.push(Stmt::assign(vec![Reg(slot)], vec![value.clone()]));
   }
   if !setup.is_empty() {
     let settings = Simplification::new(
@@ -910,8 +910,8 @@ pub(crate) fn parallel_assignment(
           // When the last destination is an unchanged local, Lua emits
           // no store for it. Keep the staged copy used by the visible store.
           let stores = vec![
-            Stmt::Set(vec![Reg(base)], vec![source.clone()]),
-            Stmt::Set(vec![(*target).clone()], vec![RetainedLocal(base)]),
+            Stmt::assign(vec![Reg(base)], vec![source.clone()]),
+            Stmt::assign(vec![(*target).clone()], vec![RetainedLocal(base)]),
           ];
           return Some((
             start,
@@ -1123,7 +1123,7 @@ pub(crate) fn parallel_assignment(
       *target = RetainedLocal(*slot);
     }
   }
-  Some((setup_start, Stmt::Set(targets, values)))
+  Some((setup_start, Stmt::assign(targets, values)))
 }
 
 fn use_assignment_padding(values: &mut Vec<Expr>, count: usize) {
@@ -1173,7 +1173,7 @@ fn stored_result_fields(body: &[Stmt], live: Live) -> Option<(usize, Stmt)> {
   copied_results(producer, *first, 2)?;
   let fields = vec![lhs.clone(), rhs.clone()];
   let values = vec![RetainedLocal(*first), RetainedLocal(*second)];
-  Some((body.len() - 3, Stmt::Set(fields, values)))
+  Some((body.len() - 3, Stmt::assign(fields, values)))
 }
 
 fn staged_indexed_assignment(
@@ -1330,7 +1330,7 @@ fn staged_indexed_assignment(
     settings.constants,
     |_| false,
   )
-  .then_some((start, Stmt::Set(recovered, values)))
+  .then_some((start, Stmt::assign(recovered, values)))
 }
 
 // Lua interns the field keys on the left before it emits the method lookup
@@ -1436,7 +1436,7 @@ fn staged_field_assignment(
     })
     && occupied & crate::registers::range(base, base + count) == Live::EMPTY
   {
-    return Some((producer, Stmt::Set(targets.into_iter().cloned().collect(), values), base));
+    return Some((producer, Stmt::assign(targets.into_iter().cloned().collect(), values), base));
   }
   let first_table = base.checked_sub(fields)?;
   let start = producer.checked_sub(fields)?;
@@ -1474,5 +1474,5 @@ fn staged_field_assignment(
       _ => Some(target.clone()),
     })
     .collect::<Option<Vec<_>>>()?;
-  Some((start, Stmt::Set(targets, values), base))
+  Some((start, Stmt::assign(targets, values), base))
 }

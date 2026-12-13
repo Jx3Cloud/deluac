@@ -6,6 +6,15 @@ The [pass traits](src/pass.rs) give analysis, planning, and transformation disti
 
 Call frames, constructor batches, and parallel assignments use an [operand group](src/ir/origins.rs#L11) to identify the consumed statement prefix and its bytecode continuation. Their plans read the prototype's cached register liveness. In the backward sweep, the [analyzed suffix](src/simplify/suffix.rs#L7) pairs each statement with its live-out set, gives consumer rewrites access to the nearest statement, and hands grouped statements back in execution order.
 
+### Information retained after folding
+
+[Conditions](src/ir/condition.rs) and [assignment targets](src/ir/write.rs) keep evidence from the normalized instruction stream of their own function. Two occurrences of the same expression can have different register layouts. Equality compares the computation independently of its location.
+
+- The lifter records the registers read by the write. It excludes open captures and inputs still live after the write. When a write replaces its own input register, the live result represents the new value.
+- A test records which operands were defined in its single-entry block and which are dead on both exits. A branch converted to an assignment can also keep a tested value as its result on one exit.
+- Scalar substitution extends the instruction range over adjacent producers. Joining stores into a parallel assignment records the verified staging slot. Splitting a group discards its old evidence.
+- A slot becomes available only after the last use disappears from the expression, including reads in a table receiver or key. Scope recovery also checks later reads and captures before ending a binding. An unsupported layout keeps the conservative form.
+
 ## Lua dialects
 
 [`Function::for_lift`](src/bytecode/lua52.rs) borrows a Lua 5.1 prototype or prepares a separate instruction stream for Lua 5.2. It expands closure captures and jumps that close locals, translates generic loops and extended operands, and remaps jump destinations and debug ranges. Listings, serialization and exact comparisons use the original words and upvalue descriptors.
@@ -89,6 +98,7 @@ After substitution, a register still read by the condition remains bound. The [s
 | Explicit nil assignment | Lift a `LOADNIL` register range into a nil assignment. Preserve unread clears when the next allocation proves those slots are reserved. | [LiftNilAssignment](src/ir/assignments.rs) · [Initializer layout](src/ir/local_layout.rs) |
 | Branch statements | Lift branch arms to `If` or `ElseIf` with the origin of each condition and resume at the branch continuation. | [LiftBranchRegion](src/ir/branches.rs) |
 | Compound guards | Lift related tests into a lazy predicate and keep each accepted operand's setup in evaluation order. | [Compound guard lifting](src/ir/guards.rs) |
+| Tests whose exits immediately rejoin | Keep the evaluation of the test. Combine it with the following value only when the target's reference order or a prepared receiver connects it to the same store. | [PlanRejoinedWrite](src/ir/branches/rejoined.rs) · [Target order](src/ir/assignments/order.rs) |
 | Short-circuit values | Lift tested operands and fallback setup into a value-producing expression. Preserve the selected operand, capture visibility, and the result register. Recover a literal `true` when a jump selects its load and the fallback bypasses the boolean loads. Keep repeated tests as a guard when their scratch result is dead and the next operand frame reuses its slot. | [AnalyzeValueRegion](src/structure/values.rs) · [PlanValueGroup](src/ir/value_group.rs#L10) · [LiftValueGroup](src/ir/value_group.rs#L24) |
 | Constructors in short-circuit operands | Keep field and list writes with a newly allocated table until the register is reused or the table can escape. Fold the setup into a single expression and retain its original writes for the edge liveness check. | [Operand setup](src/structure/values.rs) · [FoldConstructorOperand](src/ir/guards/operands.rs) |
 | Guarded boolean fallback | Group tests by their fallthrough and jump edges when they select a false literal, deliver the tested nil or false to the result, or continue to the final value producer. | [PlanGuardedFallback](src/ir/value_group/guard.rs) |
@@ -164,7 +174,7 @@ The renderer's planners consume the structured IR and the registers declared in 
 | Global `arg` | Use a direct global name at script scope. Use the function environment within a Lua 5.1 variadic function or its lexical children, where the compatibility table can shadow the global. | [Source renderer](src/render.rs) |
 | Guard operand placement | Check the operand's own setup range when materializing a receiver, comparison or tested value in a local. | [Guard planning](src/render/guard.rs) |
 | Shared branch continuations | Choose a layout for a continuation reached after branch-local setup, including an explicit exit where appropriate. | [PlanConditional](src/render/conditional.rs#L27) · [Continuation analysis](src/render/continuation.rs#L40) |
-| Assignment layout | Choose a source form for parallel writes, indirect targets, and branch-local assignment setup using the original allocation evidence. | [PlanAssignment](src/render/assignment.rs#L65) |
+| Assignment layout | Match arithmetic and logical layouts within the assignment's instruction range. Check staged operands against the exact store and the allocation that follows it. | [PlanAssignment](src/render/assignment.rs) · [WriteSite](src/render/operand.rs) |
 | Loop layout | Choose a direct `while` header or explicit condition setup, and plan captured `repeat` tests. | [PlanWhile](src/render/loops.rs#L27) |
 | Terminal return layout | Choose an explicit terminal `else`, a shortcut return, or a loop layout that places a return inside the loop. | [PlanTerminal](src/render/terminal.rs#L40) · [PlanReturningLoop](src/render/terminal.rs#L115) |
 | Call, return, and literal spelling | Plan value materialization for returns and call arguments. Write a boolean result into its existing local when the original bytecode returns from that slot. Choose signed-zero spelling using the chunk's declared number model. | [PlanReturn](src/render/value.rs#L27) · [Signed zero](src/render/value.rs) |

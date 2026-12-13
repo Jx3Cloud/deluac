@@ -825,7 +825,7 @@ pub(crate) fn count_scoped_nil(body: &[Stmt], counts: &mut [usize; 256]) {
       Stmt::Locals(slots, scope, ..) => {
         if let Some(init @ Stmt::Set(targets, values)) = scope.first() {
           if matches!(values.as_slice(), [Nil]) && init.local_initializer() == Some(*slots) {
-            for target in targets {
+            for target in targets.iter() {
               if let Reg(reg) = target {
                 counts[*reg] += 1;
               }

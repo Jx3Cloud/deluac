@@ -1,0 +1,125 @@
+use super::*;
+use crate::bytecode::Operation;
+use crate::func::Chunk;
+use crate::ir::Node;
+use crate::source::OptimizationLevel;
+use anyhow::Result;
+use mlua::Lua;
+
+fn store_inputs(body: &str) -> Result<Registers> {
+  let bytes = Lua::new()
+    .load(format!("return function(t) {body} end"))
+    .into_function()?
+    .dump(true);
+  let chunk = Chunk::decode(&bytes)?;
+  let lift = Lift::new(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+  let (pc, instruction) = lift
+    .graph
+    .iter()
+    .find(|&(pc, _)| {
+      matches!(
+        lift.graph.lift(pc).map(|i| i.operation),
+        Ok(Operation::Store(_))
+      )
+    })
+    .unwrap();
+  Ok(
+    lift
+      .write_origin(pc..instruction.end, instruction.flow.reads, None)
+      .inputs,
+  )
+}
+
+#[test]
+fn a_live_or_captured_input_cannot_be_a_temporary() -> Result<()> {
+  assert_eq!(
+    store_inputs("local v=t.x; t.y=v; return v,t")?,
+    Registers::EMPTY
+  );
+  assert_eq!(
+    store_inputs("local v=t.x; local function get() return v end; t.y=v; return t,get")?,
+    Registers::EMPTY
+  );
+  assert_eq!(store_inputs("t.y=t.x; return t")?, slot(1));
+  Ok(())
+}
+
+fn set(dst: usize, input: usize, range: Range<usize>) -> Stmt {
+  Stmt::assign(vec![Expr::Reg(dst)], vec![Expr::Reg(input)]).with_write_origin(WriteOrigin {
+    instructions: range,
+    inputs: slot(input),
+  })
+}
+
+#[test]
+fn only_adjacent_operands_extend_the_instruction_range() {
+  let words = [0, 1, 2, 3, 4, 5];
+  let mut write = set(0, 2, 4..5);
+  write.absorb_write(&set(2, 3, 3..4));
+  write.absorb_write(&set(3, 4, 1..2));
+  assert_eq!(write, set(0, 2, 1..2));
+  let Stmt::Set(mut targets, values) = write else {
+    unreachable!()
+  };
+  assert_eq!(targets.instructions(&words), Some(&words[3..5]));
+  assert_eq!(targets.instructions(&words[..4]), None);
+  assert_eq!(targets.temporary_base(&values), None);
+  assert_eq!(targets.temporary_base(&[Expr::Reg(1)]), Some(2));
+  assert_eq!(targets.temporary_base(&[Expr::Reg(3)]), None);
+  targets.regroup().push(Expr::Reg(1));
+  assert!(targets.instructions(&words).is_none());
+  assert_eq!(targets.temporary_base(&[Expr::Nil]), None);
+}
+
+#[test]
+fn surviving_receiver_and_key_reads_keep_their_bindings() {
+  for (table, key) in [(2, 1), (0, 2), (0, 3)] {
+    let target = Expr::Field(Box::new(Expr::Reg(table)), Box::new(Expr::Reg(key)));
+    let write = Stmt::assign(vec![target], vec![Expr::Nil]).with_write_origin(WriteOrigin {
+      instructions: 0..1,
+      inputs: slot(2),
+    });
+    let Stmt::Set(targets, values) = write else {
+      unreachable!()
+    };
+    assert_eq!(targets.temporary_base(&values), None);
+  }
+}
+
+#[test]
+fn repeated_stores_preserve_independent_frames_through_folding() -> Result<()> {
+  let bytes = Lua::new()
+    .load(
+      "return function(t, emit, k)
+      do local v=t.item; t.x=t.y or k; emit(v) end
+      t.x=t.y or k
+    end",
+    )
+    .into_function()?
+    .dump(true);
+  let chunk = Chunk::decode(&bytes)?;
+  let node = Node::lift(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+  let Some([Stmt::Locals(_, inner, _), outer]) = node.body.as_deref() else {
+    anyhow::bail!("expected the first assignment inside a recovered scope");
+  };
+  let frame = |stmt: &Stmt| {
+    let Stmt::Set(targets, values) = stmt else {
+      return None;
+    };
+    Some((targets.temporary_base(values)?, targets.range()?.clone()))
+  };
+  let first = &inner[1];
+  let (Stmt::Set(left, _), Stmt::Set(right, _)) = (first, outer) else {
+    unreachable!()
+  };
+  assert_eq!(left, right);
+  let (a, before) = frame(first).unwrap();
+  let (b, after) = frame(outer).unwrap();
+  assert_eq!((a, b), (4, 3));
+  assert!(before.end <= after.start);
+  for span in [before, after] {
+    let opcodes: Vec<_> = node.f.code[span].iter().map(|word| word & 63).collect();
+    assert_eq!(opcodes, [6, 26, 22, 0, 9]); // GETTABLE, TEST, JMP, MOVE, SETTABLE
+  }
+  Ok(())
+}

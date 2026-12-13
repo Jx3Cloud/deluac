@@ -21,6 +21,7 @@ pub(crate) mod results;
 mod stack;
 mod value_group;
 mod values;
+mod write;
 pub(crate) use values::{logical_terms, shared_choice};
 
 pub(crate) use crate::bytecode::Capture;

@@ -58,7 +58,7 @@ pub(super) fn guarded_negation<'a>(
         && matches!(fields(words[3]), (26, reg, ..) if reg == scratch)
         && words[4] & 63 == 22
         && matches!((jump_target(code, pc + 1), jump_target(code, pc + 4)), (Some(exit), Some(branch))
-          if (pc + 5..=exit).contains(&branch) && exit < code.len())
+          if (pc + 5..=exit).contains(&branch) && exit <= code.len())
     })
     .then(|| GuardedNegation {
       negation,
@@ -313,13 +313,6 @@ impl<'a> Operand<'a> {
       a
     };
     guard_operand_write(code.get(setup.clone())?, dst, self.initializer).then_some(dst)
-  }
-
-  // Only assignments folded into values lack a branch to carry the test site.
-  pub(super) fn assignment_slots(&self, code: &[u32]) -> Registers {
-    (0..code.len())
-      .filter_map(|pc| self.slot_at(code, &(0..pc)))
-      .fold(Registers::EMPTY, |found, dst| found | slot(dst))
   }
 
   pub(super) fn retained_slot(

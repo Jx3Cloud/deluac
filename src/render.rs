@@ -1186,6 +1186,17 @@ impl<'selection> Render<'selection> {
     d: usize,
     jump_on_truth: bool,
   ) -> Result<String> {
+    if let Expr::Unary(UnaryOp::Not, value) = e {
+      // Lua folds 'not <literal>' before allocating its tested operand.
+      // A neutral alternative keeps the literal's load and jump sense.
+      if self.optimization == OptimizationLevel::Roundtrip
+        && !jump_on_truth
+        && matches!(value.as_ref(), Expr::K(index) if matches!(n.f.constants.get(*index), Some(Constant::Number(_) | Constant::String(_))))
+      {
+        let literal = self.expr(value, n, s, id, d)?;
+        return Ok(format!("not ({literal} or false)"));
+      }
+    }
     if let Expr::Unary(UnaryOp::MaterializedNot, value) = e {
       // Lua's conditional emitter absorbs the last NOT into TEST. Give it
       // a second NOT, then invert the test's jump list with a neutral operand

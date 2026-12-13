@@ -291,3 +291,50 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
     None
   }
 }
+
+// An empty branch and a test inside a discarded operand can have the
+// same edges. A target known to precede that test distinguishes them.
+impl Lift<'_> {
+  pub(in crate::ir) fn target_precedes_test(
+    &self,
+    setup: &Range<usize>,
+    store: Store,
+    pc: usize,
+    changed: Registers,
+  ) -> Option<()> {
+    let (key, receiver) = match store {
+      Store::Global { name, .. } => (name, None),
+      Store::Field { table, key, .. } => (key.constant()?, Some(table)),
+      Store::UpvalueField { key, .. } => (key.constant()?, None),
+      Store::Upvalue { .. } => return None,
+    };
+    let references = self.first_constant_references();
+    let reference = *references.get(key)?;
+    // Lua interns the destination before it parses the RHS. A higher
+    // constant index introduced by the test is conclusive evidence.
+    let tested = setup.start..setup.end + 1;
+    let named_first =
+      reference > setup.end && references[key + 1..].iter().any(|pc| tested.contains(pc));
+    if !named_first {
+      // The field name may already be in use. An unobserved receiver
+      // prepared before the test is also evidence when its register
+      // reaches the store unchanged.
+      let table = receiver?;
+      if (changed | self.live_at(pc + 1) | self.captured_at(pc)).contains(table) {
+        return None;
+      }
+      let producer = setup
+        .clone()
+        .rev()
+        .find(|&at| self.graph.value_destination(at) == Some(table))?;
+      if reference > setup.end
+        && references[..key]
+          .iter()
+          .any(|at| (producer + 1..=setup.end).contains(at))
+      {
+        return None;
+      }
+    }
+    Some(())
+  }
+}

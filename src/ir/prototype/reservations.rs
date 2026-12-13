@@ -237,7 +237,7 @@ impl Transform<(&mut Vec<Stmt>, &mut Registers)> for ReleaseEntryLocals {
           if locals == slot(*dst) && *top == *dst + 1))
       {
         let targets = locals.iter().map(Expr::Reg).collect();
-        body.insert(0, Stmt::Set(targets, vec![Expr::Nil]));
+        body.insert(0, Stmt::assign(targets, vec![Expr::Nil]));
       }
       let scope = Stmt::Locals(locals, std::mem::take(body), LocalScopeEnd::BeforeReuse);
       body.push(scope);

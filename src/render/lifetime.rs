@@ -998,7 +998,7 @@ fn scope_start(body: &[Step<'_>], released: Registers) -> Option<usize> {
 #[test]
 fn a_shortened_scope_cannot_hide_a_rebound_outer_local() {
   let body = [
-    Stmt::Set(vec![Expr::Reg(1)], vec![Expr::Bool(true)]),
+    Stmt::assign(vec![Expr::Reg(1)], vec![Expr::Bool(true)]),
     Stmt::Close {
       slots: slot(0),
       pc: 1,

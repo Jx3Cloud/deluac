@@ -158,7 +158,8 @@ fn stored_operand<'a>(
     return None;
   }
   let occupied = declared | n.captured;
-  if let Some((receiver, key, base)) = operand::stored_table_receiver(target, value, &n.f.code) {
+  let site = operand::WriteSite::at(&n.f.code, targets.range()?.end)?;
+  if let Some((receiver, key, base)) = operand::stored_table_receiver(target, value, site) {
     if base + 1 < frame.register_count
       && range(base, base + 2) & occupied == Registers::EMPTY
       && choose(LayoutChoice::RetainTableStore)
@@ -171,7 +172,7 @@ fn stored_operand<'a>(
       });
     }
   }
-  let slot = operand::stored_value_slot(target, value, &n.f.code)?;
+  let slot = operand::stored_value_slot(target, value, site)?;
   (slot < frame.register_count
     && !occupied.contains(slot)
     && choose(LayoutChoice::RetainStoredOperand(slot)))
@@ -200,7 +201,8 @@ fn retained_operand<'a>(
   if !frame.locals.contains(*target) || used & !in_scope != Registers::EMPTY {
     return None;
   }
-  let operand = operand::retained_value(value, *target, next, &n.f.code)?;
+  let site = operand::WriteSite::at(&n.f.code, targets.range()?.end)?;
+  let operand = operand::retained_value(value, *target, next, site)?;
   (operand.slot < frame.register_count
     && !(in_scope | n.captured).contains(operand.slot)
     && choose(LayoutChoice::RetainOperand(operand.slot)))

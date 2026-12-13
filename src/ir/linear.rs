@@ -149,7 +149,7 @@ impl Lift<'_> {
       }
       RegisterValue::Concat { .. } => return None,
     };
-    Some(Stmt::Set(vec![Reg(destination)], vec![value]))
+    Some(self.track_write(pc, Stmt::assign(vec![Reg(destination)], vec![value])))
   }
 
   fn reads_guard_result(&self, pc: usize, register: usize) -> bool {
@@ -225,7 +225,7 @@ impl Lift<'_> {
       value_start,
     }
     .analyze((self, store, body));
-    match store {
+    let statement = match store {
       Store::UpvalueField { index, key, value } => {
         let key = match key {
           Operand::Register(r) if stored_binding == Some(r) => Expr::RetainedLocal(r),
@@ -241,7 +241,7 @@ impl Lift<'_> {
           }
           _ => super::rk(value.encoded()),
         };
-        Stmt::Set(vec![field(Expr::TableUpvalue(index), key)], vec![value])
+        Stmt::assign(vec![field(Expr::TableUpvalue(index), key)], vec![value])
       }
       Store::Global {
         name: bx,
@@ -253,7 +253,7 @@ impl Lift<'_> {
           } else {
             Reg(a)
           };
-        Stmt::Set(vec![Expr::Global(bx)], vec![value])
+        Stmt::assign(vec![Expr::Global(bx)], vec![value])
       }
       Store::Upvalue {
         index: b,
@@ -265,7 +265,7 @@ impl Lift<'_> {
           } else {
             Reg(a)
           };
-        Stmt::Set(vec![Expr::Up(b)], vec![value])
+        Stmt::assign(vec![Expr::Up(b)], vec![value])
       }
       Store::Field {
         table: a,
@@ -374,9 +374,10 @@ impl Lift<'_> {
         } else {
           retain_local_operand(c, a)
         };
-        Stmt::Set(vec![field(receiver, key)], vec![value])
+        Stmt::assign(vec![field(receiver, key)], vec![value])
       }
-    }
+    };
+    self.track_write(pc, statement)
   }
 
   pub(super) fn fold_field_before_reused_call(
@@ -450,7 +451,7 @@ impl Lift<'_> {
       return None;
     }
     body.truncate(before);
-    *statement = Stmt::Set(vec![target], vec![operand]);
+    *statement = Stmt::assign(vec![target], vec![operand]);
     Some(())
   }
 
@@ -502,7 +503,7 @@ impl Lift<'_> {
       return None;
     }
     let member = field(Expr::Global(global), K(key - 256));
-    *statement = Stmt::Set(
+    *statement = Stmt::assign(
       vec![member.clone()],
       vec![Expr::Unary(UnaryOp::MaterializedNot, Box::new(member))],
     );

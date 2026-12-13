@@ -45,3 +45,17 @@ function show(t, emit)
   end
   if t.ready then emit(t) end
 end
+
+function publish(t, emit, fallback)
+  do
+    local saved = t.item
+    t.out = t.ready or fallback
+    emit(saved)
+  end
+  t.out = t.ready or fallback
+end
+
+function update(t, p)
+  t.node.x, p = t.ready and false or t:read(p), t.more
+  return p
+end

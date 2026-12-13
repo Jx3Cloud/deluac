@@ -62,8 +62,8 @@ impl Transform<MethodSetup> for LiftMethodOperands {
     } = setup;
     let receiver = retain_local_operand(receiver, destination);
     [
-      Stmt::Set(vec![Reg(destination + 1)], vec![receiver]),
-      Stmt::Set(
+      Stmt::assign(vec![Reg(destination + 1)], vec![receiver]),
+      Stmt::assign(
         vec![Reg(destination)],
         vec![field(Reg(destination + 1), rk(key.encoded()))],
       ),
@@ -226,7 +226,7 @@ fn finish_method(
       expression: method,
     }
   } else {
-    Stmt::Set(regs(base, results), vec![method])
+    Stmt::assign(regs(base, results), vec![method])
   };
   GroupedMethodCall {
     continuation,

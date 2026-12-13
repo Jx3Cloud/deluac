@@ -48,8 +48,9 @@ impl<'code> Transform<(GroupInput<'_, 'code>, ScheduledInstruction<'code>)>
         let branch =
           lift.lift_conditional(instruction, bounds, &mut state.body, &mut state.offsets)?;
         let continuation = branch.continuation;
+        let track = |statement| lift.track_choice(instruction.pc..continuation, statement);
         match branch.output {
-          BranchOutput::Statement(statement) => state.body.push(statement),
+          BranchOutput::Statement(statement) => state.body.push(track(statement)),
           BranchOutput::Scoped(mut statement) => {
             if let Some(register) = (AnalyzeGuardLocal {
               continuation,
@@ -59,6 +60,7 @@ impl<'code> Transform<(GroupInput<'_, 'code>, ScheduledInstruction<'code>)>
             {
               PreserveGuardLocal(register).apply(&mut statement);
             }
+            let statement = track(statement);
             lift.push_statement(&mut state.body, statement, continuation, bounds.end)
           }
           BranchOutput::OperandValue(statement) => {
@@ -67,7 +69,7 @@ impl<'code> Transform<(GroupInput<'_, 'code>, ScheduledInstruction<'code>)>
                 .origins
                 .materialized_operand(instruction.pc, continuation, state.body.len());
             }
-            state.body.push(statement);
+            state.body.push(track(statement));
           }
           BranchOutput::GroupedValue(group) => {
             if roundtrip {

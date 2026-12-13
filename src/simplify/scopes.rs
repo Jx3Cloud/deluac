@@ -1396,7 +1396,8 @@ fn split_nil_initializer_at_close(
   }
   // Lua coalesces consecutive nil declarations even when the upper
   // bindings belong to the scope ended by this CLOSE.
-  let inner = targets.split_off(base - first);
+  let index = base - first;
+  let inner = targets.regroup().split_off(index);
   let bindings = range(base, base + inner.len());
   *value = RetainedInitializer(Box::new(Nil));
   let init = if forward.is_some() {
@@ -1408,7 +1409,7 @@ fn split_nil_initializer_at_close(
     let object = Stmt::Locals(group.bindings[0], group.setup, LocalScopeEnd::BeforeReuse);
     body.splice(group.start..group.end, [object]);
   }
-  body.insert(initializer + 1, Stmt::Set(inner, vec![init]));
+  body.insert(initializer + 1, Stmt::assign(inner, vec![init]));
   Some((initializer + 1, bindings))
 }
 
@@ -1436,7 +1437,7 @@ fn scope_entry_close(
     return;
   };
   let slots = implicit & !Live::below(base);
-  body.insert(0, Stmt::Set(slots.iter().map(Reg).collect(), vec![Nil]));
+  body.insert(0, Stmt::assign(slots.iter().map(Reg).collect(), vec![Nil]));
   let plan = analyze_close_scope(
     body,
     close + 1,

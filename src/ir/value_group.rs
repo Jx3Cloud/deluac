@@ -2,7 +2,7 @@
 mod guard;
 
 use super::assignments::ordered_store_source;
-use super::frames::{AnalyzeAdjacentValueFrames, AnalyzeStoreRun};
+use super::frames::{staged_store, AnalyzeAdjacentValueFrames, AnalyzeStoreRun};
 use super::{
   binary, invert_guard, negate, retain_local_operand, Expr, Lift, OptimizationLevel, Stmt,
 };
@@ -112,6 +112,7 @@ pub(super) struct ValueGroupInput<'lift, 'code> {
 
 pub(super) struct ValueGroupPlan {
   result: usize,
+  origin: super::write::WriteOrigin,
   group: ValueGroup,
 }
 
@@ -128,7 +129,8 @@ impl Transform<ValueGroupPlan> for LiftValueGroup {
   fn apply(&self, plan: ValueGroupPlan) -> Self::Output {
     LiftedValueGroup {
       instructions: plan.group.instructions,
-      statement: Stmt::Set(vec![Expr::Reg(plan.result)], vec![plan.group.value]),
+      statement: Stmt::assign(vec![Expr::Reg(plan.result)], vec![plan.group.value])
+        .with_write_origin(plan.origin),
     }
   }
 }
@@ -198,7 +200,7 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
         .analyze((&*lift, start))
         .staged_sources
         .is_some_and(|range| *range.end() == top && *range.start() < dst)
-        || lift.choice_before_staged_choice(join, end, dst)
+        || lift.choice_before_stores(join, end, dst)
     };
     let ordered_store = single_test_in_place
       && lift.optimization == OptimizationLevel::Roundtrip
@@ -264,7 +266,16 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
     let regrouped = (PlanGuardedFallback { region: &region }).plan((&operands, &fallback));
     let group =
       ValueGroup::assemble(operands, region.literal_true, fallback, join).or(regrouped)?;
-    Some(ValueGroupPlan { result: dst, group })
+    let mut inputs = Registers::EMPTY;
+    for term in &region.terms {
+      inputs |= lift.graph.at(term.setup.end)?.flow.reads;
+    }
+    let origin = lift.write_origin(group.instructions.clone(), inputs, Some(dst));
+    Some(ValueGroupPlan {
+      result: dst,
+      origin,
+      group,
+    })
   }
 }
 
@@ -471,15 +482,25 @@ impl ValueGroupContext<'_> {
 }
 
 impl Lift<'_> {
-  // Two adjacent lazy operands can fill consecutive RHS slots.
-  // The stores consume both registers in reverse order.
-  fn choice_before_staged_choice(&self, join: usize, end: usize, dst: usize) -> bool {
+  // The last RHS can go directly to a lower local or be staged in
+  // the next slot. In both cases the stores consume the earlier value.
+  fn choice_before_stores(&self, join: usize, end: usize, dst: usize) -> bool {
     if self.optimization != OptimizationLevel::Roundtrip || join >= end {
       return false;
     }
     let Ok(next) = self.graph.lift(join) else {
       return false;
     };
+    if next.value_destination().is_some_and(|target| target < dst) && next.end < end {
+      let Ok(store) = self.graph.lift(next.end) else {
+        return false;
+      };
+      return staged_store(store.operation).is_some_and(|write| write.source == dst)
+        && self.graph.at(join).is_some_and(|instruction| {
+          instruction.flow.reads & !Registers::below(dst) == Registers::EMPTY
+        })
+        && !(self.captured_at(join) | self.live_at(store.end)).contains(dst);
+    }
     if !self.choice_starts_frame(next, dst) {
       return false;
     }

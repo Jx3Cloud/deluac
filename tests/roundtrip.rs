@@ -3057,6 +3057,69 @@ fn repeated_conditions_use_the_register_frame_of_each_occurrence() -> Result<()>
 }
 
 #[test]
+fn repeated_assignments_reuse_only_released_registers() -> Result<()> {
+  for target in ["out", "up", "t.x", "t[k]", "t.node.x", "k"] {
+    for value in [
+      "t[k]",
+      "k+1",
+      "t.x+t.y*t.z",
+      "not t.x",
+      "t.node.x or k",
+      "t.x and t.y or k",
+      "t:read(k) or t.y",
+      "t.x == 3 and 1 or 2",
+      "{t.x,k}",
+      "function() return t end",
+    ] {
+      let write = format!("{target} = {value}");
+      let inner = format!("local v=t.item\n{write}\nemit(v)");
+      for body in [
+        format!("do {inner} end\n{write}"),
+        format!("{inner}\n{write}\nemit(v)"),
+        format!("do {inner}\nemit(function() return v end) end\n{write}"),
+        format!("do local v=t.item emit(v) end\nif k then do {inner} end\n{write} end\n{write}"),
+      ] {
+        let source = format!("local up = ...\nreturn function(t,emit,k)\n{body}\nend");
+        check_executable_roundtrip(&source).with_context(|| source)?;
+      }
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn a_test_with_one_successor_can_belong_to_either_statement() -> Result<()> {
+  // These pairs execute the same tests. Only the first form resolves
+  // the assignment target before evaluating the test.
+  for target in ["out", "t.x", "t.node.x", "t[k]"] {
+    for guard in ["p", "t.a", "t[k]", "t.a > k", "t:read(k)"] {
+      for value in ["nil", "false", "k", "t.b", "t:read(p)"] {
+        for (prefix, value) in [
+          (String::new(), format!("{guard} and false or {value}")),
+          (format!("if {guard} then end"), value.to_string()),
+        ] {
+          for write in [
+            format!("{target}={value}"),
+            format!("{target},p={value},t.w"),
+          ] {
+            let source = format!(
+              "return function(t,emit,k,p)
+               do local v=t.item emit(v) end
+               {prefix}
+               {write}
+               emit(p)
+               end"
+            );
+            check_executable_roundtrip(&source).with_context(|| source)?;
+          }
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+#[test]
 fn preserves_short_circuit_assignments_and_loop_guard_operands() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/guard_operands.lua"),
@@ -10952,7 +11015,7 @@ fn ends_scopes_at_reused_operand_frames_without_search() -> Result<()> {
 }
 
 #[test]
-fn solves_locals_that_end_before_register_reuse() -> Result<()> {
+fn ends_locals_before_register_reuse_without_search() -> Result<()> {
   let cases = [
     (
       r#"
@@ -11081,8 +11144,8 @@ fn solves_locals_that_end_before_register_reuse() -> Result<()> {
       "",
     ),
   ];
-  let mut used_solver = false;
   for (sample, exercise, setup) in cases {
+    check_executable_roundtrip(sample)?;
     let lua = Lua::new();
     let original = lua.load(sample).into_function()?.dump(true);
     let chunk = Chunk::decode(&original)?;
@@ -11098,7 +11161,7 @@ fn solves_locals_that_end_before_register_reuse() -> Result<()> {
       Chunk::decode(&lua.load(source).into_function()?.dump(true))
     })?;
     let source = String::from_utf8(solved.source)?;
-    used_solver |= solved.solved;
+    assert!(!solved.solved && solved.attempts == 0, "{source}");
     compare_executable(&input.main, &solved.compiled.main, &source);
     let execute = |code: &[u8]| -> Result<String> {
       let lua = Lua::new();
@@ -11112,7 +11175,6 @@ fn solves_locals_that_end_before_register_reuse() -> Result<()> {
     reconstruct_with_optimization(&input, &mut readable, OptimizationLevel::Readable)?;
     assert_eq!(execute(&readable)?, expected);
   }
-  assert!(used_solver);
   Ok(())
 }
 

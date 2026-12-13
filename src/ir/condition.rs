@@ -1,5 +1,6 @@
 //! Keep the test that consumed a value attached to its branch as operands fold.
-use super::{binary, Expr, Lift, UnaryOp};
+use super::write::WriteOrigin;
+use super::{binary, Expr, Lift, Stmt, UnaryOp};
 use crate::registers::{slot, Registers};
 use std::ops::Range;
 
@@ -19,6 +20,8 @@ struct TestOrigin {
   setup: Range<usize>,
   // Test inputs defined in its own basic block and dead on both successors.
   prepared: Registers,
+  // A tested value can also become the result on one path of an assignment.
+  defined: Registers,
   // Later terms are lifted together with their setup. Their first written
   // slots are known even if the leading comparison uses only local operands.
   following: Vec<InlinedTest>,
@@ -55,6 +58,32 @@ impl Condition {
       .origin
       .as_ref()
       .map_or(Registers::EMPTY, |site| site.prepared)
+  }
+
+  pub(super) fn write_origin(&self, result: usize, arms: [&[Stmt]; 2]) -> Option<WriteOrigin> {
+    let site = self.origin.as_ref()?;
+    let first = site.setup.end;
+    let mut end = first + 2;
+    // A value left live by a test can supply an in-place result without
+    // being a temporary on both outgoing edges of the original branch.
+    let mut inputs = site.prepared | (site.defined & slot(result));
+    for term in &site.following {
+      end = term.setup.end + 2;
+      if let Some(base) = term.base {
+        inputs |= slot(base);
+      }
+    }
+    for arm in arms {
+      if let [Stmt::Set(targets, _)] = arm {
+        if let Some(range) = targets.range() {
+          end = end.max(range.end);
+        }
+      }
+    }
+    Some(WriteOrigin {
+      instructions: first..end,
+      inputs,
+    })
   }
 
   pub fn setup(&self) -> Option<&Range<usize>> {
@@ -113,7 +142,8 @@ impl Condition {
       Expr::Binary("==" | "~=" | "<" | "<=" | ">" | ">=", a, b, _) if direct(a) && direct(b) => {
         None
       }
-      simple if direct(simple) => None,
+      // A truth test always consumes a register, even for a literal.
+      Expr::Reg(_) | Expr::RetainedLocal(_) => None,
       _ => (self.prepared_inputs() & !reads).iter().next(),
     }
   }
@@ -150,46 +180,35 @@ impl Lift<'_> {
       .as_ref()
       .and_then(|blocks| blocks.test_setup(pc))
       .unwrap_or(pc..pc);
-    let prepared = self.prepared_test_inputs(setup.clone());
+    let (defined, prepared) = self.prepared_test_inputs(setup.clone());
     Condition {
       expr,
       origin: Some(TestOrigin {
         setup,
         prepared,
+        defined,
         following,
       }),
     }
   }
 
-  fn prepared_test_inputs(&self, setup: Range<usize>) -> Registers {
+  fn prepared_test_inputs(&self, setup: Range<usize>) -> (Registers, Registers) {
     let pc = setup.end;
     let Some(test) = self.graph.at(pc) else {
-      return Registers::EMPTY;
+      return (Registers::EMPTY, Registers::EMPTY);
     };
-    let mut inputs = test.flow.reads;
-    let mut pending = inputs;
-    let mut prepared = Registers::EMPTY;
-    // Follow only the contiguous definitions feeding the test. A second
-    // comparison operand can itself have a chain of input loads.
-    for producer in setup.rev().map_while(|at| self.graph.at(at)) {
-      let Some(dst) = producer.value_destination() else {
-        break;
-      };
-      if !inputs.contains(dst) {
-        break;
-      }
-      let written = slot(dst);
-      if pending.contains(dst) {
-        pending &= !written;
-        if self.dead_on_edges(pc, written) {
-          prepared |= written;
+    // Every definition in this single-entry block reaches the test or is
+    // overwritten in the same block. Read edge effects so table list batches
+    // and the extra words of a closure do not hide the producing instruction.
+    let mut defined = Registers::EMPTY;
+    for at in setup {
+      if let Some(producer) = self.graph.at(at) {
+        if let [Some((_, writes)), None] = producer.flow.successors {
+          defined |= writes;
         }
       }
-      if pending == Registers::EMPTY {
-        break;
-      }
-      inputs = (inputs & !written) | producer.flow.reads;
     }
-    prepared
+    defined &= test.flow.reads & !self.captured_at(pc);
+    (defined, self.dead_test_inputs(pc, defined))
   }
 }

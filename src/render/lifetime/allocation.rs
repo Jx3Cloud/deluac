@@ -1,79 +1,9 @@
 //! Identify the first temporary used by a statement at a potential scope exit.
 
-use crate::bytecode::fields;
 use crate::ir::{Expr, Node, Stmt, UnaryOp};
 use crate::registers::{slot, Registers};
-use crate::render::{arithmetic_opcode, guard, register_or_constant};
+use crate::render::{arithmetic_opcode, register_or_constant};
 use crate::simplify::{first_arm_frame, first_choice_operand, operand_frame_base};
-
-// Return the code preceding this receiver so another operand can be
-// matched immediately before it, regardless of the number of lookups.
-fn before_receiver<'a>(value: &Expr, dst: usize, code: &'a [u32]) -> Option<&'a [u32]> {
-  let (&word, prefix) = code.split_last()?;
-  let Expr::Field(table, key) = value else {
-    return (loaded_from(word, value) == Some(dst)).then_some(prefix);
-  };
-  let (op, target, receiver, field, _) = fields(word);
-  if target != dst || register_or_constant(key) != Some(field) {
-    return None;
-  }
-  match table.as_ref() {
-    Expr::TableUpvalue(up) => {
-      (op == crate::bytecode::lua52::GETTABUP && receiver == *up).then_some(prefix)
-    }
-    Expr::Reg(r) | Expr::RetainedLocal(r) => (op == 6 && receiver == *r).then_some(prefix),
-    value if op == 6 => before_receiver(value, receiver, prefix),
-    _ => None,
-  }
-}
-
-fn loaded_receiver(value: &Expr, dst: usize, code: &[u32]) -> bool {
-  before_receiver(value, dst, code).is_some()
-}
-
-// A new local can reuse the temporary that held the receiver. An
-// assignment to an existing local will have to use a different slot.
-// Do not infer a scope if both cases occur for this same expression.
-fn field_initializer(value: &Expr, dst: usize, code: &[u32]) -> bool {
-  let Expr::Field(table, key) = value else {
-    return false;
-  };
-  if !matches!(
-    table.as_ref(),
-    Expr::Global(_) | Expr::Up(_) | Expr::Field(..)
-  ) {
-    return false;
-  }
-  let Some(key) = register_or_constant(key) else {
-    return false;
-  };
-  let mut matched = false;
-  for (pc, &instruction) in code.iter().enumerate() {
-    let (6, target, receiver, field, _) = fields(instruction) else {
-      continue;
-    };
-    if target == dst && field == key && loaded_receiver(table, receiver, &code[..pc]) {
-      if receiver != dst {
-        return false;
-      }
-      matched = true;
-    }
-  }
-  matched
-}
-
-// In a short-circuit assignment such as x = x or y the branch has
-// already become a value. Only use a slot shared by all tests of x.
-fn name_update_slot(name: &Expr, code: &[u32]) -> Option<usize> {
-  let mut matches = code.windows(3).filter_map(|words| {
-    let (26, dst, ..) = fields(words[1]) else {
-      return None;
-    };
-    (words[2] & 63 == 22 && loaded_from(words[0], name) == Some(dst)).then_some(dst)
-  });
-  let first = matches.next()?;
-  matches.all(|dst| dst == first).then_some(first)
-}
 
 // Recover the first allocation made while computing a receiver such as
 // (some_table or {}).field. Both paths must use the temporary before
@@ -93,32 +23,10 @@ fn field_receiver_frame(value: &Expr) -> Option<usize> {
   }
 }
 
-// The leftmost operands of an arithmetic chain allocate first. A call
-// records its own base. For two field loads require both receiver chains
-// immediately before the operation that consumes the two temporaries.
-fn arithmetic_frame(mut value: &Expr, field_target: Option<(usize, &[u32])>) -> Option<usize> {
-  while let Expr::Binary(op, left, right, _) = value {
-    let opcode = arithmetic_opcode(op)?;
-    if let (Some((dst, code)), Expr::Field(..), Expr::Field(..)) =
-      (field_target, left.as_ref(), right.as_ref())
-    {
-      let mut matched = false;
-      for (pc, &word) in code.iter().enumerate() {
-        let (instr, target, a, b, _) = fields(word);
-        if instr != opcode || target != dst {
-          continue;
-        }
-        if before_receiver(right, b, &code[..pc])
-          .is_some_and(|prefix| loaded_receiver(left, a, prefix))
-        {
-          if a != dst || b != dst + 1 {
-            return None;
-          }
-          matched = true;
-        }
-      }
-      return matched.then_some(dst);
-    }
+// A call keeps its original base when folded into a chain of arithmetic.
+fn arithmetic_frame(mut value: &Expr) -> Option<usize> {
+  while let Expr::Binary(op, left, ..) = value {
+    arithmetic_opcode(op)?;
     value = left;
   }
   match value {
@@ -140,15 +48,10 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
   let Stmt::Set(to, from) = stmt else {
     return operand_frame_base(stmt);
   };
-  // Computing a field target can itself allocate temporaries below
-  // the right hand side. Only a bound receiver and RK key are free.
+  if let Some(base) = to.temporary_base(from) {
+    return Some(base);
+  }
   match to.as_slice() {
-    [Expr::Reg(dst)]
-      if available.contains(*dst)
-        && matches!(from.as_slice(), [value] if field_initializer(value, *dst, &n.f.code)) =>
-    {
-      return Some(*dst)
-    }
     // A merged LOADNIL can span a retiring slot and a new one.
     [Expr::Reg(first), ..]
       if available.contains(*first)
@@ -176,13 +79,7 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
       Some(*base)
     }
     [Expr::Binary("..", _, _, Some(base))] => Some(*base),
-    [value @ Expr::Binary(..)] => {
-      let dst = match to.as_slice() {
-        [Expr::Reg(slot)] if available.contains(*slot) => Some((*slot, n.f.code.as_slice())),
-        _ => None,
-      };
-      arithmetic_frame(value, dst)
-    }
+    [value @ Expr::Binary(..)] => arithmetic_frame(value),
     [value @ Expr::Field(..)] => field_receiver_frame(value),
     _ => operand_frame_base(stmt),
   }
@@ -194,7 +91,7 @@ fn arithmetic_call_initializer(stmt: &Stmt, slot: usize) -> bool {
   };
   matches!((to.as_slice(), from.as_slice()),
     ([Expr::Reg(dst)], [value @ Expr::Binary(..)])
-      if *dst == slot && arithmetic_frame(value, None) == Some(slot))
+      if *dst == slot && arithmetic_frame(value) == Some(slot))
 }
 
 // Both slots are already occupied. The next declaration reuses the
@@ -238,80 +135,6 @@ fn adjacent_rebinding(stmt: &Stmt, next: &Stmt, available: Registers) -> Option<
   }
 }
 
-fn prepared_test(test: &Expr, n: &Node) -> Registers {
-  guard::Operand::from_test(first_choice_operand(test), false, n)
-    .map_or(Registers::EMPTY, |operand| {
-      operand.assignment_slots(&n.f.code)
-    })
-}
-
-fn loaded_from(word: u32, value: &Expr) -> Option<usize> {
-  match (fields(word), value) {
-    ((4, dst, b, ..), Expr::Up(up)) if b == *up => Some(dst),
-    ((5, dst, _, _, k), Expr::Global(global)) if k == *global => Some(dst),
-    _ => None,
-  }
-}
-
-fn store_allocations(target: &Expr, value: &Expr, code: &[u32]) -> Registers {
-  let Expr::Field(receiver, key) = target else {
-    return Registers::EMPTY;
-  };
-  let Some(key) = register_or_constant(key) else {
-    return Registers::EMPTY;
-  };
-  if let Some(rhs) = register_or_constant(value) {
-    if !matches!(
-      receiver.as_ref(),
-      Expr::Global(_) | Expr::Up(_) | Expr::Field(..)
-    ) {
-      return Registers::EMPTY;
-    }
-    return code
-      .iter()
-      .enumerate()
-      .filter_map(|(pc, &instruction)| {
-        let (9, dst, b, c, _) = fields(instruction) else {
-          return None;
-        };
-        (b == key && c == rhs && loaded_receiver(receiver, dst, &code[..pc])).then_some(dst)
-      })
-      .fold(Registers::EMPTY, |found, dst| found | slot(dst));
-  }
-  match (receiver.as_ref(), value) {
-    (Expr::Reg(receiver), Expr::Up(_) | Expr::Global(_)) => code
-      .windows(2)
-      .filter_map(|pair| {
-        let dst = loaded_from(pair[0], value)?;
-        matches!(fields(pair[1]), (9, a, b, c, _) if a == *receiver && b == key && c == dst)
-          .then_some(dst)
-      })
-      .fold(Registers::EMPTY, |found, dst| found | slot(dst)),
-    // The compiler loads a field store's receiver before its closure, and
-    // capture descriptors appear between CLOSURE and SETTABLE.
-    (
-      Expr::Field(..) | Expr::Up(_) | Expr::Global(_),
-      Expr::Closure {
-        prototype,
-        captures,
-        ..
-      },
-    ) => code
-      .windows(captures.len() + 2)
-      .enumerate()
-      .filter_map(|(pc,words)| {
-        let (36, base, _, _, child)=fields(words[0]) else {return None;};
-        let dst = base.checked_sub(1)?;
-        (child == *prototype
-          && matches!(fields(words[words.len() - 1]), (9, a, b, c, _) if a == dst && b == key && c == base)
-          && loaded_receiver(receiver,dst,&code[..pc]))
-          .then_some(dst)
-      })
-      .fold(Registers::EMPTY, |found, dst| found | slot(dst)),
-    _ => Registers::EMPTY,
-  }
-}
-
 // The break arm and the following call assign the same outer locals.
 // The call's frame starts above them. Slots used to stage the parallel
 // assignment on the break path must be available before the branch.
@@ -338,7 +161,7 @@ fn result_frame_after_break(stmt: &Stmt, next: &Stmt) -> Option<usize> {
   };
   (to.len() > 1
     && to.len() == other.len()
-    && to.iter().zip(other).all(same_local)
+    && to.iter().zip(other.iter()).all(same_local)
     && stmt.free_registers() & !Registers::below(*base) == Registers::EMPTY)
     .then_some(*base)
 }
@@ -390,9 +213,12 @@ impl Allocation {
         if let Expr::Unary(UnaryOp::Not, inner) = first {
           first = inner;
         }
-        // Testing a local uses no temporary of its own. The first
-        // allocation inside the branch can reuse a slot before the test.
-        if matches!(first, Expr::Reg(_) | Expr::RetainedLocal(_)) {
+        // Testing a local or skipping an arm with an unconditional jump
+        // needs no temporary. The first allocation in the arms can show
+        // that a slot was already free on entry.
+        if matches!(first, Expr::Reg(_) | Expr::RetainedLocal(_))
+          || test.setup().is_none() && matches!(test.expr, Expr::Bool(_))
+        {
           if let Some(base) = first_arm_frame(yes, no)
             .filter(|&base| test.reads() & !Registers::below(base) == Registers::EMPTY)
           {
@@ -409,42 +235,6 @@ impl Allocation {
           confirmed: None,
         }
       }
-      Stmt::Set(to, from) => match (to.as_slice(), from.as_slice()) {
-        (
-          [target @ (Expr::Reg(_) | Expr::Up(_) | Expr::Global(_))],
-          [test @ Expr::Binary("and" | "or", left, ..)],
-        ) => {
-          let confirmed = match target {
-            // Updating a name from its own previous value tests that
-            // name in the first temporary before storing the result.
-            Expr::Up(_) | Expr::Global(_) if target == first_choice_operand(test) => {
-              name_update_slot(target, &n.f.code)
-            }
-            Expr::Reg(dst) if matches!(left.as_ref(), Expr::Up(_) | Expr::Global(_)) => Some(*dst),
-            _ => None,
-          };
-          Allocation {
-            candidates: prepared_test(test, n),
-            confirmed,
-          }
-        }
-        ([target], [value]) => {
-          // A store can load the table immediately below its closure.
-          let candidates = store_allocations(target, value, &n.f.code);
-          let confirmed = match value {
-            Expr::Closure { base, .. } => base.checked_sub(1),
-            _ if register_or_constant(value).is_some() && candidates.count() == 1 => {
-              candidates.iter().next()
-            }
-            _ => None,
-          };
-          Allocation {
-            candidates,
-            confirmed,
-          }
-        }
-        _ => Allocation::default(),
-      },
       _ => Allocation::default(),
     }
   }

@@ -1,5 +1,6 @@
 //! Structured expressions, statements, and function prototypes.
 
+use super::write::AssignmentTargets;
 use super::Condition;
 use crate::bytecode::Capture;
 use crate::func::Function;
@@ -96,7 +97,7 @@ pub(crate) enum CloseKind {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Stmt {
-  Set(Vec<Expr>, Vec<Expr>),
+  Set(AssignmentTargets, Vec<Expr>),
   // Operand folding can erase the register that held the original callable.
   Call {
     base: usize,

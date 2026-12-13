@@ -556,7 +556,7 @@ fn apply_exits(body: &mut Vec<Stmt>, exits: Vec<FrameScopeExit>, end: LocalScope
         .filter(|&slot| enclosing.contains(slot))
         .map(Expr::Reg)
         .collect();
-      output.push((span.start, Stmt::Set(targets, vec![Expr::Nil])));
+      output.push((span.start, Stmt::assign(targets, vec![Expr::Nil])));
     }
     output.push((span.start, Stmt::Locals(bindings, inner, end)));
   }

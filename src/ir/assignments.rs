@@ -66,7 +66,7 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
           || matches!(next.operation, Operation::Closure {target, ..} if target == last + 1)
       })
     {
-      return Some(NilAssignment::Assignment(Stmt::Set(
+      return Some(NilAssignment::Assignment(Stmt::assign(
         regs(first, count),
         vec![Expr::RetainedInitializer(Box::new(Expr::Nil))],
       )));
@@ -78,7 +78,7 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
       })
       .analyze((self.lift, first..=last))
       {
-        return Some(NilAssignment::Assignment(Stmt::Set(
+        return Some(NilAssignment::Assignment(Stmt::assign(
           regs(first, count),
           vec![Expr::RetainedInitializer(Box::new(Expr::Nil))],
         )));
@@ -86,15 +86,15 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
       if self.lift.nil_store_reuses_top_slot(self.pc, self.end, last) {
         // The last slot supplies the next store's nil.
         return Some(NilAssignment::Split {
-          prefix: Stmt::Set(
+          prefix: Stmt::assign(
             regs(first, count - 1),
             vec![Expr::RetainedInitializer(Box::new(Expr::Nil))],
           ),
-          operand: Stmt::Set(vec![Expr::Reg(last)], vec![Expr::Nil]),
+          operand: Stmt::assign(vec![Expr::Reg(last)], vec![Expr::Nil]),
         });
       }
     }
-    Some(NilAssignment::Assignment(Stmt::Set(
+    Some(NilAssignment::Assignment(Stmt::assign(
       regs(first, count),
       vec![Expr::Nil],
     )))
@@ -444,7 +444,11 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
         continuation: next,
       },
       base: frame.base,
-      statement,
+      statement: statement.with_write_origin(lift.write_origin(
+        first..next,
+        slot(frame.base),
+        None,
+      )),
     })
   }
 }
@@ -681,8 +685,8 @@ impl Lift<'_> {
       self.discarded_call_after_constructor(pc, end, body, target, *base)
     {
       body.truncate(start);
-      *to = vec![target];
-      *from = values;
+      *stmt = Stmt::assign(vec![target], values);
+
       return Some(());
     }
     let (_, last, ..) = self.ins(pc.checked_sub(1)?)?;

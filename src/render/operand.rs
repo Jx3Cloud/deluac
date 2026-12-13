@@ -78,11 +78,32 @@ fn stores_value(word: u32, target: &Expr, source: usize) -> bool {
   }
 }
 
-fn keeps_slot(code: &[u32], next: usize, slot: usize) -> bool {
-  match code.get(next).copied().map(fields) {
-    Some((0..=6 | 10..=21 | 28 | 36 | 37, a, ..)) => a == slot + 1,
-    Some((23..=26, ..)) => super::guard::reserves_tested_slot(code, next, slot),
-    _ => false,
+// The statement fixes the end of the store. Only its own inputs and
+// the allocation immediately following it can justify a retained slot.
+#[derive(Clone, Copy)]
+pub(super) struct WriteSite<'a> {
+  before: &'a [u32],
+  word: u32,
+  after: &'a [u32],
+}
+
+impl<'a> WriteSite<'a> {
+  pub fn at(code: &'a [u32], end: usize) -> Option<Self> {
+    let (through, after) = code.split_at_checked(end)?;
+    let (&word, before) = through.split_last()?;
+    Some(Self {
+      before,
+      word,
+      after,
+    })
+  }
+
+  fn keeps_slot(&self, slot: usize) -> bool {
+    match self.after.first().copied().map(fields) {
+      Some((0..=6 | 10..=21 | 28 | 36 | 37, a, ..)) => a == slot + 1,
+      Some((23..=26, ..)) => super::guard::reserves_tested_slot(self.after, 0, slot),
+      _ => false,
+    }
   }
 }
 
@@ -108,7 +129,7 @@ fn prepares_slot(code: &[u32], value: &Expr, slot: usize) -> bool {
 pub(super) fn stored_table_receiver<'a>(
   target: &'a Expr,
   value: &Expr,
-  code: &[u32],
+  site: WriteSite<'_>,
 ) -> Option<(&'a Expr, &'a Expr, usize)> {
   let (Expr::Field(receiver, key), Expr::Table { base: table, .. }) = (target, value) else {
     return None;
@@ -122,20 +143,14 @@ pub(super) fn stored_table_receiver<'a>(
   }
   // Both the receiver and the constructor can be distinct locals. The
   // first allocation after the store still starts above both slots.
-  code
-    .iter()
-    .copied()
-    .enumerate()
-    .any(|(pc, word)| {
-      matches!(fields(word), (9, a, b, c, _) if a == base && b == 256 + index && c == *table)
-        && keeps_slot(code, pc + 1, *table)
-        && prepares_slot(&code[..pc], receiver, base)
-        && prepares_slot(&code[..pc], value, *table)
-    })
-    .then_some((receiver, key, base))
+  (matches!(fields(site.word), (9, a, b, c, _) if a == base && b == 256 + index && c == *table)
+    && site.keeps_slot(*table)
+    && prepares_slot(site.before, receiver, base)
+    && prepares_slot(site.before, value, *table))
+  .then_some((receiver, key, base))
 }
 
-pub(super) fn stored_value_slot(target: &Expr, value: &Expr, code: &[u32]) -> Option<usize> {
+pub(super) fn stored_value_slot(target: &Expr, value: &Expr, site: WriteSite<'_>) -> Option<usize> {
   if let Expr::Binary(op, left, right, _) = value {
     let (opcode, swapped) = comparison_opcode(op)?;
     if !matches!(
@@ -153,31 +168,24 @@ pub(super) fn stored_value_slot(target: &Expr, value: &Expr, code: &[u32]) -> Op
     let sense = usize::from(*op != "~=");
     // The test writes a boolean into a temporary before copying it to the
     // destination. The next statement starts above that temporary.
-    return code.windows(5).enumerate().find_map(|(pc, words)| {
-      let (op, a, b, c, _) = fields(words[0]);
-      let result = boolean_result(words[2], words[3])?;
-      (op == opcode
-        && a == sense
-        && left.is_none_or(|operand| operand == b)
-        && right.is_none_or(|operand| operand == c)
-        && words[1] & 63 == 22
-        && jump_target(code, pc + 1) == Some(pc + 3)
-        && stores_value(words[4], target, result)
-        && keeps_slot(code, pc + 5, result))
-      .then_some(result)
-    });
+    let words = site.before.last_chunk::<4>()?;
+    let (op, a, b, c, _) = fields(words[0]);
+    let result = boolean_result(words[2], words[3])?;
+    return (op == opcode
+      && a == sense
+      && left.is_none_or(|operand| operand == b)
+      && right.is_none_or(|operand| operand == c)
+      && words[1] & 63 == 22
+      && jump_target(words, 1) == Some(3)
+      && stores_value(site.word, target, result)
+      && site.keeps_slot(result))
+    .then_some(result);
   }
   let slot = expression_base(value)?;
-  code
-    .iter()
-    .copied()
-    .enumerate()
-    .any(|(pc, word)| {
-      stores_value(word, target, slot)
-        && keeps_slot(code, pc + 1, slot)
-        && prepares_slot(&code[..pc], value, slot)
-    })
-    .then_some(slot)
+  (stores_value(site.word, target, slot)
+    && site.keeps_slot(slot)
+    && prepares_slot(site.before, value, slot))
+  .then_some(slot)
 }
 
 /// A field lookup or length can write a lower local while its receiver or
@@ -186,22 +194,21 @@ pub(super) fn retained_value<'a>(
   value: &'a Expr,
   target: usize,
   following: &Stmt,
-  code: &[u32],
+  site: WriteSite<'_>,
 ) -> Option<Materialization<'a>> {
   use Expr::{Binary, Call, Field, Global, Method, Reg, Table, Unary, Up};
   let next = following_allocation(following)?;
   let base = next.checked_sub(1).filter(|&base| target < base)?;
-  let starts_next = |word| matches!(fields(word), (0..=6 | 10 | 11, a, ..) if a == next);
+  if !matches!(fields(*site.after.first()?), (0..=6 | 10 | 11, a, ..) if a == next) {
+    return None;
+  }
   let (initializer, result) = match value {
     Field(receiver, key)
       if matches!(
         receiver.as_ref(),
         Up(_) | Global(_) | Field(..) | Call(..) | Method(..)
-      ) && code.windows(3).any(|words| {
-        receiver_write(words[0], base, receiver)
-          && field_read(words[1], target, base, key)
-          && starts_next(words[2])
-      }) =>
+      ) && receiver_write(*site.before.last()?, base, receiver)
+        && field_read(site.word, target, base, key) =>
     {
       (receiver, Field(Box::new(Reg(base)), key.clone()))
     }
@@ -209,10 +216,7 @@ pub(super) fn retained_value<'a>(
       if matches!(
         operand.as_ref(),
         Binary("or" | "and", ..) | Field(..) | Call(..) | Method(..) | Table { .. }
-      ) && code.windows(2).any(|words| {
-        matches!(fields(words[0]), (20, dst, src, ..) if dst == target && src == base)
-          && starts_next(words[1])
-      }) =>
+      ) && matches!(fields(site.word), (20, dst, src, ..) if dst == target && src == base) =>
     {
       (operand, Unary(UnaryOp::Length, Box::new(Reg(base))))
     }

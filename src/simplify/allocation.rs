@@ -29,10 +29,10 @@ pub(crate) fn operand_frame_base(statement: &Stmt) -> Option<usize> {
       base: Some(base),
       values,
     } if !values.is_empty() && !super::reads(values).contains(*base) => Some(*base),
-    Stmt::Set(_, values) => match values.as_slice() {
+    Stmt::Set(targets, values) => targets.temporary_base(values).or(match values.as_slice() {
       [Call(_, _, base) | Method(_, _, _, base) | Table { base, .. }] => Some(*base),
       _ => None,
-    },
+    }),
     _ => None,
   }
 }
@@ -78,7 +78,17 @@ fn while_local_frame(arm: &[Stmt]) -> Option<usize> {
 
 fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usize> {
   let mut arms = [yes, no].into_iter().filter_map(|mut arm| {
-    while let [Stmt::Locals(_, body, _), ..] = arm {
+    while let [Stmt::Locals(bindings, body, _), rest @ ..] = arm {
+      // Scope recovery can have already removed the final allocation
+      // from the arm's inner block. It still fixes the lifetime of the
+      // binding introduced at the start of that block.
+      if let Some(base) = bindings.iter().next() {
+        if body.first().and_then(Stmt::local_initializer) == Some(*bindings)
+          && rest.first().and_then(operand_frame_base) == Some(base)
+        {
+          return Some(base);
+        }
+      }
       arm = body;
     }
     if infer_locals {
@@ -88,7 +98,9 @@ fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usi
     }
     let (first, tail) = arm.split_first()?;
     if let Stmt::If(guard, yes, no) = first {
-      return first_arm_frame(yes, no)
+      return guard
+        .temporary_base()
+        .or_else(|| first_arm_frame(yes, no))
         .filter(|&base| guard.reads() & !Live::below(base) == Live::EMPTY);
     }
     if let Stmt::Set(to, values) = first {
@@ -100,18 +112,27 @@ fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usi
               return Some(*base);
             }
           }
-          K(_) | Nil | Bool(_) if infer_locals => {
-            // A literal can introduce a branch local. Require the next
-            // allocation just above it and a later read of its value.
-            let next = match tail.first()? {
-              Stmt::If(_, yes, no) => first_arm_frame(yes, no),
-              stmt => operand_frame_base(stmt),
-            };
-            return (next == Some(*dst + 1)
-              && super::before(tail, Live::EMPTY, Live::EMPTY).contains(*dst))
-            .then_some(*dst);
-          }
           _ => {}
+        }
+        // An initializer in the arm may shadow an earlier binding. The
+        // next allocation must be above the new value, and the arm must
+        // read it before overwriting it. For computed initializers require
+        // evidence that the arm itself later releases this same slot.
+        if infer_locals
+          && value.reads() & !Live::below(*dst) == Live::EMPTY
+          && (matches!(value, K(_) | Nil | Bool(_))
+            || tail
+              .iter()
+              .any(|stmt| operand_frame_base(stmt) == Some(*dst)))
+        {
+          let next = match tail.first()? {
+            Stmt::If(_, yes, no) => first_arm_frame(yes, no),
+            stmt => operand_frame_base(stmt),
+          };
+          if next == Some(*dst + 1) && super::before(tail, Live::EMPTY, Live::EMPTY).contains(*dst)
+          {
+            return Some(*dst);
+          }
         }
       }
     }

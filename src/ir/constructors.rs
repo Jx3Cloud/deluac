@@ -64,7 +64,7 @@ impl Transform<ConstructorInput<'_, '_>> for LiftConstructor {
           || lift.all_captures & !Registers::below(target) != Registers::EMPTY)
           .then_some(target);
         Some(ConstructorStep {
-          statement: Stmt::Set(
+          statement: Stmt::assign(
             vec![Reg(target)],
             vec![Expr::Table {
               base: target,

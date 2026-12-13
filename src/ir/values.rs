@@ -158,13 +158,13 @@ impl Lift<'_> {
       return None;
     }
 
-    let reserve = Stmt::Set(
+    let reserve = Stmt::assign(
       regs(first, count),
       vec![Expr::RetainedInitializer(Box::new(Expr::Nil))],
     );
     let statements = vec![
-      Stmt::Set(vec![Expr::Reg(receiver)], vec![source]),
-      Stmt::Set((first..=last).map(Expr::RetainedLocal).collect(), values),
+      Stmt::assign(vec![Expr::Reg(receiver)], vec![source]),
+      Stmt::assign((first..=last).map(Expr::RetainedLocal).collect(), values),
     ];
     Some((
       after,
@@ -244,7 +244,7 @@ impl Lift<'_> {
     }
     let guard = self.predicate_with_base(first, dst)?;
     let value = binary("or", binary("and", guard, value), Expr::Nil);
-    Some((join, Stmt::Set(vec![Expr::Reg(dst)], vec![value])))
+    Some((join, Stmt::assign(vec![Expr::Reg(dst)], vec![value])))
   }
 
   pub(super) fn boolean_value(
@@ -291,10 +291,13 @@ impl Lift<'_> {
         return None;
       }
       let value = binary("or", choice, Expr::Bool(false));
-      return Some((join, Stmt::Set(vec![Expr::Reg(reg)], vec![value])));
+      return Some((join, Stmt::assign(vec![Expr::Reg(reg)], vec![value])));
     }
     let value = if on_fall { cond } else { negate(cond) };
-    Some((join, Stmt::Set(vec![Expr::Reg(reg)], vec![boolean(value)])))
+    Some((
+      join,
+      Stmt::assign(vec![Expr::Reg(reg)], vec![boolean(value)]),
+    ))
   }
 
   pub(super) fn literal_boolean_value(
@@ -334,7 +337,7 @@ impl Lift<'_> {
     } else {
       boolean(predicate)
     };
-    Some((join, Stmt::Set(vec![Expr::Reg(result)], vec![value])))
+    Some((join, Stmt::assign(vec![Expr::Reg(result)], vec![value])))
   }
 
   fn boolean_with_local_fallback(
@@ -373,7 +376,7 @@ impl Lift<'_> {
       ("and", cond)
     };
     let value = binary(operator, boolean(tested), Expr::RetainedLocal(reg));
-    Some((join, Stmt::Set(vec![Expr::Reg(reg)], vec![value])))
+    Some((join, Stmt::assign(vec![Expr::Reg(reg)], vec![value])))
   }
 
   pub(super) fn literal_true_with_local_fallback(
@@ -406,7 +409,7 @@ impl Lift<'_> {
       binary("and", predicate, Expr::Bool(true)),
       Expr::RetainedLocal(result),
     );
-    Some((join, Stmt::Set(vec![Expr::Reg(result)], vec![value])))
+    Some((join, Stmt::assign(vec![Expr::Reg(result)], vec![value])))
   }
 
   // Both the guard's skip and TESTSET's rejected edge keep the old value.
@@ -451,7 +454,7 @@ impl Lift<'_> {
         fallback,
       )
     };
-    Some(Stmt::Set(vec![Expr::Reg(dst)], vec![expression]))
+    Some(Stmt::assign(vec![Expr::Reg(dst)], vec![expression]))
   }
 
   // An inline table may be populated by SETTABLE or SETLIST before the
@@ -565,7 +568,7 @@ impl Lift<'_> {
         let op = if jump_on_true { "or" } else { "and" };
         return Some(BranchStep::value(
           join,
-          Stmt::Set(vec![Expr::Reg(dst)], vec![binary(op, selected, right)]),
+          Stmt::assign(vec![Expr::Reg(dst)], vec![binary(op, selected, right)]),
         ));
       }
     }
@@ -576,7 +579,7 @@ impl Lift<'_> {
     Some(BranchStep::pair(
       join,
       [
-        Stmt::Set(vec![Expr::Reg(dst)], vec![selected]),
+        Stmt::assign(vec![Expr::Reg(dst)], vec![selected]),
         Stmt::If(self.condition(test_pc, use_default), fallback, Vec::new()),
       ],
     ))
