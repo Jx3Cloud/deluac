@@ -1,6 +1,6 @@
 //! Read compiler allocation evidence from the structured IR.
-use crate::ir::ReturnSite;
-use crate::ir::{Expr, Stmt, UnaryOp};
+use crate::bytecode::Operand;
+use crate::ir::{Condition, Expr, ReturnSite, Stmt, UnaryOp};
 use crate::registers::{slot as bit, Registers as Live};
 use Expr::*;
 
@@ -23,6 +23,8 @@ pub(crate) fn guarded_return_base(statement: &Stmt) -> Option<usize> {
 pub(crate) fn operand_frame_base(statement: &Stmt) -> Option<usize> {
   match statement {
     Stmt::If(test, ..) => test.temporary_base(),
+    // A repeat test runs after the body, with its locals still live.
+    Stmt::While(setup, test, ..) if setup.is_empty() => test.temporary_base(),
     Stmt::ElseIf(arms, _) => arms.first()?.0.temporary_base(),
     Stmt::Call { base, .. } => Some(*base),
     Stmt::For(first, ..) | Stmt::Each(first, ..) => first.checked_sub(3),
@@ -38,11 +40,64 @@ pub(crate) fn operand_frame_base(statement: &Stmt) -> Option<usize> {
   }
 }
 
+// Any allocation inside a loop puts an upper bound on the number of
+// enclosing locals. It need not be the loop's first allocation. In
+// particular, until can run above locals declared earlier in the body.
+// Use this only to end a dead binding, never to count new declarations.
+pub(crate) fn loop_local_limit(statement: &Stmt) -> Option<usize> {
+  let (head, body, scope, test) = match statement {
+    Stmt::While(setup, test, body, scope) => (setup.as_slice(), body, scope, test),
+    Stmt::Repeat(body, test, scope, _) => (&[][..], body, scope, test),
+    _ => return None,
+  };
+  let close = scope.as_ref().map(|scope| scope.first_local);
+  head
+    .iter()
+    .chain(body)
+    .filter_map(local_limit)
+    .chain(test.temporary_base())
+    .chain(close)
+    .min()
+}
+
+fn local_limit(statement: &Stmt) -> Option<usize> {
+  match statement {
+    Stmt::If(test, yes, no) => yes
+      .iter()
+      .chain(no)
+      .filter_map(local_limit)
+      .chain(test.temporary_base())
+      .min(),
+    Stmt::ElseIf(arms, tail) => arms
+      .iter()
+      .flat_map(|(test, arm)| {
+        test
+          .temporary_base()
+          .into_iter()
+          .chain(arm.iter().filter_map(local_limit))
+      })
+      .chain(tail.iter().filter_map(local_limit))
+      .min(),
+    Stmt::Locals(slots, _, _) => slots.iter().next(),
+    Stmt::While(..) | Stmt::Repeat(..) => loop_local_limit(statement),
+    _ => operand_frame_base(statement),
+  }
+}
+
 // The first allocation in an arm can also identify the frame used
 // to test a local. Ignore arms without evidence, and reject conflicting
 // bases. Scope recovery may already have wrapped the first statement.
 pub(crate) fn first_arm_frame(yes: &[Stmt], no: &[Stmt]) -> Option<usize> {
   common_arm_frame(yes, no, false)
+}
+
+// Only a direct test can use the frame of its arms. An unsupported
+// condition and a condition with conflicting allocations are inconclusive.
+pub(crate) fn direct_guard_frame(test: &Condition, yes: &[Stmt], no: &[Stmt]) -> Option<usize> {
+  if !test.can_use_arm_frame() {
+    return None;
+  }
+  first_arm_frame(yes, no).filter(|&base| test.reads() & !Live::below(base) == Live::EMPTY)
 }
 
 // Only infer fresh locals when the test itself needs no temporary.
@@ -101,8 +156,7 @@ fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usi
     if let Stmt::If(guard, yes, no) = first {
       return guard
         .temporary_base()
-        .or_else(|| first_arm_frame(yes, no))
-        .filter(|&base| guard.reads() & !Live::below(base) == Live::EMPTY);
+        .or_else(|| direct_guard_frame(guard, yes, no));
     }
     if let Stmt::Set(to, values) = first {
       if let ([Reg(dst)], [value]) = (to.as_slice(), values.as_slice()) {
@@ -137,16 +191,16 @@ fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usi
         }
       }
     }
-    operand_frame_base(first)
+    operand_frame_base(first).or_else(|| loop_local_limit(first))
   });
   arms.next().filter(|&base| arms.all(|r| r == base))
 }
 
 pub(super) fn lower_rk(operand: &Expr, limit: usize, cells: Live) -> bool {
-  match operand {
-    Reg(r) | RetainedLocal(r) => *r < limit && !cells.contains(*r),
-    K(index) => *index < 256,
-    _ => false,
+  match operand.as_rk() {
+    Some(Operand::Register(r)) => r < limit && !cells.contains(r),
+    Some(Operand::Constant(_)) => true,
+    None => false,
   }
 }
 
@@ -166,6 +220,8 @@ pub(super) fn uses_only_lower_registers(stmt: &Stmt, limit: usize, cells: Live) 
       ([Reg(r)], [value]) if local(*r) => {
         rk(value)
           || matches!(value, Bool(_) | Nil)
+          || matches!(value, Field(table, key)
+            if matches!(table.as_ref(), Reg(r) | RetainedLocal(r) if local(*r)) && rk(key))
           || binary_rk(value, &["+", "-", "*", "/", "%", "^"])
       }
       ([Field(table, key)], [value]) => {
@@ -253,7 +309,7 @@ pub(super) fn guard_call_base(test: &Expr) -> Option<usize> {
 // A call tested on its own or against an RK constant starts above the
 // enclosing locals. Its result may still be in a separate register write.
 pub(super) fn locals_below_test_call(test: &Expr, preceding: Option<&Stmt>) -> Live {
-  let is_rk_constant = |expr: &Expr| matches!(expr, K(index) if *index < 256);
+  let is_rk_constant = |expr: &Expr| matches!(expr.as_rk(), Some(Operand::Constant(_)));
   // The first test starts with no short-circuit temporaries reserved.
   let operand = match first_test(test) {
     Binary("==" | "~=" | "<" | "<=" | ">" | ">=", left, right, _) if is_rk_constant(left) => {

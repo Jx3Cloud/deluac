@@ -11,15 +11,25 @@ Call frames, constructor batches, and parallel assignments use an [operand group
 [Conditions](src/ir/condition.rs), [assignment targets](src/ir/write.rs), and [return sites](src/ir/nodes.rs) keep evidence from the normalized instruction stream of their own function. Two occurrences of the same expression can have different register layouts. Equality compares the computation independently of its location.
 
 - The lifter records the registers read by the write. It excludes open captures and inputs still live after the write. When a write replaces its own input register, the live result represents the new value.
-- A test records which operands were defined in its single-entry block and which are dead on both exits. A branch converted to an assignment can also keep a tested value as its result on one exit.
+- A test records operand definitions independently of which inputs are dead on both exits. Its single-entry block establishes the initial definitions. Folding a short-circuit expression into the test adds the result proven at the join. A branch converted to an assignment can also keep a tested value as its result on one exit.
 - The instruction graph distinguishes definitions on a single fallthrough from writes on any outgoing edge. Closure bindings and extended list indices belong to their owning instruction. An operand prepared before a test must reach its consumer without a possible overwrite.
 - Every original return or tail call records its base and instruction range. A synthetic return used for substitution has no such site. The renderer can inspect the returned expression or the instruction sequence ending at this exit.
 - Scalar substitution extends the instruction range over adjacent producers. Joining stores into a parallel assignment records the verified staging slot. Splitting a group discards its old evidence.
 - A slot becomes available only after the last use disappears from the expression, including reads in a table receiver or key. Scope recovery also checks later reads and captures before ending a binding. An unsupported layout keeps the conservative form.
 
+### Conditions and loop scopes
+
+Branches, `while` headers and `until` tests keep their original instruction ranges through substitution, inversion and short-circuit grouping. A comparison can use a register or one of the first 256 constants directly. A larger constant index or a literal folded from a register load still needs a slot. The [test frame](src/ir/condition.rs) distinguishes direct operands, a known temporary base and insufficient or conflicting evidence. Only a direct test can use the first allocation in its arms to infer the frame.
+
+An allocation anywhere inside a loop bounds the number of enclosing locals. The [scope analysis](src/simplify/allocation.rs) uses that bound to end dead bindings. An `until` test may still read a local from the body, so its allocation alone cannot establish the number of locals on entry. Capture recovery uses the open upvalues reaching the iteration header, including those carried along back edges.
+
+The [test reservation analysis](src/ir/flow/test_reservations.rs) follows forward successors to the next allocation on each path. It answers whether a tested slot can remain reserved even after the value dies. A later iteration cannot supply that evidence. Layout alternatives for guards, calls and breaks use the instructions of the corresponding expression or loop.
+
 ## Lua dialects
 
 [`Function::for_lift`](src/bytecode/lua52.rs) borrows a Lua 5.1 prototype or prepares a separate instruction stream for Lua 5.2. It expands closure captures and jumps that close locals, translates generic loops and extended operands, and remaps jump destinations and debug ranges. Listings, serialization and exact comparisons use the original words and upvalue descriptors.
+
+When Lua 5.2 closes captured locals on several false edges of a compound `until`, the translation routes those edges through one restart close. Sharing requires the same header and close level. The successful exit keeps its own close.
 
 Lua 5.2 accesses globals through the lexical environment. The translation follows the chunk's environment binding into child functions. Other table upvalues remain explicit. A direct table upvalue access reads the binding after computing the key, while a preceding `GETUPVAL` saves the table before that computation. The renderer preserves that order with parentheses when needed.
 

@@ -18,11 +18,11 @@ fn final_test(body: &str) -> Result<Condition> {
   let (pc, register) = lift
     .graph
     .iter()
-    .filter_map(|(pc, _)| match lift.graph.lift(pc).ok()?.operation {
+    .filter_map(|(pc, instruction)| match instruction.operation {
       Operation::Test(Test::Truth { register, .. }) => Some((pc, register)),
       _ => None,
     })
-    .last()
+    .next_back()
     .unwrap();
   Ok(lift.condition(pc, Expr::Reg(register)))
 }
@@ -69,6 +69,11 @@ fn identical_expressions_keep_independent_allocation_evidence() -> Result<()> {
   assert_eq!(combined.term_setup(1, 2), next.as_ref());
   assert_eq!(combined.term_setup(1, 3), None);
   assert_eq!(combined.temporary_base(), None);
+  let direct = final_test("if t then emit(t) end")?;
+  assert!(direct.can_use_arm_frame());
+  let conflict = direct.and(combined);
+  assert_eq!(conflict.frame(), TestFrame::Unknown);
+  assert!(!conflict.can_use_arm_frame());
   Ok(())
 }
 
@@ -91,5 +96,49 @@ fn later_terms_supply_the_frame_for_a_comparison_of_locals() -> Result<()> {
   assert!(first.is_empty());
   assert!(first.end < second.start && second.end < third.start);
   assert_eq!((second.len(), third.len()), (1, 1));
+  Ok(())
+}
+
+#[test]
+fn while_and_until_keep_their_own_test_operands() -> Result<()> {
+  let bytes = Lua::new()
+    .load(
+      r#"
+      return function(t, p, emit)
+        while p and t.active do emit(t) end
+        repeat
+          local line = t.next
+          emit(line)
+        until line and t.done
+      end
+    "#,
+    )
+    .into_function()?
+    .dump(true);
+  let chunk = Chunk::decode(&bytes)?;
+  let node = Node::lift(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+  let Some([Stmt::While(setup, header, ..), Stmt::Repeat(_, latch, ..)]) = node.body.as_deref()
+  else {
+    anyhow::bail!("expected separate pre-test and post-test loops");
+  };
+  assert!(setup.is_empty());
+  assert_eq!(header.temporary_base(), Some(3));
+  assert_eq!(latch.temporary_base(), Some(4));
+  assert!(latch.reads().contains(3));
+  let header_end = header.term_instructions(1, 2).unwrap().end;
+  let latch_start = latch.term_instructions(0, 2).unwrap().start;
+  assert!(header_end < latch_start);
+  Ok(())
+}
+
+#[test]
+fn constant_index_controls_whether_a_comparison_needs_a_register() -> Result<()> {
+  let test = final_test("if t.ready then emit(t) end")?;
+  for (index, base) in [(255, None), (256, Some(2))] {
+    let test = test
+      .clone()
+      .map_expr(|_| binary("==", Expr::Reg(0), Expr::K(index)));
+    assert_eq!(test.temporary_base(), base);
+  }
   Ok(())
 }

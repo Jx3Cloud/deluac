@@ -49,7 +49,7 @@ pub(crate) struct InstructionFlow {
 pub(crate) struct Instruction<'a> {
   pub end: usize,
   pub flow: InstructionFlow,
-  operation: Operation<'a>,
+  pub operation: Operation<'a>,
   exit: Exit,
 }
 
@@ -117,7 +117,7 @@ impl<'a> InstructionGraph<'a> {
     self.instructions.get(pc)?.as_ref()
   }
 
-  pub fn iter(&self) -> impl Iterator<Item = (usize, &Instruction<'a>)> {
+  pub fn iter(&self) -> impl DoubleEndedIterator<Item = (usize, &Instruction<'a>)> {
     self
       .instructions
       .iter()

@@ -229,11 +229,7 @@ fn comparison_opcode(op: &str) -> Option<(usize, bool)> {
 }
 
 fn register_or_constant(value: &Expr) -> Option<usize> {
-  match value {
-    Expr::Reg(slot) | Expr::RetainedLocal(slot) => Some(*slot),
-    Expr::K(index) => Some(256 + *index),
-    _ => None,
-  }
+  Some(value.as_rk()?.encoded())
 }
 
 fn first_call_slot(body: &[Stmt]) -> Option<usize> {

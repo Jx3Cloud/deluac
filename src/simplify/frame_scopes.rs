@@ -2,7 +2,7 @@
 
 use super::allocation::{
   branch_local_frame, first_test, guard_call_at, guard_call_base, guarded_return_base,
-  operand_frame_base,
+  loop_local_limit, operand_frame_base, uses_only_lower_registers,
 };
 use super::scopes::preserves_declaration_frame;
 use super::{before, captures, live_in};
@@ -181,7 +181,8 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
         })
         .or_else(|| {
           if self.roundtrip && self.captured_reuse.is_none() {
-            concat_frame(statement)
+            loop_local_limit(statement)
+              .or_else(|| concat_frame(statement))
               .or_else(|| guarded_operand_frame(statement))
               .or_else(|| guarded_return_base(statement))
               .or_else(|| field_update_frame(statement))
@@ -437,7 +438,11 @@ fn frame_declarations(
   let mut used = first.occupied_before | locals;
   let mut declarations = Vec::new();
   for (offset, statement) in uses.iter().enumerate() {
-    if !preserves_declaration_frame(statement, locals, top, false, false) {
+    // An in-place assignment from operands already in the frame
+    // keeps the same binding, even when two scopes would also fit.
+    if !preserves_declaration_frame(statement, locals, top, false, false)
+      && !uses_only_lower_registers(statement, top, Live::EMPTY)
+    {
       return None;
     }
     // A first write to the next free slot can extend the frame. All
@@ -542,6 +547,15 @@ fn apply_exits(body: &mut Vec<Stmt>, exits: Vec<FrameScopeExit>, end: LocalScope
     let first = output.partition_point(|(index, _)| *index < span.start);
     for (at, slots) in later_bindings.into_iter().rev() {
       let start = output.partition_point(|(index, _)| *index < at);
+      // Plans are computed on the same input and applied inside out.
+      // A nested scope may already own this initializer. Only a write
+      // still present at its original position can introduce a binding.
+      if !output
+        .get(start)
+        .is_some_and(|(index, stmt)| *index == at && stmt.local_initializer() == Some(slots))
+      {
+        continue;
+      }
       let body = output
         .drain(start..)
         .map(|(_, statement)| statement)

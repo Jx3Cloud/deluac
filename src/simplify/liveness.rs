@@ -76,10 +76,12 @@ pub(super) fn through(stmt: &Stmt, after: Live, on_break: Live) -> Live {
     ),
     // The first predicate of a one-pass repeat is evaluated once, with
     // every break leading directly to the code after the repeat.
-    Stmt::Repeat(body, Bool(true), None, None) => match body.as_slice() {
-      [first @ Stmt::If(..), rest @ ..] => through(first, before(rest, after, after), after),
-      _ => before(body, after, after),
-    },
+    Stmt::Repeat(body, condition, None, None) if matches!(condition.expr, Bool(true)) => {
+      match body.as_slice() {
+        [first @ Stmt::If(..), rest @ ..] => through(first, before(rest, after, after), after),
+        _ => before(body, after, after),
+      }
+    }
     Stmt::Repeat(body, cond, ..) => {
       let mut head = Live::EMPTY;
       loop {
@@ -127,10 +129,12 @@ pub(super) fn live_in(stmt: &Stmt, after: Live, on_break: Live) -> Live {
             .fold(Live::EMPTY, |m, x| m | x.reads())
       }
       Stmt::Return { values: v, .. } | Stmt::Each(_, _, v, ..) | Stmt::For(_, v, ..) => reads(v),
-      Stmt::Repeat(body, Bool(true), None, None) => match body.first() {
-        Some(Stmt::If(test, ..)) => test.reads(),
-        _ => Live::EMPTY,
-      },
+      Stmt::Repeat(body, condition, None, None) if matches!(condition.expr, Bool(true)) => {
+        match body.first() {
+          Some(Stmt::If(test, ..)) => test.reads(),
+          _ => Live::EMPTY,
+        }
+      }
       Stmt::If(c, ..) => c.reads(),
       Stmt::Call { expression: c, .. } => c.reads(),
       Stmt::ElseIf(arms, _) => arms[0].0.reads(),

@@ -83,7 +83,7 @@ fn continuing_guard<'a>(
       continue;
     };
     if let Some(dst) = operand
-      .retained_slot(&n.f.code, test.setup()?, excluded)
+      .retained_slot(n, test.setup()?, excluded)
       .filter(|&dst| dst < frame.register_count)
     {
       if following
@@ -158,7 +158,7 @@ fn stored_operand<'a>(
     return None;
   }
   let occupied = declared | n.captured;
-  let site = operand::WriteSite::at(&n.f.code, targets.range()?.end)?;
+  let site = operand::WriteSite::at(n, targets.range()?.end)?;
   if let Some((receiver, key, base)) = operand::stored_table_receiver(target, value, site) {
     if base + 1 < frame.register_count
       && range(base, base + 2) & occupied == Registers::EMPTY
@@ -201,7 +201,7 @@ fn retained_operand<'a>(
   if !frame.locals.contains(*target) || used & !in_scope != Registers::EMPTY {
     return None;
   }
-  let site = operand::WriteSite::at(&n.f.code, targets.range()?.end)?;
+  let site = operand::WriteSite::at(n, targets.range()?.end)?;
   let operand = operand::retained_value(value, *target, next, site)?;
   (operand.slot < frame.register_count
     && !(in_scope | n.captured).contains(operand.slot)

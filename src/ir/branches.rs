@@ -129,7 +129,12 @@ impl Lift<'_> {
         // The single-iteration break emits the inner jump in both
         // Lua 5.1 compilers.
         return Some(JumpStep::Arm {
-          statement: Stmt::Repeat(vec![Stmt::Break], Expr::Bool(true), None, None),
+          statement: Stmt::Repeat(
+            vec![Stmt::Break],
+            Condition::synthetic(Expr::Bool(true)),
+            None,
+            None,
+          ),
           continuation: bounds.end,
         });
       }
@@ -731,7 +736,7 @@ impl Lift<'_> {
     let base = retained_repeat_test_base(&test.predicate);
     Some(BranchStep::plain(
       fall,
-      Stmt::Repeat(repeated, test.predicate.expr, scope, base),
+      Stmt::Repeat(repeated, test.predicate, scope, base),
     ))
   }
 
@@ -844,20 +849,27 @@ impl Lift<'_> {
     let mut continuation = dest;
     let statement = match arm_jump {
       Some(head) if head <= test.last => {
-        let setup = body.split_off(*offsets.get(&head)?);
+        let mut setup = body.split_off(*offsets.get(&head)?);
         offsets.retain(|&offset, _| offset < head);
         if has_free_break(&setup) {
           return None;
         }
         let mut inner = self.region(fall, dest - 1, depth, Some(dest))?;
         let scope = self.conditional_scope(&mut inner, head, dest - 1, dest);
-        let mut condition = test.predicate.expr;
+        let mut condition = test.predicate;
         if scope.is_none() && self.optimization == OptimizationLevel::Roundtrip {
           if let Some(next) = self.next_guard_test(fall, dest - 1).filter(|&at| {
             self.plain_jump_target(at + 1) == Some(at + 3)
               && self.plain_jump_target(at + 2) == Some(dest)
           }) {
-            self.fold_while_entry_break(&setup, &mut condition, &mut inner, fall, dest, next + 3);
+            self.fold_while_entry_break(
+              &mut setup,
+              &mut condition,
+              &mut inner,
+              fall,
+              dest,
+              next + 3,
+            );
           }
         }
         Stmt::While(setup, condition, inner, scope)

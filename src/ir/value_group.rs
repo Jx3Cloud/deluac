@@ -496,8 +496,9 @@ impl ValueGroupContext<'_> {
 }
 
 impl Lift<'_> {
-  // The last RHS can go directly to a lower local or be staged in
-  // the next slot. In both cases the stores consume the earlier value.
+  // The last RHS may go straight to a local, a field or an upvalue
+  // before Lua writes the staged values in reverse order. Its operands
+  // must be independent of the slot holding the earlier choice.
   fn choice_before_stores(&self, join: usize, end: usize, dst: usize) -> bool {
     if self.optimization != OptimizationLevel::Roundtrip || join >= end {
       return false;
@@ -505,7 +506,9 @@ impl Lift<'_> {
     let Ok(next) = self.graph.lift(join) else {
       return false;
     };
-    if next.value_destination().is_some_and(|target| target < dst) && next.end < end {
+    let direct = next.value_destination().is_some_and(|target| target < dst)
+      || matches!(next.operation, Operation::Store(_));
+    if direct && next.end < end {
       let Ok(store) = self.graph.lift(next.end) else {
         return false;
       };

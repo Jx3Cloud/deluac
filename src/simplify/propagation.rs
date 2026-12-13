@@ -16,7 +16,7 @@ pub(super) fn operands(s: &mut Stmt, mut visit: impl FnMut(&mut Expr)) {
         visit(e)
       }
     }
-    Stmt::Repeat(body, Bool(true), None, None) => {
+    Stmt::Repeat(body, condition, None, None) if matches!(condition.expr, Bool(true)) => {
       if let Some(Stmt::If(test, ..)) = body.first_mut() {
         visit(&mut test.expr);
       }

@@ -1,9 +1,9 @@
 //! Identify the first temporary used by a statement at a potential scope exit.
 
-use crate::ir::{Expr, Node, Stmt, UnaryOp};
+use crate::ir::{Expr, Node, Stmt};
 use crate::registers::{slot, Registers};
 use crate::render::{arithmetic_opcode, register_or_constant};
-use crate::simplify::{first_arm_frame, first_choice_operand, operand_frame_base};
+use crate::simplify::{direct_guard_frame, loop_local_limit, operand_frame_base};
 
 // Recover the first allocation made while computing a receiver such as
 // (some_table or {}).field. Both paths must use the temporary before
@@ -46,7 +46,7 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
     return field_receiver_frame(value).filter(|&slot| bindings.contains(slot));
   }
   let Stmt::Set(to, from) = stmt else {
-    return operand_frame_base(stmt);
+    return operand_frame_base(stmt).or_else(|| loop_local_limit(stmt));
   };
   if let Some(base) = to.temporary_base(from) {
     return Some(base);
@@ -209,24 +209,14 @@ impl Allocation {
     }
     match stmt {
       Stmt::If(test, yes, no) => {
-        let mut first = first_choice_operand(test);
-        if let Expr::Unary(UnaryOp::Not, inner) = first {
-          first = inner;
-        }
-        // Testing a local or skipping an arm with an unconditional jump
+        // Testing direct operands or skipping an arm with an unconditional jump
         // needs no temporary. The first allocation in the arms can show
         // that a slot was already free on entry.
-        if matches!(first, Expr::Reg(_) | Expr::RetainedLocal(_))
-          || test.setup().is_none() && matches!(test.expr, Expr::Bool(_))
-        {
-          if let Some(base) = first_arm_frame(yes, no)
-            .filter(|&base| test.reads() & !Registers::below(base) == Registers::EMPTY)
-          {
-            return Allocation {
-              candidates: slot(base),
-              confirmed: Some(base),
-            };
-          }
+        if let Some(base) = direct_guard_frame(test, yes, no) {
+          return Allocation {
+            candidates: slot(base),
+            confirmed: Some(base),
+          };
         }
         // An arm cannot confirm a temporary if the test's own terms
         // disagreed about its base. The solver can still try candidates.

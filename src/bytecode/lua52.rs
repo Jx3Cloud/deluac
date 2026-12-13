@@ -45,6 +45,39 @@ fn repeat_closes(words: &[u32], pc: usize, base: usize, target: usize) -> bool {
     && jump_target(words, pc + 1) == Some(pc + 2)
 }
 
+// Every false edge of a compound until can close the same locals and
+// jump to the same header. Share the final restart CLOSE so the graph
+// keeps a single latch. Distinct headers or close levels stay separate.
+#[derive(Default)]
+struct RepeatRestart {
+  last: usize,
+  jumps: Vec<usize>,
+}
+
+fn repeat_restarts(words: &[u32]) -> BTreeMap<(usize, usize), RepeatRestart> {
+  let mut groups = BTreeMap::new();
+  for (pc, &word) in words.iter().enumerate() {
+    let (23, level, ..) = fields(word) else {
+      continue;
+    };
+    if let Some(head) = jump_target(words, pc).filter(|&head| repeat_closes(words, pc, level, head))
+    {
+      groups
+        .entry((head, level))
+        .or_insert_with(RepeatRestart::default)
+        .last = pc;
+    }
+  }
+  groups
+}
+
+fn patch_jump(code: &mut [u32], at: usize, target: usize) -> Result<()> {
+  let bx = target as i64 - at as i64 - 1 + 131071;
+  ensure!((0..=262143).contains(&bx), "expanded jump out of range");
+  code[at] |= (bx as u32) << 14;
+  Ok(())
+}
+
 // Only instructions that start a value in a register can establish
 // the base of a local declaration. A call may discard all its results.
 fn initializer_base(word: u32) -> Option<usize> {
@@ -414,6 +447,7 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
   let words = std::mem::take(&mut f.code);
   let loops = loop_closes(f, &words);
   let arms = arm_closes(f, &words, &loops);
+  let mut repeats = repeat_restarts(&words);
   // Keep the 5.1 vararg flag convention inside the shared analyses.
   ensure!(f.signature[2] <= 1, "invalid Lua 5.2 vararg flag");
   f.signature[2] *= 2;
@@ -461,17 +495,32 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
       }),
       23 | 32 | 33 | 35 => {
         let mut target = jump_target(&words, pc).context("invalid Lua 5.2 jump")?;
-        if op == 23 && repeat_closes(&words, pc, a, target) {
-          // Use the two CLOSE blocks recognized by the shared repeat
-          // analysis. Earlier short-circuit exits still target the first.
-          let close = abc(35, a - 1, 0, 0);
-          code.push(jump_forward(2));
-          starts[pc + 1] = Some(code.len());
-          code.extend([close, jump_forward(2), close]);
-          jumps.push((code.len(), target));
-          code.push(abc(22, 0, 0, 0));
-          pc += 2;
-          continue;
+        if op == 23 && target < pc && a > 0 && matches!(words[pc - 1] & 63, 24..=27) {
+          if let Some(group) = repeats
+            .get_mut(&(target, a))
+            .filter(|group| pc <= group.last)
+          {
+            if !repeat_closes(&words, pc, a, target) {
+              group.jumps.push(code.len());
+              code.push(abc(22, 0, 0, 0));
+              pc += 1;
+              continue;
+            }
+            // True edges reach the first CLOSE, false edges the second.
+            let close = abc(35, a - 1, 0, 0);
+            code.push(jump_forward(2));
+            starts[pc + 1] = Some(code.len());
+            code.extend([close, jump_forward(2)]);
+            let restart = code.len();
+            for at in group.jumps.drain(..) {
+              patch_jump(&mut code, at, restart)?;
+            }
+            code.push(close);
+            jumps.push((code.len(), target));
+            code.push(abc(22, 0, 0, 0));
+            pc += 2;
+            continue;
+          }
         }
         let (jump, base) = match op {
           23 => {
@@ -567,9 +616,7 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
       .copied()
       .flatten()
       .context("jump outside code or into payload")?;
-    let bx = target as i64 - at as i64 - 1 + 131071;
-    ensure!((0..=262143).contains(&bx), "expanded jump out of range");
-    code[at] |= (bx as u32) << 14;
+    patch_jump(&mut code, at, target)?;
   }
   // Local lifetimes and line numbers must refer to the expanded code too.
   for (_, start, end) in &mut f.locals {

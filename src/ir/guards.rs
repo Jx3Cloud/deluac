@@ -5,7 +5,7 @@ pub(super) mod bindings;
 pub(super) mod loop_break;
 mod operands;
 
-use super::condition::InlinedTest;
+use super::condition::{InlinedTest, TestFrame};
 use super::frames::{
   AnalyzeFrameFrontier, AnalyzeInitializerFrame, AnalyzeStoreRun, AnalyzeTestedLocalFrame,
 };
@@ -1697,10 +1697,7 @@ impl Lift<'_> {
       let Some((condition, written)) = operand(self, start, test) else {
         break;
       };
-      following.push(InlinedTest {
-        setup: start..test,
-        base: written.iter().next(),
-      });
+      following.push(InlinedTest::new(start..test, written));
       groups.push(fallthrough, jump, condition, join_predicates);
       if let Some((_, condition)) = groups.reduced() {
         best = Some((test, condition.clone(), following.len()));
@@ -1719,14 +1716,12 @@ impl Lift<'_> {
     restart: usize,
     latch: usize,
     depth: usize,
-  ) -> Option<(Expr, Option<usize>)> {
+  ) -> Option<(Condition, Option<usize>)> {
     let exit = latch + 1;
     let first = self.next_guard_test(start, exit)?;
     let (first_condition, written) = self.inline_guard_operand(start, first, depth)?;
-    let first_written = |written: Registers| (0..256).find(|&slot| written.contains(slot));
-    let mut base = first_written(written);
     let condition = if first + 1 == latch {
-      first_condition
+      self.condition(first, first_condition)
     } else {
       // False edges go to the header or to the CLOSE before reentry.
       // During guard reduction they all share a virtual forward exit.
@@ -1741,38 +1736,29 @@ impl Lift<'_> {
           _ => usize::MAX,
         },
         false_exit,
-        |lift, start, test| {
-          let (condition, written) = lift.inline_guard_operand(start, test, depth)?;
-          if let Some(next_base) = first_written(written) {
-            // Each test term starts with the same active locals. Two
-            // nested repeat loops can jump to the same bytecode address.
-            if base.is_some_and(|base| base != next_base) {
-              return None;
-            }
-            base = Some(next_base);
-          }
-          Some((condition, written))
-        },
+        |lift, start, test| lift.inline_guard_operand(start, test, depth),
       )?;
       if last + 1 != latch {
         return None;
       }
-      condition.expr
+      condition
     };
-    self.finish_repeat_test(condition, base)
+    self.finish_repeat_test(condition, start, written)
   }
 
   pub(super) fn finish_repeat_test(
     &self,
-    mut condition: Expr,
-    base: Option<usize>,
-  ) -> Option<(Expr, Option<usize>)> {
-    if base.is_some_and(|base| condition.reads() & !Registers::below(base) != Registers::EMPTY) {
-      return None;
-    }
-    let base = base.or_else(|| super::retained_repeat_test_base(&condition));
+    mut condition: Condition,
+    start: usize,
+    written: Registers,
+  ) -> Option<(Condition, Option<usize>)> {
+    let base = match condition.include_setup(start, written) {
+      TestFrame::Direct => super::retained_repeat_test_base(&condition),
+      TestFrame::Temporary(base) => Some(base),
+      TestFrame::Unknown => return None,
+    };
     if let Some(base) = base.filter(|_| self.optimization == OptimizationLevel::Roundtrip) {
-      reserve_condition_inputs(&mut condition, base);
+      reserve_condition_inputs(&mut condition.expr, base);
     }
     Some((condition, base))
   }

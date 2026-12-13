@@ -4,6 +4,9 @@ use crate::ir::{Node, Stmt};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) struct RenderSelection<'a> {
   pub sites: &'a [RenderSite],
   pub iteration_scopes: bool,

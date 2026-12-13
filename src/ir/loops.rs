@@ -1,13 +1,14 @@
 //! Raise recovered loop regions into statements.
 mod single_pass;
 
+use super::condition::InlinedTest;
 use super::guards::{self, join_predicates, MAX_GUARD_SETUP};
 use super::lowering::{
   LowerRegion, LowerRetainedRange, RegionBounds, RegionInput, RegionOutput, RetainDeadBlock,
 };
 use super::{
-  binary, has_free_break, negate, regs, retained_repeat_test_base, Condition, ConditionalScope,
-  Expr, IterationCaptures, Lift, OptimizationLevel, Stmt,
+  has_free_break, negate, regs, retained_repeat_test_base, Condition, ConditionalScope, Expr,
+  IterationCaptures, Lift, OptimizationLevel, Stmt,
 };
 use crate::bytecode::Operation;
 
@@ -107,10 +108,10 @@ struct FoldSharedLoopBreak<'a> {
   has_body_setup: bool,
 }
 
-impl Transform<(&mut Expr, &mut Vec<Stmt>)> for FoldSharedLoopBreak<'_> {
+impl Transform<(&mut Vec<Stmt>, &mut Condition, &mut Vec<Stmt>)> for FoldSharedLoopBreak<'_> {
   type Output = ();
 
-  fn apply(&self, (condition, body): (&mut Expr, &mut Vec<Stmt>)) {
+  fn apply(&self, (setup, condition, body): (&mut Vec<Stmt>, &mut Condition, &mut Vec<Stmt>)) {
     let Some(index) = body.iter().position(|stmt| !matches!(stmt, Stmt::Set(..))) else {
       return;
     };
@@ -135,16 +136,12 @@ impl Transform<(&mut Expr, &mut Vec<Stmt>)> for FoldSharedLoopBreak<'_> {
     ) else {
       return;
     };
-    let entry = std::mem::replace(condition, Expr::Bool(true));
-    let stop = binary("or", guards::invert_guard(entry), stop.expr);
-    body.splice(
-      ..=index,
-      [Stmt::If(
-        Condition::synthetic(stop),
-        vec![Stmt::Break],
-        Vec::new(),
-      )],
-    );
+    let entry = std::mem::replace(condition, Condition::synthetic(Expr::Bool(true)));
+    let stop = entry.map_expr(guards::invert_guard).or(stop);
+    // The original entry operand still runs once per iteration.
+    // Keep its producers next to their consumer when the test moves.
+    let guard = Stmt::If(stop, vec![Stmt::Break], Vec::new());
+    body.splice(..=index, setup.drain(..).chain([guard]));
   }
 }
 
@@ -192,20 +189,26 @@ impl Lift<'_> {
     let exit = latch + 1;
     let mut body = self.region(head, latch, depth + 1, Some(exit))?;
     let scope = self.conditional_scope(&mut body, head, latch, exit);
-    let has_entry_break = (self.optimization == OptimizationLevel::Roundtrip
-      || scope.as_ref().is_some_and(|scope| scope.closes_after_test))
-      && self.next_guard_test(head, latch).is_some_and(|test| {
-        let at_tail = test + 3 == latch && self.target(test + 1) == Some(head);
-        (at_tail || self.target(test + 1) == Some(test + 3))
-          && self.is_jump(test + 2)
-          && (self.target(test + 2) == Some(exit) || (at_tail && self.forwarded_latch_break(latch)))
-      });
-    Some(while_loop(body, scope, has_entry_break))
+    let preserve_jumps = self.optimization == OptimizationLevel::Roundtrip
+      || scope.as_ref().is_some_and(|scope| scope.closes_after_test);
+    // Earlier terms can skip the whole break arm. Its final test
+    // distinguishes a separate break jump from a while condition.
+    let entry_break = |guard: &Condition| {
+      preserve_jumps
+        && guard.last_test().is_some_and(|test| {
+          let at_tail = test + 3 == latch && self.target(test + 1) == Some(head);
+          (at_tail || self.target(test + 1) == Some(test + 3))
+            && self.is_jump(test + 2)
+            && (self.target(test + 2) == Some(exit)
+              || (at_tail && self.forwarded_latch_break(latch)))
+        })
+    };
+    Some(while_loop(body, scope, entry_break))
   }
 
   fn lift_repeat_latch(&mut self, head: usize, latch: usize, depth: usize) -> Option<Stmt> {
     let exit = latch + 1;
-    let condition = self.predicate(latch - 1)?;
+    let condition = self.condition(latch - 1, self.predicate(latch - 1)?);
     let RegionOutput {
       statements: mut body,
       continuation: after,
@@ -509,7 +512,7 @@ impl Lift<'_> {
       (&region.condition, region.exit),
       (GuardExpr::Test { .. }, RepeatExit::Direct)
     ) {
-      let condition = self.predicate(first)?;
+      let condition = self.condition(first, self.predicate(first)?);
       let mut body = self.complete_loop_range(region.entry, first, depth, region.continuation)?;
       let scope = self.conditional_scope(&mut body, region.entry, first, region.continuation);
       let base = retained_repeat_test_base(&condition);
@@ -534,20 +537,21 @@ impl Lift<'_> {
     operand: usize,
     depth: usize,
   ) -> Option<Stmt> {
-    let mut base = None;
+    let mut first_written = Registers::EMPTY;
     let first = region.condition.first_test();
+    let mut following = Vec::new();
     let condition = raise_guard(&region.condition, &mut |start, test| {
       let start = if test == first { operand } else { start };
       let (predicate, written) = self.inline_guard_operand(start, test, depth)?;
-      if let Some(slot) = (0..256).find(|&slot| written.contains(slot)) {
-        if base.is_some_and(|base| base != slot) {
-          return None;
-        }
-        base = Some(slot);
+      if test == first {
+        first_written = written;
+      } else {
+        following.push(InlinedTest::new(start..test, written));
       }
       Some(predicate)
     })?;
-    let (condition, base) = self.finish_repeat_test(condition, base)?;
+    let condition = self.condition_with_terms(first, condition, following);
+    let (condition, base) = self.finish_repeat_test(condition, operand, first_written)?;
     let mut body = self.complete_loop_range(region.entry, operand, depth, region.continuation)?;
     match region.exit {
       RepeatExit::Direct => {
@@ -561,10 +565,15 @@ impl Lift<'_> {
       } => {
         // Keep both closes visible for iteration scope recovery.
         let done = self.complete_loop_range(done, restart, depth, region.continuation)?;
-        body.push(Stmt::If(self.condition(first, condition), done, Vec::new()));
+        body.push(Stmt::If(condition, done, Vec::new()));
         body.extend(self.complete_loop_range(restart, latch, depth, region.continuation)?);
         let scope = self.conditional_scope(&mut body, region.entry, latch, region.continuation);
-        Some(Stmt::While(Vec::new(), Expr::Bool(true), body, scope))
+        Some(Stmt::While(
+          Vec::new(),
+          Condition::synthetic(Expr::Bool(true)),
+          body,
+          scope,
+        ))
       }
     }
   }
@@ -575,29 +584,32 @@ impl Lift<'_> {
       GuardExpr::Test { .. } => self.predicate(first)?,
       GuardExpr::Join(..) => self.branch_predicate(first)?,
     };
-    let mut condition = raise_guard(&region.condition, &mut |start, test| {
+    let mut following = Vec::new();
+    let condition = raise_guard(&region.condition, &mut |start, test| {
       if test == first {
         Some(initial.clone())
       } else {
-        self
-          .inline_guard_operand(start, test, depth)
-          .map(|(predicate, _)| predicate)
+        let (predicate, written) = self.inline_guard_operand(start, test, depth)?;
+        following.push(InlinedTest::new(start..test, written));
+        Some(predicate)
       }
     })?;
+    let mut condition = self.condition_with_terms(first, condition, following);
     let mut setup = self.complete_loop_range(region.entry, first, depth, region.continuation)?;
     if has_free_break(&setup) {
       return None;
     }
     if let Some((yes, rest)) = self.while_else_break(&region, depth) {
-      setup.push(Stmt::If(
-        self.condition(first, condition),
-        yes,
-        vec![Stmt::Break],
-      ));
+      setup.push(Stmt::If(condition, yes, vec![Stmt::Break]));
       setup.extend(rest);
       let scope =
         self.conditional_scope(&mut setup, region.entry, region.latch, region.continuation);
-      return Some(Stmt::While(Vec::new(), Expr::Bool(true), setup, scope));
+      return Some(Stmt::While(
+        Vec::new(),
+        Condition::synthetic(Expr::Bool(true)),
+        setup,
+        scope,
+      ));
     }
     let mut body =
       self.complete_loop_range(region.body, region.latch, depth, region.continuation)?;
@@ -606,7 +618,7 @@ impl Lift<'_> {
     // from the locals captured in the rest of the iteration.
     if let Some(after) = region.after_entry_break.filter(|_| scope.is_none()) {
       self.fold_while_entry_break(
-        &setup,
+        &mut setup,
         &mut condition,
         &mut body,
         region.body,
@@ -619,8 +631,8 @@ impl Lift<'_> {
 
   pub(super) fn fold_while_entry_break(
     &self,
-    setup: &[Stmt],
-    condition: &mut Expr,
+    setup: &mut Vec<Stmt>,
+    condition: &mut Condition,
     body: &mut Vec<Stmt>,
     start: usize,
     exit: usize,
@@ -644,7 +656,7 @@ impl Lift<'_> {
       continue_live: self.live_at(after),
       has_body_setup,
     }
-    .apply((condition, body));
+    .apply((setup, condition, body));
   }
 
   fn while_else_break(
@@ -737,7 +749,12 @@ impl Lift<'_> {
       let mut repeated = body.split_off(index);
       repeated.extend(suffix);
       let scope = scope(self, &mut repeated);
-      return Some(Stmt::While(Vec::new(), Expr::Bool(true), repeated, scope));
+      return Some(Stmt::While(
+        Vec::new(),
+        Condition::synthetic(Expr::Bool(true)),
+        repeated,
+        scope,
+      ));
     }
     for start in after..latch {
       let budget = self.graph_budget;
@@ -768,28 +785,31 @@ impl Lift<'_> {
 // A loop with several back edges can still have one entry condition.
 // Peel its first break guard, keeping any receiver or call setup inside
 // the loop so it runs again on every iteration.
-fn while_loop(mut body: Vec<Stmt>, scope: Option<ConditionalScope>, has_entry_break: bool) -> Stmt {
-  fn break_guard(stmt: &Stmt) -> Option<Expr> {
+fn while_loop(
+  mut body: Vec<Stmt>,
+  scope: Option<ConditionalScope>,
+  entry_break: impl FnOnce(&Condition) -> bool,
+) -> Stmt {
+  fn break_guard(stmt: &Stmt) -> Option<Condition> {
     let Stmt::If(test, yes, no) = stmt else {
       return None;
     };
     let (test, arm) = match (&yes[..], &no[..]) {
-      ([inner], []) => (test.expr.clone(), inner),
-      ([], [inner]) => (negate(test.expr.clone()), inner),
+      ([inner], []) => (test.clone(), inner),
+      ([], [inner]) => (test.clone().map_expr(negate), inner),
       _ => return None,
     };
     if matches!(arm, Stmt::Break) {
       Some(test)
     } else {
-      Some(binary("and", test, break_guard(arm)?))
+      Some(test.and(break_guard(arm)?))
     }
   }
   if let Some(i) = body
     .iter()
     .position(|stmt| !matches!(stmt, Stmt::Set(..) | Stmt::Call { .. }))
-    .filter(|_| !has_entry_break)
   {
-    if let Some(guard) = break_guard(&body[i]) {
+    if let Some(guard) = break_guard(&body[i]).filter(|guard| !entry_break(guard)) {
       let rest = &body[i + 1..];
       let captures_a_binding = scope.as_ref().is_some_and(|scope| {
         let private = crate::simplify::captures(rest)
@@ -805,11 +825,16 @@ fn while_loop(mut body: Vec<Stmt>, scope: Option<ConditionalScope>, has_entry_br
       if !captures_a_binding {
         let rest = body.split_off(i + 1);
         body.pop();
-        return Stmt::While(body, guards::invert_guard(guard), rest, scope);
+        return Stmt::While(body, guard.map_expr(guards::invert_guard), rest, scope);
       }
     }
   }
-  Stmt::While(Vec::new(), Expr::Bool(true), body, scope)
+  Stmt::While(
+    Vec::new(),
+    Condition::synthetic(Expr::Bool(true)),
+    body,
+    scope,
+  )
 }
 
 fn raise_guard(
@@ -901,7 +926,7 @@ mod tests {
       .remove(0);
     let recovered = LiftLoopRegion.apply((&mut lift, plan, 0));
     assert!(
-      matches!(&recovered, Some(Stmt::While(_, Expr::Binary("or", ..), body, _)) if body.len() == 2),
+      matches!(&recovered, Some(Stmt::While(_, test, body, _)) if matches!(test.expr, Expr::Binary("or", ..)) && body.len() == 2),
       "{recovered:?}"
     );
     Ok(())

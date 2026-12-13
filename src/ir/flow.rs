@@ -1,9 +1,11 @@
-//! Register capture and liveness along Lua 5.1 control-flow edges.
+//! Register capture, liveness, and allocation along normalized control-flow edges.
+mod test_reservations;
 use super::Lift;
 use crate::bytecode::{fields, Exit, InstructionFlow, Operation};
 use crate::pass::Analyze;
 use crate::registers::{range, slot, Registers};
 use std::collections::{BTreeMap, BTreeSet};
+pub(super) use test_reservations::{AnalyzeTestReservations, TestReservations};
 
 pub(super) struct RegisterLiveness(Vec<Registers>);
 

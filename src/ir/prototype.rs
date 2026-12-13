@@ -61,20 +61,20 @@ impl<'a> Node<'a> {
     let mut lift = Lift::new(f, optimization);
     lift.assignment_windows = options.assignment_windows;
     let mut has_explicit_close = false;
-    for (pc, _) in lift.graph.iter() {
-      if let Ok(instruction) = lift.graph.lift(pc) {
-        match instruction.operation {
-          Operation::Load {
-            value: RegisterValue::Global(name),
-            ..
-          }
-          | Operation::Store(Store::Global { name, .. }) => globals.extend(global_name(f, name)),
-          Operation::Close(base) => {
-            has_explicit_close = true;
-            lift.possible_cells |= lift.all_captures & !Registers::below(base);
-          }
-          _ => {}
+    let mut has_tests = false;
+    for (_, instruction) in lift.graph.iter() {
+      match instruction.operation {
+        Operation::Load {
+          value: RegisterValue::Global(name),
+          ..
         }
+        | Operation::Store(Store::Global { name, .. }) => globals.extend(global_name(f, name)),
+        Operation::Close(base) => {
+          has_explicit_close = true;
+          lift.possible_cells |= lift.all_captures & !Registers::below(base);
+        }
+        Operation::Test(_) => has_tests = true,
+        _ => {}
       }
     }
     let incoming = usize::from(f.signature[1]) + usize::from(f.signature[2] & 4 != 0);
@@ -103,6 +103,11 @@ impl<'a> Node<'a> {
       children,
       cells,
       captured: lift.all_captures,
+      test_reservations: if has_tests && optimization == OptimizationLevel::Roundtrip {
+        super::flow::AnalyzeTestReservations.analyze(&lift)
+      } else {
+        Default::default()
+      },
       has_explicit_close,
       entry_locals: Registers::EMPTY,
       parameter_names,

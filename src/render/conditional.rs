@@ -70,7 +70,7 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> bool> PlanPass<Choose>
       });
     }
     let (arms, tail) = branch_arms(stmt);
-    let (test, body, exit) = guard::terminal_break_arm(tail, &n.f.code)?;
+    let (test, body, exit) = guard::terminal_break_arm(tail)?;
     choose(LayoutChoice::TerminalBreakElse).then(|| Plan::Arms {
       arms: arms
         .into_iter()

@@ -1,6 +1,6 @@
 //! One-pass repeat loops whose latches were removed or left unreachable.
 use super::{
-  has_free_break, negate, Expr, IteratorRegion, Lift, OptimizationLevel, Registers, Stmt,
+  has_free_break, negate, Condition, Expr, IteratorRegion, Lift, OptimizationLevel, Registers, Stmt,
 };
 use crate::func::LuaVersion;
 use std::ops::Range;
@@ -13,7 +13,7 @@ impl Lift<'_> {
     let limit = usize::from(self.f.signature[3]);
     Some(Stmt::Repeat(
       body,
-      Expr::Bool(true),
+      Condition::synthetic(Expr::Bool(true)),
       Some(scope),
       Some(limit),
     ))
@@ -98,7 +98,12 @@ impl Lift<'_> {
       if !has_free_break(&body) {
         return None;
       }
-      Some(Stmt::Repeat(body, Expr::Bool(true), None, None))
+      Some(Stmt::Repeat(
+        body,
+        Condition::synthetic(Expr::Bool(true)),
+        None,
+        None,
+      ))
     })?;
     Some(vec![
       Stmt::assign(

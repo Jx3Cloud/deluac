@@ -629,12 +629,16 @@ fn scope_iteration(
     // exit still shows which slots an early break can carry out.
     on_break: after & slots.live_at_exit,
   };
-  trim_closes(body, open | slots.carried, Live::ALL, Some(scope), settings);
+  // The enclosing loop may conservatively count every nested capture
+  // as open. For slots local to this iteration the graph tells us
+  // exactly which captures can reach its header, including back edges.
+  let entry = (open & scope.reserved) | slots.carried;
+  trim_closes(body, entry, Live::ALL, Some(scope), settings);
   // The lift already decided which iterator bindings close lexically.
   // Only declarations made in the body can introduce another scope here.
   scope_closes(
     body,
-    open | scope.reserved,
+    entry | scope.reserved,
     ClosePosition::Iteration(scope),
     settings,
   );

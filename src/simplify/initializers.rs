@@ -2,7 +2,7 @@
 
 mod captures;
 
-use super::allocation::{first_arm_frame, first_test, guard_call_base};
+use super::allocation::{first_test, guard_call_base};
 use super::frame_scopes::RecoverFrameScopes;
 use super::liveness::{before, live_in, reads};
 use super::scopes::{scope_before_slot_reuse, scope_reused_loop_slots};
@@ -156,9 +156,7 @@ fn test_frame(statement: &Stmt) -> Option<usize> {
     .temporary_base()
     .or_else(|| guard_call_base(first_test(test)))
     .or_else(|| super::allocation::branch_local_frame(test, yes, no))
-    .or_else(|| {
-      first_arm_frame(yes, no).filter(|&base| test.reads() & !Live::below(base) == Live::EMPTY)
-    })
+    .or_else(|| super::allocation::direct_guard_frame(test, yes, no))
 }
 
 fn mark_recursive_local(statement: &mut Stmt, slot: usize) {
@@ -182,7 +180,9 @@ pub(crate) fn scope_initializers(
   mut earlier: Live,
   reservations: ScopeReservations,
 ) {
-  let occupied = earlier | reservations.captured;
+  // An explicit inner declaration hides any capture of its register
+  // from earlier bindings at this level.
+  let occupied = earlier | (reservations.captured & super::captures(body));
   let suffix = SuffixFacts::analyze(body, reservations.nil & !reservations.entry);
   // Track fresh initializers whose slots can be reused by a later
   // guard. An assignment to an existing local cannot start such a scope.
@@ -727,7 +727,7 @@ fn scope_arm(
 
 fn scope_while(
   setup: &mut Vec<Stmt>,
-  test: &mut Expr,
+  test: &mut Condition,
   body: &mut Vec<Stmt>,
   earlier: Live,
   after: SuffixFacts,
@@ -754,17 +754,17 @@ fn scope_while(
   };
   let outside = (earlier | after.surviving_values | reservations.nil) & !released;
   let declarations = plan_declarations(setup, outside, ScopeKind::ConditionalLoop, reservations);
-  if setup.is_empty() || (declarations.is_empty() && !matches!(test, Bool(true))) {
+  if setup.is_empty() || (declarations.is_empty() && !matches!(test.expr, Bool(true))) {
     return;
   }
   // Each declaration starts at its initializer and spans the rest of the iteration.
   let mut iteration = std::mem::take(setup);
-  let condition = std::mem::replace(test, Bool(true));
-  if !matches!(condition, Bool(true)) {
+  let condition = std::mem::replace(test, Condition::synthetic(Bool(true)));
+  if !matches!(condition.expr, Bool(true)) {
     // Restore the original break condition, including short-circuit
     // tests whose individual branches were inverted during lifting.
     iteration.push(Stmt::If(
-      Condition::synthetic(crate::ir::invert_guard(condition)),
+      condition.map_expr(crate::ir::invert_guard),
       vec![Stmt::Break],
       vec![],
     ));

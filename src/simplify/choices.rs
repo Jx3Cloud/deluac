@@ -140,7 +140,7 @@ impl PlanChoiceArm<'_> {
       no.clear();
       let mut body = vec![Stmt::If(condition, arm, vec![])];
       body.extend(shared);
-      return Stmt::Repeat(body, Bool(true), None, None);
+      return Stmt::Repeat(body, Condition::synthetic(Bool(true)), None, None);
     }
     Stmt::If(condition, arm, shared)
   }
@@ -450,7 +450,7 @@ pub(super) fn simplify_choices(body: &mut Vec<Stmt>, fold_values: bool) {
         simplify_choices(tail, fold_values);
       }
       Stmt::While(_, test, b, ..) | Stmt::Repeat(b, test, ..) => {
-        NormalizeTest.apply(test);
+        NormalizeTest.apply(&mut test.expr);
         simplify_choices(b, fold_values);
       }
       Stmt::For(_, _, b, _) | Stmt::Each(_, _, _, b, _) | Stmt::Locals(_, b, ..) => {

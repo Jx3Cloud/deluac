@@ -1,12 +1,36 @@
 //! Reconstruct short-circuit values that occupy a named slot before use.
 
-use super::{
-  arithmetic_opcode, comparison_opcode, guard, operand, register_or_constant, Materialization,
-};
+use super::{arithmetic_opcode, comparison_opcode, operand, register_or_constant, Materialization};
 use crate::bytecode::fields;
 use crate::bytecode::jump_target;
 use crate::ir::{Expr, Node, Stmt};
 use crate::registers::Registers;
+
+// Match instructions only inside the folded expression. A matched
+// test can reserve a register beyond the end of the expression.
+#[derive(Clone, Copy)]
+pub(super) struct OperandCode<'a> {
+  node: &'a Node<'a>,
+  start: usize,
+  words: &'a [u32],
+}
+
+impl<'a> OperandCode<'a> {
+  pub fn at(node: &'a Node<'a>, instructions: std::ops::Range<usize>) -> Option<Self> {
+    Some(Self {
+      node,
+      start: instructions.start,
+      words: node.f.code.get(instructions)?,
+    })
+  }
+
+  fn reserves(self, test: usize, slot: usize) -> bool {
+    self
+      .node
+      .reserved_after_test(self.start + test)
+      .contains(slot)
+  }
+}
 
 fn matches_test(word: u32, opcode: usize, slot: usize, operator: &str) -> bool {
   let (op, a, b, sense, _) = fields(word);
@@ -64,7 +88,13 @@ fn stable_read(expr: &Expr, private: Registers) -> bool {
   }
 }
 
-fn comparison_local(value: &Expr, logic: &str, code: &[u32], occupied: Registers) -> Option<usize> {
+fn comparison_local(
+  value: &Expr,
+  logic: &str,
+  source: OperandCode<'_>,
+  occupied: Registers,
+) -> Option<usize> {
+  let code = source.words;
   let Expr::Binary(comparison, left, right, _) = value else {
     return None;
   };
@@ -90,24 +120,25 @@ fn comparison_local(value: &Expr, logic: &str, code: &[u32], occupied: Registers
       && words[5] & 63 == 22
       && (matches_test(words[4], 27, result, logic)
         || matches_test(words[4], 26, result, logic)
-          && guard::reserves_tested_slot(code, pc + 4, result)))
+          && source.reserves(pc + 4, result)))
     .then_some(result)
   })
 }
 
 pub(super) fn materialize<'a>(
   value: &'a Expr,
-  code: &[u32],
+  source: OperandCode<'_>,
   private: Registers,
   occupied: Registers,
 ) -> Option<Materialization<'a>> {
   use Expr::{Binary, Call, Method, Reg, RetainedLocal};
+  let code = source.words;
   let Binary(operator, left, right, allocation) = value else {
     return None;
   };
   let logic = matches!(*operator, "and" | "or");
   if logic {
-    if let Some(base) = comparison_local(left, operator, code, occupied) {
+    if let Some(base) = comparison_local(left, operator, source, occupied) {
       return Some(Materialization {
         slot: base,
         initializer: left,
@@ -121,8 +152,7 @@ pub(super) fn materialize<'a>(
           matches!(fields(seq[0]), (28, dst, _, 2, _) if dst == *base)
             && seq[2] & 63 == 22
             && (matches_test(seq[1], 27, *base, operator)
-              || matches_test(seq[1], 26, *base, operator)
-                && guard::reserves_tested_slot(code, pc + 1, *base))
+              || matches_test(seq[1], 26, *base, operator) && source.reserves(pc + 1, *base))
         })
       {
         return Some(Materialization {
@@ -168,7 +198,7 @@ pub(super) fn materialize<'a>(
       }
     }
     if eager.is_some() || logic {
-      if let Some(mut fallback) = materialize(operand, code, private, occupied) {
+      if let Some(mut fallback) = materialize(operand, source, private, occupied) {
         if !other.reads().contains(fallback.slot) {
           fallback.result = replace(fallback.result, from_right);
           return Some(fallback);
@@ -196,12 +226,12 @@ pub(super) fn for_consumer<'a>(
       return None;
     }
   }
-  let code = match statement {
-    Stmt::Set(targets, _) => targets.instructions(&node.f.code)?,
+  let range = match statement {
+    Stmt::Set(targets, _) => targets.range()?.clone(),
     Stmt::Return {
       site: Some(site), ..
-    } => site.instructions(&node.f.code)?,
+    } => site.range(),
     _ => return None,
   };
-  materialize(value, code, private, occupied)
+  materialize(value, OperandCode::at(node, range)?, private, occupied)
 }

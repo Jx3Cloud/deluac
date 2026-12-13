@@ -107,12 +107,12 @@ fn resolve_body(body: &mut [Stmt], ids: &[usize]) {
       }
       Stmt::While(setup, test, body, _) => {
         resolve_body(setup, ids);
-        resolve_expr(test, ids);
+        resolve_expr(&mut test.expr, ids);
         resolve_body(body, ids);
       }
       Stmt::Repeat(body, test, ..) => {
         resolve_body(body, ids);
-        resolve_expr(test, ids);
+        resolve_expr(&mut test.expr, ids);
       }
     }
   }

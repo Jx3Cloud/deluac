@@ -96,7 +96,21 @@ impl Stmt {
   pub(crate) fn absorb_write(&mut self, producer: &Stmt) {
     let Self::Set(from, _) = producer else { return };
     let Some(source) = from.range() else { return };
+    let outputs = || match from.as_slice() {
+      [Expr::Reg(r)] => slot(*r),
+      _ => Registers::EMPTY,
+    };
     let target = match self {
+      Self::If(test, ..) => {
+        test.absorb_producer(source, outputs());
+        return;
+      }
+      Self::ElseIf(arms, _) => {
+        if let Some((test, _)) = arms.first_mut() {
+          test.absorb_producer(source, outputs());
+        }
+        return;
+      }
       Self::Set(to, _) => to.origin.as_mut().map(|o| &mut o.instructions),
       Self::Return {
         site: Some(site), ..

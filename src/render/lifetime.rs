@@ -928,13 +928,10 @@ pub(super) fn while_assignment<'a>(
   }
   // The call produces a result above the tested local, then assigns
   // back to it. A new iteration local would use the lower call base.
-  code
-    .windows(2)
-    .any(|pair| {
-      matches!(fields(pair[0]), (28, base, _, 2, _) if base == register + 1)
-        && matches!(fields(pair[1]), (0, dst, src, ..) if dst == register && src == register + 1)
-    })
-    .then_some((condition, body))
+  let &[call, copy] = to.instructions(code)?.last_chunk()?;
+  (matches!(fields(call), (28, base, _, 2, _) if base == register + 1)
+    && matches!(fields(copy), (0, dst, src, ..) if dst == register && src == register + 1))
+  .then_some((condition, body))
 }
 
 fn rebound_before_read(body: &[Step<'_>], mut released: Registers) -> bool {

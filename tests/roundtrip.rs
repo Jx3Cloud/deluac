@@ -3182,6 +3182,45 @@ fn coincident_exits_inside_a_value_chain_keep_lazy_operands() -> Result<()> {
 }
 
 #[test]
+fn comparisons_keep_materialized_literals_and_joined_operands() -> Result<()> {
+  // Each store adds a string and a number. The extra store moves
+  // the next new constant from index 255 to 256 without using locals.
+  let mut prefix = (0..127)
+    .map(|i| format!("t.x{i} = {i}\n"))
+    .collect::<String>();
+  prefix.push_str("t.x0 = 900\n");
+  for extra in ["", "t.x0 = 901"] {
+    for value in ["'fresh'", "true", "false", "nil"] {
+      for operand in ["p", "(k or p)"] {
+        let sample = format!(
+          r#"
+          return function(t, emit, k, p)
+            {prefix}
+            {extra}
+            do local old = t.x1 emit(old) end
+            if {operand} == {value} then end
+          end
+        "#
+        );
+        check_executable_roundtrip(&sample)?;
+      }
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn loop_guards_and_captures_keep_their_own_frames() -> Result<()> {
+  check_without_search(
+    include_str!("corpus/fixtures/loop_scopes.lua"),
+    concat!(
+      include_str!("roundtrip/loop_scopes_checks.lua"),
+      "\nreturn tostring(calls)"
+    ),
+  )
+}
+
+#[test]
 fn preserves_short_circuit_assignments_and_loop_guard_operands() -> Result<()> {
   check_without_search(
     include_str!("corpus/fixtures/guard_operands.lua"),

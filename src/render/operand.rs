@@ -3,7 +3,8 @@
 use super::{comparison_opcode, register_or_constant, Materialization};
 use crate::bytecode::fields;
 use crate::bytecode::jump_target;
-use crate::ir::{Expr, Stmt, UnaryOp};
+use crate::ir::{Expr, Node, Stmt, UnaryOp};
+use crate::registers::Registers;
 
 fn following_allocation(stmt: &Stmt) -> Option<usize> {
   match stmt {
@@ -79,23 +80,26 @@ pub(super) struct WriteSite<'a> {
   before: &'a [u32],
   word: u32,
   after: &'a [u32],
+  reserved: Registers,
 }
 
 impl<'a> WriteSite<'a> {
-  pub fn at(code: &'a [u32], end: usize) -> Option<Self> {
+  pub fn at(node: &'a Node, end: usize) -> Option<Self> {
+    let code = &node.f.code;
     let (through, after) = code.split_at_checked(end)?;
     let (&word, before) = through.split_last()?;
     Some(Self {
       before,
       word,
       after,
+      reserved: node.reserved_after_test(end),
     })
   }
 
   fn keeps_slot(&self, slot: usize) -> bool {
     match self.after.first().copied().map(fields) {
       Some((0..=6 | 10..=21 | 28 | 36 | 37, a, ..)) => a == slot + 1,
-      Some((23..=26, ..)) => super::guard::reserves_tested_slot(self.after, 0, slot),
+      Some((23..=26, ..)) => self.reserved.contains(slot),
       _ => false,
     }
   }

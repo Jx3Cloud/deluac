@@ -163,29 +163,18 @@ pub(super) fn break_condition(stmt: &Stmt) -> Option<Expr> {
   }
 }
 
-pub(super) fn terminal_break_arm<'a>(
-  tail: &'a [Stmt],
-  code: &[u32],
-) -> Option<(Expr, &'a [Stmt], &'a [Stmt])> {
-  let [guard @ Stmt::If(_, yes, no), continuation @ ..] = tail else {
+pub(super) fn terminal_break_arm(tail: &[Stmt]) -> Option<(Expr, &[Stmt], &[Stmt])> {
+  let [guard @ Stmt::If(test, yes, no), continuation @ ..] = tail else {
     return None;
   };
   let condition = invert_guard(break_condition(guard)?);
   if continuation.is_empty() || !fits_expression(&condition) {
     return None;
   }
-  // A final else break can sit between a jump over its arm and the
-  // while back edge. Lua can forward the former to the loop header.
-  let original_has_break_arm = code.windows(3).enumerate().any(|(pc, words)| {
-    words.iter().all(|word| word & 63 == 22)
-      && jump_target(code, pc + 2).is_some_and(|head| {
-        head <= pc
-          && jump_target(code, pc).is_some_and(|target| target == head || target == pc + 2)
-          && jump_target(code, pc + 1).is_some_and(|exit| exit >= pc + 3)
-      })
-  });
   let exit = if yes.is_empty() { no } else { yes };
-  original_has_break_arm.then_some((condition, continuation, exit))
+  test
+    .has_terminal_break()
+    .then_some((condition, continuation, exit))
 }
 
 fn guard_operand_write(code: &[u32], slot: usize, value: &Expr) -> bool {
@@ -207,42 +196,6 @@ fn guard_operand_write(code: &[u32], slot: usize, value: &Expr) -> bool {
     (Some((28, _, _, 2, _)), Expr::Call(_, _, base) | Expr::Method(_, _, _, base)) => *base == slot,
     _ => false,
   }
-}
-
-pub(super) fn reserves_tested_slot(code: &[u32], test: usize, dst: usize) -> bool {
-  if code.get(test + 1).is_none_or(|word| word & 63 != 22) {
-    return false;
-  }
-  // Ignore stores and writes below the tested slot. Follow forward guard
-  // edges until a new value occupies that slot or a slot above it.
-  let mut next = vec![test + 2];
-  next.extend(jump_target(code, test + 1).filter(|&target| target > test + 1));
-  let mut visited = Vec::new();
-  while let Some(pc) = next.pop() {
-    let Some(&word) = code.get(pc) else { continue };
-    if visited.contains(&pc) {
-      continue;
-    }
-    if visited.len() == 32 {
-      break;
-    }
-    visited.push(pc);
-    match fields(word) {
-      (0..=6 | 10..=21 | 28 | 36 | 37, a, ..) if a >= dst => {
-        if a == dst + 1 {
-          return true;
-        }
-      }
-      (22, ..) => next.extend(jump_target(code, pc).filter(|&target| target > pc)),
-      (23..=26, ..) if code.get(pc + 1).is_some_and(|word| word & 63 == 22) => {
-        next.push(pc + 2);
-        next.extend(jump_target(code, pc + 1).filter(|&target| target > pc + 1));
-      }
-      (27 | 29..=33, ..) => {}
-      _ => next.push(pc + 1),
-    }
-  }
-  false
 }
 
 pub(super) struct Operand<'a> {
@@ -317,12 +270,12 @@ impl<'a> Operand<'a> {
 
   pub(super) fn retained_slot(
     &self,
-    code: &[u32],
+    node: &Node,
     setup: &Range<usize>,
     excluded: Registers,
   ) -> Option<usize> {
-    let dst = self.slot_at(code, setup)?;
-    (!excluded.contains(dst) && reserves_tested_slot(code, setup.end, dst)).then_some(dst)
+    let dst = self.slot_at(&node.f.code, setup)?;
+    (!excluded.contains(dst) && node.reserved_after_test(setup.end).contains(dst)).then_some(dst)
   }
 
   pub(super) fn prepare(&self, dst: usize, local: bool) -> Materialization<'a> {
@@ -413,6 +366,7 @@ pub(super) fn local_guard<'a>(
         index,
         term,
         setup: condition.term_setup(index, terms.len()),
+        instructions: condition.term_instructions(index, terms.len()),
         later_terms: &terms[index + 1..],
         call_slots,
       };
@@ -445,6 +399,7 @@ struct GuardTerm<'a, 'terms> {
   index: usize,
   term: &'a Expr,
   setup: Option<&'a Range<usize>>,
+  instructions: Option<Range<usize>>,
   later_terms: &'terms [&'a Expr],
   call_slots: [Option<usize>; 2],
 }
@@ -481,7 +436,8 @@ impl<'a> GuardTerm<'a, '_> {
         })
       })
       .or_else(|| {
-        let prepared = fallback::materialize(self.term, &n.f.code, private, occupied)?;
+        let code = fallback::OperandCode::at(n, self.instructions.clone()?)?;
+        let prepared = fallback::materialize(self.term, code, private, occupied)?;
         (!self.carries_slot(prepared.slot)
           && choose(LayoutChoice::GuardFallback(self.arm, self.index)))
         .then_some(prepared)
@@ -532,7 +488,7 @@ impl<'a> GuardTerm<'a, '_> {
       .fold(occupied, |slots, dst| slots | slot(dst));
     [false, true].into_iter().find_map(|right| {
       let operand = Operand::from_test(self.term, right, n)?;
-      let dst = operand.retained_slot(&n.f.code, self.setup?, unavailable)?;
+      let dst = operand.retained_slot(n, self.setup?, unavailable)?;
       (dst < register_count && choose(self.retained_slot(right, dst)))
         .then(|| operand.prepare(dst, true))
     })

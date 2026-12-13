@@ -10,7 +10,30 @@ mod tests;
 #[derive(Clone, Debug)]
 pub(crate) struct Condition {
   pub expr: Expr,
-  origin: Option<TestOrigin>,
+  origin: Option<Box<TestOrigin>>,
+}
+
+// Absence of a temporary and failure to prove its position allow
+// different scope decisions. Only a direct test can borrow an arm's frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TestFrame {
+  Direct,
+  Temporary(usize),
+  Unknown,
+}
+
+impl TestFrame {
+  fn from_setup(written: Registers) -> Self {
+    written.iter().next().map_or(Self::Direct, Self::Temporary)
+  }
+
+  fn merge(self, other: Self) -> Self {
+    match (self, other) {
+      (Self::Direct, frame) | (frame, Self::Direct) => frame,
+      (a, b) if a == b => a,
+      _ => Self::Unknown,
+    }
+  }
 }
 
 #[derive(Clone, Debug)]
@@ -18,8 +41,14 @@ struct TestOrigin {
   // The single-entry prefix in this prototype's normalized instruction
   // graph. Its exclusive end is the test, even for an empty prefix.
   setup: Range<usize>,
-  // Test inputs defined in its own basic block and dead on both successors.
-  prepared: Registers,
+  // A folded producer can begin in an earlier block. Its instructions
+  // belong to this test, but earlier unrelated statements do not.
+  operand_start: usize,
+  // The final test skips to this loop's exit over a separate break arm.
+  terminal_break: bool,
+  // A test can read a named binding or a temporary. Keep liveness
+  // independent of the definitions we discover during substitution.
+  dead_inputs: Registers,
   // A tested value can also become the result on one path of an assignment.
   defined: Registers,
   // Later terms are lifted together with their setup. Their first written
@@ -29,8 +58,19 @@ struct TestOrigin {
 
 #[derive(Clone, Debug)]
 pub(super) struct InlinedTest {
-  pub setup: Range<usize>,
-  pub base: Option<usize>,
+  setup: Range<usize>,
+  operand_start: usize,
+  frame: TestFrame,
+}
+
+impl InlinedTest {
+  pub(super) fn new(setup: Range<usize>, written: Registers) -> Self {
+    Self {
+      operand_start: setup.start,
+      setup,
+      frame: TestFrame::from_setup(written),
+    }
+  }
 }
 
 // Shared-arm recovery compares the computation, independently of its location.
@@ -57,19 +97,19 @@ impl Condition {
     self
       .origin
       .as_ref()
-      .map_or(Registers::EMPTY, |site| site.prepared)
+      .map_or(Registers::EMPTY, |site| site.dead_inputs & site.defined)
   }
 
   pub(super) fn write_origin(&self, result: usize, arms: [&[Stmt]; 2]) -> Option<WriteOrigin> {
     let site = self.origin.as_ref()?;
-    let first = site.setup.end;
-    let mut end = first + 2;
+    let first = site.operand_start;
+    let mut end = site.setup.end + 2;
     // A value left live by a test can supply an in-place result without
     // being a temporary on both outgoing edges of the original branch.
-    let mut inputs = site.prepared | (site.defined & slot(result));
+    let mut inputs = site.defined & (site.dead_inputs | slot(result));
     for term in &site.following {
       end = term.setup.end + 2;
-      if let Some(base) = term.base {
+      if let TestFrame::Temporary(base) = term.frame {
         inputs |= slot(base);
       }
     }
@@ -88,6 +128,52 @@ impl Condition {
 
   pub fn setup(&self) -> Option<&Range<usize>> {
     Some(&self.origin.as_ref()?.setup)
+  }
+
+  pub(super) fn absorb_producer(&mut self, producer: &Range<usize>, outputs: Registers) {
+    if let Some(site) = &mut self.origin {
+      if site.operand_start == producer.end {
+        site.operand_start = producer.start;
+        // A folded short-circuit value can have different producers
+        // on its incoming edges. Only the result proven by substitution
+        // belongs to the test. The arm's other writes remain private.
+        site.defined |= outputs & site.dead_inputs;
+      }
+    }
+  }
+
+  pub(super) fn last_test(&self) -> Option<usize> {
+    let site = self.origin.as_ref()?;
+    Some(
+      site
+        .following
+        .last()
+        .map_or(site.setup.end, |term| term.setup.end),
+    )
+  }
+
+  pub fn has_terminal_break(&self) -> bool {
+    self
+      .origin
+      .as_ref()
+      .is_some_and(|origin| origin.terminal_break)
+  }
+
+  // Include the paired jump. A single logical term can contain a whole
+  // disjunction, while split terms require a one-to-one correspondence.
+  pub fn term_instructions(&self, index: usize, count: usize) -> Option<Range<usize>> {
+    let origin = self.origin.as_ref()?;
+    if count == 1 && index == 0 {
+      return Some(origin.operand_start..self.last_test()? + 2);
+    }
+    if count != origin.following.len() + 1 {
+      return None;
+    }
+    if index == 0 {
+      return Some(origin.operand_start..origin.setup.end + 2);
+    }
+    let term = origin.following.get(index - 1)?;
+    Some(term.operand_start..term.setup.end + 2)
   }
 
   // An "and" term may hide an entire disjunction. Only pair later terms
@@ -109,58 +195,97 @@ impl Condition {
     self
   }
 
-  pub fn and(mut self, right: Self) -> Self {
-    let base = right.first_temporary(right.reads());
+  pub fn and(self, right: Self) -> Self {
+    self.join("and", right)
+  }
+
+  pub(super) fn or(self, right: Self) -> Self {
+    self.join("or", right)
+  }
+
+  fn join(mut self, op: &'static str, right: Self) -> Self {
+    let frame = right.first_frame(right.reads());
     if let (Some(first), Some(next)) = (&mut self.origin, right.origin) {
+      first.terminal_break = next.terminal_break;
       first.following.push(InlinedTest {
         setup: next.setup,
-        base,
+        operand_start: next.operand_start,
+        frame,
       });
       first.following.extend(next.following);
     } else {
       // A synthetic operand has no test to pair with this expression.
       self.origin = None;
     }
-    self.expr = binary("and", self.expr, right.expr);
+    self.expr = binary(op, self.expr, right.expr);
     self
   }
 
-  // A producer may have initialized a named local. Only after substitution
-  // can we tell whether the expression still reads that binding.
-  fn first_temporary(&self, reads: Registers) -> Option<usize> {
+  // Comparisons can encode a constant directly in an RK operand only
+  // for the first 256 constants. A truth test always needs a register.
+  fn first_test_is_direct(&self) -> bool {
     let mut first = &self.expr;
     while let Expr::Binary("and" | "or", left, ..) | Expr::Unary(UnaryOp::Not, left) = first {
       first = left;
     }
-    let direct = |value: &Expr| {
-      matches!(
-        value,
-        Expr::Reg(_) | Expr::RetainedLocal(_) | Expr::K(_) | Expr::Nil | Expr::Bool(_)
-      )
-    };
     match first {
-      Expr::Binary("==" | "~=" | "<" | "<=" | ">" | ">=", a, b, _) if direct(a) && direct(b) => {
-        None
+      Expr::Binary("==" | "~=" | "<" | "<=" | ">" | ">=", a, b, _) => {
+        a.as_rk().is_some() && b.as_rk().is_some()
       }
-      // A truth test always consumes a register, even for a literal.
-      Expr::Reg(_) | Expr::RetainedLocal(_) => None,
-      _ => (self.prepared_inputs() & !reads).iter().next(),
+      Expr::Reg(_) | Expr::RetainedLocal(_) => true,
+      _ => false,
     }
   }
 
-  pub fn temporary_base(&self) -> Option<usize> {
-    let origin = self.origin.as_ref()?;
-    let reads = self.reads();
-    let mut base = self.first_temporary(reads);
-    // Every term of one condition starts above the same active locals.
-    for next in origin.following.iter().filter_map(|term| term.base) {
-      if base.is_some_and(|r| r != next) {
-        return None;
-      }
-      base = Some(next);
+  // A producer may have initialized a named local. Only after substitution
+  // can we tell whether the expression still reads that binding.
+  fn first_frame(&self, reads: Registers) -> TestFrame {
+    if self.first_test_is_direct() || self.origin.is_none() && matches!(self.expr, Expr::Bool(_)) {
+      return TestFrame::Direct;
     }
-    let base = base?;
-    (reads & !Registers::below(base) == Registers::EMPTY).then_some(base)
+    (self.prepared_inputs() & !reads)
+      .iter()
+      .next()
+      .map_or(TestFrame::Unknown, TestFrame::Temporary)
+  }
+
+  // Every term starts above the same active locals. A disagreement can
+  // indicate two nested loops whose back edges have the same target.
+  fn shared_frame(&self, mut frame: TestFrame, reads: Registers) -> TestFrame {
+    if let Some(origin) = &self.origin {
+      for term in &origin.following {
+        frame = frame.merge(term.frame);
+      }
+    }
+    match frame {
+      TestFrame::Temporary(r) if reads & !Registers::below(r) != Registers::EMPTY => {
+        TestFrame::Unknown
+      }
+      _ => frame,
+    }
+  }
+
+  pub(super) fn include_setup(&mut self, start: usize, written: Registers) -> TestFrame {
+    if let Some(site) = &self.origin {
+      self.absorb_producer(&(start..site.setup.end), written);
+    }
+    self.shared_frame(TestFrame::from_setup(written), self.reads())
+  }
+
+  fn frame(&self) -> TestFrame {
+    let reads = self.reads();
+    self.shared_frame(self.first_frame(reads), reads)
+  }
+
+  pub fn can_use_arm_frame(&self) -> bool {
+    self.frame() == TestFrame::Direct
+  }
+
+  pub fn temporary_base(&self) -> Option<usize> {
+    match self.frame() {
+      TestFrame::Temporary(base) => Some(base),
+      _ => None,
+    }
   }
 }
 
@@ -180,19 +305,35 @@ impl Lift<'_> {
       .as_ref()
       .and_then(|blocks| blocks.test_setup(pc))
       .unwrap_or(pc..pc);
-    let (defined, prepared) = self.prepared_test_inputs(setup.clone());
+    let (defined, dead_inputs) = self.test_inputs(setup.clone());
+    let last = following.last().map_or(pc, |term| term.setup.end);
     Condition {
       expr,
-      origin: Some(TestOrigin {
+      origin: Some(Box::new(TestOrigin {
         setup,
-        prepared,
+        operand_start: pc,
+        terminal_break: self.terminal_break_layout(pc, last).is_some(),
+        dead_inputs,
         defined,
         following,
-      }),
+      })),
     }
   }
 
-  fn prepared_test_inputs(&self, setup: Range<usize>) -> (Registers, Registers) {
+  // A final else break between a jump over its arm and the while
+  // back edge. The jump over the arm can be forwarded to the header.
+  fn terminal_break_layout(&self, first: usize, last: usize) -> Option<()> {
+    let exit = self.plain_jump_target(last + 1)?;
+    let over = exit.checked_sub(3)?;
+    if over < last + 2 || self.plain_jump_target(over + 1)? != exit {
+      return None;
+    }
+    let head = self.unconditional_back_edge(over + 2)?;
+    let skip = self.plain_jump_target(over)?;
+    (head <= first && (skip == head || skip == over + 2)).then_some(())
+  }
+
+  fn test_inputs(&self, setup: Range<usize>) -> (Registers, Registers) {
     let pc = setup.end;
     let Some(test) = self.graph.at(pc) else {
       return (Registers::EMPTY, Registers::EMPTY);
@@ -200,6 +341,6 @@ impl Lift<'_> {
     let defined = self.graph.linear_writes(setup).unwrap_or(Registers::EMPTY)
       & test.flow.reads
       & !self.captured_at(pc);
-    (defined, self.dead_test_inputs(pc, defined))
+    (defined, self.dead_test_inputs(pc, test.flow.reads))
   }
 }

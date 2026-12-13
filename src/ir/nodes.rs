@@ -2,7 +2,7 @@
 
 use super::write::AssignmentTargets;
 use super::Condition;
-use crate::bytecode::Capture;
+use crate::bytecode::{Capture, Operand};
 use crate::func::Function;
 use crate::registers::{range, slot, Registers};
 use std::collections::HashSet;
@@ -111,6 +111,10 @@ impl ReturnSite {
     }
   }
 
+  pub fn range(&self) -> std::ops::Range<usize> {
+    self.instructions.clone()
+  }
+
   pub fn instructions<'a>(&self, code: &'a [u32]) -> Option<&'a [u32]> {
     code.get(self.instructions.clone())
   }
@@ -156,9 +160,14 @@ pub(crate) enum Stmt {
   ElseIf(Vec<(Condition, Vec<Stmt>)>, Vec<Stmt>),
   For(usize, Vec<Expr>, Vec<Stmt>, IterationCaptures),
   Each(usize, usize, Vec<Expr>, Vec<Stmt>, IterationCaptures),
-  While(Vec<Stmt>, Expr, Vec<Stmt>, Option<ConditionalScope>),
+  While(Vec<Stmt>, Condition, Vec<Stmt>, Option<ConditionalScope>),
   // The test's first temporary distinguishes locals still in scope at until.
-  Repeat(Vec<Stmt>, Expr, Option<ConditionalScope>, Option<usize>),
+  Repeat(
+    Vec<Stmt>,
+    Condition,
+    Option<ConditionalScope>,
+    Option<usize>,
+  ),
 }
 
 impl Stmt {
@@ -313,6 +322,7 @@ pub(crate) struct Node<'a> {
   pub cells: Registers,
   // Registers captured by child prototypes in the original instructions.
   pub captured: Registers,
+  pub(super) test_reservations: super::flow::TestReservations,
   pub has_explicit_close: bool,
   pub entry_locals: Registers,
   pub parameter_names: Vec<Option<&'a str>>,
@@ -322,6 +332,10 @@ pub(crate) struct Node<'a> {
 }
 
 impl Node<'_> {
+  pub(crate) fn reserved_after_test(&self, test: usize) -> Registers {
+    self.test_reservations.at(test)
+  }
+
   pub fn can_declare(&self, captures: &[Capture], is_cell: impl Fn(usize) -> bool) -> bool {
     self.body.is_some()
       && !captures
@@ -346,6 +360,17 @@ impl Node<'_> {
 }
 
 impl Expr {
+  // Both supported bytecode formats use nine-bit RK operands. Only
+  // indexed constants can be immediate. A folded LOADBOOL or LOADNIL
+  // literal came from a register even if its value looks constant.
+  pub(crate) fn as_rk(&self) -> Option<Operand> {
+    match self {
+      Expr::Reg(r) | Expr::RetainedLocal(r) if *r < 256 => Some(Operand::Register(*r)),
+      Expr::K(index) if *index < 256 => Some(Operand::Constant(*index)),
+      _ => None,
+    }
+  }
+
   // Calls and constructors start at a fresh slot. A plain register
   // assignment, including a Lua 5.1 closure, has no such requirement.
   pub(crate) fn frame_base(&self) -> Option<usize> {
