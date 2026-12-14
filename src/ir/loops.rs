@@ -882,7 +882,15 @@ impl Lift<'_> {
     }
   }
 
-  fn raise_while(&mut self, region: WhileRegion, depth: usize) -> Option<Stmt> {
+  fn raise_while(&mut self, mut region: WhileRegion, depth: usize) -> Option<Stmt> {
+    let limit = self
+      .iteration_local_before_break(&region)
+      .map(|(guard, start, base)| {
+        region.condition = guard;
+        region.body = start;
+        region.after_entry_break = None;
+        base
+      });
     let first = region.condition.first_test();
     let initial = match region.condition {
       GuardExpr::Test { .. } => self.predicate(first)?,
@@ -917,6 +925,11 @@ impl Lift<'_> {
     }
     let mut body =
       self.complete_loop_range(region.body, region.latch, depth, region.continuation)?;
+    if let Some(limit) = limit {
+      if let Some(Stmt::If(guard, ..)) = body.iter_mut().find(|s| !matches!(s, Stmt::Set(..))) {
+        guards::reserve_condition_inputs(&mut guard.expr, limit);
+      }
+    }
     let scope = self.conditional_scope(&mut body, region.entry, region.latch, region.continuation);
     // A close boundary can keep the condition's operand frame separate
     // from the locals captured in the rest of the iteration.
@@ -931,6 +944,50 @@ impl Lift<'_> {
       );
     }
     Some(while_with_setup(setup, condition, body, scope))
+  }
+
+  // The first term of a compound break can jump to the same exit as
+  // the while header. When it computes a local, the next call starts
+  // above that local. Keep the initializer in the loop body.
+  fn iteration_local_before_break(
+    &self,
+    region: &WhileRegion,
+  ) -> Option<(GuardExpr, usize, usize)> {
+    use crate::structure::short_circuit::ShortCircuit;
+    let mut guard = &region.condition;
+    let after = region.after_entry_break.unwrap_or(region.body);
+    // A direct branch can include the final break test in the header.
+    if region.after_entry_break.is_none() {
+      if self.f.compiler.breaks != crate::dialect::BreakMode::DirectBranch {
+        return None;
+      }
+      let GuardExpr::Join(ShortCircuit::And, prefix, term) = guard else {
+        return None;
+      };
+      if !matches!(**term, GuardExpr::Test { start, test } if start == test) {
+        return None;
+      }
+      guard = prefix;
+    }
+    let GuardExpr::Join(ShortCircuit::And, header, term) = guard else {
+      return None;
+    };
+    let GuardExpr::Test { start, test } = **term else {
+      return None;
+    };
+    let dst = self.graph.value_destination(test.checked_sub(1)?)?;
+    if self.optimization != OptimizationLevel::Roundtrip
+      || start >= test
+      || !self.graph.at(test)?.flow.reads.contains(dst)
+      // The following test can introduce a *different* local in
+      // the same slot, leaving the previous test in the header.
+      || self.graph.possible_writes(region.body..after)?.contains(dst)
+      || self.prepared_value_base(after, region.latch)? != dst + 1
+      || self.live_at(start).contains(dst)
+    {
+      return None;
+    }
+    Some(((**header).clone(), start, dst + 1))
   }
 
   pub(super) fn fold_while_entry_break(

@@ -807,6 +807,21 @@ fn scope_arm(
   scope_suffix(body, outside, ScopeKind::Arm, reservations);
 }
 
+fn assigns_call_results(arm: &[Stmt], slots: Live) -> bool {
+  let [Stmt::Set(targets, values)] = arm else {
+    return false;
+  };
+  let [Spread(call)] = values.as_slice() else {
+    return false;
+  };
+  call.frame_base() == slots.iter().last().map(|r| r + 1)
+    && targets.len() == slots.count()
+    && targets
+      .iter()
+      .zip(slots.iter())
+      .all(|(expr, r)| matches!(expr, RetainedLocal(slot) if *slot == r))
+}
+
 fn scope_while(
   setup: &mut Vec<Stmt>,
   test: &mut Condition,
@@ -827,6 +842,23 @@ fn scope_while(
   // The call can supply the break test and declare one or more locals
   // for the iteration. The entire result window must be private.
   let released = match setup.as_slice() {
+    // An iteration can start by clearing the slots that both arms
+    // fill before the break test. Their use by a previous loop does
+    // not extend those earlier lifetimes into this one.
+    [statement @ Stmt::Set(_, values), Stmt::If(_, yes, no)]
+      if reservations.keep_nil_declarations && matches!(values.as_slice(), [Nil]) =>
+    {
+      statement
+        .local_initializer()
+        .filter(|slots| {
+          slots.count() > 1
+            && *slots & test.reads() != Live::EMPTY
+            && *slots & (reservations.entry | after.live | reservations.captured) == Live::EMPTY
+            && assigns_call_results(yes, *slots)
+            && assigns_call_results(no, *slots)
+        })
+        .unwrap_or_default()
+    }
     [statement] if reservations.keep_nil_declarations => statement
       .call_initializer()
       .filter(|frame| {

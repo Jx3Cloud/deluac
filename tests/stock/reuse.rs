@@ -703,4 +703,377 @@ print(assemble(4,5).items[2])"#,
   return after
 end
 print((pcall(declare)))"#,
+  // A shared fallthrough block is the first arm of the disjunction.
+  r#"local function choose(flag, group, report)
+  if flag or #(group.active or {}) == 0 then
+    for _, item in ipairs(group.all or {}) do report(item) end
+  else
+    for _, item in ipairs(group.active) do report(item) end
+  end
+end
+choose(false, {all={9}}, print)
+choose(true, {all={4},active={6}}, print)"#,
+  // A repeated fallback can leave the destination untouched before an update.
+  r#"local function jump(t)
+  local i=1
+  while t[i] do
+    i = (t[i].a and t[i].a()) or (t[i].b and t[i].b()) or i
+    i = i + 1
+  end
+  return i
+end
+print(jump({{a=function() return false end,b=function() return 3 end}}))"#,
+  // Boolean loads after an elseif ladder belong to its last expression.
+  r#"local function classify(n, test, seen)
+  local out
+  local t=n.kind
+  if t == "first" then
+    out = test(4)
+  elseif t == "second" then
+    local i = 0
+    while i <= #n do
+      if test(i) then out = true break end
+      i=i+1
+    end
+  else
+    out = n.text:sub(1, 1) == t and test(n.id)
+  end
+  seen[t]=out
+  return out
+end
+print(classify({kind="a",text="abc",id=7}, tostring, {}))"#,
+  // A local kept on the truthy edge is updated before the field assignment.
+  r#"local function update(t, read, fast)
+  if not t.mode then
+    local mode = read()
+    if not mode then mode = fast and "quick" or "normal" end
+    t.mode = mode
+  end
+end
+local t={}
+update(t, function() end, true)
+print(t.mode)"#,
+  // Both table assignments can jump straight back to the loop header.
+  r#"local function select_range(active, item, n)
+  while n > 0 do
+    n = n-1
+    if not active then
+      active = { value = item }
+    elseif not active.range and item then
+      active = { value = active.value, range = { item } }
+    else
+      active = nil
+    end
+  end
+  return active
+end
+print(select_range(nil, "yes", 2).range[1])"#,
+  // Two choices meeting at a literal must retain the intermediate test.
+  r#"local function revise(old, clear, save, record)
+  local result = old and clear() or true
+  result = result and save() or false
+  record.updated=true
+  return result
+end
+print(revise(true, function() return nil end, function() return 4 end, {}))"#,
+  // A copied constructor and the previous value can share a fallback.
+  r#"local function list(options)
+  local out = {}
+  if options.enabled then
+    local v = options.tokens
+    v = type(v) == "string" and {v} or v or {}
+    if not (#v == 1 and v[1] == "") then
+      for _,entry in ipairs(v) do out[entry] = true end
+    end
+  end
+  return out
+end
+print(list({enabled=true,tokens="hi"}).hi)"#,
+  // Parenthesized alternatives can supply the receiver of a method in a guard.
+  r#"local function check(env)
+  return env and env.get and (env.get("n") or (env.get("f") or ""):match("ok")) and true or false
+end
+print(check({get = function() return "found" end}), check({get = function() end}))"#,
+  // A threaded truthy jump in Lua 5.1.2 carries the string to the return.
+  r#"local function choose(t, x)
+  return x and (t[x] or (t.alt or {})[x]) and true or false
+end
+print(choose({key="str"}, "key"), choose({}, false))"#,
+  // Separate iterations can reuse a pair of slots cleared before both call arms.
+  r#"local function collect(read, flag)
+  local sum = 0
+  local i = 1
+  while true do
+    local a,b = read(i)
+    if not a then break end
+    if flag then print(b) end
+    sum = sum + b
+    i = i + 1
+  end
+  i = 1
+  while true do
+    local name, value
+    if flag then name, value = read(i, 2)
+    else name, value = read(i) end
+    if not name then break end
+    sum = sum + value
+    i = i + 1
+  end
+  i = 1
+  while true do
+    local name, value
+    if flag then name, value = read(i, 3)
+    else name, value = read(i) end
+    if not name then break end
+    sum = sum - value
+    i = i + 1
+  end
+  return sum
+end
+print(collect(function(i, k) if i<=2 then return i, i*(k or 1) end end, true))"#,
+  // A while condition and its body can reuse the previous block's locals.
+  r#"local function visit(xs,read)
+  local i=1
+  do
+    local a=i
+    while a <= #xs and not xs[a] do a=a+1 end
+    local b=read(xs,a)
+    if b then print(a,b) end
+  end
+  while i<=#xs do
+    if xs[i] then
+      local a, b = read(xs,i)
+      print(a)
+      i=b
+    else
+      i=i+1
+    end
+  end
+end
+visit({1,2}, function(t,i) return t[i], i+1 end)"#,
+  // A cleared result group can span a boundary between two nested scopes.
+  r#"local function parse(read)
+  do
+    local a,b,c = read()
+    if not a then return b,c end
+  end
+  local value
+  do
+    local err, code
+    value,err,code=read()
+    if not value then return err, code end
+  end
+  if value==1 then
+    local ok,err,code=read()
+    if not ok then return err,code end
+  end
+  return value
+end
+print(parse(function() return 1,2,3 end))"#,
+  // An inner initializer spans both a released slot and newly allocated slots.
+  r#"local function test(flag, read)
+  do
+    local ok,err,code=read()
+    if not ok then return err,code end
+  end
+  local out
+  if flag then
+    local val=read()
+    if val then
+      local err, code
+      out, err, code = read()
+      if not out then return err,code end
+    end
+  end
+  if not out then
+    repeat
+      local err,code
+      out, err, code = read()
+      if not out then return err, code end
+    until out > 0
+  end
+  return out
+end
+print(test(false, function() return 1,2,3 end))"#,
+  // The final local and a staged nil can share one clear in a parallel assignment.
+  r#"local function clear(a,b)
+  if a then a,b=nil,nil end
+  return a,b
+end
+local function reset(t,b)
+  if b then t.value, b = nil, nil end
+  return t.value,b
+end
+print(clear(1,2))
+print(reset({value=1}, 1))"#,
+  // The call result is below all the return operands, including the first copy.
+  r#"local function index(lines, row, start)
+  local lead=lines[row]:sub(start,start)
+  if lead=="*" then return nil end
+  local last=lines[row]:find(" ",start)
+  return row, (last or #lines[row]+1)-1
+end
+print(index({"abc def"},1,1))"#,
+  // A local separates a while header from a break that shares its exit.
+  r#"local t={state={start=0,duration=5}}
+local function update(value) t.state.start=value end
+local function advance(now)
+  local state=t.state
+  if not state or state.paused then return 0 end
+  local count=0
+  while t.state and t.state.status~="idle" and t.state.status~="done" and not t.state.paused do
+    local left=t.state.duration-(now-t.state.start)
+    if left>0 or count>=3 then break end
+    update(t.state.start+t.state.duration)
+    count=count+1
+  end
+  print(count)
+end
+advance(13)"#,
+  // A second test overwrites the slot of the last condition in a loop header.
+  r#"local function sum(t)
+  local i, count = 1, 0
+  while t[i] and t[i].kind == "ok" do
+    local following = t[i+1]
+    if not following then break end
+    count = math.max(count, following.value)
+    i = i+1
+  end
+  return count
+end
+print(sum({{kind="ok"},{value=1,kind="ok"}}))"#,
+  // A nested constructor is built above the local receiving its fields.
+  r#"local function add(t)
+  local function record()
+    local row = t.rows[#t.rows]
+    row.ranges = {{t.start, t.stop}}
+    t.pos = t.next
+    return true
+  end
+  return record()
+end
+print(add({rows={{}}, start=1, stop=2}))"#,
+  // A concatenation reads its first choice from below the operand list.
+  r#"local function name(t)
+  local active = t.enabled
+  local label = (active and "+" or "-") .. t.name
+  return label, t.name
+end
+print(name({name="lua"}))"#,
+  // A fallback call starts above the slot tested before an outer update.
+  r#"local function index(t, options)
+  local line = t.line
+  if not line then
+    local reversed = (options.settings or {}).reversed
+    line = reversed and 1 or math.max(1, #t.rows)
+  end
+  return line
+end
+print(index({rows={0,1}}, {}))"#,
+  // A call on the left of fallback arithmetic also reveals the enclosing frame.
+  r#"local function pick(t, next_value)
+  local value = t.value
+  if not value then
+    local candidate = next_value(t)
+    value = candidate or math.max(1, t.n) + 1
+  end
+  return value
+end
+print(pick({n=4}, function() end))"#,
+  // The local inside an elseif occupies the slot used by the guard call.
+  r#"local function pick(j, test, f)
+  if j == 0 then
+    return j
+  elseif test(j) then
+    local next_j = f(j)
+    return (next_j or j) + 1
+  end
+end
+print(pick(2, tostring, function() end))"#,
+  // Indexing a call result and copying the field are distinct writes.
+  r#"local function parse(s,split)
+  if type(s) == "string" then
+    local first = split(s)[1]
+    s = first
+  end
+  return s
+end
+print(parse("x", function(x) return {x} end))"#,
+  // Keep an earlier choice below a call with a compound argument.
+  r#"local function describe(t, add)
+  if t.name then
+    local matched = t.name:match("^a") or t.name:match("^b")
+    add("key" .. (matched and t.name:upper() or t.name))
+  end
+end
+describe({name="a"}, print)"#,
+  // The return reads the same slot after an in-place arithmetic update.
+  r#"local function step(n, adjustment)
+  local first = n+1
+  local delta = adjustment or 2
+  local value = math.floor(n)
+  if first > 3 then
+    value = value - first
+  end
+  value = value + delta
+  return value
+end
+print(step(5,2))"#,
+  // A temporary in the following condition fixes the slot of the increment.
+  r#"local function calc(opts,s,v)
+  local x = tonumber(s)
+  local inc = v * math.floor(10 ^ (#s - opts.digits))
+  x = x + inc
+  if not opts.signed and x < 0 then x = 0 end
+  return x
+end
+print(calc({digits=2},"14",2))"#,
+  // Only the middle concatenation operand has a nil fallback guard.
+  r#"local function show(o, append, suffix)
+  append(o, ("%s" .. (o.skip and nil or "x") .. suffix(o)):format(7))
+end
+show({skip=true}, function(t,s) print(s) end, function() return "-" end)"#,
+  // Updating lower locals does not release the choice before a nested loop.
+  r#"local function find(text, n)
+  local i, count = 1, 0
+  while i<=#text do
+    local c = text:sub(i,i)
+    if c == "|" then
+      local prev = i>1 and text:sub(i-1,i-1) or ""
+      if prev ~= "-" then
+        count=count+1
+        if count == n then
+          i=i+1
+          while i<=#text and text:sub(i,i) == " " do i=i+1 end
+          return i
+        end
+      end
+    end
+    i=i+1
+  end
+end
+print(find("|| ok",2))"#,
+  // A guarded call in the arm allocates above both compared locals.
+  r#"local function pick(t, f, next_value)
+  local x,y = 0,0
+  while x < 8 do
+    local a,b,s = next_value(x)
+    local c,d,u = next_value(y)
+    local l = math.max(a,b)
+    local r = math.max(c,d)
+    if l < r and not (x == a and y == b) then
+      x = a
+      y = b
+      if s and f(s) then break end
+    elseif x ~= c or y ~= d then
+      x = c
+      y = d
+      if u and f(u) then break end
+    else
+      break
+    end
+  end
+  return x,y
+end
+print(pick({}, tostring, function(x) return x+1, x+2, true end))"#,
 ];

@@ -12063,7 +12063,7 @@ fn retains_locals_across_adjacent_statements_without_search() -> Result<()> {
 }
 
 #[test]
-fn solves_fallback_slots_before_comparison_arithmetic_and_store() -> Result<()> {
+fn preserves_fallback_slots_before_comparison_arithmetic_and_store_without_search() -> Result<()> {
   let sample = r#"
     function BeforeTest(resolve, label, ready)
       local row = resolve()
@@ -12148,7 +12148,7 @@ fn solves_fallback_slots_before_comparison_arithmetic_and_store() -> Result<()> 
     assert(result == "default,present,taken:1,taken:2,effect,get:missing,2,effect,get:match,2,effect,2,nil,store,0,store,6,backup,backup")
     return result
   "#;
-  check(sample, exercise, &[])?;
+  check_without_search(sample, exercise)?;
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
@@ -12164,7 +12164,7 @@ fn solves_fallback_slots_before_comparison_arithmetic_and_store() -> Result<()> 
     Chunk::decode(&lua.load(source).into_function()?.dump(true))
   })?;
   let source = String::from_utf8(solved.source)?;
-  assert!(solved.solved, "{source}");
+  assert!(!solved.solved && solved.attempts == 0, "{source}");
   compare_executable(&input.main, &solved.compiled.main, &source);
   assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
   Ok(())

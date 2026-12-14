@@ -33,6 +33,7 @@ impl Plan<(&[Stmt], &[(Stmt, Live)])> for PlanStagedAssignment<'_, '_> {
       settings,
     } = *self;
     let assignment = stored_result_fields(prefix, live | settings.cells)
+      .or_else(|| staged_nil_pair(prefix, live | settings.cells))
       .or_else(|| staged_indexed_assignment(prefix, suffix, live, settings))
       .or_else(|| staged_result_assignment(prefix, suffix, live, settings))
       .or_else(|| staged_assignment(prefix, live, settings.optimization));
@@ -261,6 +262,42 @@ fn scoped_copies(base: usize, targets: Vec<Expr>, values: Vec<Expr>) -> Stmt {
       }),
   );
   Stmt::Locals(range(base, end), statements, LocalScopeEnd::BeforeReuse)
+}
+
+// For 'a, b = nil, nil' Lua can clear b directly. When b is
+// the top local, the nil staged for a shares the LOADNIL.
+fn staged_nil_pair(body: &[Stmt], live: Live) -> Option<(usize, Stmt)> {
+  let [.., Stmt::Set(to, values), store] = body else {
+    return None;
+  };
+  let ([Reg(last), Reg(temp)], [Nil]) = (to.as_slice(), values.as_slice()) else {
+    return None;
+  };
+  let (target, Reg(r)) = single_store(store)? else {
+    return None;
+  };
+  if !to.attributes.is_empty()
+    || !matches!(store, Stmt::Set(targets, _) if targets.attributes.is_empty())
+    || *temp != last + 1
+    || r != temp
+    || live.contains(*temp)
+  {
+    return None;
+  }
+  let target = match target {
+    Reg(slot) if *slot < *last => RetainedLocal(*slot),
+    Field(t, k)
+      if matches!(t.as_ref(), Reg(slot) | RetainedLocal(slot) if slot < last)
+        && matches!(k.as_ref(), K(_)) =>
+    {
+      target.clone()
+    }
+    _ => return None,
+  };
+  Some((
+    body.len() - 2,
+    Stmt::assign(vec![target, RetainedLocal(*last)], vec![Nil, Nil]),
+  ))
 }
 
 fn staged_nil_padding(

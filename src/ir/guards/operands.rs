@@ -94,6 +94,37 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeChoiceOperand {
       {
         join + 1
       }
+      // A short-circuit expression can supply the receiver of a
+      // method. SELF starts its call frame in the selected slot.
+      Operation::Method {
+        destination,
+        receiver,
+        ..
+      } if receiver == value.result && destination == receiver => {
+        let mut pc = join + 1;
+        loop {
+          if pc >= self.stop {
+            return None;
+          }
+          let step = lift.graph.lift(pc).ok()?;
+          if matches!(step.operation, Operation::Call {
+              callee, results: Arity::Fixed(1), ..
+            } if callee == receiver)
+          {
+            let guard = step.end;
+            if !matches!(lift.graph.lift(guard).ok()?.operation, Operation::Test(_))
+              || !lift.graph.at(guard)?.flow.reads.contains(receiver)
+            {
+              return None;
+            }
+            break guard;
+          }
+          if step.exit != Exit::Next || step.value_destination()? < receiver + 2 {
+            return None;
+          }
+          pc = step.end;
+        }
+      }
       _ if lift.tests_choice_field(join, value.result) => join + 1,
       _ => return None,
     };

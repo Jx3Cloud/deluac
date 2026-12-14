@@ -121,13 +121,17 @@ impl PlanChoiceArm<'_> {
     let live = super::before(yes, self.live, self.live) | super::before(no, self.live, self.live);
     let captures = super::captures(yes) | super::captures(no);
     if let Some(test) = self.fold_guard_setup(setup, test, live, captures) {
+      // Preserve the physical arm order of the final predicate. If
+      // it falls through to the shared block, the first predicate
+      // jumps over it on the other path (a disjunction).
+      let shared_first = *yes == shared;
       let (test, branch) = if *no == shared {
         (test, std::mem::take(yes))
       } else {
         (test.map_expr(invert_guard), std::mem::take(no))
       };
       let condition = condition.and(test);
-      return if branch.is_empty() {
+      return if shared_first || branch.is_empty() {
         Stmt::If(condition.map_expr(invert_guard), shared, branch)
       } else {
         Stmt::If(condition, branch, shared)
@@ -198,6 +202,34 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldNilFallbackGuard {
       return false;
     };
     let value = match consumer.statement {
+      // The prefix operands of a concatenation can be loaded before
+      // the guard. Keep their evaluation order and wrap just the next
+      // operand, even if the concatenation becomes a method receiver.
+      Stmt::Set(_, from) if matches!(from.as_slice(), [Binary("..", ..)]) => {
+        let [Binary("..", left, rest, Some(base))] = from.as_mut_slice() else {
+          return false;
+        };
+        let Reg(tested) = test.expr else {
+          return false;
+        };
+        if !matches!(left.as_ref(), Reg(r) if r == base) || tested <= *base {
+          return false;
+        }
+        let mut part = rest.as_mut();
+        for expected in *base + 1..tested {
+          let Binary("..", first, more, None) = part else {
+            return false;
+          };
+          if !matches!(first.as_ref(), Reg(r) if *r == expected) {
+            return false;
+          }
+          part = more.as_mut();
+        }
+        match part {
+          Binary("..", first, _, None) => first.as_mut(),
+          value => value,
+        }
+      }
       Stmt::Set(to, from) => {
         // A record's value uses the slot immediately above the table.
         let ([Field(table, key)], [value @ (Field(..) | Binary("or", ..))]) =

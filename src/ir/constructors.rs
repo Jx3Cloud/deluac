@@ -45,8 +45,11 @@ impl Transform<ConstructorInput<'_, '_>> for LiftConstructor {
         record_capacity,
       } => {
         let copied_to = end.checked_sub(1).and_then(|last| {
+          // A branch can end by jumping forward to a join or
+          // backward to a loop header. In both cases a final MOVE
+          // assigned the table directly, without a truth test.
           if lift.optimization != OptimizationLevel::Roundtrip
-            || lift.plain_jump_target(end)? <= end
+            || lift.plain_jump_target(end).is_none()
           {
             return None;
           }

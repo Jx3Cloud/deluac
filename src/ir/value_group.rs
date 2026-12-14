@@ -506,6 +506,12 @@ impl ValueGroupContext<'_> {
       // A call or constructor starting at the result slot owns its
       // argument and field slots above the destination.
       && value.frame_base() != Some(dst)
+      // A TESTSET from an earlier alternative proves the result slot
+      // belongs to this expression. A later test can keep the old value
+      // in place, with the final constructor or call copied back to it.
+      && !(value.frame_base() == Some(dst + 1)
+        && self.terms.iter().any(|term| term.taken == join && matches!(term.test,
+          ValueTest::Register { on_jump_copy: Some(copy), .. } if copy.destination == dst)))
     {
       // Keep updates distinct when the fallback uses temporaries above
       // the slot holding the selected value.

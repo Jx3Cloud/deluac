@@ -254,6 +254,7 @@ pub(super) fn branch_allocates_at(body: &[Stmt], base: usize, cells: Live) -> bo
     Stmt::Call { base: call, .. } => *call == base,
     Stmt::Set(to, from) => matches!((to.first(), from.as_slice()),
       (Some(Reg(dst)), [Call(_, _, call) | Method(_, _, _, call)]) if *dst == base && *call == base),
+    Stmt::If(test, ..) if test.temporary_base() == Some(base) => true,
     Stmt::If(test, yes, no) if lower_test(test, base, cells) => {
       branch_allocates_at(yes, base, cells) || branch_allocates_at(no, base, cells)
     }

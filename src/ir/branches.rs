@@ -662,6 +662,13 @@ impl Lift<'_> {
     if let Some(value) = self.guarded_update(first, last, jump, depth, &test.predicate) {
       return Some(BranchStep::plain(jump, value));
     }
+    let budget = self.graph_budget;
+    if let Some((join, value)) =
+      self.guarded_boolean_tail(first, fall, raw_jump, end, depth, &test.predicate)
+    {
+      return Some(BranchStep::value(join, value));
+    }
+    self.graph_budget = budget;
     if let Some((join, value)) = self.boolean_value(first, fall, jump, end, &test.predicate) {
       return Some(BranchStep::value(join, value));
     }

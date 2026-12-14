@@ -225,7 +225,7 @@ fn select_exits<'a>(
           outer = bound;
           for (offset, plan) in rebindings {
             let step = &mut steps[end + offset];
-            step.bindings |= plan.slots;
+            step.bindings = plan.slots;
             step.initializers.extend(plan.initializers);
           }
           break;
@@ -291,7 +291,13 @@ impl Step<'_> {
     match self.statement {
       Some(Stmt::Set(..)) => true,
       // Lua 5.1 can omit nil initialization at function entry.
-      None => matches!(anchor, Stmt::Set(_, values) if matches!(values.as_slice(), [Expr::Nil])),
+      None => {
+        matches!(anchor, Stmt::Set(_, values) if matches!(values.as_slice(), [Expr::Nil]))
+          || matches!(anchor, Stmt::If(test, ..) if test.temporary_base() == released.iter().next())
+          || anchor
+            .call_initializer()
+            .is_some_and(|frame| frame & released == released)
+      }
       // Both arms must initialize the same local before it is read.
       Some(Stmt::If(_, yes, no)) => matches!((yes.as_slice(), no.as_slice()),
         ([a], [b]) if a.local_initializer() == Some(released) && b.local_initializer() == Some(released)),
@@ -838,6 +844,16 @@ fn lexical_initializer_sites(
     // conditional must initialize a new binding before reading it.
     let initialized = match stmt {
       Stmt::Locals(slots, body, _) => lexical_initializer_sites(body, used, nested | *slots, sites),
+      // A loop can use a previous block's slots as scratch in
+      // the condition and then declare fresh locals in the body.
+      Stmt::Repeat(body, test, ..) => {
+        used & test.reads() == Registers::EMPTY
+          && lexical_initializer_sites(body, used, Registers::EMPTY, sites)
+      }
+      Stmt::While(setup, test, body, _) if setup.is_empty() => {
+        used & test.reads() == Registers::EMPTY
+          && lexical_initializer_sites(body, used, Registers::EMPTY, sites)
+      }
       Stmt::For(..) | Stmt::Each(..) => iteration_body(stmt).is_some_and(|(body, occupied)| {
         used & occupied == Registers::EMPTY
           && lexical_initializer_sites(body, used, Registers::EMPTY, sites)
@@ -1009,7 +1025,7 @@ fn plan_rebindings(
   mut released: Registers,
 ) -> Option<Vec<(usize, DeclarationPlan)>> {
   let mut placements = Vec::new();
-  let frame = released;
+  let mut frame = released;
   for (index, step) in body.iter().enumerate() {
     released &= !step.bindings;
     if released == Registers::EMPTY {
@@ -1022,9 +1038,15 @@ fn plan_rebindings(
     }
     if matches!(
       stmt,
-      Stmt::Locals(..) | Stmt::If(..) | Stmt::ElseIf(..) | Stmt::For(..) | Stmt::Each(..)
+      Stmt::Locals(..)
+        | Stmt::If(..)
+        | Stmt::ElseIf(..)
+        | Stmt::For(..)
+        | Stmt::Each(..)
+        | Stmt::While(..)
+        | Stmt::Repeat(..)
     ) {
-      let mut nested = DeclarationPlan::new(Registers::EMPTY);
+      let mut nested = DeclarationPlan::new(step.bindings);
       if !lexical_initializer_sites(
         std::slice::from_ref(stmt),
         used,
@@ -1032,7 +1054,23 @@ fn plan_rebindings(
         &mut nested.initializers,
       ) || nested.initializers.is_empty()
       {
-        return None;
+        // An arm can declare a group spanning both a released slot
+        // and fresh higher slots. Remove the enclosing declarations
+        // only when every subsequent use also starts a new binding.
+        nested = DeclarationPlan::new(Registers::EMPTY);
+        if step.bindings == Registers::EMPTY
+          || !lexical_initializer_sites(
+            std::slice::from_ref(stmt),
+            used | step.bindings,
+            Registers::EMPTY,
+            &mut nested.initializers,
+          )
+          || nested.initializers.is_empty()
+        {
+          return None;
+        }
+        released |= step.bindings;
+        frame |= step.bindings;
       }
       placements.push((index, nested));
       continue;
@@ -1050,28 +1088,35 @@ fn plan_rebindings(
         return None;
       }
     }
-    placements.push((index, DeclarationPlan::new(used)));
+    placements.push((index, DeclarationPlan::new(used | step.bindings)));
     released &= !used;
   }
   Some(placements)
 }
 
-// A call declares all its results together. If a sequence of new
-// locals is followed by a call allocating in the middle of an old
-// result group, the entire old group must have left scope first.
+// All results of one call were declared together. A full clear, or
+// an allocation partway through the group after new initializers,
+// establishes the boundary for the entire old group.
 fn replaced_result_group(
   prior: &[Step<'_>],
   following: &[Step<'_>],
   available: Registers,
 ) -> Option<usize> {
-  let first = following
-    .first()?
-    .statement?
-    .local_initializer()?
-    .iter()
-    .next()?;
+  let statement = following.first()?.statement?;
+  let initial = statement.local_initializer()?;
+  let first = initial.iter().next()?;
   if !available.contains(first) || !available.contains(first + 1) {
     return None;
+  }
+  let group = prior.iter().rev().find(|s| s.bindings.contains(first))?;
+  let results = group.statement?.call_initializer()?;
+  if results.iter().next() != Some(first) || group.bindings != results || results.count() < 2 {
+    return None;
+  }
+  if results & !initial == Registers::EMPTY
+    && matches!(statement, Stmt::Set(_, values) if matches!(values.as_slice(), [Expr::Nil]))
+  {
+    return Some(first);
   }
   let mut base = first;
   for step in following {
@@ -1084,16 +1129,16 @@ fn replaced_result_group(
         },
         _ => s,
       };
+      if matches!(initial, Stmt::If(test, yes, no) if test.temporary_base().or_else(|| crate::simplify::direct_guard_frame(test, yes, no)) == Some(base))
+        && results.contains(base)
+      {
+        return Some(first);
+      }
       if let Some(next) = initial.call_initializer() {
         if next.iter().next() != Some(base) {
           return None;
         }
-        let group = prior.iter().rev().find(|s| s.bindings.contains(first))?;
-        let results = group.statement?.call_initializer()?;
-        return (results.iter().next() == Some(first)
-          && results.contains(base)
-          && group.bindings == results)
-          .then_some(first);
+        return results.contains(base).then_some(first);
       }
     }
     let slots = s.local_initializer()?;

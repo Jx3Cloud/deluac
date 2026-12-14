@@ -48,6 +48,15 @@ pub(super) fn keeps_consumed_binding(
   settings: &Simplification<'_>,
 ) -> bool {
   if settings.optimization == OptimizationLevel::Roundtrip {
+    // A retained local is tested in its own slot before a fallback.
+    // Folding the update into a field store would need a TESTSET to
+    // copy that result above the local.
+    if matches!(value, Binary("and" | "or", ..))
+      && matches!(first_test(value), RetainedLocal(slot) if slot == r)
+      && matches!(single_store(next), Some((Field(..), Reg(slot))) if slot == r)
+    {
+      return true;
+    }
     // A computed key lives just below the value being prepared. An
     // in-place update below that frame addresses an existing local.
     if let Some((Field(_, key), stored)) = single_store(next) {
@@ -60,6 +69,34 @@ pub(super) fn keeps_consumed_binding(
       }
     }
     if let Some((Reg(dst), consumer)) = single_store(next) {
+      // A literal fallback was materialized before a second test
+      // on the result. Combining both choices elides the first join.
+      if dst == r
+        && matches!(value, Binary("or" | "and", _, last, _) if matches!(last.as_ref(), Bool(_)))
+        && matches!(consumer, Binary("or" | "and", ..))
+        && choice_tests_register(consumer, *r)
+      {
+        return true;
+      }
+      // A fallback call above the tested slot, writing back to a
+      // lower destination, shows that the test read a local.
+      if dst < r
+        && choice_tests_register(consumer, *r)
+        && matches!(consumer, Binary("and" | "or", _, fallback, _) if {
+          let first = fallback.arithmetic_operands().map_or(fallback.as_ref(), |(left, _)| left);
+          first.frame_base() == Some(*r + 1)
+        })
+      {
+        return true;
+      }
+      // A field expression can write to an existing local directly.
+      // A following MOVE records a separate binding for the lookup.
+      if dst < r
+        && matches!(consumer, Reg(src) if src == r)
+        && matches!(value, Field(_, key) if lower_rk(key, *r, settings.cells))
+      {
+        return true;
+      }
       // A field lookup can read a local directly. A separate copy
       // before assigning the field to a lower slot is a binding.
       if dst < r
@@ -130,6 +167,15 @@ fn keeps_result_slot(
       Reg(source) => source > r && is_staged_result(remaining, *source, true),
       _ => false,
     };
+  // A call result below the return frame is a local. Inlining it
+  // would move the first return operand down or reorder a later one.
+  if keep_unused_initializers
+    && value.frame_base() == Some(*r)
+    && matches!(next, Stmt::Return { site: Some(ReturnSite { base, .. }), values }
+      if *base == *r + 1 && values.iter().any(|v| v.reads().contains(*r)))
+  {
+    return true;
+  }
   // Reuse a local already returned by the preceding guard.
   let returns_slot = |stmt: &Stmt| matches!(stmt, Stmt::Return { values: v, .. } if matches!(v.as_slice(), [Reg(dst)] if dst == r));
   // A return reads the existing binding after the write. Inlining a
@@ -138,6 +184,16 @@ fn keeps_result_slot(
     && returns_slot(next)
     && (settings.branch_inputs | loop_outer_slots).contains(*r)
     && matches!(value, K(_) | Bool(_) | Nil);
+  // A guard can read or update a local before the last arithmetic
+  // update. Keep its original destination for the direct return.
+  if keep_unused_initializers
+    && returns_slot(next)
+    && value.arithmetic_operands().is_some()
+    && value.reads().contains(*r)
+    && matches!(remaining.last(), Some(guard @ Stmt::If(..)) if guard.free_registers().contains(*r))
+  {
+    return true;
+  }
   let returned_early = returns_slot(next)
     && matches!(remaining.last(), Some(Stmt::If(_, yes, no))
       if [yes, no].into_iter().any(|arm| matches!(arm.as_slice(), [stmt] if returns_slot(stmt))));
@@ -168,8 +224,12 @@ fn keeps_result_slot(
   // In a = test and value or a, the fallback keeps the destination
   // in place. Inlining the assignment into its next use would make
   // Lua copy the old value to a temporary on the fallback edge.
-  let retains_fallback = matches!(value, Binary("and" | "or", _, fallback, _)
-    if matches!(fallback.as_ref(), RetainedLocal(dst) if dst == r));
+  let mut fallback = value;
+  while let Binary("and" | "or", _, next, _) = fallback {
+    fallback = next;
+  }
+  let retains_fallback =
+    matches!(value, Binary("and" | "or", ..)) && matches!(fallback, RetainedLocal(dst) if dst == r);
   // A direct return can read a local updated by a choice, or a
   // separate result compiled above its prepared operand.
   let before_choice_return = matches!(next, Stmt::Return { site: Some(ReturnSite { base, .. }), values }
@@ -258,16 +318,14 @@ fn keeps_expression_setup(
       if matches!(table.as_ref(), Table { base, .. } if *base == *r + 1)
         && matches!(key.as_ref(), Reg(index) if index == r));
   // A standalone call already reserves its arguments above the
-  // callee. A literal read below that frame is a separate binding.
+  // callee. A value read below that frame is a separate binding.
   let before_argument = keep_unused_initializers
-    && matches!(value, K(_) | Bool(_) | Nil)
     && matches!(next, Stmt::Call { base, expression }
       if *base == *r + 1 && expression.reads().contains(*r));
   // CONCAT stages the whole operand list above the active locals.
   // A choice already below the first operand must keep its own slot,
   // even when a later operand tests that result only once.
   let before_concat = keep_unused_initializers
-    && matches!(value, Binary("and" | "or", ..))
     && match next {
       Stmt::Return { values, .. } => {
         matches!(values.as_slice(), [expr @ Binary("..", _, _, Some(base))]
@@ -385,7 +443,14 @@ fn keeps_branch_slot(r: &usize, value: &Expr, next: &Stmt, settings: &Simplifica
         || matches!(value, RetainedLocal(_))
           && matches!(first, Some(Stmt::Return { site: Some(ReturnSite { base, .. }), .. }) if *base == *r + 1)
     }));
-  let before_branch_allocation = try_register_lifetimes
+  // Two direct operands can be the results of adjacent calls.
+  // The first allocating expression in the arm distinguishes them
+  // from calls made as part of the comparison itself.
+  let compares_registers = keep_unused_initializers
+    && matches!(value, Call(..) | Method(..))
+    && matches!(next, Stmt::If(test, ..) if matches!(first_test(test),
+      Binary(_, left, right, _) if matches!((left.as_ref(), right.as_ref()), (Reg(_), Reg(_)))));
+  let before_branch_allocation = (try_register_lifetimes || compares_registers)
     && guard_local
     && matches!(next, Stmt::If(test, yes, no) if choice_tests_register(test, *r)
     && [yes, no].into_iter().any(|arm| {
@@ -515,6 +580,8 @@ fn keeps_slot_for_following_use(
         let stored_call = matches!(value, Field(..))
           && matches!(from.as_slice(), [Call(.., base) | Method(.., base)] if *base == *r + 1)
           && following_stmt.is_some_and(|(stmt, _)| stmt.local_initializer().is_some());
+        let stored_table = matches!(from.as_slice(), [Table { base, .. }] if *base == *r + 1)
+          && following_stmt.is_some_and(|(s, _)| operand_frame_base(s) == Some(*r + 1));
         let table_still_allocated = (matches!(value, Table { base, .. } if base == r)
           || matches!(value, Nil | Bool(_) | K(_) | RetainedInitializer(_))
           || stored_call)
@@ -536,6 +603,7 @@ fn keeps_slot_for_following_use(
             || receiver_used)
           || receiver_used
             && (table_still_allocated
+              || stored_table
               || matches!(value, Up(_)) && field_store_before_guarded_call(following, *r))
       }
       _ => false,
@@ -562,7 +630,9 @@ fn keeps_slot_for_following_use(
         following_call_at(&following[..=index], *r + 1)
           || (keep_unused_initializers
             && match &following[index].0 {
-              Stmt::If(_, yes, no) => first_arm_frame(yes, no) == Some(*r + 1),
+              Stmt::If(test, yes, no) => {
+                test.temporary_base().or_else(|| first_arm_frame(yes, no)) == Some(*r + 1)
+              }
               st => uses_next_slot(st, *r),
             })
           || matches!(&following[index].0, Stmt::Set(to, from)

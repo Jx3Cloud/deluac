@@ -216,6 +216,11 @@ impl Lift<'_> {
       let Some((next, exit)) = next_arm(self, test) else {
         break;
       };
+      // A jump to the false/true load pair belongs to a boolean
+      // expression inside the final else, not another elseif.
+      if matches!(self.ins(next), Some((Op::LoadBool, _, 0, 1, _))) {
+        break;
+      }
       if next >= join || exit != join || self.crosses_loop_header(start, test + 2) {
         break;
       }
@@ -1192,7 +1197,12 @@ impl Lift<'_> {
       (Op::Call, result, _, 2, _) | (Op::GetUpval | Op::GetGlobal | Op::GetTable, result, ..) => {
         result
       }
-      (Op::LoadK, result, ..) if self.field_choice_ends_before(test, result) => result,
+      (Op::LoadK, result, ..)
+        if self.field_choice_ends_before(test, result)
+          || self.plain_jump_target(test.checked_sub(2)?) == Some(test) =>
+      {
+        result
+      }
       _ => return None,
     };
     let tests_result = match self.ins(test)? {
@@ -1216,6 +1226,21 @@ impl Lift<'_> {
         }
     };
     for _ in 0..8 {
+      // Updating an existing local in place leaves the first available
+      // operand slot unchanged, even between direct tests.
+      if self.graph.arithmetic(start).is_some()
+        && matches!(self.ins(start), Some((_, dst, source, rhs, _))
+          if dst == source && dst < result && lower_operand(rhs))
+      {
+        start = self.graph.at(start)?.end;
+        if start >= end {
+          return None;
+        }
+        if let Some(base) = self.prepared_value_base(start, end) {
+          return (base == result + 1).then_some(base);
+        }
+        continue;
+      }
       if !direct_test(start) {
         return None;
       }
@@ -2111,7 +2136,7 @@ pub(super) fn join_predicates(op: ShortCircuit, left: Expr, right: Expr) -> Expr
 
 // Temps in each condition term start above the same locals. Folding a
 // producer of one of those locals into the test would shift that frame.
-fn reserve_condition_inputs(value: &mut Expr, base: usize) {
+pub(super) fn reserve_condition_inputs(value: &mut Expr, base: usize) {
   match value {
     Expr::Reg(slot) if *slot < base => *value = Expr::RetainedLocal(*slot),
     Expr::Field(left, right) | Expr::Binary(_, left, right, _) => {

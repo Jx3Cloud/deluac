@@ -261,6 +261,51 @@ impl Lift<'_> {
     Some((join, Stmt::assign(vec![Expr::Reg(dst)], vec![value])))
   }
 
+  // Some Lua 5.1 compilers thread a truthy operand directly to the
+  // join, bypassing the literal boolean tail. Preserve that operand's
+  // value. Only the last term is converted to true or false.
+  pub(super) fn guarded_boolean_tail(
+    &mut self,
+    first: usize,
+    fall: usize,
+    jump: usize,
+    end: usize,
+    depth: usize,
+    condition: &Expr,
+  ) -> Option<(usize, Stmt)> {
+    let tail = jump.checked_sub(3)?;
+    if tail <= fall + 1 || jump >= end || self.optimization != OptimizationLevel::Roundtrip {
+      return None;
+    }
+    let (dst, join) = literal_boolean_tail(&self.f.code, tail)?;
+    if join != jump + 4 || join > end || self.has_external_entry(first, join) {
+      return None;
+    }
+    let test = self.next_guard_test(fall, tail)?;
+    if !matches!(self.ins(test), Some((Op::Test, source, 0, 1, _)) if source == dst)
+      || self.plain_jump_target(test + 1)? != join
+    {
+      return None;
+    }
+    let (selected, writes) = self.inline_operand(fall, test, Expr::Reg(dst), depth)?;
+    let (last, scratch) = self.inline_guard_operand(test + 2, tail, depth)?;
+    if !writes.contains(dst)
+      || (writes | scratch) & (self.captured_at(fall) | (self.live_at(join) & !slot(dst)))
+        != Registers::EMPTY
+      || writes & !slot(dst) & self.live_at(test + 2) != Registers::EMPTY
+    {
+      return None;
+    }
+    let guard = if fall == first + 2 {
+      self.predicate_with_base(first, dst)?
+    } else {
+      condition.clone()
+    };
+    let terms = binary("or", selected, binary("and", last, Expr::Bool(true)));
+    let value = binary("or", binary("and", guard, terms), Expr::Bool(false));
+    Some((join, Stmt::assign(vec![Expr::Reg(dst)], vec![value])))
+  }
+
   pub(super) fn boolean_value(
     &self,
     first: usize,
