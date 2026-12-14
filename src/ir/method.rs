@@ -32,9 +32,9 @@ impl MethodSetup {
     };
     let bytes = lift.f.constants.get(name)?.as_string()?;
     lift.f.language.field_identifier(bytes)?;
-    // A method name outside the RK constant range is loaded immediately
-    // above SELF's two reserved slots. The argument frame can reuse it.
-    (name >= 256
+    // Method names outside SELF's constant range, including long
+    // strings on 5.5, occupy the first reusable argument slot.
+    (Operand::method_key_in_register(&lift.f.constants, name)
       && key == self.destination + 2
       && key == destination
       && key != self.receiver

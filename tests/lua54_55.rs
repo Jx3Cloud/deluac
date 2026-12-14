@@ -788,10 +788,59 @@ print(pcall(execute,"x"))"##,
   ),
 ];
 
+fn check_modern(release: &str, extra: &[(&str, bool)]) -> Result<()> {
+  let mut wide = String::from("for i = 1, 2 do local n = i * 2 print(n) end\n");
+  for n in 0..199 {
+    wide.push_str(&format!("local n{n} = {n}\n"));
+  }
+  wide.push_str("print(n0, n198)\n");
+
+  let keys = (0..260)
+    .map(|n| format!("'field{n}'"))
+    .collect::<Vec<_>>()
+    .join(", ");
+  let overflow = format!(
+    r#"
+local function run(obj)
+  local padding = {{ {keys} }}
+  obj:record(padding[1])
+  obj.accepted = true
+  obj.removed = nil
+  obj.disabled = false
+end
+local t = {{ record=function(self, x) print(x) end }}
+run(t)
+print(t.accepted, t.disabled, t.removed)"#
+  );
+  let mut cases = extra.to_vec();
+  cases.extend([
+    (wide.as_str(), true),
+    (overflow.as_str(), true),
+    (
+      r#"local obj = {
+  method_with_a_name_longer_than_a_short_string = function(self, x) print(x) end
+}
+obj:method_with_a_name_longer_than_a_short_string(1)"#,
+      true,
+    ),
+    // A variable index with the same register arrangement as a method.
+    (
+      r#"local function advance(current, previous, key)
+  previous = current
+  current = current[key]
+  return current, previous[key]
+end
+print(advance({n=1}, nil, "n"))"#,
+      true,
+    ),
+  ]);
+  stock::check(release, &cases)
+}
+
 #[test]
 #[ignore = "requires stock Lua 5.4.9 and luac5.4"]
 fn lua54_compiler_and_vm_preserve_scope_and_expression_order() -> Result<()> {
-  stock::check("5.4.9", MODERN)
+  check_modern("5.4.9", MODERN)
 }
 
 #[test]
@@ -853,5 +902,5 @@ print((pcall(set)))"#,
       true,
     ),
   ]);
-  stock::check("5.5.1", &cases)
+  check_modern("5.5.1", &cases)
 }

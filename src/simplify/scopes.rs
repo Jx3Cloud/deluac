@@ -735,6 +735,13 @@ pub(super) fn preserves_declaration_frame(
   };
   match stmt {
     Stmt::Set(to, values) => {
+      // A direct closure write to a lower binding uses no temporary
+      // in the declaration frame. Lua 5.1 can target that slot in place.
+      if matches!((to.as_slice(), values.as_slice()),
+        ([Reg(dst)], [Closure {base, ..}]) if dst == base && *dst < end && !locals.contains(*dst))
+      {
+        return true;
+      }
       // A call staged above the frame can update several existing
       // locals through the following copies without redeclaring them.
       if to.len() > 1
@@ -773,8 +780,8 @@ pub(super) fn preserves_declaration_frame(
       arms.iter().all(|(test, body)| above(test) && arm(body)) && arm(tail)
     }
     Stmt::Locals(slots, body, ..) => *slots & Live::below(end) == Live::EMPTY && arm(body),
-    Stmt::For(first, bounds, body, _) | Stmt::Each(first, _, bounds, body, _) => {
-      *first >= end + 3
+    Stmt::For(_, bounds, body, frame) | Stmt::Each(_, _, bounds, body, frame) => {
+      frame.base >= end
         && bounds.iter().all(above)
         && body
           .iter()
@@ -987,24 +994,67 @@ fn recursive_declaration(stmt: &Stmt, prefix: &[Stmt], captured: Live) -> Option
   Some(dst)
 }
 
-// A closure assigned to a field can have the table lookup below it.
-// If neither operand survives the store, the receiver's register is
-// available to a later local that shares this CLOSE.
-fn temporary_closure_receiver(body: &[Stmt], on_break: Live) -> Option<usize> {
+// A field store can prepare either a table or a key immediately below
+// its closure. If neither operand survives, a later binding sharing this
+// CLOSE can reuse the scratch slot.
+fn temporary_closure_operand(body: &[Stmt], on_break: Live) -> Option<usize> {
   let [closure, Stmt::Set(to, from), tail @ ..] = body else {
     return None;
   };
   let dst = closure.closure_initializer()?;
-  let ([Field(table, _)], [Reg(source)]) = (to.as_slice(), from.as_slice()) else {
+  let ([Field(table, key)], [Reg(source)]) = (to.as_slice(), from.as_slice()) else {
     return None;
   };
-  let Reg(receiver) = table.as_ref() else {
-    return None;
-  };
+  let operand = dst.checked_sub(1)?;
   (dst == *source
-    && *receiver + 1 == dst
-    && before(tail, Live::EMPTY, on_break) & range(*receiver, dst + 1) == Live::EMPTY)
-    .then_some(*receiver)
+    && [table.as_ref(), key.as_ref()]
+      .iter()
+      .any(|expr| matches!(expr,Reg(slot) if *slot==operand))
+    && before(tail, Live::EMPTY, on_break) & range(operand, dst + 1) == Live::EMPTY)
+    .then_some(operand)
+}
+
+// An outer record can still have outstanding field operands when
+// one of its nested fields captures a local. Only follow the operand
+// pair while neither slot is overwritten, and require both to die at
+// the store. Otherwise the slots can belong to later declarations.
+fn pending_record_operand(
+  body: &[Stmt],
+  first: usize,
+  end: usize,
+  on_break: Live,
+) -> Option<usize> {
+  let mut live = range(first, end);
+  let mut lowest = None;
+  for (index, stmt) in body.iter().enumerate() {
+    if live.count() < 2 {
+      break;
+    }
+    let Stmt::Set(targets, values) = stmt else {
+      break;
+    };
+    if let ([Field(table, key)], [Reg(value)]) = (targets.as_slice(), values.as_slice()) {
+      if let Some(operand) = value.checked_sub(1) {
+        if live.contains(operand)
+          && live.contains(*value)
+          && [table.as_ref(), key.as_ref()]
+            .iter()
+            .any(|expr| matches!(expr,Reg(slot) if *slot==operand))
+          && before(&body[index + 1..], Live::EMPTY, on_break) & range(operand, value + 1)
+            == Live::EMPTY
+        {
+          lowest = Some(operand);
+          live &= Live::below(operand);
+        }
+      }
+    }
+    for target in targets.iter() {
+      if let Reg(slot) | RetainedLocal(slot) = target {
+        live &= !bit(*slot);
+      }
+    }
+  }
+  lowest
 }
 
 fn prepare_close_declarations(
@@ -1056,8 +1106,10 @@ fn prepare_close_declarations(
       });
       let end = end.max(nil_end.unwrap_or(end));
       if end > captured_end {
-        temporary_closure_receiver(&prefix[index..], on_break)
-          .map_or(end, |receiver| receiver.clamp(captured_end, end))
+        temporary_closure_operand(&prefix[index..], on_break).map_or(end, |operand| {
+          let upper = operand.clamp(captured_end, end);
+          pending_record_operand(&prefix[index..], captured_end, upper, on_break).unwrap_or(upper)
+        })
       } else {
         end
       }
@@ -2013,7 +2065,19 @@ pub(super) fn scope_reused_loop_slots(body: &mut Vec<Stmt>, occupied: Live) {
   let mut last_end = 0;
   for pair in loops.windows(2) {
     let (previous, old_base) = pair[0];
-    let (mut end, base) = pair[1];
+    let (mut end, mut base) = pair[1];
+    // A call producing a new local immediately after the loop can
+    // already reuse slots that a later loop reserves for its inputs.
+    if let Stmt::Set(targets, values) = &body[previous + 1] {
+      if let ([Reg(result)], [Call(_, _, call) | Method(_, _, _, call)]) =
+        (targets.as_slice(), values.as_slice())
+      {
+        if result == call && *call < base {
+          end = previous + 1;
+          base = *call;
+        }
+      }
+    }
     if base >= old_base {
       continue;
     }

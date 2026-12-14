@@ -103,7 +103,8 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
           .filter(|(slot, _)| *slot == stored)
           .and_then(|(_, value)| match value {
             Expr::K(index) => Some(*index < Operand::RK_LIMIT),
-            Expr::Bool(_) | Expr::Nil => Some(lift.prefers_staged_nil_or_boolean(self.pc)),
+            Expr::Bool(value) => Some(lift.prefers_staged_literal(self.pc, Some(*value))),
+            Expr::Nil => Some(lift.prefers_staged_literal(self.pc, None)),
             _ => None,
           })
       }
@@ -115,6 +116,17 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
         end: self.end,
       })
       .analyze((lift, self.pc + 1))
+    {
+      return Some(stored);
+    }
+    // A completed record can retain its own slot when stored into
+    // another table, even if a conditional field split the setup.
+    if matches!(lift.graph.at(self.pc)?.operation,
+      Operation::Store(Store::Field {table, value:Operand::Register(src),..})
+        if src == stored && table < stored)
+      && lift.graph.value_destination(self.pc + 1) == Some(stored + 1)
+      && matches!(prefix.last(),Some(Stmt::Set(targets,_)) if matches!(targets.as_slice(),
+        [Expr::Field(table,_)] if matches!(table.as_ref(),Expr::Reg(reg)|Expr::RetainedLocal(reg) if *reg==stored)))
     {
       return Some(stored);
     }
@@ -226,6 +238,19 @@ impl AnalyzeStoredBinding {
       || lift.live_at(self.pc + 1).contains(receiver)
     {
       return false;
+    }
+    // A direct field write can use the original table register.
+    // A preceding copy to a higher register with no key or value
+    // setup in between therefore represents a separate binding.
+    if self.pc > 0
+      && matches!(lift.ins(self.pc-1),
+      Some((Op::Move,dst,src,..)) if dst==receiver && src<dst)
+      && lift
+        .graph
+        .at(self.pc)
+        .is_some_and(|step| step.flow.reads & !Registers::below(receiver + 1) == Registers::EMPTY)
+    {
+      return true;
     }
     // A field's RHS may use slots above a held receiver. The frame
     // after the store shows whether the receiver still occupies its slot.

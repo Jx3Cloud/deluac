@@ -40,7 +40,27 @@ pub(super) fn keeps_consumed_binding(
   settings: &Simplification<'_>,
 ) -> bool {
   if settings.optimization == OptimizationLevel::Roundtrip {
+    // A computed key lives just below the value being prepared. An
+    // in-place update below that frame addresses an existing local.
+    if let Some((Field(_, key), stored)) = single_store(next) {
+      if matches!(key.as_ref(), Reg(k) | RetainedLocal(k) if k == r)
+        && value.reads().contains(*r)
+        && (stored.frame_base().is_some_and(|base| base > *r + 1)
+          || stored.reads().iter().any(|slot| slot > *r))
+      {
+        return true;
+      }
+    }
     if let Some((Reg(dst), consumer)) = single_store(next) {
+      // A field lookup can read a local directly. A separate copy
+      // before assigning the field to a lower slot is a binding.
+      if dst < r
+        && matches!(value,Reg(src) | RetainedLocal(src) if src < r)
+        && matches!(consumer,Field(receiver,key) if matches!(receiver.as_ref(), Reg(slot) if slot==r)
+          && matches!(key.as_ref(),K(_)))
+      {
+        return true;
+      }
       // Updating a branch input in its own slot can be followed by
       // another update and then a read into a lower local. Inlining
       // would evaluate the whole chain above the live input.
@@ -52,13 +72,14 @@ pub(super) fn keeps_consumed_binding(
       {
         return true;
       }
-      // Keep a staged choice with the descending run of copies. The
-      // assignment pass needs to see that its result was moved, too.
+      // A final copy can end the branch or start a descending run.
+      // Inlining the staged choice would turn TEST into TESTSET.
       if matches!(value, Binary("or" | "and", ..))
         && dst < r
         && matches!(consumer, Reg(src) if src == r)
-        && matches!(following.last().and_then(|(stmt, _)| single_store(stmt)),
-            Some((Reg(lower), Reg(src))) if lower + 1 == *dst && src + 1 == *r)
+        && (following.is_empty()
+          || matches!(following.last().and_then(|(stmt, _)| single_store(stmt)),
+            Some((Reg(lower), Reg(src))) if lower + 1 == *dst && src + 1 == *r))
       {
         return true;
       }

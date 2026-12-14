@@ -36,6 +36,8 @@ pub(crate) enum RkPolicy {
   ReuseNumbers,
   /// Also accept LOADK for nil and booleans that no longer fit in RK.
   InternLiterals,
+  /// Intern nil and booleans but keep their single-purpose load opcodes.
+  KeepLiteralLoads,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -146,7 +148,7 @@ impl CompilerProfile {
       },
       LuaVersion::Lua54 | LuaVersion::Lua55 => Self {
         closes: CloseMode::Instruction,
-        rk: RkPolicy::InternLiterals,
+        rk: RkPolicy::KeepLiteralLoads,
         breaks: if matches!(version, LuaVersion::Lua55) {
           BreakMode::SeparateJump
         } else {

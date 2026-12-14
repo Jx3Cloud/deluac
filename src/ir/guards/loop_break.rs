@@ -42,7 +42,8 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
 
     let head = bounds.start;
     // A while header can share its exit with a later body break. If the
-    // prefix updates a loop-carried register, it already belongs to the body.
+    // prefix updates a loop-carried register or defines a local still
+    // needed after the test, it already belongs to the body.
     // A guard consumes a single result. A multi-result assignment
     // before the test also places the guard inside the loop body.
     let probing_while_head = lift
@@ -54,7 +55,7 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
         Stmt::Call { .. } => true,
         _ => false,
       })
-      && !updates_loop_carried_slot(lift, head, first);
+      && !writes_loop_local(lift, head, first);
     if probing_while_head {
       return None;
     }
@@ -117,12 +118,12 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
   }
 }
 
-fn updates_loop_carried_slot(lift: &Lift<'_>, head: usize, first_test: usize) -> bool {
-  let carried = lift.live_at(head);
+fn writes_loop_local(lift: &Lift<'_>, head: usize, first_test: usize) -> bool {
+  let needed = lift.live_at(head) | lift.live_at(first_test + 2);
   (head..first_test)
     .filter_map(|pc| lift.graph.at(pc))
     .flat_map(|instruction| instruction.flow.successors.into_iter().flatten())
-    .any(|(_, writes)| writes & carried != Registers::EMPTY)
+    .any(|(_, writes)| writes & needed != Registers::EMPTY)
 }
 
 impl Plan<&mut Lift<'_>> for PlanLoopBreakGuard<'_> {

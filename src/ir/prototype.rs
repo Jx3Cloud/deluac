@@ -937,13 +937,25 @@ fn fits_wide_frame(
     }
     peak
   }
-  let params = Registers::below(f.signature.parameters as usize);
-  let declared = body.iter().fold(params | cells | entry_locals, |set, s| {
-    set | s.free_registers()
-  });
+  // The renderer declares a register at its first statement. Earlier
+  // nested blocks are already closed when later declarations enter
+  // scope, so measure the peak at each statement, not across the body.
+  let params = Registers::below(f.argument_slots());
+  let mut declared = params | cells | entry_locals;
+  let mut peak = declared.count();
+  let mut shadows = 0;
+  for stmt in body {
+    declared |= stmt.free_registers();
+    peak = peak.max(declared.count() + shadows + scoped_locals(std::slice::from_ref(stmt), cells));
+    if let Stmt::Close { slots, .. } = stmt {
+      shadows += (*slots & !cells).count();
+    }
+  }
   // A captured parameter can have both an incoming name and a cell.
-  // Reserve three locals for the chunk prelude and one for implicit arg.
-  let locals = declared.count() + (params & cells).count() + scoped_locals(body, cells) + 4;
+  // The list helper may be needed on every release. Only Lua 5.1
+  // also needs helpers for getfenv and the legacy argument table.
+  let prelude = if f.language.implicit_arg { 3 } else { 1 };
+  let locals = peak + (params & cells).count() + prelude;
   let span = f
     .code
     .iter()

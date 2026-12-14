@@ -219,6 +219,9 @@ struct FirstReferences {
   constants: Vec<usize>,
   // The first use proving all 256 RK indices have been allocated.
   rk_full: usize,
+  // Nil and boolean constants outside the encodable operand range.
+  overflow_nil: bool,
+  overflow_booleans: [bool; 2],
   upvalues: Vec<usize>,
 }
 
@@ -282,12 +285,23 @@ impl<'a> Lift<'a> {
     self.optimization == OptimizationLevel::Roundtrip
       || self.assignment_windows != AssignmentWindowRecovery::Disabled
   }
-  // Lua 5.3.3 and later intern nil and boolean RK operands even after
+  // Lua 5.3.3 through 5.3.6 intern nil and boolean RK operands even after
   // the first 256 constants. A direct store would then use LOADK.
   // A staged LOADBOOL/LOADNIL spelling also works on earlier 5.3
   // releases, where a full constant window can force the same load.
-  fn prefers_staged_nil_or_boolean(&self, end: usize) -> bool {
-    self.f.compiler.rk == RkPolicy::InternLiterals || self.first_references().rk_full >= end
+  // A missing boolean represents a nil store.
+  fn prefers_staged_literal(&self, end: usize, boolean: Option<bool>) -> bool {
+    match self.f.compiler.rk {
+      RkPolicy::InternLiterals => true,
+      // Lua 5.4+ keeps a LOADTRUE, LOADFALSE or LOADNIL when a direct
+      // store interns a literal beyond the operand window. In that case
+      // the pool itself is the only evidence of the attempted store.
+      RkPolicy::KeepLiteralLoads => {
+        let refs = self.first_references();
+        !boolean.map_or(refs.overflow_nil, |b| refs.overflow_booleans[b as usize])
+      }
+      _ => self.first_references().rk_full >= end,
+    }
   }
 
   fn first_constant_references(&self) -> &[usize] {
@@ -308,7 +322,14 @@ impl<'a> Lift<'a> {
           *first = (*first).min(pc);
         }
       }
+      let overflow = self
+        .f
+        .constant_pool()
+        .get(Operand::RK_LIMIT..)
+        .unwrap_or_default();
       FirstReferences {
+        overflow_nil: overflow.contains(&Constant::Nil),
+        overflow_booleans: [false, true].map(|value| overflow.contains(&Constant::Bool(value))),
         rk_full: constants
           .iter()
           .skip(Operand::RK_LIMIT - 1)

@@ -146,6 +146,27 @@ pub(super) fn normalize(
       continue;
     }
     let result = match op {
+      // Lua 5.5 cannot encode a long or high-index method name in
+      // SELF. It leaves the key above the call frame, copies the
+      // receiver and indexes it. The second word must have no other
+      // predecessor, and neither destination can overlap the key.
+      Move
+        if lua55
+          && a > b
+          && !flow.is_target(pc)
+          && matches!(code.last().copied().map(super::fields),Some((Op::LoadK,key,_,_,name))
+          if key == a+1 && Operand::method_key_in_register(&f.constants,name))
+          && words.get(pc + 1).is_some_and(|lookup| {
+            lookup.op == GetTable
+              && lookup.a + 1 == a
+              && lookup.b == b
+              && lookup.c == a + 1
+              && !flow.is_target(pc + 1)
+          }) =>
+      {
+        pc += 1;
+        abc(Op::Method, a - 1, b, a + 1)
+      }
       Move => simple(Op::Move),
       LoadI | LoadF => Word::abx(Op::LoadK, a, literals.slot(ins.literal(), op == LoadF)),
       LoadK => Word::abx(Op::LoadK, a, bx),

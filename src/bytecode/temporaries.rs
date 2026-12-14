@@ -50,6 +50,12 @@ pub(super) fn fold_temporary_slots(
     }
   }
   let live = graph.live_registers(|pc| graph.at(pc).map(|s| s.flow));
+  struct Rewrite {
+    pc: usize,
+    key_setup: Option<Word>,
+    first: Option<Word>,
+    second: Word,
+  }
   let mut rewrites = Vec::new();
   for (pc, scratch) in candidates {
     if entered[pc + 1]
@@ -71,15 +77,40 @@ pub(super) fn fold_temporary_slots(
       // CONCAT overwrites its first operand in Lua 5.4 and later.
       // A copy out of the dead operand frame is the destination of
       // that same expression, even at the end of a logical choice.
-      rewrites.push((pc, None, Word::abc(Op::Concat, dst, b, c)));
-    } else if next == Op::GetTable {
-      rewrites.push((pc, None, Word::abc(Op::GetTabUp, dst, b, key)));
-    } else {
-      rewrites.push((
+      rewrites.push(Rewrite {
         pc,
-        Some(Word::abc(op, dst, b, c)),
-        Word::abc(Op::GetTabUp, dst, table, dst),
-      ));
+        key_setup: None,
+        first: None,
+        second: Word::abc(Op::Concat, dst, b, c),
+      });
+    } else if next == Op::GetTable {
+      // With a relocatable key the compiler can leave a slot for
+      // GETUPVAL between the receiver and the key. The lookup reads
+      // the key before writing dst, so its dead receiver slot can
+      // take the result without introducing a second local.
+      let compact = dst < table
+        && key == table + 1
+        && pc > 0
+        && !entered[pc]
+        && !protected.contains(key)
+        && !live[pc + 2].contains(key)
+        && graph.at(pc - 1).is_some_and(|step| step.end == pc)
+        && matches!(fields(code[pc-1]), (Op::GetTable, into, from, ..) if into == key && from == table);
+      let key_setup =
+        compact.then(|| Word::abc(Op::GetTable, table, table, fields(code[pc - 1]).3));
+      rewrites.push(Rewrite {
+        pc,
+        key_setup,
+        first: None,
+        second: Word::abc(Op::GetTabUp, dst, b, if compact { table } else { key }),
+      });
+    } else {
+      rewrites.push(Rewrite {
+        pc,
+        key_setup: None,
+        first: Some(Word::abc(op, dst, b, c)),
+        second: Word::abc(Op::GetTabUp, dst, table, dst),
+      });
     }
   }
   if rewrites.is_empty() {
@@ -87,9 +118,18 @@ pub(super) fn fold_temporary_slots(
   }
   let mut remove = vec![false; code.len()];
   let mut last = None;
-  for (pc, first, second) in rewrites {
-    if last == Some(pc) {
+  for Rewrite {
+    pc,
+    key_setup,
+    first,
+    second,
+  } in rewrites
+  {
+    if last.is_some_and(|last| last + usize::from(key_setup.is_some()) >= pc) {
       continue;
+    }
+    if let Some(word) = key_setup {
+      code.words[pc - 1] = word;
     }
     if let Some(word) = first {
       code.words[pc] = word;

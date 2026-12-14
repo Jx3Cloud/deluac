@@ -602,7 +602,14 @@ impl Lift<'_> {
         let base = if self.optimization == OptimizationLevel::Roundtrip
           && (fallback.end != join || term.setup.is_empty())
         {
-          dst
+          // In an assignment back to an existing local the selected
+          // result can sit below both comparison operands. A later
+          // operand's setup still identifies the first free slot.
+          if term.setup.is_empty() {
+            self.branch_frame(test).max(dst)
+          } else {
+            dst
+          }
         } else {
           0
         };

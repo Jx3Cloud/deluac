@@ -1,6 +1,6 @@
 //! Instruction formats for the Lua 5.1, 5.2 and 5.3 chunk readers.
 //! Only this module interprets the low six bits as an opcode number.
-use crate::func::{Function, LuaVersion};
+use crate::func::{Constant, Function, LuaVersion};
 use anyhow::{ensure, Context, Result};
 use Field::*;
 use Format::*;
@@ -224,6 +224,16 @@ pub(crate) enum Operand {
 impl Operand {
   /// Exclusive upper bound on constant indices in an RK operand.
   pub const RK_LIMIT: usize = 1 << 8;
+
+  // SELF takes a constant index in its RK window. Lua 5.5 also
+  // requires a separate key register for long method names.
+  pub(crate) fn method_key_in_register(constants: &[Constant], index: usize) -> bool {
+    match constants.get(index) {
+      Some(Constant::String(_)) => index >= Self::RK_LIMIT,
+      Some(Constant::LongString(_)) => true,
+      _ => false,
+    }
+  }
 
   pub(crate) fn decode(encoded: usize) -> Self {
     match encoded.checked_sub(Self::RK_LIMIT) {

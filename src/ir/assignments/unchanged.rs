@@ -209,10 +209,10 @@ impl AnalyzeStagedTail {
             || index == Operand::RK_LIMIT - 1 && lift.first_references().rk_full == first - 1)
       }
       Operation::Load {
-        value: RegisterValue::Boolean(_),
+        value: RegisterValue::Boolean(value),
         ..
-      }
-      | Operation::Clear { .. } => indexed && lift.prefers_staged_nil_or_boolean(self.end),
+      } => indexed && lift.prefers_staged_literal(self.end, Some(value)),
+      Operation::Clear { .. } => indexed && lift.prefers_staged_literal(self.end, None),
       _ => false,
     };
     direct.then_some(())

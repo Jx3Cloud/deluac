@@ -382,7 +382,15 @@ fn scope_statement(
     Stmt::While(setup, test, body, ..) => {
       scope_while(setup, test, body, earlier, after, reservations)
     }
-    Stmt::Repeat(body, test, _, base) => scope_repeat(body, test, base, live, reservations),
+    Stmt::Repeat(body, test, _, base) => {
+      // Unlike a while header, the until expression is evaluated in
+      // the body's scope. Its first temporary bounds the live locals
+      // even if the test reads only values from the enclosing block.
+      if reservations.keep_nil_declarations && base.is_none() {
+        *base = test.temporary_base();
+      }
+      scope_repeat(body, test, base, live, reservations)
+    }
     _ => {}
   }
 }

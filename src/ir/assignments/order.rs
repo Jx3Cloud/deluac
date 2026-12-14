@@ -200,7 +200,12 @@ impl AnalyzeStoredValueOrder {
     (self.start..last)
       .rev()
       .find(|&pc| lift.graph.value_destination(pc) == Some(base))
-      .is_some_and(|pc| pc < first && matches!(lift.ins(pc), Some((Op::NewTable, ..))))
+      .is_some_and(|pc| {
+        pc < first && matches!(lift.ins(pc), Some((Op::NewTable, ..)))
+        // A lower key might have been reserved by an outer table
+        // before this record started. Its later use proves no order.
+        && preceding[key+1..].iter().all(|&reference| reference >= pc)
+      })
   }
 }
 
@@ -255,6 +260,12 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
       return Some(source);
     }
     let (base, preceding) = references_before_store(lift, store, self.store_pc)?;
+    // A table's rounded hash capacity can outlast its final field.
+    // A record prepared before the target name is evidence of a
+    // separate binding even when the parent still has space.
+    if matches!(store, Store::Field { .. }) && self.record_before_target(lift, base, preceding) {
+      return Some(base);
+    }
     // An enclosing constructor's key can be interned before this field
     // even though its first instruction reference appears in the value.
     let separate_target = match store {
@@ -266,9 +277,6 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
       _ => true,
     };
 
-    if matches!(store, Store::Field { .. }) && self.record_before_target(lift, base, preceding) {
-      return Some(base);
-    }
     // A short-circuit value can reach the store through a jump from an
     // earlier operand. Check the entire value span for references and entries.
     if let Some(first) = self.value_start {

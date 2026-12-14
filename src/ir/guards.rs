@@ -281,6 +281,10 @@ impl Lift<'_> {
   }
 
   pub(super) fn branch_predicate(&self, pc: usize) -> Option<Expr> {
+    self.predicate_with_base(pc, self.branch_frame(pc))
+  }
+
+  pub(super) fn branch_frame(&self, pc: usize) -> usize {
     let base = self
       .released_comparison_operand(pc)
       .or_else(|| self.released_field_comparison(pc).map(|(_, base)| base))
@@ -295,7 +299,7 @@ impl Lift<'_> {
       });
     let base = base.unwrap_or(0);
     let frame = AnalyzeTestedLocalFrame { base }.analyze((self, pc));
-    self.predicate_with_base(pc, frame.unwrap_or(base))
+    frame.unwrap_or(base)
   }
 
   fn released_field_comparison(&self, test: usize) -> Option<(usize, usize)> {
@@ -1279,6 +1283,21 @@ impl Lift<'_> {
       return Some(table);
     }
     let roundtrip = self.optimization == OptimizationLevel::Roundtrip;
+    // In a,b = literal,c Lua can write c directly into b before
+    // copying the staged literal into a. Both targets must predate
+    // the frame, and no path can reuse the old literal afterwards.
+    if roundtrip
+      && staged_stores
+      && start + 2 < end
+      && matches!(first, Op::LoadK | Op::LoadBool)
+      && matches!((self.ins(start+1), self.ins(start+2)),
+        (Some((Op::Move, right, value, ..)), Some((Op::Move, left, source, ..)))
+        if source == base && left != right && left < base && right < base && value < base)
+      && !self.has_external_entry(start, start + 3)
+      && !self.live_at(start + 3).contains(base)
+    {
+      return Some(base);
+    }
     let computes_value = first.is_operator() && !self.graph.at(start)?.flow.reads.contains(base);
     let mut constructor_slots = Registers::EMPTY;
     let mut prepared = if staged_stores && first == Op::LoadNil {
