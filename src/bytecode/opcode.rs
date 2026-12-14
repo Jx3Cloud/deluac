@@ -91,6 +91,7 @@ macro_rules! opcodes {
             $(opcodes!(@insert ops, Self::$op, $lua53);)+
             $(opcodes!(@insert ops, Self::Arithmetic(Arithmetic::$math), $a53);)+
           }
+          LuaVersion::Lua54 | LuaVersion::Lua55 => panic!("expected a six-bit opcode"),
         }
         ops
       }
@@ -143,6 +144,8 @@ opcodes! {
   Vararg        "VARARG"     [37, 38, 45] Abc(Reg, Imm, Skip);
   ExtraArg      "EXTRAARG"   [ -, 39, 46] Extra;
   ExtraConstant "EXTRAARG"   [ -,  -,  -] ConstantIndex;
+  Tbc           "TBC"         [ -,  -,  -] Abc(Reg, Skip, Skip);
+  CheckGlobal   "ERRNNIL"     [ -,  -,  -] Abc(Reg, Imm, Skip);
   Block         "BLOCK"      [ -,  -,  -] Extra;
 
   @arithmetic {
@@ -252,6 +255,8 @@ pub(crate) enum Argument {
   Constant(usize),
   Upvalue(usize),
   Immediate(usize),
+  Signed(isize),
+  Flag(bool),
   Unused(usize),
   Prototype(usize),
   Offset(isize),
@@ -275,33 +280,59 @@ impl Field {
 
 pub(crate) const JUMP_BIAS: isize = 131_071;
 
-/// One decoded instruction or data word. The opcode is independent of
-/// the original encoding and the remaining bits retain all operand fields.
+/// Some jumps also carry source or VM semantics beyond their destination.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum JumpKind {
+  #[default]
+  Ordinary,
+  /// Lua 5.5 reserves a CLOSE after a goto or break, even when no
+  /// upvalues are open. Structured jumps do not have this placeholder.
+  ReservedClose,
+  /// TFORPREP installs the fourth iterator result as a closing value.
+  PrepareIterator(u8),
+}
+
+/// Normalized operands can exceed the original RK window. An immediate
+/// literal can still be used after a large constant pool has been built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Word {
   pub op: Op,
-  data: u32,
+  pub jump_kind: JumpKind,
+  a: u8,
+  b: u32,
+  c: u32,
 }
 
 pub(crate) type Fields = (Op, usize, usize, usize, usize);
 
 pub(crate) fn fields(word: Word) -> Fields {
-  let (a, bx) = (word.data as usize & 255, word.data as usize >> 8);
-  (word.op, a, bx >> 9, bx & 511, bx)
+  let (b, c) = (word.b as usize, word.c as usize);
+  (word.op, word.a as usize, b, c, (b << 9) | c)
 }
 
 impl Word {
   pub(crate) fn abc(op: Op, a: usize, b: usize, c: usize) -> Self {
-    debug_assert!(a < 256 && b < 512 && c < 512);
+    debug_assert!(a < 256 && b <= u32::MAX as usize && c <= u32::MAX as usize);
     Self {
       op,
-      data: (a | (c << 8) | (b << 17)) as u32,
+      jump_kind: JumpKind::Ordinary,
+      a: a as u8,
+      b: b as u32,
+      c: c as u32,
     }
   }
 
+  pub(super) fn abx(op: Op, a: usize, bx: usize) -> Self {
+    Self::abc(op, a, bx >> 9, bx & 511)
+  }
+
+  fn from_data(op: Op, data: u32) -> Self {
+    Self::abx(op, (data & 255) as usize, (data >> 8) as usize)
+  }
+
   pub(super) fn set_bx(&mut self, bx: usize) {
-    debug_assert!(bx < 1 << 18);
-    self.data = (self.data & 255) | ((bx as u32) << 8);
+    self.b = (bx >> 9) as u32;
+    self.c = (bx & 511) as u32;
   }
 
   /// The next word supplies the constant index or table batch number.
@@ -310,13 +341,14 @@ impl Word {
   }
 
   pub fn extra(self) -> Option<usize> {
-    matches!(self.op, Op::Block | Op::ExtraArg | Op::ExtraConstant).then_some(self.data as usize)
+    matches!(self.op, Op::Block | Op::ExtraArg | Op::ExtraConstant)
+      .then(|| self.a as usize | (fields(self).4 << 8))
   }
 
   pub fn arguments(self) -> [Argument; 3] {
     use Argument::*;
     let (op, a, b, c, bx) = fields(self);
-    let offset = Offset(bx as isize - JUMP_BIAS);
+    let offset = Offset(jump_distance(bx));
     match op.format() {
       Abc(x, y, z) => [x.argument(a), y.argument(b), z.argument(c)],
       RegisterConstant => [Register(a), Constant(bx), Unused(0)],
@@ -325,15 +357,46 @@ impl Word {
       CloseJump if a == 0 => [Register(a), offset, Unused(0)],
       CloseJump => [CloseFrom(a - 1), offset, Unused(0)],
       NilRange => [Register(a), Register(a + b), Unused(c)],
-      ConstantIndex => [Constant(self.data as usize), Unused(0), Unused(0)],
-      Extra => [Immediate(self.data as usize), Unused(0), Unused(0)],
+      ConstantIndex => [Constant(a | bx << 8), Unused(0), Unused(0)],
+      Extra => [Immediate(a | bx << 8), Unused(0), Unused(0)],
     }
   }
 }
 
+pub(crate) fn jump_distance(bx: usize) -> isize {
+  // The normalized field also accommodates long backward jumps from
+  // seven-bit instruction formats, whose biased offset can be negative.
+  bx as i32 as isize - JUMP_BIAS
+}
+
 pub(crate) fn jump_target(code: &[Word], pc: usize) -> Option<usize> {
   let (_, _, _, _, bx) = fields(*code.get(pc)?);
-  (pc + 1).checked_add_signed(bx as isize - JUMP_BIAS)
+  (pc + 1).checked_add_signed(jump_distance(bx))
+}
+
+pub(crate) struct WireInstruction {
+  pub name: &'static str,
+  pub arguments: [Argument; 4],
+}
+
+/// Listings and reference comparisons must use original PCs, before
+/// expanding closure bindings or folding multi-word operations.
+pub(crate) fn wire_instructions(f: &Function) -> Result<Vec<WireInstruction>> {
+  if matches!(f.version(), LuaVersion::Lua54 | LuaVersion::Lua55) {
+    return super::modern::describe(f);
+  }
+  Ok(
+    decode_words(f)?
+      .into_iter()
+      .map(|word| {
+        let [a, b, c] = word.arguments();
+        WireInstruction {
+          name: word.op.mnemonic(),
+          arguments: [a, b, c, Argument::Unused(0)],
+        }
+      })
+      .collect(),
+  )
 }
 
 pub(crate) fn decode_words(f: &Function) -> Result<Vec<Word>> {
@@ -344,12 +407,13 @@ pub(crate) fn decode_words(f: &Function) -> Result<Vec<Word>> {
     LuaVersion::Lua51 => &LUA51,
     LuaVersion::Lua52 => &LUA52,
     LuaVersion::Lua53 => &LUA53,
+    LuaVersion::Lua54 | LuaVersion::Lua55 => anyhow::bail!("expected a six-bit opcode"),
   };
   let decode = |pc, raw: u32| -> Result<Word> {
     let number = (raw & 63) as usize;
     let op = table[number]
       .with_context(|| format!("unexpected Lua {} opcode {number} at {pc}", f.version()))?;
-    Ok(Word { op, data: raw >> 6 })
+    Ok(Word::from_data(op, raw >> 6))
   };
   let mut words = Vec::with_capacity(f.code.len());
   let mut input = f.code.iter().copied().enumerate();
@@ -364,10 +428,7 @@ pub(crate) fn decode_words(f: &Function) -> Result<Vec<Word>> {
     // formats the producer determines whether Ax is an index or a count.
     if f.version() == LuaVersion::Lua51 {
       let (_, data) = input.next().context("missing SETLIST block")?;
-      words.push(Word {
-        op: Op::Block,
-        data,
-      });
+      words.push(Word::from_data(Op::Block, data));
     } else {
       let (pc, raw) = input.next().context("missing EXTRAARG")?;
       let mut payload = decode(pc, raw)?;

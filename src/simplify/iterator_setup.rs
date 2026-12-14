@@ -29,17 +29,20 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldIteratorSetup {
     let [producer @ (Expr::Call(..) | Expr::Method(..) | Expr::Varargs)] = values.as_slice() else {
       return false;
     };
-    let Some(base) = first.checked_sub(3) else {
+    // Lua 5.4 and later also receive a fourth closing value. In
+    // Lua 5.5 its initial slot becomes the first visible iteration variable.
+    let Some(&Expr::Reg(base)) = controls.first() else {
       return false;
     };
-    // A leading generator can already occupy the first control slot
-    // in "for k, v in next, ...". Only fold the suffix from the producer.
-    let offset = match targets.len() {
-      2 => 1,
-      3 => 0,
-      _ => return false,
+    let Some(offset) = controls.len().checked_sub(targets.len()) else {
+      return false;
     };
-    if controls.as_slice() != [Expr::Reg(base), Expr::Reg(base + 1), Expr::Reg(base + 2)]
+    if !matches!(controls.len(), 3 | 4)
+      || targets.len() < 2
+      || !controls
+        .iter()
+        .enumerate()
+        .all(|(i, x)| *x == Expr::Reg(base + i))
       || controls[offset..] != targets[..]
       || (before(body, exit, exit) | self.pins) & range(base, *first) != Live::EMPTY
     {

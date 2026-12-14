@@ -57,7 +57,10 @@ impl Analyze<&Lift<'_>> for AnalyzeTestReservations {
         // A call consumes the rest of its operand frame, including any
         // extra arguments. No later evidence crosses that frame.
         Operation::Call { callee, .. } => preceding_slot(callee),
-        Operation::Jump | Operation::Store(_) => after,
+        Operation::Jump
+        | Operation::Store(_)
+        | Operation::ToClose(_)
+        | Operation::CheckGlobal(..) => after,
         Operation::Close(base) => after & Registers::below(base),
         Operation::List(batch) => after & Registers::below(batch.table + 1),
         Operation::TestSet(_)

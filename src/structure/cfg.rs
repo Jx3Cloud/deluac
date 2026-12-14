@@ -19,6 +19,7 @@ pub(super) struct Block {
   pub exit_writes: Registers,
   pub on_jump_copy: Option<RegisterCopy>,
   pub close_before_jump: Option<usize>,
+  pub single_close: bool,
   pub iterator: Option<IteratorInstruction>,
   pub successors: [Option<BlockId>; 2],
   pub predecessors: Vec<BlockId>,
@@ -83,6 +84,8 @@ impl ControlFlowGraph {
         _ => None,
       };
       blocks.push(Block {
+        single_close: matches!(terminator.operation, Operation::Close(_))
+          && terminator.pc == words.start,
         words,
         terminator: terminator.pc,
         exit: terminator.exit,

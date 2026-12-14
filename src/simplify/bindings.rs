@@ -44,7 +44,7 @@ impl Transform<(&mut Stmt, SuffixEdit<'_>)> for TrimNilGroup<'_, '_> {
     let Stmt::Set(targets, values) = statement else {
       return NilGroupChange::Unchanged;
     };
-    if targets.len() < 2 || !matches!(values.as_slice(), [Nil]) {
+    if !targets.attributes.is_empty() || targets.len() < 2 || !matches!(values.as_slice(), [Nil]) {
       return NilGroupChange::Unchanged;
     }
     let Some(Consumer {
@@ -126,6 +126,9 @@ fn scalar_binding(statement: &Stmt) -> Option<(usize, &Expr)> {
   let Stmt::Set(targets, values) = statement else {
     return None;
   };
+  if !targets.attributes.is_empty() {
+    return None;
+  }
   match (targets.as_slice(), values.as_slice()) {
     ([Reg(register)], [value]) => Some((*register, value)),
     _ => None,

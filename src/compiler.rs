@@ -49,6 +49,16 @@ const RELEASES: &[CompilerVersion] = &[
     program: Program::External("luac5.3"),
     default_for: Some(LuaVersion::Lua53),
   },
+  CompilerVersion {
+    release: "5.4.9",
+    program: Program::External("luac5.4"),
+    default_for: Some(LuaVersion::Lua54),
+  },
+  CompilerVersion {
+    release: "5.5.1",
+    program: Program::External("luac5.5"),
+    default_for: Some(LuaVersion::Lua55),
+  },
 ];
 
 impl ValueEnum for CompilerVersion {
@@ -306,7 +316,13 @@ mod tests {
 
   #[test]
   fn each_supported_dialect_has_one_default() {
-    for version in [LuaVersion::Lua51, LuaVersion::Lua52, LuaVersion::Lua53] {
+    for version in [
+      LuaVersion::Lua51,
+      LuaVersion::Lua52,
+      LuaVersion::Lua53,
+      LuaVersion::Lua54,
+      LuaVersion::Lua55,
+    ] {
       let defaults: Vec<_> = RELEASES
         .iter()
         .filter(|target| target.default_for == Some(version))
@@ -328,7 +344,9 @@ mod tests {
 
   #[test]
   fn compiler_banner_and_supported_cli_releases_are_independent() {
-    for release in ["5.1.2", "5.2.4", "5.3.0", "5.3.3", "5.3.6"] {
+    for release in [
+      "5.1.2", "5.2.4", "5.3.0", "5.3.3", "5.3.6", "5.4.9", "5.5.1",
+    ] {
       let banner = format!("  Lua {release}  Copyright\n");
       assert_eq!(parse_release(banner.as_bytes()), Some(release));
     }

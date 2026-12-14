@@ -156,18 +156,19 @@ impl Lift<'_> {
     let Stmt::Each(first, _, inputs, body, _) = iterator else {
       return None;
     };
-    let base = first.checked_sub(3)?;
+    let layout = self.f.compiler.loops;
+    let base = first.checked_sub(layout.generic_index)?;
     let call = head.checked_sub(1)?;
-    let slots = range(base, *first);
+    let slots = range(base, base + layout.generic_inputs);
     // A later closure can reserve the same slots after the loop has exited.
     if self.optimization != OptimizationLevel::Roundtrip
       || self.all_captures & slots == Registers::EMPTY
       || (self.live_at(end) | self.captured_at(head)) & slots != Registers::EMPTY
-      || !matches!(self.ins(call), Some((Op::Call, callee, _, 4, _)) if callee == base)
+      || !matches!(self.ins(call), Some((Op::Call, callee, _, results, _)) if callee == base && results==layout.generic_inputs+1)
       || self.has_external_entry(call, head + 1)
       || body
         .iter()
-        .any(|stmt| stmt.free_registers() & slots != Registers::EMPTY)
+        .any(|stmt| stmt.free_registers() & slots & Registers::below(*first) != Registers::EMPTY)
     {
       return None;
     }
@@ -355,6 +356,15 @@ impl Lift<'_> {
       return false;
     };
     let exit = region.continuation;
+    // A bare return inside the loop still counts the locals introduced
+    // at the shared header. Ending a repeat before it would free them.
+    if exit + 1 == end
+      && self.f.compiler.final_local_count
+      && matches!(self.ins(exit), Some((Op::Return,first,1,..))
+          if self.f.initial_write_base(region.entry).is_some_and(|base| base<first))
+    {
+      return false;
+    }
     let returns = self.ends_in_return(end);
     exit < end
       && self.has_edge(
@@ -430,12 +440,33 @@ impl Lift<'_> {
       })
   }
 
+  fn iteration_label(&self, region: &IteratorRegion) -> Option<usize> {
+    if self.optimization != OptimizationLevel::Roundtrip || !self.f.language.closing_variables {
+      return None;
+    }
+    let end = region.body.end;
+    region.body.clone().find_map(|pc| {
+      let target = self.plain_jump_target(pc)?;
+      let before_close = target + 1 == end && matches!(self.ins(target), Some((Op::Close, ..)));
+      if target != end && !before_close {
+        return None;
+      }
+      // A jump over this jump distinguishes a conditional goto from
+      // a branch that merely finishes at the loop's lexical close.
+      let separate =
+        before_close && pc > region.body.start && self.plain_jump_target(pc - 1) == Some(pc + 1);
+      (self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose || separate)
+        .then_some(target)
+    })
+  }
+
   fn raise_iterator(&mut self, region: IteratorRegion, depth: usize) -> Option<Stmt> {
-    let first = region.base + 3;
-    let count = match region.kind {
-      IteratorKind::Numeric => 1,
-      IteratorKind::Generic { count } => count,
+    let layout = self.f.compiler.loops;
+    let (offset, input_count, count) = match region.kind {
+      IteratorKind::Numeric => (layout.numeric_index, 3, 1),
+      IteratorKind::Generic { count } => (layout.generic_index, layout.generic_inputs, count),
     };
+    let first = region.base + offset;
     if first + count > usize::from(self.f.signature.stack) {
       return None;
     }
@@ -445,6 +476,12 @@ impl Lift<'_> {
     // outer frame even when the proposed loop fails to lift.
     let outer = self.hidden_slots;
     self.hidden_slots |= range(region.base, first);
+    let label = self.iteration_label(&region);
+    if let Some(at) = label {
+      self
+        .iteration_labels
+        .push((at, self.live_at(at) & Registers::below(region.base)));
+    }
     let body = self
       .iteration_with_continue(&region, first + count, depth)
       .or_else(|| self.closed_iterator_body(&region, first + count, depth))
@@ -457,6 +494,9 @@ impl Lift<'_> {
         )
       });
     self.hidden_slots = outer;
+    if label.is_some() {
+      self.iteration_labels.pop();
+    }
     let mut body = body?;
     if self.optimization == OptimizationLevel::Roundtrip {
       if let Some(reserved) =
@@ -489,7 +529,26 @@ impl Lift<'_> {
           | captures.carried
           | self.graph.captures_in(region.body));
     }
-    let controls = regs(region.base, 3);
+    captures.label = label;
+    // A jump from before a declaration can reach the same close
+    // without creating a capture. Its apparent live-in use on the
+    // next iteration cannot extend a body local across that close.
+    if let (
+      Some(target),
+      Some(Stmt::Close {
+        pc,
+        live_after,
+        slots,
+        ..
+      }),
+    ) = (label, body.last_mut())
+    {
+      if target == *pc {
+        *live_after &=
+          !*slots | Registers::below(first + count) | captures.carried | captures.live_at_exit;
+      }
+    }
+    let controls = regs(region.base, input_count);
     Some(match region.kind {
       IteratorKind::Numeric => Stmt::For(first, controls, body, captures),
       IteratorKind::Generic { count } => Stmt::Each(first, count, controls, body, captures),
@@ -733,12 +792,15 @@ impl Lift<'_> {
         // latch. Preserve the bindings open at this entry independently.
         (lift.all_captures != Registers::EMPTY).then(|| ConditionalScope {
           first_local: lift.f.incoming_registers(),
-          captures: IterationCaptures {
+          captures: Box::new(IterationCaptures {
+            base: lift.f.incoming_registers(),
+            label: None,
+            shared_close: crate::registers::Registers::EMPTY,
             lexical: Registers::EMPTY,
             carried: lift.captured_at(head),
             reusable: Registers::EMPTY,
             live_at_exit: lift.live_at(exit),
-          },
+          }),
           closes_after_test: false,
         })
       })

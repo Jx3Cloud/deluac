@@ -64,6 +64,28 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
               }
             }
           }
+          // Lua 5.4 can jump straight to the generic loop's shared
+          // close. The skipped lexical close still identifies the
+          // declarations inside this break arm.
+          if lift.f.language.closing_variables
+            && matches!(body.last(), Some(Stmt::Break))
+            && next > 0
+            && lift.plain_jump_target(next - 1).is_some_and(
+              |exit| matches!(lift.ins(exit),Some((Op::Close,outer,..)) if outer<=base),
+            )
+          {
+            let slots = crate::simplify::captures(body) & !Registers::below(base);
+            if slots != Registers::EMPTY {
+              body.push(Stmt::Close {
+                slots,
+                pc: close,
+                base,
+                live_after: lift.live_at(end) & !slots,
+                kind: CloseKind::Scope(slots),
+              });
+              return;
+            }
+          }
           if matches!(body.last(), Some(Stmt::Return { .. })) {
             let captures = crate::simplify::captures(body);
             let live_after = lift.live_at(end);
@@ -147,7 +169,7 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
     if lift.optimization != OptimizationLevel::Roundtrip
       || next >= implicit_return
       || !matches!(body.last(), Some(Stmt::Return { .. }))
-      || !matches!(lift.ins(implicit_return), Some((Op::Return, 0, 1, 0, _)))
+      || !matches!(lift.ins(implicit_return), Some((Op::Return, base, 1, 0, _)) if base==0 || lift.f.final_local_count()==Some(base))
       || !lift.graph.stays_in_prefix(next)
     {
       return Some(FunctionOutput {

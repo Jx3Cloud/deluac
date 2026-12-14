@@ -23,6 +23,7 @@ mod value_group;
 mod values;
 mod write;
 pub(crate) use values::{logical_terms, shared_choice};
+pub(crate) use write::LocalAttribute;
 
 pub(crate) use crate::bytecode::Capture;
 pub(crate) use assignments::{AssignmentWindowRecovery, UnchangedTarget};
@@ -149,6 +150,9 @@ fn loop_break_closes<'a>(
       exits.push((*pc, slots, kind));
       (prefix, closed_slots(last))
     }
+    // The compiler can share the physical close with the loop exit.
+    // The lexical close after the jump is unreachable in either case.
+    [prefix @ .., Stmt::Break, last @ Stmt::Close { .. }] => (prefix, closed_slots(last)),
     [prefix @ .., Stmt::Close {
       slots, pc, kind, ..
     }, Stmt::Break] => {
@@ -229,6 +233,7 @@ struct Lift<'a> {
   // Compiler-reserved argument and iterator slots are unavailable as
   // source-level bindings even while their values are live.
   hidden_slots: Registers,
+  iteration_labels: Vec<(usize, Registers)>,
   open_at: std::cell::OnceCell<Vec<Registers>>,
   loop_headers: std::cell::OnceCell<std::collections::BTreeMap<usize, usize>>,
   loop_regions: std::collections::BTreeMap<usize, Vec<LoopRegion>>,
@@ -247,6 +252,7 @@ impl<'a> Lift<'a> {
     Self {
       f,
       possible_cells: Registers::EMPTY,
+      iteration_labels: Vec::new(),
       hidden_slots: crate::registers::range(
         usize::from(f.signature.parameters),
         f.argument_slots(),
@@ -289,7 +295,7 @@ impl<'a> Lift<'a> {
   }
   fn first_references(&self) -> &FirstReferences {
     self.first_references.get_or_init(|| {
-      let mut constants = vec![usize::MAX; self.f.constants.len()];
+      let mut constants = vec![usize::MAX; self.f.constant_pool().len()];
       let mut upvalues = vec![usize::MAX; usize::from(self.f.signature.upvalues)];
       for (pc, arg) in self.f.code.arguments() {
         use crate::bytecode::Argument;
@@ -476,18 +482,29 @@ impl<'a> Lift<'a> {
     exit: usize,
     base: usize,
     bindings: Registers,
-  ) -> IterationCaptures {
+  ) -> Box<IterationCaptures> {
     let (start, latch) = (region.start, region.end);
-    let mut captures = IterationCaptures {
+    let mut captures = Box::new(IterationCaptures {
+      base,
+      label: None,
+      shared_close: crate::registers::Registers::EMPTY,
       lexical: Registers::EMPTY,
       carried: self.captured_at(start),
       reusable: Registers::EMPTY,
       live_at_exit: Registers::ALL,
-    };
+    });
     if self.all_captures == Registers::EMPTY {
       return captures;
     }
-    captures.live_at_exit = self.live_at(exit);
+    // A shared CLOSE may be the first instruction after a 5.4
+    // loop. Its use of the captured values ends their lifetime.
+    if let Some((Op::Close, first, ..)) =
+      self.ins(exit).filter(|_| self.f.language.closing_variables)
+    {
+      captures.shared_close = !Registers::below(first);
+    }
+    let after = exit + usize::from(captures.shared_close != Registers::EMPTY);
+    captures.live_at_exit = self.live_at(after);
     let targets = if self.graph_budget.is_some() {
       self.exit_targets(exit)
     } else {
@@ -498,7 +515,15 @@ impl<'a> Lift<'a> {
     }
     let open = targets.iter().fold(
       captures.carried | self.captured_at(latch),
-      |open, &target| open | self.captured_at(target),
+      |open, &target| {
+        let mut incoming = self.captured_at(target);
+        if self.f.language.closing_variables {
+          if let Some((Op::Close, first, ..)) = self.ins(target) {
+            incoming &= Registers::below(first);
+          }
+        }
+        open | incoming
+      },
     );
     let private = self.all_captures & !(open | captures.live_at_exit);
     // A close at the latch may end the visible iterator bindings. Other
@@ -549,10 +574,29 @@ impl<'a> Lift<'a> {
         record_scope_close(slots, kind, approaching(pc));
       }
     }
+    // The shared exit reads the same slots on the break path. That
+    // use cannot keep bindings alive across the normal latch, even
+    // when body locals and the iterator have separate close levels.
+    for stmt in statements.iter_mut().rev() {
+      let Stmt::Close { live_after, .. } = stmt else {
+        break;
+      };
+      if !at_latch {
+        break;
+      }
+      *live_after &= !captures.shared_close | captures.live_at_exit | captures.carried;
+    }
     if let [stmt @ Stmt::Close { .. }] = tail {
-      let Stmt::Close { slots, kind, .. } = stmt else {
+      let Stmt::Close {
+        slots,
+        kind,
+        live_after,
+        ..
+      } = stmt
+      else {
         unreachable!();
       };
+      *live_after &= !captures.shared_close | captures.live_at_exit | captures.carried;
       *slots &= !native;
       record_scope_close(slots, kind, approaching(latch - 1));
       if stmt.empty_close() {
@@ -623,7 +667,7 @@ impl<'a> Lift<'a> {
     self
       .first_constant_references()
       .windows(2)
-      .zip(self.f.constants)
+      .zip(self.f.constants.iter())
       .filter_map(|(pcs, constant)| {
         (pcs[0] == usize::MAX && constant.as_string().is_some() && arm.contains(&pcs[1]))
           .then_some(pcs[1])
@@ -714,7 +758,7 @@ impl<'a> Lift<'a> {
   }
 }
 
-pub(crate) fn global_name<'a>(f: &NormalizedPrototype<'a>, k: usize) -> Option<&'a str> {
+pub(crate) fn global_name<'a>(f: &'a NormalizedPrototype<'_>, k: usize) -> Option<&'a str> {
   let s = f.constants.get(k)?.as_string()?;
   f.language.global_identifier(s)
 }

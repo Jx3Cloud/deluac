@@ -5,6 +5,9 @@ use std::ops::Range;
 
 mod block;
 mod effects;
+mod indexing;
+mod lower_modern;
+mod modern;
 mod normalize;
 mod opcode;
 mod prototype;
@@ -13,7 +16,8 @@ pub(crate) use block::{
   RegisterCopy, RegisterValue, Store, Test, TestSet, Unary, Values,
 };
 pub(crate) use opcode::{
-  decode_words, fields, jump_target, Argument, Arithmetic, Fields, Op, Operand, Word,
+  decode_words, fields, jump_distance, jump_target, wire_instructions, Argument, Arithmetic,
+  Fields, JumpKind, Op, Operand, Word,
 };
 pub(crate) use prototype::{NormalizedCode, NormalizedPrototype, Varargs};
 
@@ -92,7 +96,7 @@ impl<'a> InstructionGraph<'a> {
       instructions[pc] =
         block::decode(code, pc, end, operands).map(|(operation, exit)| Instruction {
           end,
-          flow: effects::flow(operation, exit, end),
+          flow: effects::flow(operation, exit, end, code.compiler.loops),
           operation,
           exit,
         });
@@ -155,7 +159,12 @@ impl<'a> InstructionGraph<'a> {
 
   pub fn captures_in(&self, pcs: Range<usize>) -> Registers {
     pcs.fold(Registers::EMPTY, |slots, pc| match self.at(pc) {
-      Some(instruction) if matches!(instruction.operation, Operation::Closure { .. }) => {
+      Some(instruction)
+        if matches!(
+          instruction.operation,
+          Operation::Closure { .. } | Operation::ToClose(_)
+        ) =>
+      {
         slots | instruction.flow.reads
       }
       _ => slots,
@@ -201,5 +210,67 @@ impl<'a> InstructionGraph<'a> {
       );
     }
     true
+  }
+
+  // Solve liveness once per prototype. A later read can reach its producer
+  // through arbitrarily many branches or loop visits. Only overwrites on the
+  // traversed edge stop propagation.
+  pub(crate) fn live_registers(
+    &self,
+    flow_at: impl Fn(usize) -> Option<InstructionFlow>,
+  ) -> Vec<Registers> {
+    let n = self.code.len();
+    let mut live = vec![Registers::EMPTY; n];
+    let mut predecessors = vec![Vec::new(); n];
+    for (pc, here) in live.iter_mut().enumerate() {
+      let Some(flow) = flow_at(pc) else {
+        *here = Registers::ALL;
+        continue;
+      };
+      *here = flow.reads;
+      for (next, writes) in flow.successors.into_iter().flatten() {
+        if let Some(pred) = predecessors.get_mut(next) {
+          pred.push((pc, writes));
+        } else {
+          *here |= !writes;
+        }
+      }
+    }
+    for (pc, incoming) in predecessors.iter().enumerate() {
+      // An open consumer gets the upper part of its input from the
+      // preceding call or vararg. Those inputs do not read older slot
+      // values. At a shared entry, keep the conservative read set.
+      let [(previous, _)] = incoming.as_slice() else {
+        continue;
+      };
+      if *previous + 1 != pc {
+        continue;
+      }
+      let Some(consumer) = self.open_input(pc) else {
+        continue;
+      };
+      let Some(producer) = self.open_result(*previous) else {
+        continue;
+      };
+      if producer >= consumer {
+        live[pc] &= Registers::below(producer);
+      }
+    }
+    let mut work: Vec<_> = (0..n).collect();
+    let mut queued = vec![true; n];
+    while let Some(pc) = work.pop() {
+      queued[pc] = false;
+      for &(pred, writes) in &predecessors[pc] {
+        let arriving = live[pc] & !writes & !live[pred];
+        if arriving != Registers::EMPTY {
+          live[pred] |= arriving;
+          if !queued[pred] {
+            work.push(pred);
+            queued[pred] = true;
+          }
+        }
+      }
+    }
+    live
   }
 }

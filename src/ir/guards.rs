@@ -1267,6 +1267,9 @@ impl Lift<'_> {
     };
     let (first, base, last, ..) = self.ins(start)?;
     self.graph.value_destination(start)?;
+    if let Some(table) = self.indexed_store_base(start, end) {
+      return Some(table);
+    }
     let roundtrip = self.optimization == OptimizationLevel::Roundtrip;
     let computes_value = first.is_operator() && !self.graph.at(start)?.flow.reads.contains(base);
     let mut constructor_slots = Registers::EMPTY;
@@ -2005,7 +2008,7 @@ impl Lift<'_> {
         crate::simplify::simplify_expr(
           &mut values[0],
           captured,
-          self.f.constants,
+          self.f.constant_pool(),
           self.optimization,
         );
       }

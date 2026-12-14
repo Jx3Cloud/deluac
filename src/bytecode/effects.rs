@@ -54,7 +54,12 @@ impl RegisterValue {
   }
 }
 
-pub(super) fn flow(operation: Operation<'_>, exit: Exit, end: usize) -> InstructionFlow {
+pub(super) fn flow(
+  operation: Operation<'_>,
+  exit: Exit,
+  end: usize,
+  loops: crate::dialect::LoopLayout,
+) -> InstructionFlow {
   let none = Registers::EMPTY;
   let (reads, writes, skipped_writes) = match operation {
     Operation::Load { destination, value } => (value.reads(), slot(destination), none),
@@ -70,6 +75,7 @@ pub(super) fn flow(operation: Operation<'_>, exit: Exit, end: usize) -> Instruct
       none,
     ),
     Operation::NewTable { target, .. } => (none, slot(target), none),
+    Operation::ToClose(r) | Operation::CheckGlobal(r, _) => (slot(r), none, none),
     Operation::Jump | Operation::Close(_) => (none, none, none),
     Operation::Test(test) => {
       let reads = match test {
@@ -94,15 +100,24 @@ pub(super) fn flow(operation: Operation<'_>, exit: Exit, end: usize) -> Instruct
     }
     Operation::TailCall { callee, arguments } => (slot(callee) | arguments.registers(), none, none),
     Operation::Return(values) => (values.registers(), none, none),
-    Operation::ForStep(base) => (range(base, base + 3), slot(base) | slot(base + 3), none),
+    Operation::ForStep(base) => (
+      range(base, base + 3),
+      slot(base) | slot(base + loops.numeric_index),
+      none,
+    ),
     Operation::ForPrepare(base) => {
       let controls = range(base, base + 3);
       (controls, controls, none)
     }
     Operation::IteratorStep { base, results } => {
-      let outputs = range(base + 3, base + 3 + results);
+      let first = base + loops.generic_index;
+      let outputs = range(first, first + results);
       // The iterator writes its result window regardless of how it exits.
-      (range(base, base + 3), outputs | slot(base + 2), outputs)
+      (
+        range(base, base + loops.generic_inputs),
+        outputs | slot(base + 2),
+        outputs,
+      )
     }
     Operation::List(batch) => (slot(batch.table) | batch.values.registers(), none, none),
     Operation::Closure {

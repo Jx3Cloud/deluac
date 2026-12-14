@@ -27,7 +27,7 @@ pub(crate) fn operand_frame_base(statement: &Stmt) -> Option<usize> {
     Stmt::While(setup, test, ..) if setup.is_empty() => test.temporary_base(),
     Stmt::ElseIf(arms, _) => arms.first()?.0.temporary_base(),
     Stmt::Call { base, .. } => Some(*base),
-    Stmt::For(first, ..) | Stmt::Each(first, ..) => first.checked_sub(3),
+    Stmt::For(.., frame) | Stmt::Each(.., frame) => Some(frame.base),
     Stmt::Return {
       site: Some(ReturnSite { base, .. }),
       values,

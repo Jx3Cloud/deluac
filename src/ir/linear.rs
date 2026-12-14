@@ -100,6 +100,11 @@ impl Lift<'_> {
         Expr::RetainedInitializer(Box::new(Expr::Bool(value)))
       }
       RegisterValue::Boolean(value) => Expr::Bool(value),
+      RegisterValue::Upvalue(index)
+        if self.delayed_table_read(pc, bounds.start, bounds.end, destination) =>
+      {
+        Expr::TableUpvalue(index)
+      }
       RegisterValue::Upvalue(index) => Expr::Up(index),
       RegisterValue::UpvalueField { index, key } => field(
         Expr::TableUpvalue(index),
@@ -132,11 +137,19 @@ impl Lift<'_> {
           && self.reads_guard_result(pc, register);
         Expr::Unary(
           operator,
-          Box::new(if stored {
-            Expr::RetainedLocal(register)
-          } else {
-            retain_local_operand(register, destination)
-          }),
+          Box::new(
+            if destination == register + 1
+              && pc > bounds.start
+              && self.graph.value_destination(pc - 1) == Some(register)
+              && self.indexed_store_base(pc, bounds.end) == Some(register)
+            {
+              Reg(register)
+            } else if stored {
+              Expr::RetainedLocal(register)
+            } else {
+              retain_local_operand(register, destination)
+            },
+          ),
         )
       }
       RegisterValue::Concat { first, last } if first < last => {
@@ -191,13 +204,93 @@ impl Lift<'_> {
       })
   }
 
+  // A relocatable key can be emitted before its upvalue table. In
+  // that case both registers belong to the same operand frame.
+  pub(super) fn indexed_store_base(&self, start: usize, end: usize) -> Option<usize> {
+    let (Op::GetUpval, table, ..) = self.ins(start + 1)? else {
+      return None;
+    };
+    self
+      .delayed_table_read(start + 1, start, end, table)
+      .then_some(table)
+  }
+
+  // A relocatable key occupies the slot above the delayed table read.
+  // Calls already own a result slot, so the table comes after the key.
+  // Both differ from (table)[key], which reads the upvalue first.
+  pub(super) fn delayed_table_read(
+    &self,
+    pc: usize,
+    start: usize,
+    end: usize,
+    table: usize,
+  ) -> bool {
+    if !self.f.compiler.computed_upvalue_keys || pc <= start || table < self.f.incoming_registers()
+    {
+      return false;
+    }
+    let Some(prepared) = self.graph.value_destination(pc - 1) else {
+      return false;
+    };
+    if prepared != table + 1
+      && !(prepared + 1 == table && matches!(self.ins(pc - 1), Some((Op::Call | Op::Vararg, ..))))
+    {
+      return false;
+    }
+    let mut at = pc + 1;
+    let mut furthest = at;
+    let limit = end.min(pc + 128);
+    while at < limit {
+      let Some(step) = self.graph.at(at) else {
+        return false;
+      };
+      if let crate::bytecode::Operation::Store(Store::Field {
+        table: object,
+        key: Operand::Register(key),
+        value,
+      }) = step.operation
+      {
+        return at >= furthest
+          && object == table
+          && key == prepared
+          && value != Operand::Register(table)
+          && !(self.live_at(step.end) | self.captured_at(pc)).contains(table)
+          && !self.has_external_entry(pc - 1, step.end);
+      }
+      if (step.flow.reads | step.possible_writes()).contains(table)
+        || step.possible_writes().contains(prepared)
+      {
+        return false;
+      }
+      // The RHS can be a short-circuit expression. Every path must
+      // converge at or before the store, without re-entering the setup.
+      if step.flow.successors[0].is_none() {
+        return false;
+      }
+      for (next, _) in step.flow.successors.into_iter().flatten() {
+        if next <= at || next >= limit {
+          return false;
+        }
+        furthest = furthest.max(next);
+      }
+      at = step.end;
+    }
+    false
+  }
+
   fn load_field(&self, pc: usize, bounds: &RegionBounds, a: usize, b: usize, key: Operand) -> Expr {
     let receiver = AnalyzeFieldReceiver {
       start: bounds.start,
       pc,
       end: bounds.end,
     };
-    let table = if receiver.analyze((self, a, b)) {
+    let key_receiver = a == b + 1
+      && pc > bounds.start
+      && self.graph.value_destination(pc - 1) == Some(b)
+      && self.indexed_store_base(pc, bounds.end) == Some(b);
+    let table = if key_receiver {
+      Reg(b)
+    } else if receiver.analyze((self, a, b)) {
       Expr::RetainedLocal(b)
     } else {
       retain_local_operand(b, a)
@@ -317,7 +410,14 @@ impl Lift<'_> {
           && matches!(self.ins(pc - 1), Some((Op::Move, key, from, ..)) if key == b && from == b + 2)
           && matches!(self.ins(pc - 2), Some((Op::Move, value, from, ..)) if value == c && from == c + 2)
           && matches!(self.ins(pc - 3), Some((Op::Call, base, _, 2, _)) if base == c + 2);
-        let key = if copied_pair
+        let key = if b + 1 == a
+          && pc >= start + 2
+          && matches!(self.ins(pc-1),Some((Op::GetUpval,table,..)) if table==a)
+          && self.delayed_table_read(pc - 1, start, end, a)
+          && !(self.live_at(pc + 1) | self.captured_at(pc)).contains(b)
+        {
+          Reg(b)
+        } else if copied_pair
           || stored_binding == Some(b)
           || assigned_call == Some(b)
           || self.retains_key_before_next_store(pc, a, b, c)
@@ -359,7 +459,14 @@ impl Lift<'_> {
               .is_some_and(|test| test.copy.destination == c && test.copy.source > c)
               && self.plain_jump_target(test + 1) == Some(pc)
           });
+        // The implicit return describes the outermost lexical frame.
+        // An earlier return in a branch may use these slots as temporaries.
+        let final_local = self.optimization == OptimizationLevel::Roundtrip
+          && pc + 3 >= self.f.code.len()
+          && self.f.final_local_count().is_some_and(|first| c < first)
+          && matches!(self.ins(pc + 1), Some((Op::Return, ..)));
         let value = if copied_pair
+          || final_local
           || stored_choice
           || table_after_close
           || assigned_record
@@ -451,7 +558,7 @@ impl Lift<'_> {
       &body[..before],
       std::slice::from_ref(&target),
       std::slice::from_ref(&operand),
-      self.f.constants,
+      self.f.constant_pool(),
       |index| references.get(index).is_some_and(|&pc| pc < start),
     ) {
       return None;
@@ -532,11 +639,21 @@ impl Lift<'_> {
     // A numeric literal that fits in RK would be encoded directly as
     // an arithmetic operand. LOADK into the result slot followed by
     // a self-read preserves a separate initializer and assignment.
+    // Lua also emits an explicit load for a constant expression it
+    // cannot fold, such as 1 / 0. There is no intervening local there.
+    let zero_divisor = matches!(
+      operator,
+      Arithmetic::Divide | Arithmetic::FloorDivide | Arithmetic::Modulo
+    ) && matches!(
+      right.constant().and_then(|i| self.f.constants.get(i)),
+      Some(Constant::Integer(0) | Constant::Number(0))
+    );
     let initializes_result = self.optimization == OptimizationLevel::Roundtrip
+      && !zero_divisor
       && pc > start
       && ((b == a && c >= 256) || (c == a && b >= 256))
       && matches!(self.ins(pc - 1), Some((Op::LoadK, dst, _, _, constant))
-        if dst == a && constant < 256
+        if dst == a && (constant < 256 || constant >= self.f.constant_pool().len())
           && self.f.constants.get(constant).is_some_and(Constant::is_number))
       && !self.enters_span_after_start(pc - 1, pc);
     // A preceding arm writes this slot and joins another path at
@@ -580,7 +697,16 @@ impl Lift<'_> {
       None
     };
     let binding = AnalyzeArithmeticOperandBinding { start, pc, end };
+    let key_input = a.checked_sub(1).filter(|&r| {
+      pc > start
+        && self.graph.value_destination(pc - 1) == Some(r)
+        && matches!(self.ins(pc+1),Some((Op::GetUpval,table,..)) if r==table)
+        && self.delayed_table_read(pc + 1, bounds.start, bounds.end, r)
+    });
     let operand = |slot| {
+      if key_input == Some(slot) {
+        return Reg(slot);
+      }
       if ((initializes_result
         || initialized_copy
         || updated_choice

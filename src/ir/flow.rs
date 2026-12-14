@@ -213,7 +213,7 @@ impl Lift<'_> {
       let mut open = vec![Registers::EMPTY; self.f.code.len()];
       let mut work = Vec::new();
       for (pc, instruction) in self.graph.iter() {
-        if self.f.code[pc].op == Op::Closure {
+        if matches!(self.f.code[pc].op, Op::Closure | Op::Tbc) {
           work.push((instruction.end, instruction.flow.reads));
         }
       }
@@ -883,62 +883,7 @@ impl Lift<'_> {
 impl Analyze<&Lift<'_>> for AnalyzeRegisterLiveness {
   type Facts = RegisterLiveness;
 
-  // Solve liveness once per prototype. A later read can reach its producer
-  // through arbitrarily many branches or loop visits. Only overwrites on the
-  // traversed edge stop propagation.
   fn analyze(&self, lift: &Lift<'_>) -> Self::Facts {
-    let n = lift.f.code.len();
-    let mut live = vec![Registers::EMPTY; n];
-    let mut predecessors = vec![Vec::new(); n];
-    for (pc, here) in live.iter_mut().enumerate() {
-      let Some(flow) = lift.instruction_flow(pc) else {
-        *here = Registers::ALL;
-        continue;
-      };
-      *here = flow.reads;
-      for (next, writes) in flow.successors.into_iter().flatten() {
-        if let Some(pred) = predecessors.get_mut(next) {
-          pred.push((pc, writes));
-        } else {
-          *here |= !writes;
-        }
-      }
-    }
-    for (pc, incoming) in predecessors.iter().enumerate() {
-      // An open consumer gets the upper part of its input from the
-      // preceding call or vararg. Those inputs do not read older slot
-      // values. At a shared entry, keep the conservative read set.
-      let [(previous, _)] = incoming.as_slice() else {
-        continue;
-      };
-      if *previous + 1 != pc {
-        continue;
-      }
-      let Some(consumer) = lift.graph.open_input(pc) else {
-        continue;
-      };
-      let Some(producer) = lift.graph.open_result(*previous) else {
-        continue;
-      };
-      if producer >= consumer {
-        live[pc] &= Registers::below(producer);
-      }
-    }
-    let mut work: Vec<_> = (0..n).collect();
-    let mut queued = vec![true; n];
-    while let Some(pc) = work.pop() {
-      queued[pc] = false;
-      for &(pred, writes) in &predecessors[pc] {
-        let arriving = live[pc] & !writes & !live[pred];
-        if arriving != Registers::EMPTY {
-          live[pred] |= arriving;
-          if !queued[pred] {
-            work.push(pred);
-            queued[pred] = true;
-          }
-        }
-      }
-    }
-    RegisterLiveness(live)
+    RegisterLiveness(lift.graph.live_registers(|pc| lift.instruction_flow(pc)))
   }
 }

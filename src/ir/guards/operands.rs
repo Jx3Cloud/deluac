@@ -142,7 +142,7 @@ impl Transform<(&Lift<'_>, Vec<Stmt>, Expr)> for FoldConstructorOperand {
     setup.push(Stmt::synthetic_return(vec![operand]));
     crate::simplify::block(
       &mut setup,
-      lift.f.constants,
+      lift.f,
       self.captured,
       Registers::below(usize::from(lift.f.signature.parameters)),
       lift.optimization,

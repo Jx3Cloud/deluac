@@ -241,9 +241,26 @@ impl<'code> Lift<'code> {
         }
         _ => false,
       };
+    // The final, implicit return in 5.4+ retains the first free register.
+    // An immediately preceding single return below it reads a local. At
+    // that register the result is an expression, even for CONCAT or a table.
+    let final_frame = self.f.final_local_count().filter(|_| {
+      single && self.optimization == OptimizationLevel::Roundtrip && pc + 2 == self.f.code.len()
+    });
+    let mut site = super::ReturnSite::at(base, pc);
+    // Lua 5.4 and 5.5 pass nvarstack to both explicit and implicit
+    // bare returns. This is lexical evidence local to that exit.
+    if self.f.compiler.final_local_count
+      && returned.count == Arity::Fixed(0)
+      && self.optimization == OptimizationLevel::Roundtrip
+    {
+      site.reserved = crate::registers::Registers::below(base) & !self.hidden_slots;
+    }
     Some(Stmt::Return {
-      site: Some(super::ReturnSite::at(base, pc)),
-      values: if updated_local || stored_choice || entry_local {
+      site: Some(site),
+      values: if final_frame.map_or(updated_local || stored_choice || entry_local, |first| {
+        base < first
+      }) {
         vec![Expr::RetainedLocal(base)]
       } else {
         operands.take(returned)?

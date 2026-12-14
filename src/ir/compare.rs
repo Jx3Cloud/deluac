@@ -88,7 +88,7 @@ fn resolve_body(body: &mut [Stmt], ids: &[usize]) {
       }
       Stmt::Return { values, .. } | Stmt::List(_, _, values) => resolve_exprs(values, ids),
       Stmt::Call { expression, .. } => resolve_expr(expression, ids),
-      Stmt::Break | Stmt::Empty => {}
+      Stmt::Break | Stmt::Goto { .. } | Stmt::Empty => {}
       Stmt::Close { pc, .. } => *pc = 0,
       Stmt::Locals(_, body, _) => resolve_body(body, ids),
       Stmt::If(test, yes, no) => {
@@ -141,7 +141,7 @@ pub fn compare_ir(left: &Chunk, right: &Chunk, optimization: OptimizationLevel) 
     let indexed_body = a.body == b.body;
     let body_matches = match (&mut a.body, &mut b.body) {
       (Some(left), Some(right)) => {
-        let (left_ids, right_ids) = constant_ids(a.f.constants, b.f.constants);
+        let (left_ids, right_ids) = constant_ids(&a.f.constants, &b.f.constants);
         resolve_body(left, &left_ids);
         resolve_body(right, &right_ids);
         left == right
@@ -151,6 +151,7 @@ pub fn compare_ir(left: &Chunk, right: &Chunk, optimization: OptimizationLevel) 
     };
     let resolved = body_matches
       && a.f.bindings == b.f.bindings
+      && a.f.upvalue_kinds == b.f.upvalue_kinds
       && a.f.signature.same_parameters_and_captures(b.f.signature)
       && a.cells == b.cells
       && a.captured == b.captured
@@ -173,7 +174,10 @@ pub fn compare_ir(left: &Chunk, right: &Chunk, optimization: OptimizationLevel) 
     resolved_match: true,
     first_difference: None,
   };
-  let (Ok(a), Ok(b)) = (left.main.for_lift(), right.main.for_lift()) else {
+  let (Ok(a), Ok(b)) = (
+    left.main.for_lift_with_number(left.layout.number),
+    right.main.for_lift_with_number(right.layout.number),
+  ) else {
     return IrComparison {
       first_difference: Some("main".to_owned()),
       ..IrComparison::default()

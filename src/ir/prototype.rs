@@ -30,6 +30,45 @@ pub(crate) struct LiftOptions {
   pub assignment_windows: AssignmentWindowRecovery,
 }
 
+/// Attributes belong to a local declaration. A heap cell cannot be
+/// declared with an attribute, and a backward goto can leave a closing
+/// variable live on the exit of what otherwise looks like a while loop.
+/// Keep the original block edges in these cases.
+fn attributes_fit(body: &[Stmt], f: &NormalizedPrototype<'_>, cells: Registers) -> bool {
+  let fits = |b: &[Stmt]| attributes_fit(b, f, cells);
+  body.iter().all(|stmt| match stmt {
+    Stmt::Set(targets, _) => targets
+      .attributes
+      .iter()
+      .all(|&(slot, _)| !cells.contains(slot)),
+    Stmt::While(setup, test, inner, ..) => {
+      for stmt in setup {
+        if let Stmt::Set(targets, _) = stmt {
+          for &(slot, attribute) in &targets.attributes {
+            if attribute == super::LocalAttribute::Close
+              && !test
+                .last_test()
+                .and_then(|pc| crate::bytecode::jump_target(&f.code, pc + 1))
+                .and_then(|exit| f.code.get(exit))
+                .is_some_and(|&word| matches!(fields(word), (Op::Close, base, ..) if base <= slot))
+            {
+              return false;
+            }
+          }
+        }
+      }
+      fits(setup) && fits(inner)
+    }
+    Stmt::If(_, a, b) => fits(a) && fits(b),
+    Stmt::ElseIf(arms, tail) => arms.iter().all(|(_, b)| fits(b)) && fits(tail),
+    Stmt::Locals(_, inner, _)
+    | Stmt::For(_, _, inner, _)
+    | Stmt::Each(_, _, _, inner, _)
+    | Stmt::Repeat(inner, ..) => fits(inner),
+    _ => true,
+  })
+}
+
 impl<'a> Node<'a> {
   pub fn lift(f: &'a NormalizedPrototype<'a>, optimization: OptimizationLevel) -> Self {
     Self::lift_with_alternatives(f, optimization, None)
@@ -65,6 +104,7 @@ impl<'a> Node<'a> {
     lift.assignment_windows = options.assignment_windows;
     let mut has_explicit_close = false;
     let mut has_tests = false;
+    let mut has_closing_local = false;
     for (_, instruction) in lift.graph.iter() {
       match instruction.operation {
         Operation::Load {
@@ -77,6 +117,7 @@ impl<'a> Node<'a> {
           lift.possible_cells |= lift.all_captures & !Registers::below(base);
         }
         Operation::Test(_) => has_tests = true,
+        Operation::ToClose(_) => has_closing_local = true,
         _ => {}
       }
     }
@@ -95,6 +136,14 @@ impl<'a> Node<'a> {
     let cells = body.as_mut().map_or(Registers::EMPTY, |body| {
       layout.prepare_captures(&lift, body, has_explicit_close)
     });
+    if (has_closing_local || cells != Registers::EMPTY)
+      && f.language.closing_variables
+      && body
+        .as_deref()
+        .is_some_and(|b| !attributes_fit(b, f, cells))
+    {
+      body = None;
+    }
     // Record field stores while constructors still consist of individual writes.
     let parameter_names = body
       .as_deref()
@@ -161,6 +210,9 @@ impl<'a> Node<'a> {
     entry_after_prefix: Option<usize>,
     optimization: OptimizationLevel,
   ) -> Registers {
+    if self.f.compiler.entry_nils == EntryNils::Explicit {
+      return Registers::EMPTY;
+    }
     let closure_base = entry_closure_base(lift);
     // Lua 5.1 reserves a compatibility slot both with the legacy arg
     // table (7) and when using ... disables that table (3). When unused,
@@ -269,10 +321,7 @@ fn entry_closure_base(lift: &Lift<'_>) -> Option<usize> {
 
 fn recover_function_body(lift: &mut Lift<'_>) -> Option<FunctionOutput> {
   let f = lift.f;
-  if f.signature.parameters > f.signature.stack
-    || (f.signature.varargs.creates_arg() && f.signature.parameters >= f.signature.stack)
-    || f.signature.parameters > 200
-  {
+  if f.incoming_registers() > usize::from(f.signature.stack) || f.signature.parameters > 200 {
     return None;
   }
   // Large data initializers can contain thousands of words and few branches.
@@ -341,7 +390,7 @@ impl PrototypeLayout {
       if let Some(base) = nested_close_base(lift) {
         ScopeTerminalCaptures {
           incoming: parameters,
-          constants: f.constants,
+          function: f,
           optimization: self.optimization,
           revisit_nested: false,
           closing_base: Some(base),
@@ -360,7 +409,7 @@ impl PrototypeLayout {
         } else {
           Registers::EMPTY
         },
-        constants: f.constants,
+        constants: f.constant_pool(),
         optimization: self.optimization,
         try_capture_scopes: self.capture_scopes,
       }
@@ -410,7 +459,7 @@ impl PrototypeLayout {
       let mut setup = body.drain(..length).collect();
       crate::simplify::block(
         &mut setup,
-        f.constants,
+        f,
         cells,
         Registers::below(incoming),
         optimization,
@@ -424,7 +473,7 @@ impl PrototypeLayout {
     let unscoped_captures = crate::simplify::captures(body);
     let mut branch_captures = ScopeTerminalCaptures {
       incoming: Registers::below(incoming),
-      constants: f.constants,
+      function: f,
       optimization,
       revisit_nested: false,
       closing_base: None,
@@ -434,7 +483,7 @@ impl PrototypeLayout {
     let initial = body.drain(..count).collect::<Vec<_>>();
     crate::simplify::block(
       body,
-      f.constants,
+      f,
       cells,
       Registers::below(f.signature.parameters as usize) | returned_local,
       optimization,
@@ -474,7 +523,7 @@ impl PrototypeLayout {
       // initializers for a capture that could not be placed earlier.
       branch_captures |= ScopeTerminalCaptures {
         incoming: Registers::below(incoming),
-        constants: f.constants,
+        function: f,
         optimization,
         revisit_nested: true,
         closing_base: None,
@@ -598,7 +647,7 @@ fn guarded_entry_write_base(f: &NormalizedPrototype<'_>, body: &[Stmt]) -> Optio
   let (Op::Jmp, _, _, _, offset) = fields(*jump) else {
     return None;
   };
-  let target = 2usize.checked_add_signed(offset as isize - 131071)?;
+  let target = 2usize.checked_add_signed(crate::bytecode::jump_distance(offset))?;
   let first = f.initial_write_base(2)?;
   (target > 2 && *dest < first && f.initial_write_base(target) == Some(first)).then_some(first)
 }
@@ -607,7 +656,10 @@ pub(super) fn entry_local_slots(
   f: &NormalizedPrototype<'_>,
   optimization: OptimizationLevel,
 ) -> Registers {
-  if optimization != OptimizationLevel::Roundtrip || f.signature.varargs.is_variadic() {
+  if optimization != OptimizationLevel::Roundtrip
+    || f.signature.varargs.is_variadic()
+    || f.compiler.entry_nils == EntryNils::Explicit
+  {
     return Registers::EMPTY;
   }
   let params = usize::from(f.signature.parameters);
@@ -785,7 +837,7 @@ fn unused_entry_locals(
       && matches!(op, Op::LoadK | Op::LoadBool)
       && matches!(f.code.get(pc + 1..pc + 3), Some([test, jump])
         if matches!(fields(*test), (Op::Test, tested, ..) if tested < register)
-          && matches!(fields(*jump), (Op::Jmp, _, _, _, offset) if offset > 131071))
+          && matches!(fields(*jump), (Op::Jmp, _, _, _, offset) if crate::bytecode::jump_distance(offset) > 0))
       && f.initial_write_base(pc + 3) == Some(register + 1);
     if dest != register
       || !(inert || matches!(op, Op::GetGlobal | Op::GetTable))
@@ -863,10 +915,17 @@ fn fits_wide_frame(
     .code
     .iter()
     .map(|w| {
-      let (op, _, b, c, _) = fields(*w);
+      let (op, base, b, c, _) = fields(*w);
+      // Fixed results can initialize the local registers directly.
+      // Only those outside the declaration frame need extra slots.
+      let results = |count: usize| {
+        let n = count.saturating_sub(1);
+        n - (declared & range(base, (base + n).min(256))).count()
+      };
       match op {
-        Op::Call => b.max(c.saturating_sub(1)),
-        Op::TailCall | Op::Return | Op::Vararg => b,
+        Op::Call => b.max(results(c)),
+        Op::Vararg => results(b),
+        Op::TailCall | Op::Return => b,
         Op::SetList => b + 3, // the list helper also receives the table and offset
         _ => 0,
       }

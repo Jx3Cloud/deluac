@@ -148,7 +148,20 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
       }
       .plan((&mut pending, |_| false))
     });
-    let plan = select_exits(steps, n, outer, LayoutChoice::ShortenScope, choose);
+    let mut plan = select_exits(steps, n, outer, LayoutChoice::ShortenScope, choose);
+    // A shortened block may be followed by another local whose scope
+    // also ends before the implicit return. Its register is free at
+    // that return even if no subsequent instruction reuses it.
+    if let (Some(plan), Some(level)) = (&mut plan, n.f.final_local_count()) {
+      let end = plan.steps.len();
+      let last = plan.exits.last().map_or(0, |r| r.end);
+      let released = !Registers::below(level);
+      if outer & released == Registers::EMPTY {
+        if let Some(start) = scope_start(&plan.steps[last..], released) {
+          plan.exits.push(last + start..end);
+        }
+      }
+    }
     (entry, plan)
   }
 }
@@ -1096,12 +1109,15 @@ fn a_loop_initializer_cannot_bind_a_read_after_the_loop() {
     3,
     vec![Expr::K(1), Expr::K(2), Expr::K(1)],
     vec![pair()],
-    crate::ir::IterationCaptures {
+    Box::new(crate::ir::IterationCaptures {
+      base: 0,
+      label: None,
+      shared_close: crate::registers::Registers::EMPTY,
       lexical: Registers::EMPTY,
       carried: Registers::EMPTY,
       reusable: Registers::EMPTY,
       live_at_exit: Registers::EMPTY,
-    },
+    }),
   );
   let body = [
     loop_stmt,

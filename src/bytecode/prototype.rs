@@ -6,6 +6,7 @@ use super::{decode_words, Argument, Op, Word};
 use crate::dialect::{CompilerProfile, SourceDialect};
 use crate::func::{Constant, Function, LuaVersion, UpvalueBinding};
 use anyhow::{bail, ensure, Result};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Signature {
@@ -19,6 +20,10 @@ pub(crate) struct Signature {
 pub(crate) enum Varargs {
   Fixed,
   Variadic,
+  // Lua 5.5 reserves an extra parameter slot even when the vararg
+  // table is only accessed through GETVARG.
+  VarargSlot,
+  VarargTable,
   // Lua 5.1 reserves an implicit "arg" slot even when reading ...
   // suppresses construction of the table.
   LegacySlot,
@@ -34,7 +39,10 @@ impl Signature {
       (_, 0) => Varargs::Fixed,
       (LuaVersion::Lua51, 3) => Varargs::LegacySlot,
       (LuaVersion::Lua51, 7) => Varargs::LegacyTable,
-      (LuaVersion::Lua51 | LuaVersion::Lua53, 2) | (LuaVersion::Lua52 | LuaVersion::Lua53, 1) => {
+      (LuaVersion::Lua55, 1) if f.first_line != 0 || f.signature[1] != 0 => Varargs::VarargSlot,
+      (LuaVersion::Lua55, 2) => Varargs::VarargTable,
+      (LuaVersion::Lua51 | LuaVersion::Lua53, 2)
+      | (LuaVersion::Lua52 | LuaVersion::Lua53 | LuaVersion::Lua54 | LuaVersion::Lua55, 1) => {
         Varargs::Variadic
       }
       (version, flag) => bail!("invalid Lua {version} vararg flag {flag}"),
@@ -63,6 +71,10 @@ impl Varargs {
     self == Self::LegacyTable
   }
 
+  pub fn has_vararg_slot(self) -> bool {
+    matches!(self, Self::VarargSlot | Self::VarargTable)
+  }
+
   pub fn is_variadic(self) -> bool {
     self != Self::Fixed
   }
@@ -72,8 +84,9 @@ impl Varargs {
 /// counts for its closure instructions. Reference comparisons can therefore
 /// visit a Lua 5.1 tree once without lifting a subtree for every child.
 pub(crate) struct NormalizedCode<'a> {
-  words: Vec<Word>,
+  pub(super) words: Vec<Word>,
   children: &'a [Function],
+  pub(super) compiler: CompilerProfile,
 }
 
 impl<'a> NormalizedCode<'a> {
@@ -85,6 +98,7 @@ impl<'a> NormalizedCode<'a> {
     Ok(Self {
       words: decode_words(f)?,
       children: &f.children,
+      compiler: CompilerProfile::for_version(f.version()),
     })
   }
 
@@ -119,7 +133,9 @@ pub(crate) struct NormalizedPrototype<'a> {
   pub environment: Option<usize>,
   pub signature: Signature,
   pub code: NormalizedCode<'a>,
-  pub constants: &'a [Constant],
+  pub constants: Cow<'a, [Constant]>,
+  original_constants: usize,
+  pub upvalue_kinds: &'a [u8],
   pub children: Vec<Self>,
   pub bindings: Option<&'a [UpvalueBinding]>,
   pub first_line: u64,
@@ -129,27 +145,54 @@ pub(crate) struct NormalizedPrototype<'a> {
 
 impl Function {
   pub(crate) fn for_lift(&self) -> Result<NormalizedPrototype<'_>> {
+    self.for_lift_with_number(8)
+  }
+
+  pub(crate) fn for_lift_with_number(&self, number: u8) -> Result<NormalizedPrototype<'_>> {
     let language = SourceDialect::for_version(self.version());
-    NormalizedPrototype::build(self, language, language.main_environment(self.signature[0]))
+    NormalizedPrototype::build(
+      self,
+      language,
+      language.main_environment(self.signature[0]),
+      number,
+    )
   }
 }
 
 impl<'a> NormalizedPrototype<'a> {
-  fn build(f: &'a Function, language: SourceDialect, environment: Option<usize>) -> Result<Self> {
+  fn build(
+    f: &'a Function,
+    language: SourceDialect,
+    environment: Option<usize>,
+    number: u8,
+  ) -> Result<Self> {
     let signature = Signature::decode(f)?;
-    let (code, starts) = match f.version() {
+    let compiler = CompilerProfile::for_version(f.version());
+    let mut constants = Cow::Borrowed(f.constants.as_slice());
+    let (mut code, mut starts) = match f.version() {
       LuaVersion::Lua51 => (NormalizedCode::lua51(f)?, Vec::new()),
-      LuaVersion::Lua52 | LuaVersion::Lua53 => {
-        let (words, starts) = normalize(f, language, environment)?;
+      _ => {
+        let (words, starts) = match f.version() {
+          LuaVersion::Lua54 | LuaVersion::Lua55 => {
+            super::lower_modern::normalize(f, language, environment, number, &mut constants)?
+          }
+          _ => normalize(f, language, environment)?,
+        };
         (
           NormalizedCode {
             words,
             children: &f.children,
+            compiler,
           },
           starts,
         )
       }
     };
+    if compiler.computed_upvalue_keys {
+      let incoming =
+        usize::from(signature.parameters) + usize::from(signature.varargs.has_vararg_slot());
+      super::indexing::fold_indexed_upvalues(&mut code, &mut starts, incoming)?;
+    }
     let remap = |offset: u64| {
       starts
         .get(offset as usize)
@@ -177,30 +220,61 @@ impl<'a> NormalizedPrototype<'a> {
             .iter()
             .position(|binding| *binding == UpvalueBinding::Outer(slot as u8))
         });
-        Self::build(child, language, inherited)
+        Self::build(child, language, inherited, number)
       })
       .collect::<Result<_>>()?;
     Ok(Self {
-      compiler: CompilerProfile::for_version(f.version()),
+      compiler,
       language,
       environment,
       signature,
       code,
       children,
       locals,
-      constants: &f.constants,
+      constants,
+      original_constants: f.constants.len(),
+      upvalue_kinds: &f.upvalue_kinds,
       bindings: f.bindings.as_deref(),
       first_line: f.first_line,
       last_line: f.last_line,
     })
   }
 
+  // Only these entries participate in name ordering and RK allocation.
+  pub fn constant_pool(&self) -> &[Constant] {
+    &self.constants[..self.original_constants]
+  }
+
+  // The implicit final return keeps the level of the outer block,
+  // including when that return is unreachable in the source.
+  pub fn final_local_count(&self) -> Option<usize> {
+    let (op, base, count, ..) = super::fields(*self.code.last()?);
+    (self.compiler.final_local_count
+      && op == Op::Return
+      && count == 1
+      && base >= self.incoming_registers())
+    .then_some(base)
+  }
+
+  pub fn needs_vararg_name(&self) -> bool {
+    self.signature.varargs==Varargs::VarargTable
+      || (self.signature.varargs==Varargs::VarargSlot && self.code.iter().any(|&word|{
+        matches!(super::fields(word),(Op::GetTable,_,table,..) if table==usize::from(self.signature.parameters))
+      }))
+  }
+
   pub fn incoming_registers(&self) -> usize {
-    usize::from(self.signature.parameters) + usize::from(self.signature.varargs.creates_arg())
+    usize::from(self.signature.parameters)
+      + usize::from(
+        self.signature.varargs.creates_arg() || self.signature.varargs.has_vararg_slot(),
+      )
   }
 
   pub fn argument_slots(&self) -> usize {
-    usize::from(self.signature.parameters) + usize::from(self.signature.varargs.reserves_arg())
+    usize::from(self.signature.parameters)
+      + usize::from(
+        self.signature.varargs.reserves_arg() || self.signature.varargs.has_vararg_slot(),
+      )
   }
 
   pub fn initial_write_base(&self, pc: usize) -> Option<usize> {

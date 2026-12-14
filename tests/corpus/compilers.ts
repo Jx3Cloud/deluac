@@ -3,6 +3,8 @@ export const compilers = {
   "5.1.5": "luac5.1",
   "5.2.4": "luac5.2",
   "5.3.6": "luac5.3",
+  "5.4.9": "luac5.4",
+  "5.5.1": "luac5.5",
 };
 
 export type LuaVersion = keyof typeof compilers;

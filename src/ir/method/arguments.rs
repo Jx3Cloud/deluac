@@ -229,7 +229,7 @@ fn inline_argument(
     let ([Expr::Reg(slot)], [value]) = (to.as_slice(), from.as_slice()) else {
       return None;
     };
-    let inert = numeric_expression(value, numeric, lift.f.constants);
+    let inert = numeric_expression(value, numeric, &lift.f.constants);
     if !crate::simplify::substitute_operand(
       &mut consumer,
       *slot,
@@ -259,7 +259,7 @@ fn numeric_indices(lift: &Lift<'_>, pc: usize) -> Registers {
       if iterator.kind != IteratorKind::Numeric || !iterator.body.contains(&pc) {
         return numeric;
       }
-      let index = iterator.base + 3;
+      let index = iterator.base + lift.f.compiler.loops.numeric_index;
       // FORLOOP supplies a number. A write or an open capture in the body
       // can give that visible register a different value before the call.
       if lift.all_captures.contains(index)

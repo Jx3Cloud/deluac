@@ -393,7 +393,7 @@ end})
 local function pair() return 11, 12 end
 print(WritePair(out, pair), WriteOnce(out, pair))
 local iter, rows, start = ipairs({4, 5})
-print(Scan(iter, print, rows, start, 99))
+print(Scan(iter, print, rows, start, nil, 99))
 print(Build({key = 13}).out[1][1])"#
       ),
       true,

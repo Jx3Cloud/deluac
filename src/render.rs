@@ -367,7 +367,9 @@ impl<'selection> Render<'selection> {
       unread_names,
       cells,
       up,
-      locals: Registers::below(f.signature.parameters as usize),
+      locals: Registers::below(
+        usize::from(f.signature.parameters) + usize::from(f.signature.varargs.has_vararg_slot()),
+      ),
       planned_initializers: Vec::new(),
       nested_closes,
       // Only the 5.1 compiler needs a workaround for interning both
@@ -435,6 +437,11 @@ impl<'selection> Render<'selection> {
             return format!("[{i}] = {{{cell}, 1}}");
           }
           let u = u.name();
+          // A setter would itself be an illegal assignment for a
+          // read-only capture (including Lua 5.5 loop variables).
+          if child.f.upvalue_kinds.get(i).is_some_and(|&kind| kind != 0) {
+            return format!("[{i}] = {{{{ {u} }}, 1}}");
+          }
           let get = format!("function() return {u} end");
           let set = format!("function(__captured) {u} = __captured end");
           format!("[{i}] = H.reference({get}, {set})")
@@ -638,6 +645,10 @@ impl<'selection> Render<'selection> {
 
   fn body(&mut self, n: &Node, s: &Scope, id: &str, level: usize) -> Result<()> {
     let body = n.body.as_ref().context("missing structured body")?;
+    if n.f.code.iter().any(|word| word.op == Op::CheckGlobal) {
+      // Subsequent undeclared globals are otherwise a syntax error.
+      self.line(level, "global *");
+    }
     let mut scope = s.clone();
     if self.choices.is_some() && n.f.compiler.merges_signed_zero {
       scope.signed_zero_literal =
@@ -675,6 +686,9 @@ impl<'selection> Render<'selection> {
     self.declare_locals(&scope, entry, level);
     scope.locals |= entry;
     let mut declarations = lifetime::PendingDeclarations::default();
+    let outer_level = level;
+    let mut level = level;
+    let final_frame = n.f.final_local_count().map(Registers::below);
     let mut statements = body.iter().zip(reads.into_iter().rev()).enumerate();
     while let Some((index, (stmt, read))) = statements.next() {
       if let Some(consumed) = self.write_block_prefix(&body[index..], n, &mut scope, id, level)? {
@@ -719,6 +733,17 @@ impl<'selection> Render<'selection> {
       } else {
         lifetime::DeclarationPlan::new(needed)
       };
+      // The outer block no longer owns these slots at its implicit
+      // return. Recreate the scope for the final staged assignments.
+      if level == outer_level
+        && self.optimization == OptimizationLevel::Roundtrip
+        && plan.slots != Registers::EMPTY
+        && final_frame == Some(declared)
+        && crate::simplify::captures(&body[index..]) & !declared == Registers::EMPTY
+      {
+        self.line(level, "do");
+        level += 1;
+      }
       let inline = n.can_initialize(stmt, plan.slots);
       scope.name_unread_locals(n, plan.slots, read);
       if !inline {
@@ -745,6 +770,9 @@ impl<'selection> Render<'selection> {
         index + 1 < body.len(),
       )?;
       scope.locals |= plan.slots;
+    }
+    if level != outer_level {
+      self.line(outer_level, "end");
     }
     Ok(())
   }
@@ -866,6 +894,34 @@ impl<'selection> Render<'selection> {
     }
     Ok((inner, body))
   }
+  fn iteration_body(
+    &mut self,
+    body: &[Stmt],
+    n: &Node,
+    s: &Scope,
+    id: &str,
+    level: usize,
+    label: Option<usize>,
+  ) -> Result<()> {
+    if let Some(label) = label {
+      // A branch normally flattens trailing local scopes. Keep a
+      // terminal return inside its own block when a label follows.
+      let mut last = body.last();
+      while let Some(Stmt::Locals(_, nested, _)) = last {
+        last = nested.last();
+      }
+      if matches!(last, Some(Stmt::Return { .. })) {
+        self.block_statements(body, n, s, id, level, true)?;
+      } else {
+        self.branch(body, n, s, id, level)?;
+      }
+      self.line(level, &format!("::continue_{label}::"));
+      Ok(())
+    } else {
+      self.block(body, n, s, id, level)
+    }
+  }
+
   fn block(&mut self, b: &[Stmt], n: &Node, s: &Scope, id: &str, level: usize) -> Result<()> {
     if let [statement @ Stmt::Locals(slots, body, end)] = b {
       // Moving declarations down to their first write can leave an
@@ -1743,6 +1799,28 @@ impl<'selection> Render<'selection> {
     let text = match stmt {
       Stmt::Set(lhs, rhs) => {
         let local = local || s.initializes_here(stmt);
+        if lhs.declares_globals {
+          let names = self.values(lhs, n, s, id, d, true)?.join(", ");
+          let values = self.values(rhs, n, s, id, d, true)?.join(", ");
+          self.line(d, &format!("global {names} = {values}"));
+          return Ok(());
+        }
+        if !lhs.attributes.is_empty() {
+          let mut names = self.values(lhs, n, s, id, d, true)?;
+          for (slot, attribute) in &lhs.attributes {
+            let index = lhs
+              .iter()
+              .position(|target| target == &Reg(*slot))
+              .context("missing attributed local")?;
+            names[index].push_str(match attribute {
+              crate::ir::LocalAttribute::Const => " <const>",
+              crate::ir::LocalAttribute::Close => " <close>",
+            });
+          }
+          let values = self.values(rhs, n, s, id, d, true)?.join(", ");
+          self.line(d, &format!("local {} = {values}", names.join(", ")));
+          return Ok(());
+        }
         // A marked arithmetic result has a known temporary, so the
         // assignment planner can emit its scope even without a search.
         let staged = self.optimization == OptimizationLevel::Roundtrip
@@ -1815,6 +1893,7 @@ impl<'selection> Render<'selection> {
       }
       Stmt::Call { expression, .. } => self.expr(expression, n, s, id, d)?,
       Stmt::Break => "break".into(),
+      Stmt::Goto { label, .. } => format!("goto continue_{label}"),
       Stmt::Empty => return Ok(()),
       Stmt::Locals(..) => {
         self.line(d, "do");
@@ -1884,7 +1963,7 @@ impl<'selection> Render<'selection> {
         if let Some(cell) = inner.cells.get(r) {
           self.line(d + 1, &format!("{cell}[1] = {}", s.regs[*r]));
         }
-        self.block(body, n, &inner, id, d + 1)?;
+        self.iteration_body(body, n, &inner, id, d + 1, captures.label)?;
         "end".into()
       }
       Stmt::Each(r, count, iter, body, captures) => {
@@ -1897,7 +1976,7 @@ impl<'selection> Render<'selection> {
             self.line(d + 1, &format!("{cell}[1] = {}", inner.regs[i]));
           }
         }
-        self.block(body, n, &inner, id, d + 1)?;
+        self.iteration_body(body, n, &inner, id, d + 1, captures.label)?;
         "end".into()
       }
       Stmt::Repeat(b, cond, _, test_base) => {
@@ -2042,7 +2121,9 @@ fn reserved_names(n: &Node) -> HashSet<String> {
 }
 fn params(n: &Node, s: &Scope) -> String {
   let mut params = s.regs[..n.f.signature.parameters as usize].to_vec();
-  if n.f.signature.varargs.is_variadic() {
+  if n.f.needs_vararg_name() {
+    params.push(format!("...{}", s.regs[params.len()]));
+  } else if n.f.signature.varargs.is_variadic() {
     params.push("...".into())
   }
   params.join(", ")
@@ -2413,7 +2494,9 @@ end
       )?;
     }
     out.write_all(include_bytes!("source_runtime.lua"))?;
-    if root.f.language.integer_loops {
+    if root.f.language.closing_variables {
+      out.write_all(include_bytes!("source/closing.lua"))?;
+    } else if root.f.language.integer_loops {
       out.write_all(include_bytes!("source/numeric_for.lua"))?;
     }
     writeln!(out, "end\n")?;

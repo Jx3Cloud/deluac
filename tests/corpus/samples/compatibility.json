@@ -5,26 +5,10 @@
     {
       "versions": [],
       "samples": [
-        "bitx32-64/Bit32-54.lua",
-        "bitx32-64/Bit64-54.lua",
-        "bitx32-64/init.lua",
         "fugit2.nvim/lua/fugit2/git2.lua",
         "fugit2.nvim/lua/fugit2/libgit2.lua",
         "fugit2.nvim/lua/fugit2/utils.lua",
         "kong/kong/router/transform.lua",
-        "lua-language-server/script/await.lua",
-        "lua-language-server/script/cli/doc/init.lua",
-        "lua-language-server/script/core/completion/completion.lua",
-        "lua-language-server/script/files.lua",
-        "lua-language-server/script/plugins/ffi/c-parser/ctypes.lua",
-        "lua-language-server/script/plugins/ffi/init.lua",
-        "lua-language-server/script/proto/proto.lua",
-        "lua-language-server/script/provider/build-meta.lua",
-        "lua-language-server/script/provider/diagnostic.lua",
-        "lua-language-server/script/provider/provider.lua",
-        "lua-language-server/script/service/net.lua",
-        "lua-language-server/script/vm/ref.lua",
-        "lua-language-server/script/workspace/workspace.lua",
         "lua-resty-kafka/lib/resty/kafka/request.lua",
         "lua-resty-kafka/lib/resty/kafka/response.lua",
         "lua-resty-mongol/lib/resty/mongol/bson.lua",
@@ -35,7 +19,122 @@
       "versions": [
         "5.1.2",
         "5.1.5",
-        "5.3.6"
+        "5.2.4",
+        "5.3.6",
+        "5.4.9"
+      ],
+      "samples": [
+        "casbin/src/persist/file_adapter/FileAdapter.lua",
+        "casbin/src/persist/file_adapter/FilteredAdapter.lua",
+        "dataframe/dataframe.lua",
+        "expadom/src/expadom/class.lua",
+        "fzfx.nvim/lua/fzfx/cfg/vim_commands.lua",
+        "go.nvim/lua/go/health.lua",
+        "http/http/compat/socket.lua",
+        "java-tools.nvim/lua/java-tools/core/jvms.lua",
+        "java-tools.nvim/lua/java-tools/tools/flyway/schema/migrations.lua",
+        "java-tools.nvim/lua/java-tools/tools/spring/cloud/endpoints.lua",
+        "java-tools.nvim/lua/java-tools/tools/spring/cloud/gateway/routes.lua",
+        "java-tools.nvim/lua/java-tools/tools/spring/initializr/merge.lua",
+        "java-tools.nvim/lua/java-tools/tools/spring/thymeleaf/provider/templates.lua",
+        "jsonschema/lib/jsonschema/store.lua",
+        "kong/kong/db/schema/entities/clustering_data_planes.lua",
+        "kong/kong/dns/client.lua",
+        "kong/kong/pdk/service/response.lua",
+        "kong/kong/plugins/grpc-gateway/deco.lua",
+        "kong/kong/resty/dns/client.lua",
+        "kong/kong/router/traditional.lua",
+        "kong/kong/runloop/balancer/init.lua",
+        "kulala.nvim/lua/kulala/test_helper/stubs.lua",
+        "laura/src/laura/ext/tablex.lua",
+        "lazy.nvim/lua/lazy/pkg/packspec.lua",
+        "ldoc/ldoc/html.lua",
+        "ldoc/ldoc/markdown.lua",
+        "leetcode.nvim/lua/leetcode/parser/plain.lua",
+        "leetcode.nvim/lua/leetcode/theme/init.lua",
+        "ljsonschema/jsonschema/store.lua",
+        "loopserializing/lua/loop/serial/Serializer.lua",
+        "losc/src/losc/lib/struct.lua",
+        "loverocks/loverocks/luarocks.lua",
+        "lua-capnproto/capnp/util.lua",
+        "lua-resty-aws/src/resty/aws/request/signatures/presign.lua",
+        "lua-resty-aws/src/resty/aws/request/signatures/utils.lua",
+        "lua-resty-aws/src/resty/aws/request/signatures/v4.lua",
+        "lua-resty-dns-client/src/resty/dns/client.lua",
+        "lua-resty-http/lib/resty/http.lua",
+        "lua-resty-ljsonschema/src/resty/ljsonschema/store.lua",
+        "luacheck/standards.lua",
+        "luasnip/lua/luasnip/loaders/util.lua",
+        "luasnip/lua/luasnip/util/environ.lua",
+        "lumen/lib/bencode.lua",
+        "lummander/lummander/lummander.lua",
+        "mason.nvim/lua/mason-core/functional/string.lua",
+        "mason.nvim/lua/mason-core/installer/compiler/expr.lua",
+        "mason.nvim/lua/mason-core/installer/linker.lua",
+        "milua/src/milua_utils.lua",
+        "mini.nvim/lua/mini/doc.lua",
+        "mini.nvim/lua/mini/surround.lua",
+        "neo-tree.nvim/lua/neo-tree/command/completion.lua",
+        "neo-tree.nvim/lua/neo-tree/git/parser.lua",
+        "neo-tree.nvim/lua/neo-tree/sources/filesystem/lib/filter_external.lua",
+        "neodev.nvim/lua/neodev/build/mpack.lua",
+        "neogit/lua/neogit/lib/util.lua",
+        "neotest/lua/neotest/lib/xml/internal.lua",
+        "nibiru/lua/nibiru/yaml.lua",
+        "nightfox.nvim/lua/nightfox/util/lightline.lua",
+        "no-neck-pain.nvim/lua/no-neck-pain/main.lua",
+        "nvim-dap-ui/lua/dapui/util.lua",
+        "nvim-snippy/lua/snippy/main.lua",
+        "nvim-snippy/lua/snippy/mapping.lua",
+        "nvim-surround/lua/nvim-surround/config.lua",
+        "obsidian.nvim/lua/obsidian/note.lua",
+        "obsidian.nvim/lua/obsidian/note/link_suggestion.lua",
+        "obsidian.nvim/lua/obsidian/templates.lua",
+        "obsidian.nvim/lua/obsidian/util.lua",
+        "org.nvim/lua/org/agenda/print.lua",
+        "org.nvim/lua/org/capture/expand.lua",
+        "org.nvim/lua/org/export/ascii/layout.lua",
+        "org.nvim/lua/org/export/html/template.lua",
+        "org.nvim/lua/org/extensions/hugo/export.lua",
+        "org.nvim/lua/org/extensions/ics/parser.lua",
+        "org.nvim/lua/org/health/terminal.lua",
+        "org.nvim/lua/org/mobile/edit.lua",
+        "org.nvim/lua/org/parser.lua",
+        "org.nvim/lua/org/preview.lua",
+        "org.nvim/lua/org/table/formula.lua",
+        "org.nvim/lua/org/table/tblfm.lua",
+        "orgmode/lua/orgmode/objects/date.lua",
+        "otter.nvim/lua/otter/lsp/handlers.lua",
+        "overseer.nvim/lua/overseer/config.lua",
+        "overseer.nvim/lua/overseer/util.lua",
+        "penlight/app.lua",
+        "penlight/lapp.lua",
+        "penlight/seq.lua",
+        "penlight/tablex.lua",
+        "plenary.nvim/lua/plenary/json.lua",
+        "plenary.nvim/lua/plenary/scandir.lua",
+        "sailor/src/sailor/page.lua",
+        "snacks.nvim/lua/snacks/meta/init.lua",
+        "snacks.nvim/lua/snacks/picker/preview.lua",
+        "snacks.nvim/lua/snacks/profiler/loc.lua",
+        "snacks.nvim/lua/snacks/scroll.lua",
+        "snacks.nvim/lua/snacks/util/init.lua",
+        "sqlite.lua/lua/sqlite/defs.lua",
+        "sqlite.lua/lua/sqlite/parser.lua",
+        "taskwarrior.nvim/lua/taskwarrior/cmp.lua",
+        "telescope.nvim/lua/telescope/mappings.lua",
+        "trouble.nvim/lua/trouble/command.lua",
+        "trouble.nvim/lua/trouble/config/highlights.lua",
+        "tulip/tulip/xstring.lua"
+      ]
+    },
+    {
+      "versions": [
+        "5.1.2",
+        "5.1.5",
+        "5.3.6",
+        "5.4.9",
+        "5.5.1"
       ],
       "samples": [
         "image.nvim/lua/image/backends/kitty/codes.lua",
@@ -45,7 +144,21 @@
     {
       "versions": [
         "5.2.4",
-        "5.3.6"
+        "5.3.6",
+        "5.4.9"
+      ],
+      "samples": [
+        "avante.nvim/lua/avante/sidebar.lua",
+        "markview.nvim/lua/markview/renderers/typst.lua",
+        "tokyonight.nvim/lua/tokyonight/extra/helix.lua"
+      ]
+    },
+    {
+      "versions": [
+        "5.2.4",
+        "5.3.6",
+        "5.4.9",
+        "5.5.1"
       ],
       "samples": [
         "aerial.nvim/lua/aerial/autocommands.lua",
@@ -65,7 +178,6 @@
         "avante.nvim/lua/avante/path.lua",
         "avante.nvim/lua/avante/providers/claude.lua",
         "avante.nvim/lua/avante/providers/openai.lua",
-        "avante.nvim/lua/avante/sidebar.lua",
         "avante.nvim/lua/avante/suggestion.lua",
         "avante.nvim/lua/avante/utils/init.lua",
         "avante.nvim/lua/avante/utils/lsp.lua",
@@ -225,7 +337,6 @@
         "markview.nvim/lua/markview/renderers/latex.lua",
         "markview.nvim/lua/markview/renderers/markdown.lua",
         "markview.nvim/lua/markview/renderers/markdown/tostring.lua",
-        "markview.nvim/lua/markview/renderers/typst.lua",
         "nightfox.nvim/lua/nightfox/extra/starship.lua",
         "org.nvim/lua/org/babel/langs.lua",
         "org.nvim/lua/org/buffer.lua",
@@ -246,7 +357,6 @@
         "refer.nvim/lua/refer/extras/find_file.lua",
         "sqlite.lua/lua/sqlite/examples/bookmarks.lua",
         "template-text/src/template-text.lua",
-        "tokyonight.nvim/lua/tokyonight/extra/helix.lua",
         "tulip/tulip/pkg/pubsub/pubsub.lua",
         "tulip/tulip/pkg/routes/Mux.lua",
         "tulip/tulip/pkg/validator/init.lua"
@@ -254,7 +364,20 @@
     },
     {
       "versions": [
-        "5.3.6"
+        "5.3.6",
+        "5.4.9"
+      ],
+      "samples": [
+        "lua-language-server/script/plugins/ffi/c-parser/cpp.lua",
+        "lua-language-server/script/vm/operator.lua",
+        "luajls/jls/net-socket.lua"
+      ]
+    },
+    {
+      "versions": [
+        "5.3.6",
+        "5.4.9",
+        "5.5.1"
       ],
       "samples": [
         "base2base/base2base.lua",
@@ -276,12 +399,10 @@
         "lua-language-server/script/lazy-cacher.lua",
         "lua-language-server/script/parser/guide.lua",
         "lua-language-server/script/parser/luadoc.lua",
-        "lua-language-server/script/plugins/ffi/c-parser/cpp.lua",
         "lua-language-server/script/proto/define.lua",
         "lua-language-server/script/string-merger.lua",
         "lua-language-server/script/utility.lua",
         "lua-language-server/script/vm/compiler.lua",
-        "lua-language-server/script/vm/operator.lua",
         "lua-linq/linq/predicates.lua",
         "lua-messagepack-lua53/src5.3/MessagePack.lua",
         "lua-mqtt/src/mqtt311.lua",
@@ -289,7 +410,6 @@
         "luacheck/vendor/sha1/lua53_ops.lua",
         "luajls/jls/io/File.lua",
         "luajls/jls/lang/sys-luv.lua",
-        "luajls/jls/net-socket.lua",
         "luajls/jls/net/http/HttpClient.lua",
         "luajls/jls/net/http/ws.lua",
         "luajls/jls/net/mqtt.lua",
@@ -306,6 +426,30 @@
         "luaposix/lib/posix/_bitwise.lua",
         "mason.nvim/lua/mason-vendor/zzlib/inflate-bwo.lua",
         "tulip/tulip/crypto.lua"
+      ]
+    },
+    {
+      "versions": [
+        "5.4.9",
+        "5.5.1"
+      ],
+      "samples": [
+        "bitx32-64/Bit32-54.lua",
+        "bitx32-64/Bit64-54.lua",
+        "bitx32-64/init.lua",
+        "lua-language-server/script/await.lua",
+        "lua-language-server/script/cli/doc/init.lua",
+        "lua-language-server/script/core/completion/completion.lua",
+        "lua-language-server/script/files.lua",
+        "lua-language-server/script/plugins/ffi/c-parser/ctypes.lua",
+        "lua-language-server/script/plugins/ffi/init.lua",
+        "lua-language-server/script/proto/proto.lua",
+        "lua-language-server/script/provider/build-meta.lua",
+        "lua-language-server/script/provider/diagnostic.lua",
+        "lua-language-server/script/provider/provider.lua",
+        "lua-language-server/script/service/net.lua",
+        "lua-language-server/script/vm/ref.lua",
+        "lua-language-server/script/workspace/workspace.lua"
       ]
     }
   ]

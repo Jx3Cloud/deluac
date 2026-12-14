@@ -129,7 +129,7 @@ fn captured_method_setup(body: &[Stmt], captured: Live, used: Live) -> Option<us
 // A private local captured by an arm at function exit cannot remain open in a sibling.
 pub(crate) struct ScopeTerminalCaptures<'a> {
   pub incoming: Live,
-  pub constants: &'a [Constant],
+  pub function: &'a crate::bytecode::NormalizedPrototype<'a>,
   pub optimization: OptimizationLevel,
   pub revisit_nested: bool,
   pub closing_base: Option<usize>,
@@ -196,7 +196,7 @@ fn scope_terminal_arm(
   scope: &ScopeTerminalCaptures<'_>,
 ) -> Live {
   let ScopeTerminalCaptures {
-    constants,
+    function,
     optimization,
     closing_base,
     ..
@@ -261,11 +261,11 @@ fn scope_terminal_arm(
   } else {
     incoming
   };
-  fold_terminal_call_setups(arm, incoming, captured, constants, optimization);
+  fold_terminal_call_setups(arm, incoming, captured, function, optimization);
   capture_prefix::FoldPrivateCaptureSetup {
     incoming: prepare_incoming,
     captured,
-    constants,
+    constants: function.constant_pool(),
     optimization,
   }
   .apply(arm);
@@ -283,7 +283,7 @@ fn fold_terminal_call_setups(
   arm: &mut Vec<Stmt>,
   incoming: Live,
   captured: Live,
-  constants: &[Constant],
+  function: &crate::bytecode::NormalizedPrototype<'_>,
   optimization: OptimizationLevel,
 ) {
   let mut used = incoming | before(arm, Live::EMPTY, Live::ALL);
@@ -303,7 +303,7 @@ fn fold_terminal_call_setups(
       let mut setup = arm.drain(index..index + length).collect();
       block(
         &mut setup,
-        constants,
+        function,
         Live::EMPTY,
         used,
         optimization,
@@ -454,6 +454,7 @@ fn discard_unused_return_joins(body: &mut Vec<Stmt>) {
 #[derive(Clone, Copy)]
 struct IterationScope {
   reserved: Live,
+  shared_close: Live,
   on_break: Live,
 }
 
@@ -625,6 +626,7 @@ fn scope_iteration(
 ) -> Live {
   let scope = IterationScope {
     reserved: Live::below(first_body_local),
+    shared_close: slots.shared_close,
     // When an enclosing iteration has unknown live values, the bytecode
     // exit still shows which slots an early break can carry out.
     on_break: after & slots.live_at_exit,
@@ -787,7 +789,7 @@ pub(super) fn preserves_declaration_frame(
       // a nested capture. That edge never reaches the later declaration.
       *slots & locals == Live::EMPTY && (*base >= end || matches!(kind, CloseKind::Break(_)))
     }
-    Stmt::Break | Stmt::Empty => true,
+    Stmt::Break | Stmt::Goto { .. } | Stmt::Empty => true,
   }
 }
 
@@ -1140,6 +1142,7 @@ fn iteration_breaks_match(
   body: &[Stmt],
   slots: Live,
   captured: &mut Live,
+  shared_close: Live,
   occupied_at: &dyn Fn(usize) -> Live,
 ) -> bool {
   let mut preceding_close = (Live::EMPTY, Live::EMPTY);
@@ -1149,15 +1152,16 @@ fn iteration_breaks_match(
     match stmt {
       Stmt::Break => {
         let (lexical, physical) = preceding_close;
-        if lexical & *captured != *captured || (*captured == Live::EMPTY && physical != Live::EMPTY)
+        if (lexical | shared_close) & *captured != *captured
+          || (*captured == Live::EMPTY && physical != Live::EMPTY)
         {
           return false;
         }
       }
       Stmt::If(test, yes, no) => {
         *captured |= expression_captures(test) & slots;
-        if !iteration_breaks_match(yes, slots, captured, &nested_occupied)
-          || !iteration_breaks_match(no, slots, captured, &nested_occupied)
+        if !iteration_breaks_match(yes, slots, captured, shared_close, &nested_occupied)
+          || !iteration_breaks_match(no, slots, captured, shared_close, &nested_occupied)
         {
           return false;
         }
@@ -1165,11 +1169,11 @@ fn iteration_breaks_match(
       Stmt::ElseIf(arms, tail) => {
         for (test, arm) in arms {
           *captured |= expression_captures(test) & slots;
-          if !iteration_breaks_match(arm, slots, captured, &nested_occupied) {
+          if !iteration_breaks_match(arm, slots, captured, shared_close, &nested_occupied) {
             return false;
           }
         }
-        if !iteration_breaks_match(tail, slots, captured, &nested_occupied) {
+        if !iteration_breaks_match(tail, slots, captured, shared_close, &nested_occupied) {
           return false;
         }
       }
@@ -1177,7 +1181,13 @@ fn iteration_breaks_match(
         // An earlier nested scope can use a slot before the enclosing
         // declaration for that slot begins.
         if *locals & (occupied | *captured) != Live::EMPTY
-          || !iteration_breaks_match(body, slots & !*locals, captured, &nested_occupied)
+          || !iteration_breaks_match(
+            body,
+            slots & !*locals,
+            captured,
+            shared_close,
+            &nested_occupied,
+          )
         {
           return false;
         }
@@ -1682,7 +1692,11 @@ fn analyze_close_scope(
             .fold(Live::EMPTY, |active, bindings| active | *bindings)
         })
     };
-    iteration_breaks_match(&prefix[start..], slots, &mut captured, &occupied_at)
+    let shared = match position {
+      ClosePosition::Iteration(scope) => scope.shared_close,
+      _ => Live::EMPTY,
+    };
+    iteration_breaks_match(&prefix[start..], slots, &mut captured, shared, &occupied_at)
   } else {
     !crate::ir::has_free_break(&prefix[start..])
   };
@@ -1982,7 +1996,7 @@ pub(super) fn scope_reused_loop_slots(body: &mut Vec<Stmt>, occupied: Live) {
     .iter()
     .enumerate()
     .filter_map(|(index, stmt)| match stmt {
-      Stmt::For(first, ..) | Stmt::Each(first, ..) => Some((index, first.checked_sub(3)?)),
+      Stmt::For(.., frame) | Stmt::Each(.., frame) => Some((index, frame.base)),
       _ => None,
     })
     .collect();

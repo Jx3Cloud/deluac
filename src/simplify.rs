@@ -91,6 +91,9 @@ impl Transform<&mut [Stmt]> for PropagateInitialNil {
 }
 
 struct Simplification<'a> {
+  // Only a full block has comparisons. Standalone operand and
+  // constructor folds do not need the compiler's comparison policy.
+  ordered_rk: bool,
   constants: &'a [Constant],
   cells: Live,
   parameters: Live,
@@ -111,6 +114,7 @@ impl<'a> Simplification<'a> {
     optimization: OptimizationLevel,
   ) -> Self {
     Self {
+      ordered_rk: false,
       constants,
       cells,
       parameters,
@@ -127,14 +131,16 @@ impl<'a> Simplification<'a> {
 
 pub fn block(
   body: &mut Vec<Stmt>,
-  constants: &[Constant],
+  function: &crate::bytecode::NormalizedPrototype<'_>,
   cells: Live,
   parameters: Live,
   optimization: OptimizationLevel,
   try_terminal_assignments: bool,
   try_register_lifetimes: bool,
 ) {
+  let constants = function.constant_pool();
   let settings = Simplification {
+    ordered_rk: function.compiler.ordered_rk,
     try_terminal_assignments,
     try_register_lifetimes,
     ..Simplification::new(constants, cells, parameters, optimization)

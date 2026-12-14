@@ -1,4 +1,4 @@
-use crate::bytecode::{decode_words, Argument, Op};
+use crate::bytecode::{wire_instructions, Argument};
 use crate::func::{Chunk, Constant, Function, Layout, UpvalueBinding};
 use anyhow::{ensure, Context, Result};
 use std::io::Write;
@@ -113,7 +113,11 @@ pub fn listing(chunk: &Chunk, line: Option<u64>, out: &mut impl Write) -> Result
             .upvalues
             .get(i)
             .map_or_else(String::new, |name| format!(" {}", quoted(name)));
-          writeln!(out, "  U{i} <- {from}{name}")?;
+          write!(out, "  U{i} <- {from}{name}")?;
+          if let Some(kind) = f.upvalue_kinds.get(i) {
+            write!(out, " kind={kind}")?;
+          }
+          writeln!(out)?;
         }
       } else {
         for (i, name) in f.upvalues.iter().enumerate() {
@@ -123,28 +127,27 @@ pub fn listing(chunk: &Chunk, line: Option<u64>, out: &mut impl Write) -> Result
       for (name, start, end) in &f.locals {
         writeln!(out, "  local {} {start}..{end}", quoted(name))?;
       }
-      for (pc, word) in decode_words(f)
+      for (pc, word) in wire_instructions(f)
         .with_context(|| format!("decode instructions in {id}"))?
         .into_iter()
         .enumerate()
       {
-        if word.op == Op::Block {
-          writeln!(
-            out,
-            "{pc:6}    BLOCK      {}",
-            word.extra().context("missing block offset")?
-          )?;
+        if let ("BLOCK", Argument::Immediate(offset)) = (word.name, word.arguments[0]) {
+          writeln!(out, "{pc:6}    BLOCK      {}", offset)?;
           continue;
         }
         let source = f.lines.get(pc).map(u64::to_string).unwrap_or_default();
-        write!(out, "{pc:6} [{source}] {:10}", word.op.mnemonic())?;
-        for argument in word.arguments() {
+        write!(out, "{pc:6} [{source}] {:10}", word.name)?;
+        for argument in word.arguments {
           match argument {
             Argument::Register(r) => write!(out, " R{r}")?,
-            Argument::Constant(k) if word.op == Op::ExtraConstant => write!(out, " {k}")?,
+            Argument::Constant(k) if word.name == "EXTRAARG" => write!(out, " {k}")?,
             Argument::Constant(k) => write!(out, " K{k}")?,
             Argument::Upvalue(u) => write!(out, " U{u}")?,
             Argument::Immediate(n) => write!(out, " {n}")?,
+            Argument::Signed(n) => write!(out, " {n}")?,
+            Argument::Flag(true) => write!(out, " k")?,
+            Argument::Flag(false) => {}
             Argument::Prototype(i) => write!(out, " {id}.{i}")?,
             Argument::Offset(distance) => write!(out, " -> {}", pc as isize + 1 + distance)?,
             Argument::CloseFrom(r) => write!(out, " close R{r}")?,

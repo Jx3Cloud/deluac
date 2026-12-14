@@ -52,8 +52,12 @@ pub(super) fn through(stmt: &Stmt, after: Live, on_break: Live) -> Live {
       Reg(r) | RetainedLocal(r) => m & !bit(*r),
       _ => m,
     }),
+    Stmt::Return {
+      site: Some(site), ..
+    } => site.reserved,
     Stmt::Return { .. } => Live::EMPTY,
     Stmt::Break => on_break,
+    Stmt::Goto { live, .. } => *live,
     Stmt::If(_, yes, no) => before(yes, after, on_break) | before(no, after, on_break),
     Stmt::ElseIf(arms, tail) => {
       let mut live = before(tail, after, on_break);
@@ -140,8 +144,11 @@ pub(super) fn live_in(stmt: &Stmt, after: Live, on_break: Live) -> Live {
       Stmt::ElseIf(arms, _) => arms[0].0.reads(),
       Stmt::List(r, _, v) => bit(*r) | reads(v),
       Stmt::Close { slots, .. } => *slots,
-      Stmt::Break | Stmt::Empty | Stmt::Locals(..) | Stmt::While(..) | Stmt::Repeat(..) => {
-        Live::EMPTY
-      }
+      Stmt::Break
+      | Stmt::Goto { .. }
+      | Stmt::Empty
+      | Stmt::Locals(..)
+      | Stmt::While(..)
+      | Stmt::Repeat(..) => Live::EMPTY,
     }
 }

@@ -2,7 +2,7 @@
 
 use super::{Chunk, Constant, Function, UpvalueBinding};
 use crate::bytecode::{
-  decode_words, fields, Argument, BlockInstruction, Capture, ClosureBindings, Exit,
+  fields, wire_instructions, Argument, BlockInstruction, Capture, ClosureBindings, Exit,
   InstructionGraph, NormalizedCode, Operation, Word,
 };
 
@@ -15,6 +15,7 @@ impl Chunk {
   pub fn matches_after_resolving_references(&self, other: &Self) -> bool {
     self.version() == other.version()
       && self.main.bindings == other.main.bindings
+      && self.main.upvalue_kinds == other.main.upvalue_kinds
       && self.layout.same_number_model(other.layout)
       && match_prototype(&self.main, &other.main, &identity_bindings(&self.main)).is_some()
   }
@@ -44,10 +45,10 @@ fn match_prototype(left: &Function, right: &Function, upvalues: &[usize]) -> Opt
   let mut child_maps = vec![None; left.children.len()];
   if left.version().has_bindings() {
     // Compare the original word positions, before expanding jumps and closures.
-    let a = decode_words(left).ok()?;
-    let b = decode_words(right).ok()?;
-    for (&a, &b) in a.iter().zip(&b) {
-      if !references.matches_word(a, b) {
+    let a = wire_instructions(left).ok()?;
+    let b = wire_instructions(right).ok()?;
+    for (a, b) in a.iter().zip(&b) {
+      if a.name != b.name || !references.matches_arguments(a.arguments, b.arguments) {
         return None;
       }
     }
@@ -57,15 +58,22 @@ fn match_prototype(left: &Function, right: &Function, upvalues: &[usize]) -> Opt
       .zip(&right.children)
       .zip(&mut child_maps)
     {
-      let captures = |child: &Function, slots: &[usize]| -> Option<Vec<Capture>> {
+      let captures = |child: &Function, slots: &[usize]| -> Option<Vec<(Capture, u8)>> {
         child
           .bindings
           .as_ref()?
           .iter()
-          .map(|binding| match *binding {
-            UpvalueBinding::Stack(r) if r < left.signature[3] => Some(Capture::Local(r.into())),
-            UpvalueBinding::Outer(i) => Some(Capture::Up(*slots.get(usize::from(i))?)),
-            _ => None,
+          .enumerate()
+          .map(|(index, binding)| {
+            let capture = match *binding {
+              UpvalueBinding::Stack(r) if r < left.signature[3] => Capture::Local(r.into()),
+              UpvalueBinding::Outer(i) => Capture::Up(*slots.get(usize::from(i))?),
+              _ => return None,
+            };
+            Some((
+              capture,
+              child.upvalue_kinds.get(index).copied().unwrap_or(0),
+            ))
           })
           .collect()
       };
@@ -213,15 +221,15 @@ impl References<'_> {
     if left.op != right.op {
       return false;
     }
-    left
-      .arguments()
-      .into_iter()
-      .zip(right.arguments())
-      .all(|(a, b)| match (a, b) {
-        (Argument::Constant(i), Argument::Constant(j)) => self.constant(i, j),
-        (Argument::Upvalue(i), Argument::Upvalue(j)) => self.upvalues.get(i) == Some(&j),
-        _ => a == b,
-      })
+    self.matches_arguments(left.arguments(), right.arguments())
+  }
+
+  fn matches_arguments<const N: usize>(&self, left: [Argument; N], right: [Argument; N]) -> bool {
+    left.into_iter().zip(right).all(|(a, b)| match (a, b) {
+      (Argument::Constant(i), Argument::Constant(j)) => self.constant(i, j),
+      (Argument::Upvalue(i), Argument::Upvalue(j)) => self.upvalues.get(i) == Some(&j),
+      _ => a == b,
+    })
   }
 
   fn constant(&self, left: usize, right: usize) -> bool {

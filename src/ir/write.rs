@@ -7,10 +7,18 @@ use std::ops::{Deref, Range};
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LocalAttribute {
+  Const,
+  Close,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct AssignmentTargets {
   expressions: Vec<Expr>,
   origin: Option<WriteOrigin>,
+  pub attributes: Vec<(usize, LocalAttribute)>,
+  pub declares_globals: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -24,6 +32,8 @@ pub(super) struct WriteOrigin {
 impl PartialEq for AssignmentTargets {
   fn eq(&self, other: &Self) -> bool {
     self.expressions == other.expressions
+      && self.attributes == other.attributes
+      && self.declares_globals == other.declares_globals
   }
 }
 
@@ -36,6 +46,13 @@ impl Deref for AssignmentTargets {
 }
 
 impl AssignmentTargets {
+  pub fn closing_slot(&self) -> Option<usize> {
+    self
+      .attributes
+      .iter()
+      .find_map(|&(slot, attr)| (attr == LocalAttribute::Close).then_some(slot))
+  }
+
   pub fn as_slice(&self) -> &[Expr] {
     &self.expressions
   }
@@ -104,6 +121,8 @@ impl Stmt {
       AssignmentTargets {
         expressions: targets,
         origin: None,
+        attributes: Vec::new(),
+        declares_globals: false,
       },
       values,
     )

@@ -26,9 +26,9 @@ function H.results(s, first, count, ...)
   end
   for i = 1, count do s.r[first+i-1] = select(i, ...) end
 end
-function H.list(s, first, count, block)
+function H.list(s, first, count, offset)
   if count == 0 then count = s.top - first - 1 end
-  for i = 1, count do rawset(s.r[first], (block-1)*50+i, s.r[first+i]) end
+  for i = 1, count do rawset(s.r[first], offset+i, s.r[first+i]) end
 end
 function H.closure(id, up, env)
   local prototype = functions[id](up)
@@ -42,6 +42,11 @@ function H.closure(id, up, env)
     for i = 1, extra.n do extra[i] = args[params+i] end
     if prototype.legacy_arg then r[params] = extra end
     local s = { r=r, up=up, open={}, top=0, varargs=extra }
+    if H.execute then
+      local _, tail, values, tailcall = H.execute(prototype, s, 0, -1)
+      if tailcall then return tail(unpack(values, 1, values.n)) end
+      return unpack(values, 1, values.n)
+    end
     local pc = 0
     while pc do
       local tail, values, tailcall

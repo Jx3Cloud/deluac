@@ -32,8 +32,9 @@ impl Differences {
     same_number_model: bool,
     path: &mut Vec<usize>,
   ) {
-    let signature_changed =
-      original.signature != recompiled.signature || original.bindings != recompiled.bindings;
+    let signature_changed = original.signature != recompiled.signature
+      || original.bindings != recompiled.bindings
+      || original.upvalue_kinds != recompiled.upvalue_kinds;
     let code_changed = original.code != recompiled.code;
     let constants_changed = original.constants != recompiled.constants;
     let children_changed = original.children.len() != recompiled.children.len();
@@ -63,7 +64,13 @@ impl Differences {
           "boolean_coercion_only": boolean_coercion_only,
         });
         if let (Some(left), Some(right)) = (&original.bindings, &recompiled.bindings) {
-          detail["binding_index"] = json!(first_difference(left, right));
+          detail["binding_index"] = json!(first_difference(left, right)
+            .into_iter()
+            .chain(first_difference(
+              &original.upvalue_kinds,
+              &recompiled.upvalue_kinds
+            ))
+            .min());
         }
         prototypes.push(detail);
       }

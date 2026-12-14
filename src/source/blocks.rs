@@ -196,7 +196,24 @@ impl BlockRenderer<'_> {
           destination + 1
         )
       }
-      Operation::Jump => format!("return {}", dest()?),
+      Operation::Jump => {
+        let target = dest()?;
+        if let crate::bytecode::JumpKind::PrepareIterator(base) = self.function.code[pc].jump_kind {
+          let base = usize::from(base);
+          let control = base + self.function.compiler.loops.iterator_control();
+          let close = base + 3;
+          if control == close {
+            // Lua 5.5 reuses the control variable for the first result.
+            // Keep the closing value below it across iteration closes.
+            let slot = base + 2;
+            format!("r[{slot}], r[{control}] = r[{control}], r[{slot}]\n    return {target}, nil, nil, nil, {slot}")
+          } else {
+            format!("return {target}, nil, nil, nil, {close}")
+          }
+        } else {
+          format!("return {target}")
+        }
+      }
       Operation::Test(test) => {
         let (taken, skipped) = branch()?;
         match test {
@@ -228,6 +245,12 @@ impl BlockRenderer<'_> {
           }
         }
       }
+      Operation::ForPrepare(base) if self.function.language.closing_variables => {
+        let limit = base + 1;
+        let step = base + 2;
+        let target = dest()?;
+        format!("r[{base}] = H.numbers(r[{base}], r[{limit}], r[{step}])\n    return {target}")
+      }
       Operation::ForPrepare(base) if self.function.language.integer_loops => {
         let limit = base + 1;
         let step = base + 2;
@@ -239,6 +262,11 @@ impl BlockRenderer<'_> {
         let target = dest()?;
         format!("for i = {base}, {step} do r[i] = H.assert(H.tonumber(r[i]), \"numeric for operand\") end\n    r[{base}] = r[{base}] - r[{step}]\n    return {target}")
       }
+      Operation::ForStep(base) if self.function.language.closing_variables => {
+        let variable = base + self.function.compiler.loops.numeric_index;
+        let (taken, skipped) = branch()?;
+        format!("local index = r[{base}]()\n    if index ~= nil then r[{variable}] = index return {taken} end\n    return {skipped}")
+      }
       Operation::ForStep(base) => {
         let limit = base + 1;
         let step = base + 2;
@@ -249,8 +277,8 @@ impl BlockRenderer<'_> {
       }
       Operation::IteratorStep { base, results } => {
         let state = base + 1;
-        let control = base + 2;
-        let first = base + 3;
+        let control = base + self.function.compiler.loops.iterator_control();
+        let first = base + self.function.compiler.loops.generic_index;
         let (taken, skipped) = branch()?;
         format!("H.results(s, {first}, {results}, r[{base}](r[{state}], r[{control}]))\n    if r[{first}] ~= nil then r[{control}] = r[{first}] return {taken} end\n    return {skipped}")
       }
@@ -296,15 +324,31 @@ impl BlockRenderer<'_> {
       }
       Operation::List(ListBatch {
         table,
-        block,
+        offset,
         values,
       }) => {
         let count = match values.count {
           Arity::Open => 0,
           Arity::Fixed(count) => count,
         };
-        format!("H.list(s, {table}, {count}, {block})")
+        format!("H.list(s, {table}, {count}, {offset})")
       }
+      Operation::ToClose(r) => format!("return {}, nil, nil, nil, {r}", instruction.end),
+      Operation::CheckGlobal(r, key) => {
+        let message = if let Some(index) = key.checked_sub(1) {
+          format!(
+            "\"global '\" .. {} .. \"' already defined\"",
+            self.constant(index)?
+          )
+        } else {
+          "\"global '?' already defined\"".into()
+        };
+        format!("H.assert(r[{r}] == nil, {message})")
+      }
+      Operation::Close(first) if self.function.language.closing_variables => format!(
+        "H.close(s, {first})\n    return {}, nil, nil, nil, nil, {first}",
+        instruction.end
+      ),
       Operation::Close(first) => format!("H.close(s, {first})"),
       Operation::Closure {
         target,
@@ -346,6 +390,14 @@ impl BlockRenderer<'_> {
       let instruction = instruction
         .map_err(|error| anyhow::anyhow!("{error} in {} starting at {start}", self.id))?;
       exit = instruction.exit;
+      if self.function.language.closing_variables
+        && matches!(
+          instruction.operation,
+          Operation::ToClose(_) | Operation::Close(_)
+        )
+      {
+        exit = Exit::Jump(instruction.end);
+      }
       writeln!(out, "    {}", self.operation(instruction)?)?;
     }
     if exit == Exit::Next {
@@ -373,7 +425,7 @@ pub(crate) fn prototype(
     out,
     "functions[\"{id}\"] = function()\n  local code = {{params={}, legacy_arg={}}}",
     f.signature.parameters,
-    f.signature.varargs.creates_arg()
+    f.signature.varargs.creates_arg() || f.signature.varargs.has_vararg_slot()
   )?;
   let renderer = BlockRenderer {
     function: f,
@@ -388,7 +440,12 @@ pub(crate) fn prototype(
   let mut starts = graph.block_boundaries();
   // Keep long straight-line runs within Lua's compiler jump limits.
   let mut last_boundary = 0;
-  for (pc, _) in graph.iter() {
+  for (pc, ins) in graph.iter() {
+    if f.language.closing_variables
+      && matches!(ins.operation, Operation::ToClose(_) | Operation::Close(_))
+    {
+      starts.insert(ins.end);
+    }
     if pc - last_boundary >= 128 {
       starts.insert(pc);
       last_boundary = pc;

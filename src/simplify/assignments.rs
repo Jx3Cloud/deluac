@@ -389,7 +389,7 @@ fn staged_local_field_pair(
     return None;
   };
   let reuses_slot = match (first, following.last()) {
-    (Nil, Some((Stmt::Each(index, ..), _))) => index.checked_sub(3) == Some(*slot),
+    (Nil, Some((Stmt::Each(.., frame), _))) => frame.base == *slot,
     // A call returning into this slot declares a new local here. A call
     // with no result leaves the lifetime of a later write ambiguous.
     (Nil, Some((Stmt::Set(_, from), _))) => {
@@ -542,7 +542,8 @@ pub(crate) fn assignment_constants_in_order(
 ) -> bool {
   fn visit(expr: &Expr, constants: &[Constant], check: &mut impl FnMut(usize) -> bool) -> bool {
     match expr {
-      K(index) | Global(index) => check(*index),
+      // Synthetic immediate operands do not intern a pool entry.
+      K(index) | Global(index) => *index >= constants.len() || check(*index),
       Field(table, key) | Binary(_, table, key, _) => {
         visit(table, constants, check) && visit(key, constants, check)
       }
@@ -1266,9 +1267,7 @@ fn staged_indexed_assignment(
   let reuses = |slot| {
     following_call_at(following, slot)
       || match following.last() {
-        Some((Stmt::For(first, ..) | Stmt::Each(first, ..), _)) => {
-          first.checked_sub(3) == Some(slot)
-        }
+        Some((Stmt::For(.., frame) | Stmt::Each(.., frame), _)) => frame.base == slot,
         Some((Stmt::If(test, ..), _)) => guard_call_at(test, slot),
         Some((
           Stmt::Return {
@@ -1427,10 +1426,10 @@ fn staged_field_assignment(
   let (producer, values) = staged_call_values(&body[..body.len() - count], base, count)?;
   let occupied = live | reads(&values);
   // The next call can reuse the first result slot. A table declaration there
-  // followed by the loop's three hidden controls also rules out reserved result locals.
+  // followed by the loop's hidden controls also rules out reserved result locals.
   let reused_for_loop = matches!(following,
-    [.., (Stmt::For(index, ..) | Stmt::Each(index, ..), _), (next, _)]
-      if next.table_destination() == Some(base) && index.checked_sub(3) == Some(base + 1));
+    [.., (Stmt::For(.., frame) | Stmt::Each(.., frame), _), (next, _)]
+      if next.table_destination() == Some(base) && frame.base == base + 1);
   // Multiple return values and returned calls occupy temporary slots.
   // A single returned local can still refer directly to a reserved slot.
   let reused_for_return = matches!(following.last(),

@@ -12,7 +12,7 @@ use deluac::{func::Chunk, listing::listing};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
-/// Disassemble a Lua 5.1, 5.2 or 5.3 chunk or reconstruct source from local scripts.
+/// Disassemble a Lua 5.1 through 5.5 chunk or reconstruct source from local scripts.
 #[derive(Parser)]
 #[command(version)]
 #[command(group(clap::ArgGroup::new("reconstruction").args(["source", "roundtrip"])))]

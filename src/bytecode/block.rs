@@ -41,15 +41,11 @@ pub(crate) struct Values {
 #[derive(Clone, Copy)]
 pub(crate) struct ListBatch {
   pub table: usize,
-  pub block: usize,
+  pub offset: usize,
   pub values: Values,
 }
 
 impl ListBatch {
-  pub fn offset(self) -> Option<usize> {
-    self.block.checked_sub(1)?.checked_mul(FIELDS_PER_SETLIST)
-  }
-
   pub fn reads_fixed_operand(self, register: usize) -> bool {
     match self.values.count {
       Arity::Fixed(count) => (self.values.first..self.values.first + count).contains(&register),
@@ -99,6 +95,8 @@ pub(crate) enum Operation<'a> {
   },
   List(ListBatch),
   Close(usize),
+  ToClose(usize),
+  CheckGlobal(usize, usize),
   Closure {
     target: usize,
     prototype: usize,
@@ -383,6 +381,8 @@ impl BlockInstruction<'_> {
       } => register(destination + 1) && register(receiver) && operand(key),
       Operation::NewTable { target, .. }
       | Operation::Close(target)
+      | Operation::ToClose(target)
+      | Operation::CheckGlobal(target, _)
       | Operation::Closure { target, .. } => register(target),
       Operation::Jump => true,
       Operation::Test(Test::Compare { left, right, .. }) => operand(left) && operand(right),
@@ -503,12 +503,12 @@ impl<'a> InstructionGraph<'a> {
   }
 }
 
-pub(super) fn decode(
-  code: &[Word],
+pub(super) fn decode<'a>(
+  code: &'a super::NormalizedCode<'_>,
   pc: usize,
   end: usize,
   (op, a, b, c, bx): Fields,
-) -> Option<(Operation<'_>, Exit)> {
+) -> Option<(Operation<'a>, Exit)> {
   let arguments = || Values {
     first: a + 1,
     count: Arity::biased(b),
@@ -554,10 +554,18 @@ pub(super) fn decode(
     }),
     Op::NewTable => Operation::NewTable {
       target: a,
-      // NEWTABLE's C operand uses Lua's floating-byte size encoding.
-      record_capacity: match c >> 3 {
-        0 => c as u64,
-        exponent => (1u64 << (exponent - 1)).saturating_mul((8 + (c & 7)) as u64),
+      // A logarithmic hash size replaced the floating byte in Lua 5.4.
+      record_capacity: if code.compiler.tables.uses_offsets() {
+        if c == 0 {
+          0
+        } else {
+          1u64 << (c - 1)
+        }
+      } else {
+        match c >> 3 {
+          0 => c as u64,
+          exponent => (1u64 << (exponent - 1)).saturating_mul((8 + (c & 7)) as u64),
+        }
       },
     },
     Op::Method => Operation::Method {
@@ -623,13 +631,20 @@ pub(super) fn decode(
     },
     Op::SetList => Operation::List(ListBatch {
       table: a,
-      block: if c == 0 { code[pc + 1].extra()? } else { c },
+      offset: if code.compiler.tables.uses_offsets() {
+        c.checked_sub(1)?
+      } else {
+        let block = if c == 0 { code[pc + 1].extra()? } else { c };
+        block.checked_sub(1)?.checked_mul(FIELDS_PER_SETLIST)?
+      },
       values: Values {
         first: a + 1,
         count: Arity::list(b),
       },
     }),
     Op::Close => Operation::Close(a),
+    Op::Tbc => Operation::ToClose(a),
+    Op::CheckGlobal => Operation::CheckGlobal(a, b),
     Op::Closure => Operation::Closure {
       target: a,
       prototype: bx,

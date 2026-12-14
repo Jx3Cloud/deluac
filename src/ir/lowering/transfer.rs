@@ -42,6 +42,7 @@ impl<'code> Transform<(GroupInput<'_, 'code>, ScheduledInstruction<'code>)>
             return Some(Boundary::Continue(continuation));
           }
           JumpStep::Break => (Stmt::Break, instruction.end),
+          JumpStep::Goto(statement) => (statement, instruction.end),
         }
       }
       Operation::Test(_) | Operation::TestSet(_) => {

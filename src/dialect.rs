@@ -45,8 +45,60 @@ pub(crate) struct CompilerProfile {
   pub closes: CloseMode,
   pub breaks: BreakMode,
   pub rk: RkPolicy,
+  /// Ordered comparisons can use a constant-pool operand directly.
+  pub ordered_rk: bool,
   pub may_jump_on_true_literal: bool,
   pub merges_signed_zero: bool,
+  pub loops: LoopLayout,
+  pub tables: TableLayout,
+  pub final_local_count: bool,
+  pub computed_upvalue_keys: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TableLayout {
+  Blocks,
+  Offsets,
+  Adaptive,
+}
+
+impl TableLayout {
+  pub fn uses_offsets(self) -> bool {
+    self != Self::Blocks
+  }
+
+  // Lua 5.5 bases a constructor's batch size on the registers left
+  // after allocating its table. Nested tables have independent limits.
+  pub fn batch_size(self, table: usize) -> usize {
+    if self == Self::Adaptive {
+      match 255usize.saturating_sub(table + 1) {
+        free @ 160.. => free / 5,
+        80.. => 10,
+        _ => 1,
+      }
+    } else {
+      crate::bytecode::FIELDS_PER_SETLIST
+    }
+  }
+}
+
+/// The inputs to a generic loop and its first visible variable can
+/// overlap. Lua 5.5 swaps the initial control and the closing variable.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LoopLayout {
+  pub numeric_index: usize,
+  pub generic_index: usize,
+  pub generic_inputs: usize,
+}
+
+impl LoopLayout {
+  pub fn iterator_control(self) -> usize {
+    if self.generic_index < self.generic_inputs {
+      3
+    } else {
+      2
+    }
+  }
 }
 
 impl CompilerProfile {
@@ -57,8 +109,17 @@ impl CompilerProfile {
       closes: CloseMode::Jump,
       breaks: BreakMode::DirectBranch,
       rk: RkPolicy::ReuseNumbers,
+      ordered_rk: true,
       may_jump_on_true_literal: false,
       merges_signed_zero: false,
+      loops: LoopLayout {
+        numeric_index: 3,
+        generic_index: 3,
+        generic_inputs: 3,
+      },
+      tables: TableLayout::Blocks,
+      final_local_count: false,
+      computed_upvalue_keys: false,
     };
     match version {
       LuaVersion::Lua51 => Self {
@@ -67,15 +128,50 @@ impl CompilerProfile {
         closes: CloseMode::Instruction,
         breaks: BreakMode::SeparateJump,
         rk: RkPolicy::CheckCapacity,
+        ordered_rk: true,
         // The older 5.1 compiler can jump over the rest of a disjunction.
         may_jump_on_true_literal: true,
         merges_signed_zero: true,
+        loops: LUA52.loops,
+        tables: TableLayout::Blocks,
+        final_local_count: false,
+        computed_upvalue_keys: false,
       },
       LuaVersion::Lua52 => LUA52,
       LuaVersion::Lua53 => Self {
         // Starting with 5.3.3 nil and boolean literals can be interned
         // after the first 256 constants. Earlier forms remain valid.
         rk: RkPolicy::InternLiterals,
+        ..LUA52
+      },
+      LuaVersion::Lua54 | LuaVersion::Lua55 => Self {
+        closes: CloseMode::Instruction,
+        rk: RkPolicy::InternLiterals,
+        breaks: if matches!(version, LuaVersion::Lua55) {
+          BreakMode::SeparateJump
+        } else {
+          BreakMode::DirectBranch
+        },
+        ordered_rk: false,
+        tables: if matches!(version, LuaVersion::Lua54) {
+          TableLayout::Offsets
+        } else {
+          TableLayout::Adaptive
+        },
+        final_local_count: true,
+        computed_upvalue_keys: true,
+        loops: match version {
+          LuaVersion::Lua54 => LoopLayout {
+            numeric_index: 3,
+            generic_index: 4,
+            generic_inputs: 4,
+          },
+          _ => LoopLayout {
+            numeric_index: 2,
+            generic_index: 3,
+            generic_inputs: 4,
+          },
+        },
         ..LUA52
       },
     }
@@ -97,6 +193,7 @@ pub(crate) struct SourceDialect {
   goto_keyword: bool,
   pub implicit_arg: bool,
   pub integer_loops: bool,
+  pub closing_variables: bool,
 }
 
 impl SourceDialect {
@@ -107,18 +204,21 @@ impl SourceDialect {
         goto_keyword: false,
         implicit_arg: true,
         integer_loops: false,
+        closing_variables: false,
       },
       LuaVersion::Lua52 => Self {
         environment: Environment::SoleUpvalue,
         goto_keyword: true,
         implicit_arg: false,
         integer_loops: false,
+        closing_variables: false,
       },
-      LuaVersion::Lua53 => Self {
+      LuaVersion::Lua53 | LuaVersion::Lua54 | LuaVersion::Lua55 => Self {
         environment: Environment::FirstUpvalue,
         goto_keyword: true,
         implicit_arg: false,
         integer_loops: true,
+        closing_variables: matches!(version, LuaVersion::Lua54 | LuaVersion::Lua55),
       },
     }
   }

@@ -63,7 +63,12 @@ pub(super) fn parameter_names<'a>(
           collect(f, tail, names, rejected);
         }
         Stmt::Repeat(b, _, ..) => collect(f, b, names, rejected),
-        Stmt::Break | Stmt::Empty | Stmt::Return { .. } | Stmt::List(..) | Stmt::Call { .. } => {}
+        Stmt::Break
+        | Stmt::Goto { .. }
+        | Stmt::Empty
+        | Stmt::Return { .. }
+        | Stmt::List(..)
+        | Stmt::Call { .. } => {}
       }
     }
   }

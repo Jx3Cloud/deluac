@@ -361,7 +361,7 @@ impl PlanFrameScopes {
       }
       [Expr::Nil | Expr::Bool(_) | Expr::K(_) | Expr::Unary(..) | Expr::Binary(..)] => {
         uses.iter().any(
-          |stmt| matches!(stmt, Stmt::For(first, ..) | Stmt::Each(first, ..) if *first >= top + 3),
+          |stmt| matches!(stmt, Stmt::For(.., frame) | Stmt::Each(.., frame) if frame.base >= top),
         )
       }
       _ => false,

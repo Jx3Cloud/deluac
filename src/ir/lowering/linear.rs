@@ -8,7 +8,7 @@ use super::super::stack::{LiftStackOperation, StackInput, StackOutput};
 use super::super::{Capture, Expr, LocalScopeEnd, Stmt};
 use super::schedule::ScheduledInstruction;
 use super::{spend_step, Boundary, GroupInput, PublishStatement, StatementEdit};
-use crate::bytecode::{Operand, Operation, Test};
+use crate::bytecode::{Op, Operand, Operation, RegisterValue, Test};
 use crate::dialect::{ClosureTarget, EntryNils};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::source::OptimizationLevel;
@@ -71,6 +71,16 @@ fn lower_statement<'code>(
   let mut completed_constructor = false;
   let statement = match instruction.operation {
     Operation::Load { destination, value } => {
+      if matches!(value, RegisterValue::Global(_))
+        && matches!(lift.ins(next), Some((Op::CheckGlobal, ..)))
+      {
+        let after = super::declarations::global_declaration(lift, pc, bounds.end, &mut state.body)?;
+        state.origins.replace_suffix(state.body.len(), false);
+        state
+          .origins
+          .finish_instruction(after, state.body.len(), false, false);
+        return Some(Boundary::Continue(after));
+      }
       if pc == 0
         && lift.optimization == OptimizationLevel::Roundtrip
         && lift.f.compiler.entry_nils == EntryNils::Implicit
@@ -222,6 +232,10 @@ fn lower_statement<'code>(
         entry,
       ));
     }
+    Operation::ToClose(slot) => {
+      super::declarations::mark_close(lift, state, slot)?;
+      return Some(Boundary::Continue(next));
+    }
     Operation::Close(base) => {
       let Some(close) = lift.lift_local_close(pc, next, bounds.end, base, &state.body) else {
         return Some(Boundary::Continue(next));
@@ -245,6 +259,11 @@ fn lower_statement<'code>(
           _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
+      super::declarations::mark_constants(
+        &mut state.body,
+        &captures,
+        lift.f.children.get(prototype)?.upvalue_kinds,
+      );
       Stmt::assign(
         vec![Expr::Reg(target)],
         vec![Expr::Closure {

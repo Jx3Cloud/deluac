@@ -1,0 +1,127 @@
+//! Recover the shared upvalue access operation from split table lookups.
+use super::normalize::patch_jump;
+use super::{fields, jump_target, Exit, InstructionGraph, NormalizedCode, Op, Operation, Word};
+use crate::registers::Registers;
+use anyhow::{Context, Result};
+
+// For upvalue[key()], the call leaves its result in the target register.
+// Lua then reads the table into a higher register just before indexing it.
+// A relocatable key can instead occupy the higher register, leaving a hole
+// for the table. Recover the single lookup without changing the order in
+// which expressions are evaluated. Never discard a live or captured slot.
+pub(super) fn fold_indexed_upvalues(
+  code: &mut NormalizedCode<'_>,
+  starts: &mut [Option<usize>],
+  incoming: usize,
+) -> Result<()> {
+  let candidates = code
+    .windows(2)
+    .enumerate()
+    .filter_map(|(pc, pair)| {
+      let (op, first, _, _, _) = fields(pair[0]);
+      let (next, dst, table, key, _) = fields(pair[1]);
+      match next {
+        Op::GetTable
+          if op == Op::GetUpval && table == first && key < 256 && table.abs_diff(key) == 1 =>
+        {
+          Some((pc, table))
+        }
+        Op::GetTabUp if key == first && key == dst + 1 && key < 256 && op.starts_value() => {
+          Some((pc, key))
+        }
+        _ => None,
+      }
+    })
+    .collect::<Vec<_>>();
+  if candidates.is_empty() {
+    return Ok(());
+  }
+  let graph = InstructionGraph::for_code(code);
+  let protected = Registers::below(incoming) | graph.captures_in(0..code.len());
+  let mut entered = vec![false; code.len() + 1];
+  for (_, step) in graph.iter() {
+    for (target, _) in step.flow.successors.into_iter().flatten() {
+      if target != step.end {
+        if let Some(entry) = entered.get_mut(target) {
+          *entry = true;
+        }
+      }
+    }
+  }
+  let live = graph.live_registers(|pc| graph.at(pc).map(|s| s.flow));
+  let mut rewrites = Vec::new();
+  for (pc, scratch) in candidates {
+    if entered[pc + 1]
+      || protected.contains(scratch)
+      || live.get(pc + 2).is_none_or(|slots| slots.contains(scratch))
+    {
+      continue;
+    }
+    let Some(first) = graph.at(pc) else { continue };
+    if first.end != pc + 1
+      || first.exit != Exit::Next
+      || !matches!(first.operation, Operation::Load { .. })
+    {
+      continue;
+    }
+    let (op, _, b, c, _) = fields(code[pc]);
+    let (next, dst, table, key, _) = fields(code[pc + 1]);
+    if next == Op::GetTable {
+      rewrites.push((pc, None, Word::abc(Op::GetTabUp, dst, b, key)));
+    } else {
+      rewrites.push((
+        pc,
+        Some(Word::abc(op, dst, b, c)),
+        Word::abc(Op::GetTabUp, dst, table, dst),
+      ));
+    }
+  }
+  if rewrites.is_empty() {
+    return Ok(());
+  }
+  let mut remove = vec![false; code.len()];
+  let mut last = None;
+  for (pc, first, second) in rewrites {
+    if last == Some(pc) {
+      continue;
+    }
+    if let Some(word) = first {
+      code.words[pc] = word;
+    } else {
+      remove[pc] = true;
+    }
+    code.words[pc + 1] = second;
+    last = Some(pc + 1);
+  }
+  if !remove.contains(&true) {
+    return Ok(());
+  }
+  let mut offsets = Vec::with_capacity(code.len() + 1);
+  let mut dest = 0;
+  for &drop in &remove {
+    offsets.push(dest);
+    if !drop {
+      dest += 1;
+    }
+  }
+  offsets.push(dest);
+  for (pc, &drop) in remove.iter().enumerate() {
+    if drop {
+      continue;
+    }
+    let at = offsets[pc];
+    let word = code[pc];
+    code.words[at] = word;
+    if matches!(word.op, Op::Jmp | Op::ForLoop | Op::ForPrep) {
+      let target = jump_target(code, pc)
+        .and_then(|pc| offsets.get(pc))
+        .context("invalid jump")?;
+      patch_jump(&mut code.words, at, *target)?;
+    }
+  }
+  code.words.truncate(dest);
+  for pc in starts.iter_mut().flatten() {
+    *pc = offsets[*pc];
+  }
+  Ok(())
+}

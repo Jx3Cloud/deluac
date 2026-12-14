@@ -1,13 +1,13 @@
 # deluac
 
-`deluac` disassembles Lua 5.1, 5.2 and 5.3 bytecode and reconstructs Lua source. Install the CLI from crates.io with Cargo. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
+`deluac` disassembles Lua 5.1 through 5.5 bytecode and reconstructs Lua source. Install the CLI from crates.io with Cargo. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
 
 ```sh
 cargo install deluac --locked
 deluac --source script.luac > recovered.lua
 ```
 
-From a source checkout, use `cargo install --path . --locked` to install or `cargo run -- --source script.luac` to run directly.
+For Lua 5.4 and 5.5 support, build from this checkout. Use `cargo install --path . --locked` to install or `cargo run -- --source script.luac` to run directly.
 
 Omit `--source` for the instruction listing. The reader takes endianness, integer widths, instruction width and number format from each chunk header. The decompiler lifts functions into an intermediate representation, follows register uses and renders structured Lua. A function with unrecognized control flow uses explicit basic blocks. Its neighbors can still use ordinary Lua syntax.
 
@@ -21,7 +21,7 @@ Each reconstructed chunk starts with a Lua comment that records the original bin
 
 ### Selecting the verification compiler
 
-The CLI detects Lua 5.1, 5.2 or 5.3 from each chunk, including in mixed directories. The header omits the patch release. For exact comparisons, select the release that produced the input.
+The CLI detects the Lua version from each chunk, including in mixed directories. The header omits the patch release. For exact comparisons, select the release that produced the input.
 
 | CLI option | Compiler used without `--luac` |
 | --- | --- |
@@ -29,12 +29,16 @@ The CLI detects Lua 5.1, 5.2 or 5.3 from each chunk, including in mixed director
 | `--lua-version 5.1.5` | Bundled compiler, the default for Lua 5.1 |
 | `--lua-version 5.2.4` | `luac5.2` on `PATH`, also the default program for Lua 5.2 |
 | `--lua-version 5.3.6` | `luac5.3` on `PATH`, also the default program for Lua 5.3 |
+| `--lua-version 5.4.9` | `luac5.4` on `PATH`, also the default program for Lua 5.4 |
+| `--lua-version 5.5.1` | `luac5.5` on `PATH`, also the default program for Lua 5.5 |
 
-Use `--luac PROGRAM` to supply a compiler path. The CLI checks its output against the input dialect and checks its reported release when you specify `--lua-version`. If automatic selection cannot find `luac5.2` or `luac5.3`, `--source` still emits source in the input dialect with a verification warning. Both `--solve` and `--roundtrip` require a matching compiler.
+Use `--luac PROGRAM` to supply a compiler path. The CLI checks its output against the input dialect and checks its reported release when you specify `--lua-version`. If automatic selection cannot find the external compiler, `--source` still emits source in the input dialect with a verification warning. Both `--solve` and `--roundtrip` require a matching compiler.
 
-For a Lua 5.3 release earlier than 5.3.6, pass its compiler directly, for example `deluac --roundtrip --luac /opt/lua-5.3.2/bin/luac input.luac`. Omit `--lua-version` in that case. Patch releases can encode unused varargs and constants differently.
+For other patch releases of a supported dialect, pass the matching compiler directly. For example, use `deluac --roundtrip --luac /opt/lua-5.4.4/bin/luac input.luac`. Omit `--lua-version` in that case. Patch releases can encode unused varargs and constants differently.
 
-Lua 5.3 distinguishes integers and floats. The renderer preserves that distinction in literals such as `2` and `2.0`, keeps integer division (`//`) separate from division (`/`), and preserves the grouping of bitwise operations. Verification checks the widths of both `lua_Integer` and `lua_Number`. For a custom build, supply a compiler with the same numeric configuration.
+Lua 5.3 and later distinguish integers and floats. The renderer preserves that distinction in literals such as `2` and `2.0`, keeps integer division (`//`) separate from division (`/`), and preserves the grouping of bitwise operations. Verification checks the widths of both `lua_Integer` and `lua_Number`. For a custom build, supply a compiler with the same numeric configuration.
+
+For Lua 5.4 and later, the renderer uses `<close>` to preserve cleanup on normal exits and errors. Capture descriptors can also identify `<const>` locals. For Lua 5.5 it can recover checked `global` declarations and named varargs such as `function(...args)`. The compiler can discard a source annotation or fold a constant away. Some jumps and overlapping scopes require a block-based fallback, which can preserve execution while producing different bytecode.
 
 ### String and output encodings
 
@@ -60,7 +64,7 @@ The command identifies compiled chunks by their Lua signature, including chunks 
 cargo run --release -- --roundtrip scripts > roundtrip.jsonl
 ```
 
-Each report row records the Lua dialect, the compiler, whether decoding and re-encoding reproduced the input bytes, and whether recompiling the reconstructed source reproduced the executable structure. The executable comparison ignores debug metadata and checks function signatures, instructions, constants, child prototypes and the upvalue bindings stored in Lua 5.2 and 5.3 prototypes. Add `--require-identical` to make any executable difference fail the command. A chunk using a different Lua number model receives its own status.
+Each report row records the Lua dialect, the compiler, whether decoding and re-encoding reproduced the input bytes, and whether recompiling the reconstructed source reproduced the executable structure. The executable comparison ignores debug metadata and checks function signatures, instructions, constants and child prototypes. It also checks upvalue bindings starting in Lua 5.2 and capture kinds starting in Lua 5.4. Add `--require-identical` to make any executable difference fail the command. A chunk using a different Lua number model receives its own status.
 
 Patch releases can emit different instructions for the same expression. One example is `value and true or false` on Lua 5.1.2 and 5.1.5.
 
@@ -69,6 +73,8 @@ target/release/deluac -O0 --roundtrip --roundtrip-details \
   --lua-version 5.1.2 --luac /path/to/lua-5.1.2/src/luac /path/to/compiled-scripts > roundtrip-5.1.2.jsonl
 target/release/deluac --roundtrip --lua-version 5.2.4 scripts52 > roundtrip-5.2.4.jsonl
 target/release/deluac --roundtrip --lua-version 5.3.6 scripts53 > roundtrip-5.3.6.jsonl
+target/release/deluac --roundtrip --lua-version 5.4.9 scripts54 > roundtrip-5.4.9.jsonl
+target/release/deluac --roundtrip --lua-version 5.5.1 scripts55 > roundtrip-5.5.1.jsonl
 ```
 
 Two extra diagnostics apply to Lua 5.1. The `unreachable_suffix_only` field identifies differences confined to code that control flow cannot reach. The `boolean_coercion_only` field identifies chunks whose differing instructions normalize to the same boolean conversion and matching branch destinations. With `--roundtrip-details`, the same field identifies individual prototypes. These results still have status `different` and fail `--require-identical`.
@@ -94,6 +100,15 @@ cargo run --release -- --roundtrip --roundtrip-details \
 ```
 
 The export preserves each original chunk's serialized layout and copies accompanying files byte for byte. If the compiler uses a different Lua number model or a chunk cannot fit its original layout, the export reports the error and removes the partial tree.
+
+## Unreleased changes
+
+Lua 5.4 and 5.5 support includes chunk decoding and encoding, listings, source reconstruction and verification. The bundled compiler remains Lua 5.1.5.
+
+Rust callers matching `LuaVersion` exhaustively must handle `Lua54` and `Lua55`. Two fields have been added to `Function`. Use an empty vector for each when constructing earlier dialects.
+
+- `upvalue_kinds` stores one byte per binding in Lua 5.4 and 5.5, including stripped functions.
+- `line_anchors` records the instruction positions of absolute entries in a compressed line table. `lines` still contains decoded line numbers. Preserve the anchors when re-encoding a decoded chunk.
 
 ## What's new in 0.3.0
 
@@ -132,14 +147,14 @@ bun tests/corpus/run.ts fixtures
 bun tests/corpus/run.ts all
 ```
 
-- `luarocks` covers 10,600 distinct Lua sources from 370 releases. Each compiler checks every source it accepts. The four compilers share 10,323 sources for direct comparisons. [Package releases, compatibility and results](tests/corpus/samples/README.md)
+- `luarocks` covers 10,600 distinct Lua sources from 370 releases. Each compiler checks every source it accepts. The six compilers share 10,221 sources for direct comparisons. [Package releases, compatibility and results](tests/corpus/samples/README.md)
 - `generated` compiles 4,737 generated Lua sources. Pass `--seed` with a 32-bit unsigned integer to run a separate set of 1,500 assignment programs. [Generated corpus and seeded checks](tests/corpus/generated/README.md)
 - `fixtures` runs the Rust round-trip integration tests with the bundled compiler, including runtime and solver checks for the 1,139 operand and replay cases. [Fixture sources](tests/corpus/fixtures)
 - `all` runs the three checked-in suites and checks each suite against its own expectations.
 
 Each source counts once. Both the debug and stripped builds must reproduce the executable bytecode when recompiled by the same release. For example, `3000(+10)/3100` means 3,000 sources matched on the first attempt and `--solve` recovered another 10. A zero gain is omitted. The denominator includes only sources accepted by the selected compiler. This tests round trips within each release. Programs that compile on several versions can still behave differently between them.
 
-`luarocks` and `all` run Lua 5.1.2, 5.1.5, 5.2.4 and 5.3.6 by default. The runner checks `luac5.1.2`, `luac5.1`, `luac5.2` and `luac5.3` on `PATH` before starting. Select a single release with `--lua-version` or pass its executable with `--luac`. The standalone `generated` run defaults to Lua 5.1.5 and accepts `--lua-version all`. [Official Lua source releases](https://www.lua.org/ftp/)
+`luarocks` and `all` run Lua 5.1.2, 5.1.5, 5.2.4, 5.3.6, 5.4.9 and 5.5.1 by default. The runner checks `luac5.1.2`, `luac5.1`, `luac5.2`, `luac5.3`, `luac5.4` and `luac5.5` on `PATH` before starting. Select a single release with `--lua-version` or pass its executable with `--luac`. The standalone `generated` run defaults to Lua 5.1.5 and accepts `--lua-version all`. [Official Lua source releases](https://www.lua.org/ftp/)
 
 Reports in `target/corpus/` retain one JSON row per chunk. Lua 5.1.5 uses `luarocks.jsonl` and `generated.jsonl`. Other releases include the version in the filename. Add `--solve` for a separate `-solved.jsonl` report. Each variant has to pass binary serialization, recompilation and the regression checks for differing prototypes and difference counts.
 
@@ -150,6 +165,8 @@ bun tests/corpus/run.ts generated --lua-version 5.2.4 --solve
 ```
 
 Run `cargo test --test lua52 -- --include-ignored` to execute the Lua 5.2 runtime checks with stock `lua5.2` and `luac5.2`. Set `LUA52` and `LUAC52` to override the paths. For Lua 5.3.6, run `cargo test --test lua53 -- --include-ignored` with `lua5.3` and `luac5.3`, or set `LUA53` and `LUAC53`.
+
+Run `cargo test --test lua54_55 -- --include-ignored` with `lua5.4`, `luac5.4`, `lua5.5` and `luac5.5` on `PATH`. The corresponding overrides are `LUA54`, `LUAC54`, `LUA55` and `LUAC55`. The VM checks execute locally authored programs, including cleanup on errors, arithmetic metamethod order, captured loop variables and named varargs.
 
 Store Lua source when it reproduces the case with the corpus compiler. This keeps samples readable and lets the runner build both debug and stripped variants. Store original bytecode when a regression depends on a specific compiler output or serialized layout. LuaRocks samples use Lua source.
 

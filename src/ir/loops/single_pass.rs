@@ -28,7 +28,15 @@ impl Lift<'_> {
     {
       return None;
     }
-    let latch = self.loop_latch(head, end)?;
+    let latch = if self.f.language.closing_variables
+      && end >= head + 5
+      && matches!(self.ins(end - 1), Some((Op::Close, ..)))
+      && self.plain_jump_target(end - 2) == Some(head)
+    {
+      end - 2
+    } else {
+      self.loop_latch(head, end)?
+    };
     if latch < head + 4 {
       return None;
     }
@@ -67,21 +75,29 @@ impl Lift<'_> {
   ) -> Option<Vec<Stmt>> {
     let start = region.body.start;
     let end = region.body.end;
+    let closes_iteration = self.f.language.closing_variables
+      && end >= start + 7
+      && matches!(self.ins(end-2), Some((Op::Close, base,..)) if base==region.base);
+    let mut exits = self.exit_targets(region.continuation);
+    if closes_iteration
+      && matches!(self.ins(region.continuation),Some((Op::Close,base,..)) if base==region.base)
+    {
+      exits.extend(self.exit_targets(region.continuation + 1));
+    }
     if self.optimization != OptimizationLevel::Roundtrip
       || end < start + 6
-      || !self
-        .exit_targets(region.continuation)
-        .contains(&self.plain_jump_target(end - 1)?)
+      || !exits.contains(&self.plain_jump_target(end - 1)?)
       || self.graph.lift(start).ok()?.boolean_load(false, false) != Some(flag)
     {
       return None;
     }
+    let separate_test = end - 3 - usize::from(closes_iteration);
     let test = match self.f.compiler.breaks {
       BreakMode::SeparateJump
-        if self.plain_jump_target(end - 2) == Some(end)
-          && matches!(self.ins(end - 3), Some((Op::Test, r, _, 1, ..)) if r == flag) =>
+        if self.plain_jump_target(separate_test + 1) == Some(end)
+          && matches!(self.ins(separate_test), Some((Op::Test, r, _, 1, ..)) if r == flag) =>
       {
-        end - 3
+        separate_test
       }
       BreakMode::DirectBranch if matches!(self.ins(end - 2), Some((Op::Test, r, _, 0, ..)) if r == flag) => {
         end - 2

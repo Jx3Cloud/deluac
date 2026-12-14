@@ -6,6 +6,8 @@ import { generatedSamples } from "./generated/cases";
 import generatedLua512Differences from "./generated/known-differences-5.1.2.json";
 import generatedLua524Differences from "./generated/known-differences-5.2.4.json";
 import generatedLua536Differences from "./generated/known-differences-5.3.6.json";
+import generatedLua549Differences from "./generated/known-differences-5.4.9.json";
+import generatedLua551Differences from "./generated/known-differences-5.5.1.json";
 import generatedDifferences from "./generated/known-differences.json";
 import {
   differenceKinds, readRoundtripRows, summarizeSources, type DifferenceCounts, type Report,
@@ -15,6 +17,8 @@ import { loadSamples, samplesFor } from "./compatibility";
 import sampleLua512Differences from "./samples/known-differences-5.1.2.json";
 import sampleLua524Differences from "./samples/known-differences-5.2.4.json";
 import sampleLua536Differences from "./samples/known-differences-5.3.6.json";
+import sampleLua549Differences from "./samples/known-differences-5.4.9.json";
+import sampleLua551Differences from "./samples/known-differences-5.5.1.json";
 import sampleDifferences from "./samples/known-differences.json";
 
 const project = resolve(import.meta.dir, "../..");
@@ -26,6 +30,8 @@ const baselines = {
   "5.1.5": { generated: [generatedDifferences], luarocks: [sampleDifferences] },
   "5.2.4": { generated: [generatedLua524Differences], luarocks: [sampleLua524Differences] },
   "5.3.6": { generated: [generatedLua536Differences], luarocks: [sampleLua536Differences] },
+  "5.4.9": { generated: [generatedLua549Differences], luarocks: [sampleLua549Differences] },
+  "5.5.1": { generated: [generatedLua551Differences], luarocks: [sampleLua551Differences] },
 } satisfies Record<LuaVersion, Record<SourceCorpus, DifferenceGroup[][]>>;
 
 type Differences = {

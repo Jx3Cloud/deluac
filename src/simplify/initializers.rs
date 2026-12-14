@@ -538,12 +538,12 @@ fn iterator_nil_updates(body: &[Stmt], mut candidates: Live) -> Live {
     };
     if let Some(register) = first_value {
       let reset = slot(register);
-      if let [Stmt::For(first, _, iteration, _) | Stmt::Each(first, _, _, iteration, _), rest @ ..] =
+      if let [Stmt::For(_, _, iteration, frame) | Stmt::Each(_, _, _, iteration, frame), rest @ ..] =
         &body[index + 1..]
       {
         // These controls allocate above the initialized local. The nil
         // write updates that same binding if the suffix reads it after the loop.
-        if first.checked_sub(3) == Some(register + 1)
+        if frame.base == register + 1
           && before(rest, Live::EMPTY, Live::EMPTY).contains(register)
           && writes_nil(iteration, register)
         {
@@ -909,12 +909,15 @@ fn captured_bindings_start_after_an_independent_loop_local() {
         4,
         vec![K(0), bound, K(0)],
         vec![write(5)],
-        crate::ir::IterationCaptures {
+        Box::new(crate::ir::IterationCaptures {
+          base: 1,
+          label: None,
+          shared_close: crate::registers::Registers::EMPTY,
           lexical: Live::EMPTY,
           carried: slot(0),
           reusable,
           live_at_exit: slot(0),
-        },
+        }),
       ),
       write(5),
     ];

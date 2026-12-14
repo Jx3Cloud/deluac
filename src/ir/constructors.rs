@@ -70,6 +70,7 @@ impl Transform<ConstructorInput<'_, '_>> for LiftConstructor {
               base: target,
               fields: Vec::new(),
               remaining_records: record_capacity,
+              batch_size: lift.f.compiler.tables.batch_size(target),
               copied_to,
             }],
           ),
@@ -78,7 +79,7 @@ impl Transform<ConstructorInput<'_, '_>> for LiftConstructor {
         })
       }
       Operation::List(batch) => {
-        let list = Stmt::List(batch.table, batch.offset()?, operands.take(batch.values)?);
+        let list = Stmt::List(batch.table, batch.offset, operands.take(batch.values)?);
         if let Some(step) = origins.constructor_at(batch.table).and_then(|origin| {
           PlanListBatch.plan(ListBatchInput {
             lift,
@@ -130,7 +131,7 @@ impl Plan<ListBatchInput<'_, '_>> for PlanListBatch {
     } = input;
     let continuation = instruction.end;
     if continuation > end
-      || matches!(batch.values.count, Arity::Fixed(count) if count > FIELDS_PER_SETLIST)
+      || matches!(batch.values.count, Arity::Fixed(count) if count > lift.f.compiler.tables.batch_size(batch.table))
       || body.get(origin.statement)?.table_destination()? != batch.table
       || lift.has_external_entry(origin.instruction, continuation)
     {
@@ -144,7 +145,7 @@ impl Plan<ListBatchInput<'_, '_>> for PlanListBatch {
       Some(list),
       lift.live_at(continuation),
       lift.captured_at(origin.instruction) | lift.captured_at(instruction.pc),
-      lift.f.constants,
+      lift.f.constant_pool(),
     )?;
     Some(ConstructorStep {
       statement,

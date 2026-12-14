@@ -292,7 +292,9 @@ fn reserved_on_paths(lift: &Lift<'_>, entries: &[usize], dst: usize, boundary: u
       _ => {
         let base = match step.operation {
           Operation::Closure { target, .. } => target,
-          _ => step.value_destination()?,
+          _ => lift
+            .indexed_store_base(pc, boundary)
+            .or_else(|| step.value_destination())?,
         };
         (base == dst + 1).then_some(FramePathStep::Allocate(base))
       }

@@ -30,7 +30,13 @@ pub(super) fn operand_captures(values: &[Expr]) -> Live {
 // simplified again. Its position still determines when the slot is exposed.
 pub(super) fn new_captures(stmt: &Stmt) -> Live {
   match stmt {
-    Stmt::Set(lhs, rhs) => operand_captures(lhs) | operand_captures(rhs),
+    Stmt::Set(lhs, rhs) => {
+      operand_captures(lhs)
+        | operand_captures(rhs)
+        | lhs
+          .closing_slot()
+          .map_or(Live::EMPTY, crate::registers::slot)
+    }
     Stmt::If(test, a, b) => expression_captures(test) | captures(a) | captures(b),
     Stmt::While(a, test, b, ..) => expression_captures(test) | captures(a) | captures(b),
     Stmt::ElseIf(arms, tail) => arms.iter().fold(captures(tail), |slots, (test, b)| {

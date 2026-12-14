@@ -12,6 +12,8 @@ pub enum LuaVersion {
   Lua51 = 0x51,
   Lua52 = 0x52,
   Lua53 = 0x53,
+  Lua54 = 0x54,
+  Lua55 = 0x55,
 }
 
 impl std::fmt::Display for LuaVersion {
@@ -20,6 +22,8 @@ impl std::fmt::Display for LuaVersion {
       Self::Lua51 => "5.1",
       Self::Lua52 => "5.2",
       Self::Lua53 => "5.3",
+      Self::Lua54 => "5.4",
+      Self::Lua55 => "5.5",
     })
   }
 }
@@ -32,8 +36,12 @@ pub(super) struct ChunkFormat {
   pub bindings: BindingLayout,
   pub source: SourcePosition,
   pub strings: StringLayout,
-  pub long_string_tag: bool,
+  pub constants: ConstantLayout,
+  pub lines: LineLayout,
+  pub upvalue_kinds: bool,
+  pub aligned_arrays: bool,
   pub main_upvalue_count: bool,
+  pub counts: Counts,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +49,56 @@ enum Header {
   Flags,
   FlagsWithTail,
   NumericMarkers,
+  CompactMarkers,
+  InterleavedMarkers,
+}
+
+/// Both variable-length formats put the most significant group first.
+/// Lua 5.4 marks the last group, Lua 5.5 marks each preceding group.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Counts {
+  Fixed,
+  FinalBit,
+  ContinuationBit,
+}
+
+// Type tags, integer encoding and line tables change independently
+// of the header markers and count encoding.
+#[derive(Clone, Copy)]
+pub(super) struct ConstantLayout {
+  pub number_tag: u8,
+  pub integer_tag: Option<u8>,
+  pub long_strings: bool,
+  pub boolean_tags: bool,
+  pub zigzag: bool,
+}
+
+impl ConstantLayout {
+  const LEGACY: Self = Self {
+    number_tag: 3,
+    integer_tag: None,
+    long_strings: false,
+    boolean_tags: false,
+    zigzag: false,
+  };
+  const DUAL: Self = Self {
+    integer_tag: Some(19),
+    long_strings: true,
+    ..Self::LEGACY
+  };
+  const TAGGED: Self = Self {
+    number_tag: 19,
+    integer_tag: Some(3),
+    boolean_tags: true,
+    ..Self::DUAL
+  };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LineLayout {
+  Full,
+  Deltas,
+  DeltasWithFixedAnchors,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,6 +118,8 @@ pub(super) enum SourcePosition {
 pub(super) enum StringLayout {
   Terminated,
   Compact,
+  Variable,
+  Shared,
 }
 
 impl LuaVersion {
@@ -70,24 +130,49 @@ impl LuaVersion {
         bindings: BindingLayout::Inline,
         source: SourcePosition::Start,
         strings: StringLayout::Terminated,
-        long_string_tag: false,
+        constants: ConstantLayout::LEGACY,
+        lines: LineLayout::Full,
+        upvalue_kinds: false,
+        aligned_arrays: false,
         main_upvalue_count: false,
+        counts: Counts::Fixed,
       },
       Self::Lua52 => ChunkFormat {
         header: Header::FlagsWithTail,
         bindings: BindingLayout::AfterChildren,
         source: SourcePosition::Debug,
-        strings: StringLayout::Terminated,
-        long_string_tag: false,
-        main_upvalue_count: false,
+        ..Self::Lua51.format()
       },
       Self::Lua53 => ChunkFormat {
         header: Header::NumericMarkers,
         bindings: BindingLayout::BeforeChildren,
         source: SourcePosition::Start,
         strings: StringLayout::Compact,
-        long_string_tag: true,
+        constants: ConstantLayout::DUAL,
         main_upvalue_count: true,
+        ..Self::Lua51.format()
+      },
+      Self::Lua54 => ChunkFormat {
+        header: Header::CompactMarkers,
+        counts: Counts::FinalBit,
+        strings: StringLayout::Variable,
+        constants: ConstantLayout::TAGGED,
+        lines: LineLayout::Deltas,
+        upvalue_kinds: true,
+        ..Self::Lua53.format()
+      },
+      Self::Lua55 => ChunkFormat {
+        header: Header::InterleavedMarkers,
+        counts: Counts::ContinuationBit,
+        strings: StringLayout::Shared,
+        constants: ConstantLayout {
+          zigzag: true,
+          ..ConstantLayout::TAGGED
+        },
+        lines: LineLayout::DeltasWithFixedAnchors,
+        aligned_arrays: true,
+        source: SourcePosition::Debug,
+        ..Self::Lua54.format()
       },
     }
   }
@@ -98,7 +183,8 @@ impl LuaVersion {
 }
 
 /// Scalar widths in bytes. The C int used for counts is independent of
-/// the integer type Lua 5.3 uses for arithmetic.
+/// the integer used for arithmetic. Variable-length formats omit size_t
+/// (represented here by 8), and Lua 5.4 omits int (represented by 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
   pub little_endian: bool,
@@ -109,7 +195,7 @@ pub struct Layout {
   pub number: u8,
   /// Whether lua_Number is integral in this Lua 5.1 or 5.2 build.
   pub integral: bool,
-  /// Width of lua_Integer in Lua 5.3. Absent in earlier chunk headers.
+  /// Width of lua_Integer from Lua 5.3 onward.
   pub integer: Option<u8>,
 }
 
@@ -146,7 +232,7 @@ impl Layout {
         self.integer.is_none(),
         "Lua {version} has no separate integer width"
       ),
-      Header::NumericMarkers => ensure!(
+      Header::NumericMarkers | Header::CompactMarkers | Header::InterleavedMarkers => ensure!(
         !self.integral && matches!(self.integer, Some(4 | 8)),
         "invalid Lua {version} numeric layout"
       ),
@@ -154,11 +240,25 @@ impl Layout {
     Ok(())
   }
 
-  fn check_number(self) -> u64 {
+  // Lua 5.5 interleaves widths and test values. Signed test integers
+  // are stored in two's complement, even though constants use zigzag.
+  fn markers(self) -> [(u8, u64); 4] {
+    let negative = |width| CHECK_INTEGER.wrapping_neg() & (u64::MAX >> (64 - 8 * width));
+    let integer = self.integer.expect("validated separate integer type");
+    [
+      (self.int, negative(self.int)),
+      (self.instruction, 0x1234_5678),
+      (integer, negative(integer)),
+      (self.number, self.check_number(true)),
+    ]
+  }
+
+  fn check_number(self, negative: bool) -> u64 {
+    let n = if negative { -370.5f64 } else { 370.5f64 };
     if self.number == 4 {
-      u64::from(370.5f32.to_bits())
+      u64::from((n as f32).to_bits())
     } else {
-      370.5f64.to_bits()
+      n.to_bits()
     }
   }
 }
@@ -171,27 +271,59 @@ impl<'a> Reader<'a> {
       (0x51, 0) => LuaVersion::Lua51,
       (0x52, 0) => LuaVersion::Lua52,
       (0x53, 0) => LuaVersion::Lua53,
+      (0x54, 0) => LuaVersion::Lua54,
+      (0x55, 0) => LuaVersion::Lua55,
       _ => bail!("unsupported Lua version/format {:02x}/{}", h[0], h[1]),
     };
     let header = version.format().header;
-    let (layout, offset) = if header == Header::NumericMarkers {
+    if !matches!(header, Header::Flags | Header::FlagsWithTail) {
       ensure!(&h[2..] == DATA, "invalid Lua {version} header data");
+    }
+    let (layout, offset) = if header == Header::InterleavedMarkers {
+      let int = *input.get(12).context("missing int width")?;
+      ensure!(matches!(int, 2 | 4 | 8), "invalid Lua {version} int width");
+      let instruction_pos = 13 + int as usize;
+      let instruction = *input
+        .get(instruction_pos)
+        .context("missing instruction width")?;
+      let integer_pos = instruction_pos + 1 + instruction as usize;
+      let integer = *input.get(integer_pos).context("missing integer width")?;
+      let number_pos = integer_pos + 1 + integer as usize;
+      let number = *input.get(number_pos).context("missing number width")?;
+      (
+        Layout {
+          little_endian: input[13] == (-(CHECK_INTEGER as i64)) as u8,
+          int,
+          size_t: 8,
+          instruction,
+          integer: Some(integer),
+          number,
+          integral: false,
+        },
+        12,
+      )
+    } else if matches!(header, Header::NumericMarkers | Header::CompactMarkers) {
+      let offset = if header == Header::CompactMarkers {
+        15
+      } else {
+        17
+      };
       let sizes = input
-        .get(12..17)
+        .get(12..offset)
         .with_context(|| format!("truncated Lua {version} widths"))?;
       // LUAC_INT has a nonzero low byte and a zero high byte at either
       // supported width. Validate its entire value below.
       (
         Layout {
-          little_endian: input.get(17) == Some(&(CHECK_INTEGER as u8)),
-          int: sizes[0],
-          size_t: sizes[1],
-          instruction: sizes[2],
-          integer: Some(sizes[3]),
-          number: sizes[4],
+          little_endian: input.get(offset) == Some(&(CHECK_INTEGER as u8)),
+          int: if offset == 15 { 4 } else { sizes[0] },
+          size_t: if offset == 15 { 8 } else { sizes[1] },
+          instruction: input[offset - 3],
+          integer: Some(input[offset - 2]),
+          number: input[offset - 1],
           integral: false,
         },
-        17,
+        offset,
       )
     } else {
       ensure!(h[2] <= 1 && h[7] <= 1, "invalid Lua header flags");
@@ -211,6 +343,8 @@ impl<'a> Reader<'a> {
     layout.validate(version)?;
     let mut reader = Self {
       data: &input[offset..],
+      length: input.len(),
+      strings: Vec::new(),
       layout,
       version,
     };
@@ -220,13 +354,20 @@ impl<'a> Reader<'a> {
         "invalid Lua {version} header tail"
       );
     }
-    if let Some(width) = layout.integer {
+    if header == Header::InterleavedMarkers {
+      for (width, value) in layout.markers() {
+        ensure!(
+          reader.byte()? == width && reader.unsigned(width)? == value,
+          "invalid Lua {version} numeric marker"
+        );
+      }
+    } else if let Some(width) = layout.integer {
       ensure!(
         reader.unsigned(width)? == CHECK_INTEGER,
         "invalid Lua {version} integer marker"
       );
       ensure!(
-        reader.unsigned(layout.number)? == layout.check_number(),
+        reader.unsigned(layout.number)? == layout.check_number(false),
         "invalid Lua {version} number marker"
       );
     }
@@ -239,21 +380,28 @@ impl Writer {
     layout.validate(version)?;
     let mut writer = Self {
       data: LUA.to_vec(),
+      strings: Default::default(),
       layout,
       version,
     };
     writer.data.extend([version as u8, 0]);
     if let Some(width) = layout.integer {
       writer.data.extend_from_slice(DATA);
-      writer.data.extend([
-        layout.int,
-        layout.size_t,
-        layout.instruction,
-        width,
-        layout.number,
-      ]);
-      writer.unsigned(width, CHECK_INTEGER)?;
-      writer.unsigned(layout.number, layout.check_number())?;
+      if version.format().header == Header::InterleavedMarkers {
+        for (size, value) in layout.markers() {
+          writer.data.push(size);
+          writer.unsigned(size, value)?;
+        }
+      } else {
+        if version.format().header == Header::NumericMarkers {
+          writer.data.extend([layout.int, layout.size_t]);
+        }
+        writer
+          .data
+          .extend([layout.instruction, width, layout.number]);
+        writer.unsigned(width, CHECK_INTEGER)?;
+        writer.unsigned(layout.number, layout.check_number(false))?;
+      }
     } else {
       writer.data.extend([
         layout.little_endian as u8,

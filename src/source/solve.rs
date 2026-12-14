@@ -76,7 +76,7 @@ pub fn solve_roundtrip_with_encoding(
   mut compile: impl FnMut(&[u8]) -> Result<Chunk>,
 ) -> Result<SolvedSource> {
   let encoding = LiteralEncoding::new(&original.main, encoding);
-  let main = original.main.for_lift()?;
+  let main = original.main.for_lift_with_number(original.layout.number)?;
   let root = Node::lift(&main, OptimizationLevel::Roundtrip);
   let initial = render(original.layout, &root, &[], encoding)?;
   let compiled = compile(&initial.source)?;

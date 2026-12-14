@@ -129,11 +129,10 @@ pub(super) fn simplify_children(
           settings,
         );
       }
-      Stmt::For(index, _, b, local) | Stmt::Each(index, _, _, b, local) => {
-        // The three loop controls sit above the enclosing locals and
-        // immediately below the first visible loop variable.
+      Stmt::For(_, _, b, local) | Stmt::Each(_, _, _, b, local) => {
+        // Only registers below the control frame can hold enclosing locals.
         let inner = Simplification {
-          loop_outer_slots: loop_outer_slots | Live::below(index.saturating_sub(3)),
+          loop_outer_slots: loop_outer_slots | Live::below(local.base),
           iterator_values: iterator_values | visible_iterators,
           ..*settings
         };

@@ -102,10 +102,31 @@ fn has_iterator_boundaries(
       .predecessors
       .iter()
       .all(|pred| region.contains(pred) || *pred == entry && id == latch)
-      && block
-        .successors
-        .into_iter()
-        .flatten()
-        .all(|next| region.contains(&next) || exits.contains(&next))
+      && block.successors.into_iter().flatten().all(|next| {
+        region.contains(&next)
+          || exits.contains(&next)
+          || (block.plain_jump
+            && next >= region.end
+            && !graph.is_test_jump(id)
+            && is_enclosing_latch(graph, next, entry))
+      })
   })
+}
+
+// A goto can leave several nested iterators to resume an enclosing
+// one. Only its actual step block is a valid additional exit. The
+// structured lifter still has to find an active label for that edge.
+fn is_enclosing_latch(graph: &ControlFlowGraph, next: BlockId, inner: BlockId) -> bool {
+  let next = next + usize::from(graph.blocks[next].single_close);
+  let Some(block) = graph.blocks.get(next) else {
+    return false;
+  };
+  let taken = match block.iterator {
+    Some(IteratorInstruction::AdvanceNumeric { .. }) => block.successors[0],
+    Some(IteratorInstruction::AdvanceGeneric { .. }) => {
+      graph.paired_jump(next).map(|(_, _, taken)| taken)
+    }
+    _ => None,
+  };
+  taken.is_some_and(|head| head <= inner)
 }

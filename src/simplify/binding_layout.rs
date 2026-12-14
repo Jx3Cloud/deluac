@@ -20,8 +20,8 @@ pub(super) fn keeps_nil_group(slots: &[Expr], next: &Stmt) -> bool {
     Stmt::If(test, ..) => test.reads(),
     Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => test.reads(),
     Stmt::ElseIf(arms, _) => arms.first().map_or(Live::EMPTY, |(test, _)| test.reads()),
-    // Three hidden controls precede the visible loop variable.
-    Stmt::For(index, ..) | Stmt::Each(index, ..) if matches!(slots.last(), Some(Reg(last)) if index.checked_sub(3) == Some(*last + 1)) => {
+    // Loop controls start immediately above the enclosing bindings.
+    Stmt::For(.., frame) | Stmt::Each(.., frame) if matches!(slots.last(), Some(Reg(last)) if frame.base == *last + 1) => {
       return true
     }
     _ => live_in(next, Live::EMPTY, Live::EMPTY),
@@ -162,7 +162,7 @@ fn keeps_result_slot(
 
 fn uses_next_slot(stmt: &Stmt, register: usize) -> bool {
   match stmt {
-    Stmt::For(index, ..) | Stmt::Each(index, ..) => index.checked_sub(3) == Some(register + 1),
+    Stmt::For(.., frame) | Stmt::Each(.., frame) => frame.base == register + 1,
     Stmt::Return {
       site: Some(ReturnSite { base, .. }),
       values,
@@ -205,8 +205,11 @@ fn keeps_expression_setup(
       Stmt::Set(to, from) => matches!((to.as_slice(), from.as_slice()),
         ([Field(..)], [Reg(source)]) if source == r),
       Stmt::If(test, ..) => matches!(first_test(test),
-        Binary("==" | "~=" | "<" | "<=" | ">" | ">=", left, right, _)
-          if [left, right].iter().any(|value| matches!(value.as_ref(), Reg(slot) if slot == r))),
+        // Since Lua 5.4 LT/LE accept only registers or small signed
+        // immediates. Loading an arbitrary pool constant is necessary
+        // even for a comparison written as a single expression.
+        Binary(op @ ("==" | "~=" | "<" | "<=" | ">" | ">="), left, right, _)
+          if (settings.ordered_rk || matches!(*op,"=="|"~=")) && [left, right].iter().any(|value| matches!(value.as_ref(), Reg(slot) if slot == r))),
       _ => false,
     };
   // NEWTABLE must follow the key's call. Inlining the key would
@@ -227,8 +230,14 @@ fn keeps_expression_setup(
   // even when a later operand tests that result only once.
   let before_concat = keep_unused_initializers
     && matches!(value, Binary("and" | "or", ..))
-    && matches!(single_store(next), Some((_, expr @ Binary("..", _, _, Some(base))))
-      if *base == *r + 1 && expr.reads().contains(*r));
+    && match next {
+      Stmt::Return { values, .. } => {
+        matches!(values.as_slice(), [expr @ Binary("..", _, _, Some(base))]
+        if *base==*r+1 && expr.reads().contains(*r))
+      }
+      _ => matches!(single_store(next), Some((_, expr @ Binary("..", _, _, Some(base))))
+        if *base == *r + 1 && expr.reads().contains(*r)),
+    };
   // A table allocated one slot above this copy can read a
   // separate local that records the original value.
   let before_constructor = keep_unused_initializers

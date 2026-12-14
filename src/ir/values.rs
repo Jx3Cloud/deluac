@@ -503,7 +503,7 @@ impl Lift<'_> {
 
   pub(super) fn choice_arm(&self, start: usize, join: usize) -> PlanChoiceArm<'_> {
     PlanChoiceArm {
-      constants: self.f.constants,
+      constants: self.f.constant_pool(),
       captured: self.captured_at(start),
       parameters: Registers::below(self.f.signature.parameters as usize),
       live: self.live_at(join),

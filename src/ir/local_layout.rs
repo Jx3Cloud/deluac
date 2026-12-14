@@ -872,6 +872,16 @@ impl Lift<'_> {
     base: usize,
     body: &[Stmt],
   ) -> Option<Stmt> {
+    // A close at the common exit of a loop belongs to the loop,
+    // including when a break reaches it before the normal latch.
+    if self.f.language.closing_variables
+      && pc >= 2
+      && matches!(self.ins(pc - 1), Some((Op::Jmp, ..)))
+      && self.target(pc - 1).is_some_and(|head| head < pc)
+      && matches!(self.ins(pc-2),Some((Op::Close|Op::TForLoop,level,..)) if level==base)
+    {
+      return None;
+    }
     let closes = self.all_captures & !Registers::below(base);
     if closes == Registers::EMPTY {
       return None;

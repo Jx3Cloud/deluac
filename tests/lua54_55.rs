@@ -1,0 +1,740 @@
+mod stock;
+
+use anyhow::Result;
+use deluac::func::{Chunk, Constant, Layout, LuaVersion, UpvalueBinding};
+use deluac::listing::listing;
+use deluac::source::{render_source, OptimizationLevel};
+use std::fs;
+use std::process::Command;
+
+// Stock Lua 5.4.9, stripped.
+// local n <const> = ...
+// return function(x)
+//   return n - x, 3 << x, x >> -2, x / 1.25, -1234567890123
+// end
+const LUA54: &[u8] = b"\
+\x1b\x4c\x75\x61\x54\x00\x19\x93\x0d\x0a\x1a\x0a\x04\x08\x08\x78\
+\x56\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x28\x77\x40\x01\
+\x80\x80\x80\x00\x01\x02\x85\x51\x00\x00\x00\x50\x00\x00\x02\xcf\
+\x00\x00\x00\xc6\x80\x02\x01\xc6\x80\x01\x01\x80\x81\x01\x00\x00\
+\x81\x80\x82\x84\x01\x00\x06\x8c\x89\x00\x00\x00\xa3\x00\x01\x00\
+\xae\x00\x00\x07\x21\x01\x00\x82\x2f\x80\x82\x10\xa0\x01\x00\x7d\
+\x2f\x00\x7d\x11\x1b\x02\x00\x00\x30\x00\x00\x0b\x83\x82\x00\x00\
+\xc6\x00\x06\x00\xc7\x00\x01\x00\x82\x13\x00\x00\x00\x00\x00\x00\
+\xf4\x3f\x03\x35\xfb\x04\x8e\xe0\xfe\xff\xff\x81\x01\x00\x01\x80\
+\x80\x80\x80\x80\x80\x80\x80\x80";
+
+// Stock Lua 5.5.1, stripped.
+// global result = ...
+// return function(...args)
+//   return result, args[1], args.n, 3 << args[2], -1234567890123, ...
+// end
+const LUA55: &[u8] = b"\
+\x1b\x4c\x75\x61\x55\x00\x19\x93\x0d\x0a\x1a\x0a\x04\x88\xa9\xff\
+\xff\x04\x78\x56\x34\x12\x08\x88\xa9\xff\xff\xff\xff\xff\xff\x08\
+\x00\x00\x00\x00\x00\x28\x77\xc0\x01\x00\x00\x00\x01\x02\x08\x00\
+\x53\x00\x00\x00\x50\x00\x00\x02\x8b\x00\x00\x00\xd2\x80\x00\x00\
+\x0f\x00\x00\x00\x4f\x00\x00\x00\x46\x00\x02\x01\x46\x00\x01\x01\
+\x01\x04\x07\x72\x65\x73\x75\x6c\x74\x00\x01\x01\x00\x00\x01\x02\
+\x04\x00\x01\x07\x0e\x00\x00\x00\x53\x00\x00\x00\x8b\x00\x00\x00\
+\x01\x01\x00\x80\x51\x01\x00\x02\x83\x81\x00\x00\xd1\x01\x00\x03\
+\x01\x82\x00\x80\x51\x02\x00\x04\x20\x02\x04\x82\x2f\x82\x82\x10\
+\x83\x02\x01\x00\x50\x03\x00\x00\xc6\x00\x00\x01\xc6\x00\x01\x01\
+\x03\x04\x00\x01\x04\x02\x6e\x00\x03\xc7\xee\x9f\xd8\x93\x15\x01\
+\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+
+fn render(chunk: &Chunk) -> Result<String> {
+  let mut source = Vec::new();
+  render_source(chunk, &mut source, OptimizationLevel::Roundtrip)?;
+  Ok(String::from_utf8(source)?)
+}
+
+#[test]
+fn stock_chunks_keep_operands_and_capture_kinds() -> Result<()> {
+  for (bytes, version, ops) in [
+    (
+      LUA54,
+      LuaVersion::Lua54,
+      &["SHLI", "SHRI", "MMBIN", "MMBINI", "MMBINK"][..],
+    ),
+    (
+      LUA55,
+      LuaVersion::Lua55,
+      &["ERRNNIL", "GETVARG", "SHLI", "VARARGPREP", "VARARG"][..],
+    ),
+  ] {
+    let chunk = Chunk::decode(bytes)?;
+    assert_eq!(chunk.version(), version);
+    assert_eq!(Layout::parse(bytes)?, chunk.layout);
+    assert_eq!(chunk.encode(chunk.layout)?, bytes);
+    let child = &chunk.main.children[0];
+    assert_eq!(child.version(), version);
+    assert!(child.upvalues.is_empty());
+    assert!(child.constants.last() == Some(&Constant::Integer(-1234567890123)));
+    let mut listing_text = Vec::new();
+    listing(&chunk, None, &mut listing_text)?;
+    let text = String::from_utf8(listing_text)?;
+    for name in ops {
+      assert!(text.split_whitespace().any(|op| op == *name), "{text}");
+    }
+    let source = render(&chunk)?;
+    assert!(
+      source.contains("3 << ") && source.contains("-1234567890123"),
+      "{source}"
+    );
+    if version == LuaVersion::Lua54 {
+      assert_eq!(
+        child.bindings.as_deref(),
+        Some([UpvalueBinding::Stack(0)].as_slice())
+      );
+      assert_eq!(child.upvalue_kinds, [1]);
+      assert!(child.constants[0] == Constant::Number(1.25f64.to_bits()));
+      assert!(
+        source.contains(" <const> = ...") && source.contains(" >> -2"),
+        "{source}"
+      );
+    } else {
+      assert_eq!(
+        child.bindings.as_deref(),
+        Some([UpvalueBinding::Outer(0)].as_slice())
+      );
+      assert_eq!(child.upvalue_kinds, [0]);
+      assert!(
+        source.contains("global result = ...")
+          && source.contains("function(...")
+          && source.contains(".n,"),
+        "{source}"
+      );
+      assert!(child.constants[0] == chunk.main.constants[0]);
+      assert_eq!(bytes.windows(6).filter(|w| *w == b"result").count(), 1);
+    }
+    let mut changed = Chunk::decode(bytes)?;
+    changed.main.children[0].upvalue_kinds[0] ^= 1;
+    assert!(!chunk.matches_after_resolving_references(&changed));
+    assert!(deluac::vm::adapt_bytecode(&mlua::Lua::new(), bytes).is_err());
+  }
+  Ok(())
+}
+
+#[test]
+fn modern_layouts_transcode_constants_and_compressed_debug_information() -> Result<()> {
+  for bytes in [LUA54, LUA55] {
+    for width in [4, 8] {
+      let mut chunk = Chunk::decode(bytes)?;
+      let source = Layout {
+        integer: Some(width),
+        number: width,
+        ..chunk.layout
+      };
+      chunk.layout = source;
+      let child = &mut chunk.main.children[0];
+      let (lo, hi, f) = if width == 4 {
+        (
+          i64::from(i32::MIN),
+          i64::from(i32::MAX),
+          u64::from(0.5f32.to_bits()),
+        )
+      } else {
+        (i64::MIN, i64::MAX, 0.5f64.to_bits())
+      };
+      child.constants = vec![
+        Constant::Nil,
+        Constant::Bool(false),
+        Constant::Bool(true),
+        Constant::Number(f),
+        Constant::Integer(lo),
+        Constant::Integer(hi),
+      ];
+      child.lines = vec![3; child.code.len()];
+      child.lines[..5].copy_from_slice(&[1, 128, 256, 128, 3]);
+      child.line_anchors = vec![1, 2, 3];
+      child.source = vec![b'x'; 300];
+      child.source.push(0);
+      chunk.main.source = child.source.clone();
+      child.locals = vec![(b"repeated\0".to_vec(), 0, 3)];
+      child.upvalues = vec![b"repeated\0".to_vec()];
+      let original = chunk.encode(source)?;
+      let alternate = Layout {
+        little_endian: false,
+        instruction: 8,
+        ..source
+      };
+      let decoded = Chunk::decode(&chunk.encode(alternate)?)?;
+      assert_eq!(decoded.layout, alternate);
+      let actual = &decoded.main.children[0];
+      assert!(actual.constants == chunk.main.children[0].constants);
+      assert_eq!(actual.lines, chunk.main.children[0].lines);
+      assert_eq!(actual.line_anchors, [1, 2, 3]);
+      assert_eq!(actual.locals[0].0, actual.upvalues[0]);
+      assert_eq!(decoded.encode(source)?, original);
+      assert!(chunk
+        .encode(Layout {
+          integer: Some(12 - width),
+          ..source
+        })
+        .is_err());
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn long_line_tables_keep_periodic_and_explicit_anchors() -> Result<()> {
+  for bytes in [LUA54, LUA55] {
+    let mut chunk = Chunk::decode(bytes)?;
+    let f = &mut chunk.main;
+    f.code.resize(300, 0);
+    f.lines = vec![1; 300];
+    f.lines[5..].fill(800);
+    f.line_anchors = vec![16];
+    let encoded = chunk.encode(chunk.layout)?;
+    let decoded = Chunk::decode(&encoded)?;
+    assert_eq!(decoded.main.line_anchors, [5, 16, 144, 272]);
+    assert_eq!(decoded.main.lines, chunk.main.lines);
+    assert_eq!(decoded.encode(chunk.layout)?, encoded);
+    for invalid in [vec![300], vec![16, 8], vec![1, 1]] {
+      chunk.main.line_anchors = invalid;
+      assert!(chunk.encode(chunk.layout).is_err());
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn malformed_headers_counts_and_instruction_pairs_are_rejected() -> Result<()> {
+  for (bytes, header, extra) in [(LUA54, 31, 82), (LUA55, 40, 84)] {
+    for end in 0..bytes.len() {
+      assert!(Chunk::decode(&bytes[..end]).is_err(), "truncated at {end}");
+    }
+    for pos in 4..=header {
+      let mut altered = bytes.to_vec();
+      altered[pos] ^= 0x80;
+      assert!(
+        Chunk::decode(&altered).is_err(),
+        "accepted corrupt header at {pos}"
+      );
+    }
+    let mut invalid = bytes.to_vec();
+    invalid.splice(
+      header + 1..header + 2,
+      [if bytes == LUA54 { 127 } else { 255 }; 11],
+    );
+    assert!(Chunk::decode(&invalid).is_err());
+    let mut chunk = Chunk::decode(bytes)?;
+    for words in [
+      vec![127],
+      vec![4],
+      vec![4, 0],
+      vec![extra],
+      vec![19],
+      vec![78 | (1 << 15)],
+      vec![21],
+      vec![21, 0],
+      vec![46],
+      vec![76],
+      vec![77],
+      vec![56],
+    ] {
+      chunk.main.code = words;
+      assert!(
+        render(&chunk).is_err(),
+        "accepted malformed code {:?}",
+        chunk.main.code
+      );
+    }
+    chunk.main.upvalue_kinds.clear();
+    assert!(chunk.encode(chunk.layout).is_err());
+  }
+  let mut invalid = LUA55.to_vec();
+  invalid[47] = 1;
+  assert!(Chunk::decode(&invalid).is_err());
+  let mut invalid = LUA55.to_vec();
+  let repeated = invalid.windows(4).position(|w| w == [3, 4, 0, 1]).unwrap();
+  invalid[repeated + 3] = 127;
+  assert!(Chunk::decode(&invalid).is_err());
+  Ok(())
+}
+
+#[test]
+fn the_chunk_selects_the_dialect_even_without_a_compiler() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let path = dir.path().join("example.luac");
+  for (bytes, dialect) in [(LUA54, "5.4"), (LUA55, "5.5")] {
+    fs::write(&path, bytes)?;
+    let run = |args: &[&str]| {
+      Command::new(env!("CARGO_BIN_EXE_deluac"))
+        .env("PATH", dir.path())
+        .args(args)
+        .arg(&path)
+        .output()
+    };
+    let output = run(&["--source"])?;
+    let text = String::from_utf8(output.stdout)?;
+    assert!(output.status.success() && text.contains("Verification skipped"));
+    assert!(text.contains(&format!("Reconstructed Lua {dialect}")));
+    let solve = run(&["--source", "--solve"])?;
+    assert!(!solve.status.success());
+    assert!(String::from_utf8(solve.stderr)?.contains(&format!("luac{dialect}")));
+    let mismatched = run(&["--roundtrip", "--lua-version", "5.1.5"])?;
+    assert!(!mismatched.status.success());
+    let row: serde_json::Value = serde_json::from_slice(&mismatched.stdout)?;
+    assert_eq!(row["status"], "error");
+    assert!(row["error"]
+      .as_str()
+      .unwrap()
+      .contains(&format!("Lua {dialect} chunk")));
+  }
+  Ok(())
+}
+
+#[test]
+#[ignore = "requires both luac5.4 and luac5.5 on PATH"]
+fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let input = dir.path().join("input");
+  let export = dir.path().join("output");
+  fs::create_dir(&input)?;
+  let fixtures = [("a.luac", LUA54, "5.4.9"), ("b.luac", LUA55, "5.5.1")];
+  for (name, bytes, _) in fixtures {
+    let chunk = Chunk::decode(bytes)?;
+    let layout = Layout {
+      little_endian: false,
+      instruction: 8,
+      ..chunk.layout
+    };
+    fs::write(input.join(name), chunk.encode(layout)?)?;
+  }
+  fs::write(input.join("asset.txt"), b"copy me")?;
+  let report = stock::checked(
+    Command::new(env!("CARGO_BIN_EXE_deluac"))
+      .args([
+        "--roundtrip",
+        "--compare-ir",
+        "--require-identical",
+        "--recompiled-dir",
+      ])
+      .arg(&export)
+      .arg(&input),
+  )?;
+  let rows = serde_json::Deserializer::from_slice(&report)
+    .into_iter::<serde_json::Value>()
+    .collect::<Result<Vec<_>, _>>()?;
+  assert_eq!(rows.len(), fixtures.len());
+  for (name, _, release) in fixtures {
+    let row = rows.iter().find(|row| row["path"] == name).unwrap();
+    assert_eq!(row["status"], "identical");
+    assert_eq!(row["binary_identical"], true);
+    assert_eq!(row["ir"]["resolved_match"], true);
+    assert!(row["compiler"].as_str().unwrap().contains(release));
+    let original = Chunk::decode(&fs::read(input.join(name))?)?;
+    let recompiled = Chunk::decode(&fs::read(export.join(name))?)?;
+    assert_eq!(original.layout, recompiled.layout);
+    assert!(original.matches_after_resolving_references(&recompiled));
+  }
+  assert_eq!(fs::read(export.join("asset.txt"))?, b"copy me");
+  Ok(())
+}
+
+// Exercise both kinds of early exit, successful and exceptional cleanup,
+// and a back edge that crosses a to-be-closed declaration.
+const MODERN: &[(&str, bool)] = &[
+  (
+    r#"local function open(tag)
+  return setmetatable({tag=tag}, {__close=function(self, err)
+    print(self.tag, err or "ok")
+  end})
+end
+local function run(fail)
+  local outer <close> = open("outer")
+  do
+    local inner <close> = open("inner")
+    if fail then error("failure", 0) end
+  end
+  return outer.tag
+end
+print(pcall(run, true))
+print(run(false))"#,
+    true,
+  ),
+  (
+    r#"local function sequence(last)
+  local resource = setmetatable({}, {__close = function() print("closed") end})
+  return function(max, index)
+    if index < max then return index + 1, max end
+  end, last, 0, resource
+end
+for i, n in sequence(3) do
+  print(i, n)
+  if i == 2 then break end
+end
+for i in sequence(0) do print(i) end"#,
+    true,
+  ),
+  (
+    r#"local function pair()
+  return 1, setmetatable({}, {__close = function() print("done") end})
+end
+local a, b <close> = pair()
+local c <const> = math.abs(-5)
+local function get() return a, b ~= nil, c end
+print(get())"#,
+    true,
+  ),
+  (
+    r#"local function show(a, b)
+  print(a, b)
+  return 17
+end
+local x = setmetatable({}, {
+  __add = show, __sub = show, __shl = show, __shr = show, __mul = show,
+  __tostring = function() return "x" end
+})
+print(x-3, 3+x, x+-3, x*1000, 1000*x, x<<3, 2<<x, x>>3, x<<-3, x>>-3)"#,
+    true,
+  ),
+  (
+    r#"local max = math.maxinteger
+for i=max-1, max do print(i) end
+for i=math.mininteger+1, math.mininteger, -1 do print(i) end
+for i=1, 2.5 do print(math.type(i),i) end
+local function zero(step)
+  for i=1,4,step do break end
+end
+print((pcall(zero, 0)))"#,
+    true,
+  ),
+  (
+    r#"local r = {}
+local function save(k, v) r[k] = v end
+local function key() return "name" end
+save(key(), "a")
+local function read(row, get) return r[get()], r[row.k], r[1] end
+print(read({k="name"}, key))"#,
+    true,
+  ),
+  (
+    r#"local function resource(n)
+  return setmetatable({n}, {__close=function(x) print("close", x[1]) end})
+end
+for i=1,3 do
+  local h <close> = resource(i)
+  if i == 2 then break end
+  print(h[1])
+end"#,
+    true,
+  ),
+  (
+    r#"local n = 0
+::again::
+do
+  local v <close> = setmetatable({n}, {__close=function(x) print(x[1]) end})
+  n = n + 1
+  if n < 3 then goto again end
+end
+print(n)"#,
+    false,
+  ),
+  (
+    r#"local function f(a)
+  local k <const> = a + 1
+  local h <close> = setmetatable({}, {__close=function() print(k) end})
+  return function() return k, h~=nil end
+end
+print(f(3)())"#,
+    true,
+  ),
+  (
+    r#"local x = math.mininteger
+local y = math.maxinteger
+print(math.type(0.0), math.type(0), -1.0, x, y)
+print(x // 3, x % 3, x & y, x | y, x ~ y, ~x, 1 << 4, x >> 1)
+print(2.0^3, 2^-1, math.type(2^3))"#,
+    true,
+  ),
+  (
+    r#"for k,v in ipairs({1,2,3}) do
+  if v == 2 then goto skip end
+  local t = v + 4
+  print(k, t)
+  ::skip::
+end"#,
+    true,
+  ),
+  (
+    r#"for i=1,3 do
+  if i==3 then goto next_i end
+  for k,v in ipairs({3,4}) do
+    if v==i+2 then print(v) goto next_i end
+    print(i,k)
+  end
+  print("after")
+  ::next_i::
+end"#,
+    true,
+  ),
+  (
+    r#"local rows = {{},{1,2},{3}}
+for _,row in ipairs(rows) do
+  if #row == 0 then goto next_row end
+  for i,v in ipairs(row) do
+    if v == 2 then goto next_row end
+    print(i, v)
+  end
+  print("after")
+  ::next_row::
+end"#,
+    true,
+  ),
+  (
+    r#"local t = {}
+for i=1,4 do
+  if i == 1 then goto skip end
+  local y = i
+  t[i-1] = function() return y end
+  if i == 2 then goto skip end
+  print(i)
+  ::skip::
+end
+print(t[1](), t[2](), t[3]())"#,
+    true,
+  ),
+  (
+    r#"local n = 0
+for i = 1, 4 do
+  n = n+i
+  if i%2 == 0 then goto more end
+  n=n*2
+  ::more::
+end
+print(n)"#,
+    true,
+  ),
+  (
+    r#"for i=1,5 do
+  if i%2 == 0 then goto more end
+  if i==5 then break end
+  print(i)
+  ::more::
+end"#,
+    true,
+  ),
+  // Include unstructured exits too. They can require the block
+  // interpreter, but still have to match on both VMs.
+  (
+    r##"local log = {}
+local function open(tag)
+  return setmetatable({tag}, {__close=function(x) print("close", x[1]) end})
+end
+local s = 1
+::start::
+local iter, list = ipairs({10,20})
+for i, value in iter, list, 0, open("sequence") do
+  log[i] = function() return i, value end
+  print(i)
+end
+s = s - 1
+if s>0 then goto start end
+print(log[1](), log[2]())"##,
+    false,
+  ),
+  (
+    r##"local n = 0
+::again::
+for i=math.maxinteger-1,math.maxinteger do
+  print(i)
+  if i==math.maxinteger then break end
+end
+n = n + 1
+if n < 2 then goto again end"##,
+    false,
+  ),
+  (
+    r##"local n = 0
+::start::
+do
+  local outer <close> = setmetatable({ "outer" },{__close = function(x, err) print(x[1], err) end})
+  local inner <close> = setmetatable({ "inner" },{__close = function(x, err) print(x[1], err) end})
+  n = n + 1
+  if n < 2 then goto start end
+end
+print(n)"##,
+    false,
+  ),
+  (
+    r##"local function throw()
+  local x = 2
+  ::start::
+  local handle <close> = setmetatable({x}, {__close = function(o,e) print(o[1],e) end})
+  if x > 1 then x=x-1 goto start end
+  error("bad",0)
+end
+print(pcall(throw))"##,
+    false,
+  ),
+  (
+    r##"local function f(...)
+  local n=0
+  ::start::
+  n=n+1
+  if n<2 then goto start end
+  return select("#",...),...
+end
+print(f(1,nil,"a"))"##,
+    false,
+  ),
+  (
+    r##"local function find(needle, text)
+  local pos = 1
+  for n = 1, #needle do
+    local c = string.byte(needle, n)
+    while pos <= #text do
+      local t = string.byte(text, pos)
+      pos = pos + 1
+      if c == t then goto matched end
+    end
+    do return end
+    ::matched::
+  end
+  return pos
+end
+print(find("ab", "xayb"), find("ac", "xayb") == nil)"##,
+    false,
+  ),
+  (
+    r##"local t = {1, 2, 3}
+local function pop()
+  t[#t] = nil
+end
+local function put(c)
+  t[string.byte(c)] = true
+end
+local function lookup(a, key)
+  a = t[key.field]
+  return a
+end
+pop()
+put("A")
+print(#t, lookup(nil, {field=65}))"##,
+    true,
+  ),
+  (
+    r##"local a, b = {}, {}
+local t = a
+local function key()
+  t = b
+  return "x"
+end
+local function test()
+  t[key()] = "first"
+  t = a
+  ;(t)[key()] = "second"
+end
+test()
+print(a.x, b.x)"##,
+    true,
+  ),
+  (
+    r##"local function only_if(x)
+  if not x then
+    return { run = function() return 42 end }
+  end
+  local a = x[1]
+  local b = x[2]
+  return { run = function() return a + b end }
+end
+local function set(t, value)
+  local child = t[1]
+  child.enabled = value
+end
+local t = {{}}
+set(t, true)
+print(only_if().run(), only_if({2, 3}).run(), t[1].enabled)"##,
+    true,
+  ),
+  (
+    r##"local function open()
+  return setmetatable({}, {__close=function(_, e) print("finish", e) end})
+end
+local function execute(...)
+  local n = 2
+  ::start::
+  for i, value in next, {...}, nil, open() do
+    local function read() return value end
+    if n == 1 then error("failed", 0) end
+    print(i, read())
+    n = n - 1
+    goto start
+  end
+end
+print(pcall(execute,"x"))"##,
+    false,
+  ),
+];
+
+#[test]
+#[ignore = "requires stock Lua 5.4.9 and luac5.4"]
+fn lua54_compiler_and_vm_preserve_scope_and_expression_order() -> Result<()> {
+  stock::check("5.4.9", MODERN)
+}
+
+#[test]
+#[ignore = "requires stock Lua 5.5.1 and luac5.5"]
+fn lua55_compiler_and_vm_preserve_globals_and_vararg_tables() -> Result<()> {
+  let mut cases = MODERN.to_vec();
+  cases.extend([
+    (
+      r#"local env = {}
+local function initialize()
+  local _ENV = env
+  global value = 12
+  return value
+end
+print(initialize(), env.value)
+local ok, err = pcall(initialize)
+print(ok, err:match("global .*$"))"#,
+      false,
+    ),
+    (
+      r#"global *
+global left, right = 3, 7
+global function sum()
+  return left + right
+end
+print(sum())
+left = 12
+print(sum())"#,
+      true,
+    ),
+    (
+      r#"local function read(head, ...args)
+  return args[1], args.n, args[head], ...
+end
+local function change(...args)
+  args[1] = 33
+  args.n = 4
+  return args.n, ...
+end
+print(read(3, 1, nil, 9))
+print(change(4, nil, 3))"#,
+      true,
+    ),
+    (
+      r#"local function delay(...items)
+  return function() return items.n, items[2] end
+end
+print(delay(1,"two",nil)())"#,
+      true,
+    ),
+    (
+      r#"global *
+local function set()
+  global once = 42
+  return once
+end
+print(set())
+print((pcall(set)))"#,
+      true,
+    ),
+  ]);
+  stock::check("5.5.1", &cases)
+}

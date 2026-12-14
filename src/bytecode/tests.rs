@@ -117,7 +117,7 @@ fn payload_words_belong_to_their_instruction() -> Result<()> {
   let Operation::List(batch) = graph.lift(list).unwrap().operation else {
     panic!("expected SETLIST with a payload block number");
   };
-  assert_eq!(batch.offset(), Some(1750));
+  assert_eq!(batch.offset, 1750);
   assert!(!batch.reads_fixed_operand(batch.table));
   assert!(batch.reads_fixed_operand(batch.table + 1));
   assert!(batch.reads_fixed_operand(batch.table + 2));
@@ -333,6 +333,8 @@ fn normalization_keeps_the_original_pc_space_and_capture_descriptors() -> Result
     ],
     constants: vec![],
     children: vec![],
+    line_anchors: vec![],
+    upvalue_kinds: vec![],
     lines: vec![1; 4],
     locals: vec![(b"n\0".to_vec(), 1, 4), (b"f\0".to_vec(), 2, 4)],
     upvalues: vec![b"_ENV\0".to_vec()],
@@ -353,6 +355,8 @@ fn normalization_keeps_the_original_pc_space_and_capture_descriptors() -> Result
     ],
     constants: vec![Constant::String(b"print\0".to_vec())],
     children: vec![],
+    line_anchors: vec![],
+    upvalue_kinds: vec![],
     lines: vec![1; 5],
     locals: vec![],
     upvalues: vec![b"_ENV\0".to_vec(), b"n\0".to_vec()],
@@ -384,7 +388,7 @@ fn normalization_keeps_the_original_pc_space_and_capture_descriptors() -> Result
   let child = &main.children[0];
   assert_eq!(child.environment, Some(0));
   assert!(std::ptr::eq(
-    child.constants,
+    child.constants.as_ref(),
     chunk.main.children[0].constants.as_slice()
   ));
   assert!(matches!(

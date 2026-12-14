@@ -15,17 +15,20 @@ The other 60 copies remain in their original package directories.
 Each compiler builds every source it accepts with and without debug information. Each build
 is decompiled and recompiled with the same release. Both must match for the source to count.
 In `10166(+22)/10325`, 10,166 sources matched by default and `--solve` recovered 22 more.
-The common set compares the same inputs across all four compilers.
+The common set compares the same inputs across all six compilers.
 
 | Compiler | All accepted sources | Common set | Baseline |
 | --- | ---: | ---: | --- |
-| Lua 5.1.2 | `10166(+22)/10325` | `10164(+22)/10323` | [5.1.2](known-differences-5.1.2.json) |
-| Lua 5.1.5 | `10170(+22)/10325` | `10168(+22)/10323` | [5.1.5](known-differences.json) |
-| Lua 5.2.4 | `10332(+12)/10525` | `10188(+10)/10323` | [5.2.4](known-differences-5.2.4.json) |
-| Lua 5.3.6 | `10382(+12)/10576` | `10192(+10)/10323` | [5.3.6](known-differences-5.3.6.json) |
+| Lua 5.1.2 | `10166(+22)/10325` | `10065(+22)/10221` | [5.1.2](known-differences-5.1.2.json) |
+| Lua 5.1.5 | `10170(+22)/10325` | `10068(+22)/10221` | [5.1.5](known-differences.json) |
+| Lua 5.2.4 | `10332(+12)/10525` | `10088(+10)/10221` | [5.2.4](known-differences-5.2.4.json) |
+| Lua 5.3.6 | `10382(+12)/10576` | `10092(+10)/10221` | [5.3.6](known-differences-5.3.6.json) |
+| Lua 5.4.9 | `10276(+14)/10592` | `9991(+13)/10221` | [5.4.9](known-differences-5.4.9.json) |
+| Lua 5.5.1 | `10115(+26)/10484` | `9949(+23)/10221` | [5.5.1](known-differences-5.5.1.json) |
 
 Exact matches require identical function signatures, instructions, constants, child prototypes
-and the upvalue bindings stored in Lua 5.2 and 5.3 prototypes. The comparison ignores debug metadata.
+and upvalue bindings from Lua 5.2 onward. Lua 5.4 and 5.5 also store capture kinds. The comparison
+checks these kinds and ignores debug metadata.
 Separately, decoding and serializing every original chunk must reproduce its bytes, including debug
 information. The runner rejects new differences in previously exact sources, new differing prototypes
 and increased difference counts in either build.
@@ -38,18 +41,22 @@ a program behaves the same across versions.
 
 | Compilers that accept the source | Distinct sources |
 | --- | ---: |
-| All four | 10,323 |
-| 5.1.2, 5.1.5 and 5.3.6 | 2 |
-| 5.2.4 and 5.3.6 | 202 |
-| 5.3.6 only | 49 |
-| None of the four | 24 |
+| All six | 10,221 |
+| 5.1.2, 5.1.5, 5.2.4, 5.3.6 and 5.4.9 | 102 |
+| 5.1.2, 5.1.5, 5.3.6, 5.4.9 and 5.5.1 | 2 |
+| 5.2.4, 5.3.6, 5.4.9 and 5.5.1 | 199 |
+| 5.2.4, 5.3.6 and 5.4.9 | 3 |
+| 5.3.6, 5.4.9 and 5.5.1 | 46 |
+| 5.3.6 and 5.4.9 | 3 |
+| 5.4.9 and 5.5.1 | 16 |
+| None | 8 |
 
-The 24 sources that fail to compile on every target stay with their packages and count toward
+The 8 sources that fail to compile on every target stay with their packages and count toward
 the inventory. They have no round-trip score. Compatibility can have gaps, so the runner probes
 each compiler independently.
 
-Put `luac5.1.2`, `luac5.1` (5.1.5), `luac5.2` (5.2.4) and `luac5.3` (5.3.6) on `PATH`
-and run these commands from the repository root.
+Put `luac5.1.2`, `luac5.1` (5.1.5), `luac5.2` (5.2.4), `luac5.3` (5.3.6), `luac5.4` (5.4.9)
+and `luac5.5` (5.5.1) on `PATH` and run these commands from the repository root.
 
 ```sh
 bun tests/corpus/compatibility.ts

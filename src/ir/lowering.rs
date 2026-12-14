@@ -1,5 +1,6 @@
 //! Lower a requested bytecode range by applying passes to a function's scheduled blocks.
 
+mod declarations;
 mod linear;
 mod retained;
 mod schedule;
@@ -349,7 +350,7 @@ impl<'code> Transform<(GroupInput<'_, 'code>, StatementEdit<'code>)> for Publish
       state.origins.complete_assignment(state.body.len());
     }
     let returns = matches!(statement, Stmt::Return { .. });
-    let terminates = returns || matches!(statement, Stmt::Break);
+    let terminates = returns || matches!(statement, Stmt::Break | Stmt::Goto { .. });
     let raw_setup =
       (instruction.operand_setup || completed_constructor) && matches!(statement, Stmt::Set(..));
     let raw_assignment = lift.tracks_assignment_operands() && raw_setup;

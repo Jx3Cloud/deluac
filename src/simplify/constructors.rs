@@ -2,7 +2,6 @@
 
 use super::assignments::assignment_constants_in_order;
 use super::{captures, new_captures, reads, simplify, Simplification};
-use crate::bytecode::FIELDS_PER_SETLIST;
 use crate::func::Constant;
 use crate::ir::{Expr, Stmt};
 use crate::pass::{Plan, Transform};
@@ -56,6 +55,7 @@ fn record_can_follow(
   let Table {
     fields,
     remaining_records,
+    batch_size,
     ..
   } = table
   else {
@@ -81,7 +81,7 @@ fn record_can_follow(
       if matches!(constants.get(i), Some(Constant::String(_) | Constant::LongString(_) | Constant::Bool(_))));
   non_numeric
     || *list_length.get_or_insert_with(|| fields.iter().filter(|(key, _)| key.is_none()).count())
-      % FIELDS_PER_SETLIST
+      % *batch_size
       == 0
 }
 
@@ -241,6 +241,7 @@ impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
     let Table {
       fields,
       remaining_records,
+      batch_size,
       ..
     } = table
     else {
@@ -259,7 +260,7 @@ impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
           (slots, [value])
             if !slots.is_empty()
               && (slots.len() == 1 || matches!(value, Nil))
-              && entries + slots.len() <= FIELDS_PER_SETLIST
+              && entries + slots.len() <= *batch_size
               && slots
                 .iter()
                 .enumerate()
@@ -272,7 +273,7 @@ impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
           }
           ([Field(base, key)], [value])
             if matches!(**base, Reg(r) if r == *owner)
-              && entries < FIELDS_PER_SETLIST
+              && entries < *batch_size
               && records < *remaining_records =>
           {
             records += 1;
@@ -286,14 +287,14 @@ impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
             // the adjacent SETLIST now so an enclosing constructor
             // can absorb this table during the same sweep.
             && (entries > 0 || offset_in_suffix == 0)
-            && values.len() <= FIELDS_PER_SETLIST
+            && values.len() <= *batch_size
             && values.len() >= entries
             && values[..entries]
               .iter()
               .enumerate()
               .all(|(i, v)| matches!(v, Reg(r) if *r == *owner + 1 + i))
             && *offset == fields.iter().filter(|(k, _)| k.is_none()).count()
-            && offset % FIELDS_PER_SETLIST == 0 =>
+            && offset % *batch_size == 0 =>
         {
           used |= reads(&values[entries..]);
           if used.contains(*owner) || (used | *after | pins) & staged != Live::EMPTY {

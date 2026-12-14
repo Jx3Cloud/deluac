@@ -34,6 +34,7 @@ pub(super) enum BranchOutput {
 pub(super) enum JumpStep {
   End,
   Forward(usize),
+  Goto(Stmt),
   Arm {
     statement: Stmt,
     continuation: usize,
@@ -90,6 +91,27 @@ impl LiftedTest {
 }
 
 impl Lift<'_> {
+  fn iteration_jump(&self, pc: usize) -> Option<Stmt> {
+    if self.iteration_labels.is_empty() {
+      return None;
+    }
+    let target = self.plain_jump_target(pc)?;
+    let &(label, live) = self
+      .iteration_labels
+      .iter()
+      .rev()
+      .find(|(at, _)| *at == target)?;
+    if self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+      || (pc > 0
+        && (matches!(self.ins(pc - 1), Some((Op::Close, ..)))
+          || (!self.f.code[pc - 1].op.is_test()
+            && matches!(self.ins(target), Some((Op::Close, ..))))))
+    {
+      return Some(Stmt::Goto { label, live });
+    }
+    None
+  }
+
   pub(super) fn lift_jump(
     &mut self,
     instruction: BlockInstruction<'_>,
@@ -98,6 +120,9 @@ impl Lift<'_> {
     offsets: &mut BTreeMap<usize, usize>,
   ) -> Option<JumpStep> {
     let pc = instruction.pc;
+    if let Some(statement) = self.iteration_jump(pc) {
+      return Some(JumpStep::Goto(statement));
+    }
     let jump = instruction.exit.jump()?;
     let target = bounds.target(jump);
     if Some(target) == bounds.loop_exit {
@@ -516,6 +541,16 @@ impl Lift<'_> {
       predicate,
     };
     let fall = test.fallthrough();
+    if jump <= end
+      && (jump == fall + 1 || jump == fall + 2 && matches!(self.ins(fall), Some((Op::Close, ..))))
+    {
+      if let Some(skip) = self.iteration_jump(jump - 1) {
+        return Some(BranchStep::plain(
+          jump,
+          Stmt::If(test.predicate, vec![skip], Vec::new()),
+        ));
+      }
+    }
     // The failed test restarts the loop directly. The fallthrough break
     // still precedes the unconditional latch emitted by `while true`.
     if self.optimization == OptimizationLevel::Roundtrip
@@ -863,11 +898,13 @@ impl Lift<'_> {
       bounds.depth + 1,
       bounds.loop_exit,
     );
-    let arm_jump = if dest > fall && self.ins(dest - 1)?.0 == Op::Jmp {
-      Some(bounds.target(self.target(dest - 1)?))
-    } else {
-      None
-    };
+    let arm_jump =
+      if dest > fall && self.ins(dest - 1)?.0 == Op::Jmp && self.iteration_jump(dest - 1).is_none()
+      {
+        Some(bounds.target(self.target(dest - 1)?))
+      } else {
+        None
+      };
     let mut continuation = dest;
     let statement = match arm_jump {
       Some(head) if head <= test.last => {
@@ -929,13 +966,27 @@ impl Lift<'_> {
     tests: RangeInclusive<usize>,
     bounds: &RegionBounds,
   ) -> Option<BranchRegion> {
-    AnalyzeBranchRegion {
+    let mut branch = AnalyzeBranchRegion {
       graph: self.blocks.as_ref()?,
       end: bounds.end,
       loop_exit: bounds.loop_exit,
       allow_shared: self.graph_budget.is_some(),
     }
-    .analyze((tests, |target| bounds.target(target)))
+    .analyze((tests, |target| bounds.target(target)))?;
+    // A goto to the loop's terminal label can have the same edges
+    // as an if/else. Keep the identified goto in the first arm and
+    // leave the statements after it in their original scope.
+    if let Some(BranchElse::Lexical(otherwise)) = &branch.else_arm {
+      if branch.on_jump_copy.is_none()
+        && otherwise.start == branch.then_arm.end + 1
+        && self.iteration_jump(branch.then_arm.end).is_some()
+      {
+        branch.then_arm.end = otherwise.start;
+        branch.continuation = otherwise.start;
+        branch.else_arm = None;
+      }
+    }
+    Some(branch)
   }
 
   fn raise_test_set(&mut self, pc: usize, bounds: &RegionBounds) -> Option<(Stmt, usize)> {

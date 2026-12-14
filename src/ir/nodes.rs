@@ -49,6 +49,7 @@ pub(crate) enum Expr {
     base: usize,
     fields: Vec<(Option<Expr>, Expr)>,
     remaining_records: u64,
+    batch_size: usize,
     // A MOVE at the end of a branch copied the constructed table.
     copied_to: Option<usize>,
   },
@@ -64,6 +65,13 @@ pub(crate) enum Expr {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct IterationCaptures {
+  // Original frame base. In a for loop the compiler may reuse a
+  // control slot for the first variable visible inside the body.
+  pub base: usize,
+  // The terminal label belongs to the loop, outside all scopes
+  // recovered from declarations in its body.
+  pub label: Option<usize>,
+  pub shared_close: Registers,
   pub lexical: Registers,
   pub carried: Registers,
   // Slots captured elsewhere can hold private locals in this iterator.
@@ -74,7 +82,7 @@ pub(crate) struct IterationCaptures {
 #[derive(Debug, PartialEq)]
 pub(crate) struct ConditionalScope {
   pub first_local: usize,
-  pub captures: IterationCaptures,
+  pub captures: Box<IterationCaptures>,
   pub closes_after_test: bool,
 }
 
@@ -101,6 +109,8 @@ pub(crate) enum CloseKind {
 pub(crate) struct ReturnSite {
   pub base: usize,
   pub(super) instructions: std::ops::Range<usize>,
+  /// A zero-result return can still identify the first free register.
+  pub reserved: Registers,
 }
 
 impl ReturnSite {
@@ -108,6 +118,7 @@ impl ReturnSite {
     Self {
       base,
       instructions: pc..pc + 1,
+      reserved: Registers::EMPTY,
     }
   }
 
@@ -145,6 +156,12 @@ pub(crate) enum Stmt {
     values: Vec<Expr>,
   },
   Break,
+  // A jump to the terminal label of an enclosing iteration. Carry the
+  // successor's live registers across the statements skipped by the jump.
+  Goto {
+    label: usize,
+    live: Registers,
+  },
   // Retains a branch that contains no executable statements.
   Empty,
   Close {
@@ -158,8 +175,10 @@ pub(crate) enum Stmt {
   List(usize, usize, Vec<Expr>),
   If(Condition, Vec<Stmt>, Vec<Stmt>),
   ElseIf(Vec<(Condition, Vec<Stmt>)>, Vec<Stmt>),
-  For(usize, Vec<Expr>, Vec<Stmt>, IterationCaptures),
-  Each(usize, usize, Vec<Expr>, Vec<Stmt>, IterationCaptures),
+  // Only loops need the capture sets. Keep them outside the space
+  // reserved for every statement, including simple register writes.
+  For(usize, Vec<Expr>, Vec<Stmt>, Box<IterationCaptures>),
+  Each(usize, usize, Vec<Expr>, Vec<Stmt>, Box<IterationCaptures>),
   While(Vec<Stmt>, Condition, Vec<Stmt>, Option<ConditionalScope>),
   // The test's first temporary distinguishes locals still in scope at until.
   Repeat(
@@ -270,7 +289,7 @@ impl Stmt {
       Stmt::Set(l, r) => all(l) | all(r),
       Stmt::Call { expression, .. } => expression.reads(),
       Stmt::Return { values: v, .. } => all(v),
-      Stmt::Break | Stmt::Empty => Registers::EMPTY,
+      Stmt::Break | Stmt::Goto { .. } | Stmt::Empty => Registers::EMPTY,
       Stmt::Close { slots, .. } => *slots,
       Stmt::Locals(slots, b, ..) => block(b) & !*slots,
       Stmt::List(i, _, v) => slot(*i) | all(v),
