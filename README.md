@@ -132,7 +132,7 @@ bun tests/corpus/run.ts fixtures
 bun tests/corpus/run.ts all
 ```
 
-- `luarocks` compiles each distinct Lua source on every target that accepts it. [Package releases, compatibility and results](tests/corpus/samples/README.md)
+- `luarocks` covers 10,600 distinct Lua sources from 370 releases. Each compiler checks every source it accepts. The four compilers share 10,323 sources for direct comparisons. [Package releases, compatibility and results](tests/corpus/samples/README.md)
 - `generated` compiles 4,737 generated Lua sources. Pass `--seed` with a 32-bit unsigned integer to run a separate set of 1,500 assignment programs. [Generated corpus and seeded checks](tests/corpus/generated/README.md)
 - `fixtures` runs the Rust round-trip integration tests with the bundled compiler, including runtime and solver checks for the 1,139 operand and replay cases. [Fixture sources](tests/corpus/fixtures)
 - `all` runs the three checked-in suites and checks each suite against its own expectations.

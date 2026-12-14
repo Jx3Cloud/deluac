@@ -1,0 +1,102 @@
+---@type java-tools.java.AnnotationSection[]
+return {
+  {
+    group = 'Jakarta Persistence',
+    base = 'https://jakarta.ee/specifications/persistence/3.2/apidocs/jakarta.persistence/jakarta/persistence/',
+    package = 'jakarta.persistence',
+    docs = {
+      Entity = {
+        'A class mapped to a table. Needs an @Id and a no-argument constructor, and must not be final.',
+        'Entity.html',
+      },
+      Table = { 'The table of the entity. Defaults to the class name in snake_case with Spring Boot.', 'Table.html' },
+      Id = { 'The primary key.', 'Id.html' },
+      GeneratedValue = {
+        'How the key is generated: IDENTITY (database column), SEQUENCE, UUID, or AUTO.',
+        'GeneratedValue.html',
+      },
+      SequenceGenerator = { 'Sequence used by @GeneratedValue(strategy = SEQUENCE).', 'SequenceGenerator.html' },
+      Column = { 'Column mapping: name, nullable, length, precision, scale, unique.', 'Column.html' },
+      JoinColumn = { 'The foreign key column of a relation.', 'JoinColumn.html' },
+      JoinTable = { 'The join table of a many-to-many or unidirectional one-to-many relation.', 'JoinTable.html' },
+      ManyToOne = {
+        'Many of this to one target. Owns the foreign key. EAGER by default: use fetch = LAZY.',
+        'ManyToOne.html',
+      },
+      OneToMany = {
+        'One of this to many targets. Use mappedBy to the @ManyToOne side, or it needs a join table.',
+        'OneToMany.html',
+      },
+      OneToOne = { 'One to one. EAGER by default.', 'OneToOne.html' },
+      ManyToMany = {
+        'Many to many through a join table. The side with mappedBy is the inverse one.',
+        'ManyToMany.html',
+      },
+      ElementCollection = { 'A collection of basic or embeddable values in its own table.', 'ElementCollection.html' },
+      Embedded = { 'Fields of an @Embeddable stored in this table.', 'Embedded.html' },
+      Embeddable = { 'A value type stored inside the tables of its owners.', 'Embeddable.html' },
+      EmbeddedId = { 'A composite key from an @Embeddable.', 'EmbeddedId.html' },
+      MappedSuperclass = { 'Fields inherited by entities. Not an entity itself.', 'MappedSuperclass.html' },
+      Inheritance = { 'Inheritance strategy: SINGLE_TABLE, JOINED or TABLE_PER_CLASS.', 'Inheritance.html' },
+      Enumerated = {
+        'How an enum is stored. Use EnumType.STRING: ORDINAL breaks when constants are reordered.',
+        'Enumerated.html',
+      },
+      Lob = { 'A large object: text or bytes.', 'Lob.html' },
+      Transient = { 'Not persisted.', 'Transient.html' },
+      Version = { 'Optimistic locking version.', 'Version.html' },
+      NamedQuery = { 'A named JPQL query checked at startup.', 'NamedQuery.html' },
+      Convert = { 'Converts the attribute with an AttributeConverter.', 'Convert.html' },
+      PrePersist = { 'Called before the entity is first saved.', 'PrePersist.html' },
+      PreUpdate = { 'Called before an update.', 'PreUpdate.html' },
+      EntityListeners = { 'Classes whose callbacks run on entity events.', 'EntityListeners.html' },
+      OrderBy = { 'Order of a to-many collection when loaded.', 'OrderBy.html' },
+      Index = { 'An index in @Table(indexes = ...).', 'Index.html' },
+      UniqueConstraint = { 'A unique constraint in @Table(uniqueConstraints = ...).', 'UniqueConstraint.html' },
+    },
+  },
+  {
+    group = 'Hibernate',
+    base = 'https://docs.hibernate.org/orm/7.0/javadocs/org/hibernate/annotations/',
+    package = 'org.hibernate',
+    docs = {
+      NaturalId = {
+        'A business key, unique and immutable by default. Load it with session.bySimpleNaturalId().',
+        'NaturalId.html',
+      },
+      Formula = { 'A read-only attribute computed by an SQL expression.', 'Formula.html' },
+      BatchSize = { 'Loads lazy collections or proxies in batches, against N+1 selects.', 'BatchSize.html' },
+      Fetch = { 'Fetch mode: SELECT, JOIN or SUBSELECT.', 'Fetch.html' },
+      DynamicUpdate = { 'UPDATE statements set only the changed columns.', 'DynamicUpdate.html' },
+      DynamicInsert = { 'INSERT statements leave out null columns.', 'DynamicInsert.html' },
+      SQLRestriction = {
+        'An SQL condition added to every load of the entity or collection. Replaces @Where.',
+        'SQLRestriction.html',
+      },
+      -- Removed in Hibernate 7, so its page lives in the 6.6 docs.
+      Where = {
+        'Deprecated since Hibernate 6.3 and removed in 7. Use @SQLRestriction.',
+        'https://docs.hibernate.org/orm/6.6/javadocs/org/hibernate/annotations/Where.html',
+      },
+      SoftDelete = { 'Deletes set a flag instead of removing the row.', 'SoftDelete.html' },
+      Type = { 'A custom UserType for the attribute.', 'Type.html' },
+      JdbcTypeCode = { 'The JDBC type, like SqlTypes.JSON for a JSON column.', 'JdbcTypeCode.html' },
+      CreationTimestamp = { 'Set to the current time on insert.', 'CreationTimestamp.html' },
+      UpdateTimestamp = { 'Set to the current time on every update.', 'UpdateTimestamp.html' },
+      ColumnDefault = { 'Default value in generated DDL.', 'ColumnDefault.html' },
+      Filter = { 'A filter enabled per session.', 'Filter.html' },
+      FilterDef = { 'Declares a filter and its parameters.', 'FilterDef.html' },
+      Immutable = { 'The entity or collection is never updated.', 'Immutable.html' },
+      OnDelete = { 'ON DELETE action of the foreign key in generated DDL.', 'OnDelete.html' },
+      Cache = { 'Second-level cache strategy for the entity or collection.', 'Cache.html' },
+      Audited = {
+        'Hibernate Envers keeps the history of the entity in _AUD tables.',
+        'https://docs.hibernate.org/orm/7.0/javadocs/org/hibernate/envers/Audited.html',
+      },
+      NotAudited = {
+        'Envers leaves this attribute out of the history.',
+        'https://docs.hibernate.org/orm/7.0/javadocs/org/hibernate/envers/NotAudited.html',
+      },
+    },
+  },
+}

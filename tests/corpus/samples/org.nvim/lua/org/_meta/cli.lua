@@ -1,0 +1,31 @@
+---@meta
+-- LuaLS type definitions for `require("org").setup({ extensions = { cli = ... } })`.
+-- Annotations only; never loaded at runtime.
+
+---@class org.Config.Extensions.Cli
+---`false` keeps the extension off.
+---@field enabled? boolean
+---Directory `:Org cli_install` links `org` into. (default: `"~/.local/bin"`)
+---@field install_dir? string
+---Capture template key `org capture` uses without `-t` (nil: `"t"` when it
+---exists, else the first template). (default: `nil`)
+---@field capture_template? string
+---Format of `org clock status --short`: %t heading, %e elapsed, %T total
+---with earlier clocks, %E effort, %f file, %s start. (default: `"%e %t"`)
+---@field status_format? string
+---Follow `org clock in/out/cancel` run from a shell: rereads the files and
+---takes up or drops the running clock. (default: `true`)
+---@field watch_clock? boolean
+---Seconds a write command waits for another `org` that is writing (the
+---write lock) before it fails with `file_busy`. (default: `10`)
+---@field lock_timeout? number
+---`org mcp`, the MCP server for AI agents (`:h org-extensions-cli-mcp`).
+---@field mcp? org.Config.Extensions.Cli.Mcp
+
+---@class org.Config.Extensions.Cli.Mcp
+---List only the tools that don't change files, as `org mcp --read-only`.
+---(default: `false`)
+---@field read_only? boolean
+---Run each tool call in a new Neovim, stopped after 10 minutes, rather than
+---in the server's own, as `org mcp --isolated`. (default: `false`)
+---@field isolated? boolean

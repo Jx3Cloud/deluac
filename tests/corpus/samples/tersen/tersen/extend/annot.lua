@@ -1,0 +1,63 @@
+local util = require 'tersen.util'
+
+local M = {}
+
+
+local function pluralize_source (source, args)
+    if args == nil then
+        if string.sub(source, -1, -1) == "s" then
+            return source .. "es"
+        elseif string.sub(source, -1, -1) == "y" then
+            return source.sub(source, 1, -2) .. "ies"
+        else
+            return source .. "s"
+        end
+    else
+        return args[1]
+    end
+end
+
+
+-- To be applied to an acronym that is a noun and can be pluralized.
+function M.n_acro (source, dest, args)
+    local plural = pluralize_source(source, args)
+    return {[source] = dest, [plural] = dest .. "s"}
+end
+
+
+-- Add entries using both straight and curly apostrophes.
+function M.apos (source, dest, args)
+    local straight = string.gsub(source, "'", "’")
+    local curly = string.gsub(source, "’", "'")
+    return {[straight] = dest, [curly] = dest}
+end
+
+
+-- Discard the source => dest pair and add entries for numbers 1-99.
+function M.numbers (source, dest, args)
+    local ones  = {one = 1, two = 2, three = 3, four = 4, five = 5, six = 6,
+                   seven = 7, eight = 8, nine = 9}
+    local small = {ten = 10, eleven = 11, twelve = 12, thirteen = 13,
+                   fourteen = 14, fifteen = 15, sixteen = 16, seventeen = 17,
+                   eighteen = 18, nineteen = 19}
+    local tens  = {twenty = 20, thirty = 30, forty = 40, fifty = 50,
+                   sixty = 60, seventy = 70, eighty = 80, ninety = 90}
+
+    local ninety_nine_blackbirds_sitting_in_a_tree = {}
+    for k, v in pairs(ones) do
+        ninety_nine_blackbirds_sitting_in_a_tree[k] = tostring(v)
+    end
+    for k, v in pairs(small) do
+        ninety_nine_blackbirds_sitting_in_a_tree[k] = tostring(v)
+    end
+    for k, v in pairs(tens) do
+        ninety_nine_blackbirds_sitting_in_a_tree[k] = tostring(v)
+        for kk, vv in pairs(ones) do
+            ninety_nine_blackbirds_sitting_in_a_tree[k .. '-' .. kk] = tostring(v + vv)
+        end
+    end
+
+    return ninety_nine_blackbirds_sitting_in_a_tree
+end
+
+return M

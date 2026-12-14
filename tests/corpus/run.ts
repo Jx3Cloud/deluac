@@ -36,7 +36,7 @@ type Differences = {
 type Suite = { name: "luarocks"; rocks: ReturnType<typeof loadSamples> } | { name: "generated"; seed?: number };
 type SourceCorpus = Suite["name"];
 type DifferenceGroup = Differences & { samples: string[]; solved?: Differences };
-type RoundtripInput = { chunks: string; expected?: Map<string, Differences> };
+type RoundtripInput = { chunks: string; expected?: Map<string, Differences>; common?: Set<string> };
 
 const exact: Differences = {
   prototypes: [],
@@ -110,7 +110,10 @@ async function compileSamples(
       expected.set(path, baseline.get(sample) ?? exact);
     }
   }
-  return { chunks, expected };
+  const common = suite.name === "luarocks"
+    ? new Set([...suite.rocks].filter(([, releases]) => releases.length === versions.length).map(([path]) => path))
+    : undefined;
+  return { chunks, expected, common };
 }
 
 function readReport(rows: Report) {
@@ -163,7 +166,7 @@ async function runRoundtrip(
   const scratch = await mkdtemp(join(working, "run-"));
   const output = join(working, report);
   try {
-    const { chunks, expected } = await prepare(scratch);
+    const { chunks, expected, common } = await prepare(scratch);
     const child = Bun.spawn([
       "cargo", "run", "--quiet", "--locked", "--release", "--",
       "--roundtrip", "--roundtrip-details",
@@ -188,6 +191,11 @@ async function runRoundtrip(
       const summary = summarizeSources(rows);
       if (!summary) throw new Error("Expected both debug and stripped chunks for each source");
       console.log(`Lua ${compiler.release}  ${summary.score} exact sources, baseline passed.`);
+      if (common?.size && common.size !== summary.total) {
+        const shared = summarizeSources(rows, common);
+        if (!shared) throw new Error("Missing sources from the common set");
+        console.log(`Lua ${compiler.release}  ${shared.score} on sources accepted by every compiler.`);
+      }
     } else {
       const identical = [...actual.values()].filter(({ prototypes }) => prototypes.length === 0).length;
       console.log(`${identical}/${actual.size} exact chunks${expected ? ", baseline passed" : ""}.`);

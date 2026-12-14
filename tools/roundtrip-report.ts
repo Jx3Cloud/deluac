@@ -48,7 +48,8 @@ export function readRoundtripRows(text: string): Report {
 
 // Only source suites have paired paths. An arbitrary bytecode tree may contain
 // either kind of chunk, so leave it ungrouped unless every pair is present.
-export function summarizeSources(report: Report) {
+export function summarizeSources(report: Report, subset?: ReadonlySet<string>) {
+  let pairs = 0;
   let total = 0;
   let exact = 0;
   let additional = 0;
@@ -57,12 +58,14 @@ export function summarizeSources(report: Report) {
     const name = path.slice("debug/".length);
     const stripped = report.get(`stripped/${name}`);
     if (!stripped || !name.endsWith(".luac")) return;
+    pairs++;
+    if (subset && !subset.has(name.slice(0, -1))) continue;
     total++;
     if (debug.status !== "identical" || stripped.status !== "identical") continue;
     if (debug.solver?.solved || stripped.solver?.solved) additional++;
     else exact++;
   }
-  if (!total || total * 2 !== report.size) return;
+  if (!total || pairs * 2 !== report.size || (subset && total !== subset.size)) return;
   const score = `${exact}${additional ? `(+${additional})` : ""}/${total}`;
   return { total, exact, additional, score };
 }

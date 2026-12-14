@@ -1,0 +1,1418 @@
+---@meta
+-- LuaLS type definitions for `require("org").setup({ mappings = ... })`.
+-- Generated from `M.defaults.mappings` in lua/org/config/mappings.lua and
+-- `actions.list` in lua/org/actions.lua. Annotations only.
+
+--- A mapping value: one lhs, a list of lhs, or `false` to disable the
+--- mapping. The literal `<prefix>` inside a lhs is replaced by
+--- `mappings.prefix` (default `<leader>o`), e.g. `"<prefix>a"` -> `<leader>oa`.
+--- A list replaces the default list wholesale (it is not merged).
+---@alias org.MappingLhs string|string[]|false
+
+--- Name of an action in `require("org.actions").list`. Also usable as
+--- `:Org <name>`. Any of these can be bound in the action-backed mapping
+--- sections (`global`, `org`, `org_insert`, `emacs_global`, `emacs`,
+--- `emacs_insert`), even when the section has no default for it.
+---@alias org.ActionName
+---| "add_note" # Add note
+---| "agenda" # Agenda dispatcher
+---| "agenda_file_remove" # Remove file from agenda files
+---| "agenda_file_to_front" # Add file to agenda files
+---| "agenda_index_rebuild" # Rebuild the agenda index
+---| "agenda_kill_all_buffers" # Delete all agenda buffers (org-agenda-kill-all-agenda-buffers)
+---| "agenda_remove_restriction_lock" # Remove agenda restriction lock
+---| "agenda_set_restriction_lock" # Lock agenda to subtree / file
+---| "archive_all_done" # Archive children without open TODOs
+---| "archive_all_old" # Archive children with old time stamps
+---| "archive_subtree" # Archive subtree (Visual: all headlines)
+---| "archive_subtree_default" # Archive with archive_default_command
+---| "archive_to_sibling" # Archive to Archive sibling (Visual: all headlines)
+---| "attach" # Attachments
+---| "attach_from_file_manager" # Attach the netrw / oil files to the entry in the Org window
+---| "babel_cancel" # Cancel running src block (count: all)
+---| "babel_check" # Check src block header args
+---| "babel_demarcate" # Split / wrap src block
+---| "babel_describe_bindings" # List Babel key bindings
+---| "babel_do_key_sequence" # Run keys in src edit buffer
+---| "babel_execute" # Execute src block
+---| "babel_execute_buffer" # Execute all src blocks
+---| "babel_execute_subtree" # Execute src blocks in subtree
+---| "babel_expand" # Show expanded src block
+---| "babel_goto_head" # Go to src block head
+---| "babel_goto_named" # Go to named src block
+---| "babel_goto_named_result" # Go to named result
+---| "babel_hash_at_point" # Copy the result hash at the cursor
+---| "babel_haskell_export_to_lhs" # Export Haskell blocks to .lhs (count: lhs2tex to .tex)
+---| "babel_hide_all_results" # Fold every src block result
+---| "babel_insert_header_arg" # Insert header argument
+---| "babel_kill_session" # Kill src block session
+---| "babel_lilypond_tangle" # Tangle LilyPond blocks and engrave
+---| "babel_lilypond_toggle_arrange_mode" # Toggle LilyPond arrange mode
+---| "babel_lilypond_toggle_html_generation" # Toggle LilyPond HTML generation
+---| "babel_lilypond_toggle_midi_play" # Toggle playing LilyPond MIDI
+---| "babel_lilypond_toggle_pdf_display" # Toggle showing the LilyPond PDF
+---| "babel_lilypond_toggle_pdf_generation" # Toggle LilyPond PDF generation
+---| "babel_lilypond_toggle_png_generation" # Toggle LilyPond PNG generation
+---| "babel_load_in_session" # Load src block into its session
+---| "babel_lob_ingest" # Add file's blocks to Library of Babel
+---| "babel_mark_block" # Select src block body
+---| "babel_next_block" # Next src block
+---| "babel_open_result" # Open src block result
+---| "babel_prev_block" # Previous src block
+---| "babel_processing_view_sketch" # Run the Processing block's sketch
+---| "babel_remove_inline_result" # Remove the result of the inline src block / call
+---| "babel_remove_result" # Remove src block result (count: all)
+---| "babel_screen_test" # Test the screen block setup
+---| "babel_sha1_hash" # Show src block hash
+---| "babel_switch_to_session" # Show src block session (count: assign vars)
+---| "babel_switch_to_session_with_code" # Show src block session and edit the block
+---| "babel_tangle" # Tangle file (count: block / its target)
+---| "babel_tangle_file" # Tangle another file
+---| "babel_view_info" # Show src block info
+---| "backward_element" # Previous element
+---| "beamer_mode" # Toggle the Beamer editing mode (org-beamer-mode)
+---| "beamer_select_environment" # Select the Beamer environment of the entry (BEAMER_env)
+---| "beginning_of_item" # Go to the start of the item
+---| "beginning_of_item_list" # Go to the first item of the list
+---| "beginning_of_line" # Start of line / headline title
+---| "bibtex_check" # Ask for missing BibTeX fields (count: optional too)
+---| "bibtex_check_all" # Check the BibTeX fields of every headline
+---| "bibtex_create" # New BibTeX entry headline (count: optional fields)
+---| "bibtex_create_in_current_entry" # Add BibTeX data to the headline
+---| "bibtex_export" # Export the entries of the file to a .bib file
+---| "bibtex_export_to_kill_ring" # Copy the headline as a BibTeX entry
+---| "bibtex_import_from_file" # Insert the entries of a .bib file
+---| "bibtex_read" # Read the BibTeX entry at the cursor
+---| "bibtex_read_buffer" # Read the BibTeX entries of a buffer
+---| "bibtex_read_file" # Read the BibTeX entries of a file
+---| "bibtex_search" # Search BibTeX entries in the agenda files
+---| "bibtex_write" # Insert the first read BibTeX entry as a headline
+---| "bibtex_yank" # Insert the yanked BibTeX entry (count: into this headline)
+---| "bookmark_jump" # Jump to a capture / refile bookmark
+---| "buffer_goto" # Go to heading in buffer
+---| "bug_report" # Report a bug (org-submit-bug-report)
+---| "capture" # Capture (count: 4 go to target, 16 last stored, 1 ask date)
+---| "capture_goto_last" # Go to the last captured entry
+---| "capture_goto_target" # Go to a capture template's target
+---| "capture_here" # Capture at the cursor (C-0 C-c c)
+---| "capture_string" # Capture a string typed at a prompt
+---| "checkbox_radio_mode" # Toggle checkboxes as radio buttons (org-list-checkbox-radio-mode)
+---| "cite_insert" # Insert / edit a citation (count: delete it, or pick a style)
+---| "cite_mouse_click" # Mouse click on a citation key
+---| "clock_cancel" # Cancel clock
+---| "clock_display" # Display clock sums
+---| "clock_goto" # Go to clocked task
+---| "clock_in" # Clock in
+---| "clock_in_last" # Clock in last task
+---| "clock_mark_default_task" # Mark entry as default clocking task
+---| "clock_menu" # Pop up the clock menu (org-clock-menu)
+---| "clock_modify_effort" # Change effort of clocked task
+---| "clock_out" # Clock out
+---| "clock_report" # Insert / update clock report (count: first in buffer)
+---| "clock_resolve" # Resolve open clocks (count: dangling only)
+---| "clock_toggle_auto_clockout" # Toggle auto clock-out after idle time
+---| "clone_subtree" # Clone subtree with time shift
+---| "column_view" # Column view
+---| "compute_property_at_point" # Compute property from column summary
+---| "context_action" # Context action (C-c C-c)
+---| "convert_region_to_ascii" # Replace the region by its ASCII export
+---| "convert_region_to_html" # Replace the region by its HTML export
+---| "convert_region_to_latex" # Replace the region by its LaTeX export
+---| "convert_region_to_md" # Replace the region by its Markdown export
+---| "convert_region_to_texinfo" # Replace the region by its Texinfo export
+---| "convert_region_to_utf8" # Replace the region by its UTF-8 text export
+---| "convert_to_odd_levels" # Convert the file to odd levels only
+---| "convert_to_oddeven_levels" # Convert an odd-levels file to odd and even levels
+---| "copy_special" # Copy table region / subtree
+---| "copy_subtree" # Copy subtree
+---| "copy_visible" # Copy visible text
+---| "crypt_decrypt_entries" # Decrypt all entries matching crypt.tag_matcher
+---| "crypt_decrypt_entry" # Decrypt entry
+---| "crypt_encrypt_entries" # Encrypt all entries matching crypt.tag_matcher
+---| "crypt_encrypt_entry" # Encrypt entry
+---| "ctags_all_tags" # List the tags of the tags files
+---| "ctags_append_topic" # Append a new topic to the buffer
+---| "ctags_create_tags" # Rebuild the tags file of this directory
+---| "ctags_find_tag" # Jump to a tag
+---| "ctags_find_tag_interactive" # Jump to a tag (topic), or create it
+---| "ctags_get_filename_for_tag" # Show where a tag is defined
+---| "ctags_open_file" # Open a file and add a new topic
+---| "ctags_visit_buffer_or_file" # Visit NAME.org
+---| "ctrl_c_caret" # Sort table column / entries / items
+---| "ctrl_c_minus" # Table hline / cycle bullet / toggle item
+---| "ctrl_c_ret" # Table hline and move / insert heading
+---| "ctrl_c_star" # Recalc table / toggle heading
+---| "customize" # Browse and set options (org-customize)
+---| "customize_menu" # List every option in the Org menu (org-create-customize-menu)
+---| "cut_special" # Cut table region / subtree
+---| "cut_subtree" # Cut subtree
+---| "cycle" # Cycle visibility
+---| "cycle_agenda_files" # Visit next agenda file
+---| "cycle_bullet" # Cycle list bullet
+---| "date_today" # Insert today's date
+---| "datetree_cleanup" # Move date tree entries under the day of their time stamp
+---| "dblock_update" # Update dynamic block
+---| "dblock_update_all" # Update all dynamic blocks
+---| "deadline" # Deadline (Visual: all headlines)
+---| "decrement" # Decrement timestamp / priority
+---| "delete_property" # Delete property
+---| "delete_property_globally" # Delete a property from all entries
+---| "demote_heading" # Demote heading / item
+---| "demote_subtree" # Demote subtree
+---| "down_element" # First child element
+---| "drag_element_down" # Drag element down
+---| "drag_element_up" # Drag element up
+---| "edit_agenda_file_list" # Edit the list of agenda files
+---| "edit_headline" # Edit the headline's title
+---| "edit_special" # Edit src block / table formulas
+---| "edit_src_continue" # Go back to the edit buffer of the region at the cursor
+---| "emphasize" # Emphasize selection / insert markers
+---| "end_of_item" # Go to the end of the item
+---| "end_of_item_list" # Go to the end of the list
+---| "end_of_line" # End of line / before the tags
+---| "entities_help" # List all entities
+---| "escape_code_in_region" # Comma-escape * and #+ lines of the selection
+---| "evaluate_time_range" # Evaluate time range
+---| "export" # Export dispatcher
+---| "reveal_manual_toc" # Insert a list of links to every headline (org-reveal-manual-toc)
+---| "export_stack" # Export stack: results of background exports
+---| "export_stack_cancel" # Cancel a background export (the stack entry at the cursor, else the newest)
+---| "export_stack_clear" # Remove every entry from the export stack
+---| "preview" # Live HTML preview of the buffer in the browser
+---| "preview_toggle" # Start or stop the live HTML preview of the buffer
+---| "preview_stop" # Stop the live HTML preview
+---| "feed_goto_inbox" # Go to the inbox of a feed
+---| "feed_update_all" # Update all RSS/Atom feeds
+---| "find_file_at_mouse" # Open the link clicked in Neovim
+---| "force_cycle_archived" # Cycle subtree, even when archived
+---| "forward_element" # Next element
+---| "global_cycle" # Cycle global visibility
+---| "goto_calendar" # Open calendar
+---| "goto_heading" # Go to heading in agenda files
+---| "goto_parent" # Go to parent heading
+---| "help" # Show org keymaps
+---| "hide_block_all" # Fold all blocks
+---| "hide_drawer_all" # Fold all drawers
+---| "hide_entry" # Hide the text of the entry
+---| "html_htmlize_generate_css" # Stylesheet of the source code highlighting classes (htmlize)
+---| "id_copy" # Copy entry ID
+---| "id_get_create" # Get or create ID
+---| "id_goto" # Go to entry by ID
+---| "id_store_link" # Store id: link to entry
+---| "imenu" # Headlines in the location list (imenu)
+---| "inc_effort" # Next allowed effort value
+---| "increment" # Increment timestamp / priority
+---| "indent_block" # Indent the block at point
+---| "indent_drawer" # Indent the drawer at point
+---| "indent_mode" # Toggle virtual indentation (org-indent-mode)
+---| "indent_operator" # = with org-indent-region (indent-region-function)
+---| "indent_region" # Indent the buffer / selection (org-indent-region)
+---| "indirect_subtree" # Subtree in split edit buffer
+---| "inlinetask_insert" # Insert inline task
+---| "insert_all_links" # Insert all stored links
+---| "insert_columnview" # Insert columnview block
+---| "insert_dblock" # Insert dynamic block
+---| "insert_drawer" # Insert drawer (Visual: around the selection)
+---| "insert_footnote" # Footnote: jump / new / menu (count)
+---| "insert_heading" # Insert heading after subtree
+---| "insert_last_stored_link" # Insert last stored link
+---| "insert_link" # Insert link
+---| "insert_structure_template" # Insert block (#+begin_...)
+---| "insert_subheading" # Insert subheading
+---| "insert_tab" # Table: next field / empty heading or item: cycle level
+---| "insert_todo_heading" # Insert TODO heading
+---| "insert_todo_subheading" # Insert TODO subheading
+---| "kill_line" # Kill to the end of the line / the tags
+---| "latex_preview" # Toggle LaTeX previews (count: 4 hide, 16 buffer, 64 hide buffer)
+---| "link_open_from_string" # Open a link typed at a prompt
+---| "link_preview" # Toggle image previews (count: 4 hide, 16 buffer, 64 hide buffer)
+---| "link_preview_refresh" # Refresh image previews in the buffer
+---| "lint" # Check the buffer for syntax problems (org-lint)
+---| "list_make_subtree" # Turn the list into a subtree
+---| "log" # Show the session log of caught errors, for a bug report
+---| "mark_element" # Select element
+---| "mark_ring_goto" # Jump back from followed link
+---| "mark_subtree" # Select subtree
+---| "meta_down" # Move subtree / item / row / element down
+---| "meta_left" # Promote / move column left
+---| "meta_return" # New heading / item / row
+---| "meta_right" # Demote / move column right
+---| "meta_shift_return" # New TODO heading / checkbox item
+---| "meta_up" # Move subtree / item / row / element up
+---| "migrate_config" # Convert an nvim-orgmode setup (:Org migrate_config [file])
+---| "mouse_context_menu" # Context menu for the cursor position (org-mouse-show-context-menu)
+---| "mouse_end_headline" # End of the headline, before the tags (org-mouse-end-headline)
+---| "mouse_insert_checkbox" # Checkbox on the item (org-mouse-insert-checkbox)
+---| "mouse_insert_heading" # New heading (org-mouse-insert-heading)
+---| "mouse_move_tree_start" # How dragging a subtree works (org-mouse-move-tree-start)
+---| "mouse_show_headlines" # Show all headlines (org-mouse-show-headlines)
+---| "mouse_show_overview" # Show the overview (org-mouse-show-overview)
+---| "mouse_timestamp_today" # Change the timestamp with the date prompt (org-mouse-timestamp-today)
+---| "mouse_transform_to_outline" # Plain list to outline (org-mouse-transform-to-outline)
+---| "move_subtree_down" # Move subtree down
+---| "move_subtree_up" # Move subtree up
+---| "narrow_block" # Narrow to block (edit buffer)
+---| "narrow_element" # Narrow to element (edit buffer)
+---| "narrow_subtree" # Narrow to subtree (edit buffer)
+---| "next_block" # Next block
+---| "next_heading" # Next heading
+---| "next_link" # Next link
+---| "next_sibling" # Next sibling heading
+---| "num_mode" # Toggle headline numbering (org-num-mode)
+---| "context_toggle" # Toggle the sticky headline context
+---| "context_goto" # Go to a headline of the sticky context (count: levels)
+---| "inspect" # Show the highlighting under the cursor, like :Inspect
+---| "occur_link_in_agenda_files" # Find links to here in the agenda files
+---| "odt_convert" # Convert a file with the ODT converter (count: open it)
+---| "odt_export_as_odf" # Export a LaTeX fragment as an OpenDocument formula (.odf)
+---| "odt_export_as_odf_and_open" # Export a LaTeX fragment as an .odf file and open it
+---| "open_at_mouse" # Open the link clicked
+---| "open_at_point" # Open link / footnote / date at point
+---| "open_at_point_global" # Follow an Org link, date or URL in any buffer
+---| "open_link_or_entry" # Open link at point / entry links
+---| "orgtbl_insert_radio_table" # Insert radio table template
+---| "orgtbl_mode" # Toggle orgtbl-mode
+---| "orgtbl_send_table" # Send radio table
+---| "orgtbl_toggle_comment" # Comment / uncomment table
+---| "paste_special" # Paste table rectangle / subtree
+---| "paste_subtree" # Paste subtree
+---| "pick_agenda" # Pick an entry of today's agenda
+---| "pick_agenda_file" # Pick an agenda file
+---| "pick_agenda_week" # Pick an agenda entry of the next 7 days
+---| "pick_capture_template" # Pick a capture template and capture
+---| "pick_headline" # Pick a headline of this file
+---| "pick_headline_all" # Pick a headline of the agenda files
+---| "pick_set_tags" # Toggle the headline's tags in a picker
+---| "pick_tag" # Pick a tag, then a headline with it
+---| "pick_todo" # Pick an open TODO of the agenda files
+---| "prev_heading" # Previous heading
+---| "prev_link" # Previous link
+---| "prev_sibling" # Previous sibling heading
+---| "previous_block" # Previous block
+---| "priority" # Set priority (count 4: show the priority)
+---| "priority_show" # Show the priority (C-u C-c ,)
+---| "promote_heading" # Promote heading / item
+---| "promote_subtree" # Promote subtree
+---| "protocol_create" # Create an org-protocol project
+---| "protocol_create_for_org" # Create an org-protocol project for this file's publishing project
+---| "refile" # Refile subtree / region (count: 4 goto, 16 last, 2 clock, 3 copy)
+---| "refile_cache_clear" # Clear the refile target cache
+---| "refile_copy" # Copy subtree / region to a refile target
+---| "refile_goto" # Jump to a refile target
+---| "refile_goto_last" # Jump to last refile
+---| "refile_reverse" # Refile with reverse_note_order inverted (first child)
+---| "reset_checkbox_state_subtree" # Uncheck every checkbox of the subtree
+---| "reveal" # Reveal context around cursor
+---| "schedule" # Schedule (Visual: all headlines)
+---| "set_effort" # Set effort
+---| "set_property" # Set property
+---| "set_property_and_value" # Set property and value (C-c C-x P)
+---| "set_startup_visibility" # Restore startup visibility
+---| "set_tags" # Set tags (Visual: change tag in region)
+---| "shift_control_down" # Shift CLOCK timestamps down
+---| "shift_control_up" # Shift CLOCK timestamps up
+---| "shift_down" # Priority down / timestamp down
+---| "shift_left" # Previous TODO / date -1 / bullet
+---| "shift_meta_down" # Insert table row / move down
+---| "shift_meta_left" # Promote subtree / delete column
+---| "shift_meta_right" # Demote subtree / insert column
+---| "shift_meta_up" # Delete table row / move up
+---| "shift_right" # Next TODO / date +1 / bullet
+---| "shift_up" # Priority up / timestamp up
+---| "show_branches" # Show all branches of subtree
+---| "show_children" # Show children / shrink table column
+---| "show_everything" # Show everything, including drawers
+---| "sort" # Sort entries / items
+---| "sparse_tree" # Sparse tree
+---| "store_link" # Store link to current location
+---| "table_ascii_plot" # ASCII bar plot of table column
+---| "table_blank_field" # Blank table field(s)
+---| "table_coordinates" # Toggle table coordinates
+---| "table_copy_down" # Copy table field down
+---| "table_create" # Create table / convert region
+---| "table_delete_column" # Delete table column
+---| "table_delete_row" # Delete table row
+---| "table_edit_field" # Edit table field
+---| "table_edit_formulas" # Edit table formulas
+---| "table_el" # Convert table to/from table.el, or insert one
+---| "table_expand" # Expand all table columns
+---| "table_export" # Export table with a translator
+---| "table_field_info" # Table field info
+---| "table_follow_field_mode" # Toggle table follow-field mode
+---| "table_formula" # Set column / field formula
+---| "table_formula_debugger" # Toggle table formula debugger
+---| "table_goto_column" # Go to column N (count) of the table row
+---| "table_header_line_mode" # Toggle table header-line mode
+---| "table_import" # Import file as table
+---| "table_insert_column" # Insert table column
+---| "table_insert_hline" # Insert table hline
+---| "table_insert_row" # Insert table row
+---| "table_iterate" # Recalculate table until stable
+---| "table_next_field" # Next table field
+---| "table_next_row" # Next table row
+---| "table_plot" # Plot table with gnuplot
+---| "table_prev_field" # Previous table field
+---| "table_recalc" # Recalculate table formulas
+---| "table_recalc_buffer" # Recalculate all tables
+---| "table_recalculate" # Recalculate table row (count: table / iterate)
+---| "table_rotate_marks" # Rotate table recalculation mark
+---| "table_shrink" # Shrink table columns with width cookies
+---| "table_sort" # Sort table by column
+---| "table_sum" # Sum column / rectangle
+---| "table_toggle_column_width" # Shrink / expand table column
+---| "table_transpose" # Transpose table
+---| "table_wrap_region" # Wrap the selected column like a paragraph / split the field
+---| "tags_sparse_tree" # Tags / property match sparse tree
+---| "timer_countdown" # Start countdown timer
+---| "timer_insert" # Insert timer value
+---| "timer_item" # Insert timer list item
+---| "timer_pause" # Pause / continue timer
+---| "timer_remaining" # Show remaining countdown time
+---| "timer_start" # Start relative timer
+---| "timer_stop" # Stop timer
+---| "timestamp" # Insert active timestamp
+---| "timestamp_inactive" # Insert inactive timestamp
+---| "todo" # Change TODO state (C-c C-t; count 4 note, 16 next set, 64 no blocking; Visual: all)
+---| "todo_cancel_repeaters" # Cancel repeaters and change TODO state (C-- 1 C-c C-t)
+---| "todo_next" # Next TODO state
+---| "todo_next_sequence" # Next TODO keyword set
+---| "todo_prev" # Previous TODO state
+---| "todo_prev_sequence" # Previous TODO keyword set
+---| "todo_select" # Select TODO state
+---| "todo_without_note" # Change TODO state without a note (C-0 C-c C-t)
+---| "todo_yesterday" # Change TODO state as if at 23:59 yesterday (org-todo-yesterday)
+---| "toggle_archive_tag" # Toggle ARCHIVE tag (Visual: all headlines)
+---| "toggle_checkbox" # Toggle checkbox
+---| "toggle_comment" # Toggle COMMENT keyword
+---| "toggle_custom_properties_visibility" # Hide / show custom_properties
+---| "toggle_fixed_width" # Toggle fixed-width (:)
+---| "toggle_heading" # Toggle heading
+---| "toggle_item" # Toggle list item
+---| "toggle_link_display" # Toggle link display
+---| "toggle_ordered" # Toggle ORDERED property
+---| "toggle_pretty_entities" # Toggle pretty entities
+---| "toggle_radio_button" # Toggle radio button
+---| "toggle_tags_groups" # Toggle tag groups in matches (C-c C-x q)
+---| "toggle_time_stamp_overlays" # Toggle custom timestamp display (C-c C-x C-t)
+---| "toggle_timestamp_type" # Toggle timestamp active/inactive
+---| "transpose_element" # Swap element with the previous one
+---| "tutor" # Interactive tutorial (:Org tutor [lesson] [reset])
+---| "tutor_hint" # Show the keys that solve the tutor exercise at the cursor
+---| "unescape_code_in_region" # Remove comma escapes of the selection
+---| "unindent_buffer" # Remove the common indentation of elements
+---| "up_element" # Parent element
+---| "update_statistics" # Update statistics cookies
+---| "version" # Show the org.nvim version (count: insert it)
+---| "yank" # Put, folding / adjusting subtrees (org-yank)
+---| "yank_before" # Put before, folding / adjusting subtrees
+---| "yank_media" # Paste a clipboard image or copied files (link / attach)
+
+--- Base for action-backed sections: any `org.ActionName` may be used as a
+--- key; unknown names are ignored.
+---@class org.Config.Mappings.ActionSection
+---@field [org.ActionName] org.MappingLhs?
+
+--- Key mappings. Set any mapping to `false` to disable it, or give a list
+--- of lhs. `<prefix>` in a lhs is replaced by `mappings.prefix`.
+--- Sections are merged key by key with the defaults; set a whole section
+--- to `false` to disable all of its keys.
+---@class org.Config.Mappings
+--- Skip the `global`, `emacs_global`, `org`, `org_insert`, `emacs`,
+--- `emacs_insert` and `text_objects` mappings (agenda, capture and edit_src
+--- buffer keys are still set).
+--- Default: `false`
+---@field disable_all? boolean
+--- Omit the `"org: "` prefix and trailing parenthetical hints (counts,
+--- Visual-mode notes, Emacs command names) from keymap `desc` strings,
+--- keeping popups such as which-key compact (`g?` still shows full text).
+--- Default: `false`
+---@field short_desc? boolean
+--- Replaces `<prefix>` in every lhs. Default: `"<leader>o"`
+---@field prefix? string
+--- Global normal-mode keys, set on `setup()` (available everywhere). Set to `false` to disable the whole section.
+---@field global? org.Config.Mappings.Global|false
+--- Buffer-local keys in org buffers. Keys map in the action's modes (normal by default; some also visual / operator-pending); insert mode only for `meta_return` / `meta_shift_return` (use `org_insert` for insert-mode keys). Set to `false` to disable the whole section.
+---@field org? org.Config.Mappings.Org|false
+--- Insert-mode keys in org buffers. Set to `false` to disable the whole section.
+---@field org_insert? org.Config.Mappings.OrgInsert|false
+--- Global Emacs-style keys (Emacs `C-c a`, `C-c c`, `C-c l`). Set to `false` to disable the whole section.
+---@field emacs_global? org.Config.Mappings.EmacsGlobal|false
+--- Emacs Org keys (org-mode-map), buffer-local in org buffers, on top of the Vim-style `org` keys. Mapped in the action's non-insert modes. Set to `false` to disable the whole section.
+---@field emacs? org.Config.Mappings.Emacs|false
+--- Insert-mode Emacs keys in org buffers. Set to `false` to disable the whole section.
+---@field emacs_insert? org.Config.Mappings.EmacsInsert|false
+--- Buffer-local text objects (operator-pending and visual modes). Set to `false` to disable the whole section.
+---@field text_objects? org.Config.Mappings.TextObjects|false
+--- Keys in the agenda buffer (normal mode). Only the agenda action names listed here are recognised. Set to `false` to disable the whole section.
+---@field agenda? org.Config.Mappings.Agenda|false
+--- Keys in the capture buffer (normal mode). Set to `false` to disable the whole section.
+---@field capture? org.Config.Mappings.Capture|false
+--- Keys in the src-block / special edit buffer (normal mode). Set to `false` to disable the whole section.
+---@field edit_src? org.Config.Mappings.EditSrc|false
+--- Keys of the Beamer mode (org-beamer-mode-map), set while `beamer_mode` is on.
+---@field beamer? org.Config.Mappings.Beamer|false
+
+--- Global normal-mode keys, set on `setup()` (available everywhere).
+--- Besides the fields below, any `org.ActionName` is accepted as a key.
+---@class org.Config.Mappings.Global: org.Config.Mappings.ActionSection
+--- Agenda dispatcher. Default: `<prefix>a`
+---@field agenda? org.MappingLhs
+--- Capture. Default: `<prefix>c`
+---@field capture? org.MappingLhs
+--- Store link to current location. Default: `<prefix>ls`
+---@field store_link? org.MappingLhs
+--- Go to heading in agenda files. Default: `<prefix>g`
+---@field goto_heading? org.MappingLhs
+--- Go to clocked task. Default: `<prefix>xj`
+---@field clock_goto? org.MappingLhs
+--- Clock out. Default: `<prefix>xo`
+---@field clock_out? org.MappingLhs
+--- Cancel clock. Default: `<prefix>xq`
+---@field clock_cancel? org.MappingLhs
+
+--- Buffer-local keys in org buffers. Keys map in the action's modes (normal by default; some also visual / operator-pending); insert mode only for `meta_return` / `meta_shift_return` (use `org_insert` for insert-mode keys).
+--- Besides the fields below, any `org.ActionName` is accepted as a key.
+---@class org.Config.Mappings.Org: org.Config.Mappings.ActionSection
+--- Show org keymaps. Default: `g?`
+---@field help? org.MappingLhs
+--- Cycle visibility. Default: `<Tab>`
+---@field cycle? org.MappingLhs
+--- Cycle global visibility. Default: `<S-Tab>`
+---@field global_cycle? org.MappingLhs
+--- Context action (C-c C-c). Default: `{ "<C-c><C-c>", "<prefix><CR>" }`
+---@field context_action? org.MappingLhs
+--- Open link / footnote / date at point. Default: `{ "<CR>", "gx", "<prefix>o" }`
+---@field open_at_point? org.MappingLhs
+--- Open the link clicked. Default: `<MiddleMouse>`
+---@field open_at_mouse? org.MappingLhs
+--- Open the link clicked in Neovim. Default: `<RightMouse>`
+---@field find_file_at_mouse? org.MappingLhs
+--- New heading / item / row. Default: `<M-CR>`
+---@field meta_return? org.MappingLhs
+--- New TODO heading / checkbox item. Default: `<M-S-CR>`
+---@field meta_shift_return? org.MappingLhs
+--- Insert heading after subtree. Default: `<prefix>ih`
+---@field insert_heading? org.MappingLhs
+--- Insert TODO heading. Default: `<prefix>it`
+---@field insert_todo_heading? org.MappingLhs
+--- Insert subheading. Default: `<prefix>is`
+---@field insert_subheading? org.MappingLhs
+--- Insert drawer. Default: `<prefix>id`
+---@field insert_drawer? org.MappingLhs
+--- Insert block (#+begin_...). Default: `<prefix>ib`
+---@field insert_structure_template? org.MappingLhs
+--- Footnote: jump / new / menu (count). Default: `<prefix>if`
+---@field insert_footnote? org.MappingLhs
+--- Insert / edit a citation (count: delete it, or pick a style). Default: `<prefix>i@`
+---@field cite_insert? org.MappingLhs
+--- Promote heading / item. Default: `<<`
+---@field promote_heading? org.MappingLhs
+--- Demote heading / item. Default: `>>`
+---@field demote_heading? org.MappingLhs
+--- Promote subtree. Default: `<s`
+---@field promote_subtree? org.MappingLhs
+--- Demote subtree. Default: `>s`
+---@field demote_subtree? org.MappingLhs
+--- = with org-indent-region (indent-region-function). Default: `=`
+---@field indent_operator? org.MappingLhs
+--- Promote / move column left. Default: `{ "<M-h>", "<M-Left>" }`
+---@field meta_left? org.MappingLhs
+--- Demote / move column right. Default: `{ "<M-l>", "<M-Right>" }`
+---@field meta_right? org.MappingLhs
+--- Move subtree / item / row up. Default: `{ "<M-k>", "<M-Up>" }`
+---@field meta_up? org.MappingLhs
+--- Move subtree / item / row down. Default: `{ "<M-j>", "<M-Down>" }`
+---@field meta_down? org.MappingLhs
+--- Promote subtree / delete column. Default: `<M-H>`
+---@field shift_meta_left? org.MappingLhs
+--- Demote subtree / insert column. Default: `<M-L>`
+---@field shift_meta_right? org.MappingLhs
+--- Delete table row / move up. Default: `<M-K>`
+---@field shift_meta_up? org.MappingLhs
+--- Insert table row / move down. Default: `<M-J>`
+---@field shift_meta_down? org.MappingLhs
+--- Move subtree up. Default: `<prefix>K`
+---@field move_subtree_up? org.MappingLhs
+--- Move subtree down. Default: `<prefix>J`
+---@field move_subtree_down? org.MappingLhs
+--- Copy subtree. Default: `<prefix>hy`
+---@field copy_subtree? org.MappingLhs
+--- Cut subtree. Default: `<prefix>hd`
+---@field cut_subtree? org.MappingLhs
+--- Paste subtree. Default: `<prefix>hp`
+---@field paste_subtree? org.MappingLhs
+--- Put, folding / adjusting subtrees (org-yank). Default: `p`
+---@field yank? org.MappingLhs
+--- Put before, folding / adjusting subtrees. Default: `P`
+---@field yank_before? org.MappingLhs
+--- Clone subtree with time shift. Default: `<prefix>hc`
+---@field clone_subtree? org.MappingLhs
+--- Sort entries / items. Default: `<prefix>hs`
+---@field sort? org.MappingLhs
+--- Narrow to subtree (edit buffer). Default: `<prefix>hn`
+---@field narrow_subtree? org.MappingLhs
+--- Toggle COMMENT keyword. Default: `<prefix>hC`
+---@field toggle_comment? org.MappingLhs
+--- Toggle ARCHIVE tag (Visual: all headlines). Default: `<prefix>hA`
+---@field toggle_archive_tag? org.MappingLhs
+--- Toggle heading. Default: `<prefix>*`
+---@field toggle_heading? org.MappingLhs
+--- Toggle list item. Default: `<prefix>-`
+---@field toggle_item? org.MappingLhs
+--- Emphasize selection. Default: `<prefix>E`
+---@field emphasize? org.MappingLhs
+--- Select element. Default: `<prefix>v`
+---@field mark_element? org.MappingLhs
+--- Narrow to block (edit buffer). Default: `<prefix>nb`
+---@field narrow_block? org.MappingLhs
+--- Narrow to element (edit buffer). Default: `<prefix>ne`
+---@field narrow_element? org.MappingLhs
+--- Go to parent heading. Default: `g{`
+---@field goto_parent? org.MappingLhs
+--- Next heading. Default: `]]`
+---@field next_heading? org.MappingLhs
+--- Previous heading. Default: `[[`
+---@field prev_heading? org.MappingLhs
+--- Next sibling heading. Default: `][`
+---@field next_sibling? org.MappingLhs
+--- Previous sibling heading. Default: `[]`
+---@field prev_sibling? org.MappingLhs
+--- Go to heading in buffer. Default: `<prefix>.`
+---@field buffer_goto? org.MappingLhs
+--- Headlines in the location list (imenu). Default: `gO`
+---@field imenu? org.MappingLhs
+--- Next TODO state. Default: `cit`
+---@field todo_next? org.MappingLhs
+--- Previous TODO state. Default: `ciT`
+---@field todo_prev? org.MappingLhs
+--- Next TODO / date +1 / bullet. Default: `<S-Right>`
+---@field shift_right? org.MappingLhs
+--- Previous TODO / date -1 / bullet. Default: `<S-Left>`
+---@field shift_left? org.MappingLhs
+--- Select TODO state. Default: `<prefix>S`
+---@field todo_select? org.MappingLhs
+--- Priority up / timestamp up. Default: `<S-Up>`
+---@field shift_up? org.MappingLhs
+--- Priority down / timestamp down. Default: `<S-Down>`
+---@field shift_down? org.MappingLhs
+--- Increment timestamp / priority. Default: `<C-a>`
+---@field increment? org.MappingLhs
+--- Decrement timestamp / priority. Default: `<C-x>`
+---@field decrement? org.MappingLhs
+--- Set priority. Default: `<prefix>,`
+---@field priority? org.MappingLhs
+--- Set tags (Visual: change tag in region). Default: `<prefix>t`
+---@field set_tags? org.MappingLhs
+--- Set property. Default: `<prefix>p`
+---@field set_property? org.MappingLhs
+--- Delete property. Default: `<prefix>P`
+---@field delete_property? org.MappingLhs
+--- Get or create ID. Default: `<prefix>lI`
+---@field id_get_create? org.MappingLhs
+--- Schedule. Default: `<prefix>s`
+---@field schedule? org.MappingLhs
+--- Deadline. Default: `<prefix>d`
+---@field deadline? org.MappingLhs
+--- Insert active timestamp. Default: `<prefix>i.`
+---@field timestamp? org.MappingLhs
+--- Insert inactive timestamp. Default: `<prefix>i!`
+---@field timestamp_inactive? org.MappingLhs
+--- Toggle checkbox. Default: `<C-Space>`
+---@field toggle_checkbox? org.MappingLhs
+--- Update statistics cookies. Default: `<prefix>#`
+---@field update_statistics? org.MappingLhs
+--- Cycle list bullet. Default: `<prefix>hb`
+---@field cycle_bullet? org.MappingLhs
+--- Clock in. Default: `<prefix>xi`
+---@field clock_in? org.MappingLhs
+--- Clock out. Default: `<prefix>xo`
+---@field clock_out? org.MappingLhs
+--- Cancel clock. Default: `<prefix>xq`
+---@field clock_cancel? org.MappingLhs
+--- Go to clocked task. Default: `<prefix>xj`
+---@field clock_goto? org.MappingLhs
+--- Set effort. Default: `<prefix>xe`
+---@field set_effort? org.MappingLhs
+--- Next allowed effort value. Default: `<prefix>xE`
+---@field inc_effort? org.MappingLhs
+--- Change effort of clocked task. Default: `<prefix>xm`
+---@field clock_modify_effort? org.MappingLhs
+--- Resolve dangling clocks. Default: `<prefix>xz`
+---@field clock_resolve? org.MappingLhs
+--- Insert clock report. Default: `<prefix>xr`
+---@field clock_report? org.MappingLhs
+--- Display clock sums. Default: `<prefix>xd`
+---@field clock_display? org.MappingLhs
+--- Toggle image previews. Default: `<prefix>xv`
+---@field link_preview? org.MappingLhs
+--- Refresh image previews in the buffer. Default: `<prefix>xV`
+---@field link_preview_refresh? org.MappingLhs
+--- Toggle LaTeX previews. Default: `<prefix>xl`
+---@field latex_preview? org.MappingLhs
+--- Update dynamic block. Default: `<prefix>xu`
+---@field dblock_update? org.MappingLhs
+--- Update all dynamic blocks. Default: `<prefix>xU`
+---@field dblock_update_all? org.MappingLhs
+--- Column view. Default: `<prefix>C`
+---@field column_view? org.MappingLhs
+--- Insert link. Default: `<prefix>li`
+---@field insert_link? org.MappingLhs
+--- Store link to current location. Default: `<prefix>ls`
+---@field store_link? org.MappingLhs
+--- Toggle link display. Default: `<prefix>lt`
+---@field toggle_link_display? org.MappingLhs
+--- Next link. Default: `<prefix>ln`
+---@field next_link? org.MappingLhs
+--- Previous link. Default: `<prefix>lp`
+---@field prev_link? org.MappingLhs
+--- Insert last stored link. Default: `<prefix>lL`
+---@field insert_last_stored_link? org.MappingLhs
+--- Insert all stored links. Default: `<prefix>lA`
+---@field insert_all_links? org.MappingLhs
+--- Go to entry by ID. Default: `<prefix>lg`
+---@field id_goto? org.MappingLhs
+--- Copy entry ID. Default: `<prefix>ly`
+---@field id_copy? org.MappingLhs
+--- Refile subtree. Default: `<prefix>r`
+---@field refile? org.MappingLhs
+--- Copy subtree to a refile target. Default: `<prefix>R`
+---@field refile_copy? org.MappingLhs
+--- Archive subtree (Visual: all headlines). Default: `<prefix>$`
+---@field archive_subtree? org.MappingLhs
+--- Attachments. Default: `<prefix>A`
+---@field attach? org.MappingLhs
+--- Sparse tree. Default: `<prefix>/`
+---@field sparse_tree? org.MappingLhs
+--- Export dispatcher. Default: `<prefix>e`
+---@field export? org.MappingLhs
+--- Create table / convert region. Default: `<prefix>Tc`
+---@field table_create? org.MappingLhs
+--- Insert table hline. Default: `<prefix>T-`
+---@field table_insert_hline? org.MappingLhs
+--- Recalculate table formulas. Default: `<prefix>Tf`
+---@field table_recalc? org.MappingLhs
+--- Sort table by column. Default: `<prefix>Ts`
+---@field table_sort? org.MappingLhs
+--- Insert table row. Default: `<prefix>Tr`
+---@field table_insert_row? org.MappingLhs
+--- Delete table row. Default: `<prefix>TR`
+---@field table_delete_row? org.MappingLhs
+--- Insert table column. Default: `<prefix>Ti`
+---@field table_insert_column? org.MappingLhs
+--- Delete table column. Default: `<prefix>TI`
+---@field table_delete_column? org.MappingLhs
+--- Copy table field down. Default: `<S-CR>`
+---@field table_copy_down? org.MappingLhs
+--- Transpose table. Default: `<prefix>Tt`
+---@field table_transpose? org.MappingLhs
+--- Rotate table recalculation mark. Default: `<prefix>T#`
+---@field table_rotate_marks? org.MappingLhs
+--- Edit src block / table formulas. Default: `<prefix>'`
+---@field edit_special? org.MappingLhs
+--- Execute src block. Default: `<prefix>be`
+---@field babel_execute? org.MappingLhs
+--- Execute all src blocks. Default: `<prefix>bb`
+---@field babel_execute_buffer? org.MappingLhs
+--- Execute src blocks in subtree. Default: `<prefix>bs`
+---@field babel_execute_subtree? org.MappingLhs
+--- Tangle file (count: block / its target). Default: `<prefix>bt`
+---@field babel_tangle? org.MappingLhs
+--- Remove src block result (count: all). Default: `<prefix>bk`
+---@field babel_remove_result? org.MappingLhs
+--- Next src block. Default: `<prefix>bn`
+---@field babel_next_block? org.MappingLhs
+--- Previous src block. Default: `<prefix>bp`
+---@field babel_prev_block? org.MappingLhs
+--- Tangle another file. Default: `<prefix>bf`
+---@field babel_tangle_file? org.MappingLhs
+--- Show expanded src block. Default: `<prefix>bv`
+---@field babel_expand? org.MappingLhs
+--- Show src block info. Default: `<prefix>bI`
+---@field babel_view_info? org.MappingLhs
+--- Check src block header args. Default: `<prefix>bc`
+---@field babel_check? org.MappingLhs
+--- Insert header argument. Default: `<prefix>bj`
+---@field babel_insert_header_arg? org.MappingLhs
+--- Go to named src block. Default: `<prefix>bg`
+---@field babel_goto_named? org.MappingLhs
+--- Go to named result. Default: `<prefix>br`
+---@field babel_goto_named_result? org.MappingLhs
+--- Go to src block head. Default: `<prefix>bu`
+---@field babel_goto_head? org.MappingLhs
+--- Open src block result. Default: `<prefix>bo`
+---@field babel_open_result? org.MappingLhs
+--- Split / wrap src block. Default: `<prefix>bd`
+---@field babel_demarcate? org.MappingLhs
+--- Add file's blocks to Library of Babel. Default: `<prefix>bi`
+---@field babel_lob_ingest? org.MappingLhs
+--- Load src block into its session. Default: `<prefix>bl`
+---@field babel_load_in_session? org.MappingLhs
+--- Show src block session (count: assign vars). Default: `<prefix>bz`
+---@field babel_switch_to_session? org.MappingLhs
+--- Show src block session and edit the block. Default: `<prefix>bZ`
+---@field babel_switch_to_session_with_code? org.MappingLhs
+--- Kill src block session. Default: `<prefix>bK`
+---@field babel_kill_session? org.MappingLhs
+--- Cancel running src block (count: all). Default: `<prefix>bC`
+---@field babel_cancel? org.MappingLhs
+--- Show src block hash. Default: `<prefix>ba`
+---@field babel_sha1_hash? org.MappingLhs
+--- List Babel key bindings. Default: `<prefix>bh`
+---@field babel_describe_bindings? org.MappingLhs
+--- Select src block body. Default: `<prefix>bm`
+---@field babel_mark_block? org.MappingLhs
+--- Run keys in src edit buffer. Default: `<prefix>bx`
+---@field babel_do_key_sequence? org.MappingLhs
+
+--- Insert-mode keys in org buffers.
+--- Besides the fields below, any `org.ActionName` is accepted as a key.
+---@class org.Config.Mappings.OrgInsert: org.Config.Mappings.ActionSection
+--- New heading / item / row. Default: `<M-CR>`
+---@field meta_return? org.MappingLhs
+--- Table: next field / empty heading or item: cycle level. Default: `<Tab>`
+---@field insert_tab? org.MappingLhs
+--- Previous table field. Default: `<S-Tab>`
+---@field table_prev_field? org.MappingLhs
+--- Next table row. Default: `<CR>`
+---@field table_next_row? org.MappingLhs
+--- Copy table field down. Default: `<S-CR>`
+---@field table_copy_down? org.MappingLhs
+
+--- Global Emacs-style keys (Emacs `C-c a`, `C-c c`, `C-c l`).
+--- Besides the fields below, any `org.ActionName` is accepted as a key.
+---@class org.Config.Mappings.EmacsGlobal: org.Config.Mappings.ActionSection
+--- Agenda dispatcher. Default: `<C-c>a`
+---@field agenda? org.MappingLhs
+--- Capture. Default: `<C-c>c`
+---@field capture? org.MappingLhs
+--- Store link to current location. Default: `<C-c>l`
+---@field store_link? org.MappingLhs
+
+--- Emacs Org keys (org-mode-map), buffer-local in org buffers, on top of the Vim-style `org` keys. Mapped in the action's non-insert modes.
+--- Besides the fields below, any `org.ActionName` is accepted as a key.
+---@class org.Config.Mappings.Emacs: org.Config.Mappings.ActionSection
+--- Insert heading after subtree. Default: `<C-CR>`
+---@field insert_heading? org.MappingLhs
+--- Insert TODO heading. Default: `<C-S-CR>`
+---@field insert_todo_heading? org.MappingLhs
+--- Table hline and move / insert heading. Default: `<C-c><CR>`
+---@field ctrl_c_ret? org.MappingLhs
+--- Recalc table / toggle heading. Default: `<C-c>*`
+---@field ctrl_c_star? org.MappingLhs
+--- Recalculate all tables. Also available as `C-u C-u C-c *` in a table. Default: `false` (disabled)
+---@field table_recalc_buffer? org.MappingLhs
+--- Table hline / cycle bullet / toggle item. Default: `<C-c>-`
+---@field ctrl_c_minus? org.MappingLhs
+--- Sort table column / entries / items. Default: `<C-c>^`
+---@field ctrl_c_caret? org.MappingLhs
+--- Toggle COMMENT keyword. Default: `<C-c>;`
+---@field toggle_comment? org.MappingLhs
+--- Insert block (#+begin_...). Default: `<C-c><C-,>`
+---@field insert_structure_template? org.MappingLhs
+--- Insert drawer. Default: `<C-c><C-x>d`
+---@field insert_drawer? org.MappingLhs
+--- Footnote: jump / new / menu (count). Default: `<C-c><C-x>f`
+---@field insert_footnote? org.MappingLhs
+--- Insert / edit a citation (count: delete it, or pick a style). Default: `<C-c><C-x>@`
+---@field cite_insert? org.MappingLhs
+--- Emphasize selection. Default: `<C-c><C-x><C-f>`
+---@field emphasize? org.MappingLhs
+--- Clone subtree with time shift. Default: `<C-c><C-x>c`
+---@field clone_subtree? org.MappingLhs
+--- Copy table region / subtree. Default: `<C-c><C-x><M-w>`
+---@field copy_special? org.MappingLhs
+--- Cut table region / subtree. Default: `<C-c><C-x><C-w>`
+---@field cut_special? org.MappingLhs
+--- Paste table rectangle / subtree. Default: `<C-c><C-x><C-y>`
+---@field paste_special? org.MappingLhs
+--- Select subtree. Default: `<C-c>@`
+---@field mark_subtree? org.MappingLhs
+--- Subtree in split edit buffer. Default: `<C-c><C-x>b`
+---@field indirect_subtree? org.MappingLhs
+--- Next element. Default: `<M-}>`
+---@field forward_element? org.MappingLhs
+--- Previous element. Default: `<M-{>`
+---@field backward_element? org.MappingLhs
+--- Parent element. Default: `<C-c><C-^>`
+---@field up_element? org.MappingLhs
+--- First child element. Default: `<C-c><C-_>`
+---@field down_element? org.MappingLhs
+--- Swap element with the previous one. Default: `<C-M-t>`
+---@field transpose_element? org.MappingLhs
+--- Next block. Default: `<C-c><M-f>`
+---@field next_block? org.MappingLhs
+--- Previous block. Default: `<C-c><M-b>`
+---@field previous_block? org.MappingLhs
+--- Toggle fixed-width (:). Default: `<C-c>:`
+---@field toggle_fixed_width? org.MappingLhs
+--- Turn the list into a subtree. Default: `<C-c><C-*>`
+---@field list_make_subtree? org.MappingLhs
+--- Toggle radio button. Default: `<C-c><C-x><C-r>`
+---@field toggle_radio_button? org.MappingLhs
+--- Toggle pretty entities. Default: `<C-c><C-x>\`
+---@field toggle_pretty_entities? org.MappingLhs
+--- Insert inline task. Default: `<C-c><C-x>t`
+---@field inlinetask_insert? org.MappingLhs
+--- Show all branches of subtree. Default: `<C-c><C-k>`
+---@field show_branches? org.MappingLhs
+--- Show children / shrink table column. Default: `<C-c><Tab>`
+---@field show_children? org.MappingLhs
+--- Reveal context around cursor. Default: `<C-c><C-r>`
+---@field reveal? org.MappingLhs
+--- Cycle subtree, even when archived. Default: `<C-c><C-Tab>`
+---@field force_cycle_archived? org.MappingLhs
+--- Copy visible text. Default: `<C-c><C-x>v`
+---@field copy_visible? org.MappingLhs
+--- Next heading. Default: `<C-c><C-n>`
+---@field next_heading? org.MappingLhs
+--- Previous heading. Default: `<C-c><C-p>`
+---@field prev_heading? org.MappingLhs
+--- Next sibling heading. Default: `<C-c><C-f>`
+---@field next_sibling? org.MappingLhs
+--- Previous sibling heading. Default: `<C-c><C-b>`
+---@field prev_sibling? org.MappingLhs
+--- Go to parent heading. Default: `<C-c><C-u>`
+---@field goto_parent? org.MappingLhs
+--- Go to heading in buffer. Default: `<C-c><C-j>`
+---@field buffer_goto? org.MappingLhs
+--- Change TODO state (C-c C-t). Default: `<C-c><C-t>`
+---@field todo? org.MappingLhs
+--- Next TODO keyword set. Default: `<C-S-Right>`
+---@field todo_next_sequence? org.MappingLhs
+--- Previous TODO keyword set. Default: `<C-S-Left>`
+---@field todo_prev_sequence? org.MappingLhs
+--- Set priority. Default: `<C-c>,`
+---@field priority? org.MappingLhs
+--- Set tags (Visual: change tag in region). Default: `<C-c><C-q>`
+---@field set_tags? org.MappingLhs
+--- Set property. Default: `<C-c><C-x>p`
+---@field set_property? org.MappingLhs
+--- Set property and value (C-c C-x P). Default: `<C-c><C-x>P`
+---@field set_property_and_value? org.MappingLhs
+--- Toggle tag groups in matches (C-c C-x q). Default: `<C-c><C-x>q`
+---@field toggle_tags_groups? org.MappingLhs
+--- Toggle ORDERED property. Default: `<C-c><C-x>o`
+---@field toggle_ordered? org.MappingLhs
+--- Add note. Default: `<C-c><C-z>`
+---@field add_note? org.MappingLhs
+--- Schedule. Default: `<C-c><C-s>`
+---@field schedule? org.MappingLhs
+--- Deadline. Default: `<C-c><C-d>`
+---@field deadline? org.MappingLhs
+--- Insert active timestamp. Default: `<C-c>.`
+---@field timestamp? org.MappingLhs
+--- Insert inactive timestamp. Default: `<C-c>!`
+---@field timestamp_inactive? org.MappingLhs
+--- Toggle custom timestamp display (C-c C-x C-t). Default: `<C-c><C-x><C-t>`
+---@field toggle_time_stamp_overlays? org.MappingLhs
+--- Insert today's date. Default: `<C-c><`
+---@field date_today? org.MappingLhs
+--- Open calendar. Default: `<C-c>>`
+---@field goto_calendar? org.MappingLhs
+--- Evaluate time range. Default: `<C-c><C-y>`
+---@field evaluate_time_range? org.MappingLhs
+--- Toggle checkbox. Default: `<C-c><C-x><C-b>`
+---@field toggle_checkbox? org.MappingLhs
+--- Update statistics cookies. Default: `<C-c>#`
+---@field update_statistics? org.MappingLhs
+--- Clock in. Default: `{ "<C-c><C-x><C-i>", "<C-c><C-x><Tab>" }`
+---@field clock_in? org.MappingLhs
+--- Clock in last task. Default: `<C-c><C-x><C-x>`
+---@field clock_in_last? org.MappingLhs
+--- Clock out. Default: `<C-c><C-x><C-o>`
+---@field clock_out? org.MappingLhs
+--- Cancel clock. Default: `<C-c><C-x><C-q>`
+---@field clock_cancel? org.MappingLhs
+--- Go to clocked task. Default: `<C-c><C-x><C-j>`
+---@field clock_goto? org.MappingLhs
+--- Insert clock report. No key in Emacs (`C-c C-x C-r` is the radio button). Default: `false` (disabled)
+---@field clock_report? org.MappingLhs
+--- Display clock sums. Default: `<C-c><C-x><C-d>`
+---@field clock_display? org.MappingLhs
+--- Toggle image previews. Default: `<C-c><C-x><C-v>`
+---@field link_preview? org.MappingLhs
+--- Refresh image previews in the buffer. Default: `<C-c><C-x><C-M-v>`
+---@field link_preview_refresh? org.MappingLhs
+--- Toggle LaTeX previews. Default: `<C-c><C-x><C-l>`
+---@field latex_preview? org.MappingLhs
+--- Set effort. Default: `<C-c><C-x>e`
+---@field set_effort? org.MappingLhs
+--- Next allowed effort value. Default: `<C-c><C-x>E`
+---@field inc_effort? org.MappingLhs
+--- Change effort of clocked task. Default: `<C-c><C-x><C-e>`
+---@field clock_modify_effort? org.MappingLhs
+--- Resolve dangling clocks. Default: `<C-c><C-x><C-z>`
+---@field clock_resolve? org.MappingLhs
+--- Shift CLOCK timestamps up. Default: `<C-S-Up>`
+---@field shift_control_up? org.MappingLhs
+--- Shift CLOCK timestamps down. Default: `<C-S-Down>`
+---@field shift_control_down? org.MappingLhs
+--- Update dynamic block. Default: `<C-c><C-x><C-u>`
+---@field dblock_update? org.MappingLhs
+--- Column view. Default: `<C-c><C-x><C-c>`
+---@field column_view? org.MappingLhs
+--- Insert columnview block. Default: `<C-c><C-x>i`
+---@field insert_columnview? org.MappingLhs
+--- Insert dynamic block. Default: `<C-c><C-x>x`
+---@field insert_dblock? org.MappingLhs
+--- Start relative timer. Default: `<C-c><C-x>0`
+---@field timer_start? org.MappingLhs
+--- Stop timer. Default: `<C-c><C-x>_`
+---@field timer_stop? org.MappingLhs
+--- Pause / continue timer. Default: `<C-c><C-x>,`
+---@field timer_pause? org.MappingLhs
+--- Insert timer value. Default: `<C-c><C-x>.`
+---@field timer_insert? org.MappingLhs
+--- Insert timer list item. Default: `<C-c><C-x>-`
+---@field timer_item? org.MappingLhs
+--- Start countdown timer. Default: `<C-c><C-x>;`
+---@field timer_countdown? org.MappingLhs
+--- Update all RSS/Atom feeds. Default: `<C-c><C-x>g`
+---@field feed_update_all? org.MappingLhs
+--- Go to the inbox of a feed. Default: `<C-c><C-x>G`
+---@field feed_goto_inbox? org.MappingLhs
+--- Insert link. Default: `<C-c><C-l>`
+---@field insert_link? org.MappingLhs
+--- Open link at point / entry links. Default: `<C-c><C-o>`
+---@field open_link_or_entry? org.MappingLhs
+--- Insert last stored link. Default: `<C-c><M-l>`
+---@field insert_last_stored_link? org.MappingLhs
+--- Insert all stored links. Default: `<C-c><C-M-l>`
+---@field insert_all_links? org.MappingLhs
+--- Jump back from followed link. Default: `<C-c>&`
+---@field mark_ring_goto? org.MappingLhs
+--- Next link. Default: `<C-c><C-x><C-n>`
+---@field next_link? org.MappingLhs
+--- Previous link. Default: `<C-c><C-x><C-p>`
+---@field prev_link? org.MappingLhs
+--- Refile subtree. Default: `<C-c><C-w>`
+---@field refile? org.MappingLhs
+--- Copy subtree to a refile target. Default: `<C-c><M-w>`
+---@field refile_copy? org.MappingLhs
+--- Refile with reverse_note_order inverted. Default: `<C-c><C-M-w>`
+---@field refile_reverse? org.MappingLhs
+--- Archive subtree (Visual: all headlines). Default: `{ "<C-c>$", "<C-c><C-x><C-s>" }`
+---@field archive_subtree? org.MappingLhs
+--- Archive with archive_default_command. Default: `<C-c><C-x><C-a>`
+---@field archive_subtree_default? org.MappingLhs
+--- Toggle ARCHIVE tag (Visual: all headlines). Default: `<C-c><C-x>a`
+---@field toggle_archive_tag? org.MappingLhs
+--- Archive to Archive sibling (Visual: all headlines). Default: `<C-c><C-x>A`
+---@field archive_to_sibling? org.MappingLhs
+--- Attachments. Default: `<C-c><C-a>`
+---@field attach? org.MappingLhs
+--- Add file to agenda files. Default: `<C-c>[`
+---@field agenda_file_to_front? org.MappingLhs
+--- Remove file from agenda files. Default: `<C-c>]`
+---@field agenda_file_remove? org.MappingLhs
+--- Visit next agenda file. Default: `{ "<C-'>", "<C-,>" }`
+---@field cycle_agenda_files? org.MappingLhs
+--- Lock agenda to subtree / file. Default: `<C-c><C-x><`
+---@field agenda_set_restriction_lock? org.MappingLhs
+--- Remove agenda restriction lock. Default: `<C-c><C-x>>`
+---@field agenda_remove_restriction_lock? org.MappingLhs
+--- Sparse tree. Default: `<C-c>/`
+---@field sparse_tree? org.MappingLhs
+--- Tags / property match sparse tree. Default: `<C-c>\`
+---@field tags_sparse_tree? org.MappingLhs
+--- Export dispatcher. Default: `<C-c><C-e>`
+---@field export? org.MappingLhs
+--- Edit src block / table formulas. Default: `<C-c>'`
+---@field edit_special? org.MappingLhs
+--- Create table / convert region. Default: `<C-c>|`
+---@field table_create? org.MappingLhs
+--- Set column / field formula. Default: `<C-c>=`
+---@field table_formula? org.MappingLhs
+--- Edit table field. Default: `<C-c>``
+---@field table_edit_field? org.MappingLhs
+--- Sum column / rectangle. Default: `<C-c>+`
+---@field table_sum? org.MappingLhs
+--- Blank table field(s). Default: `<C-c><Space>`
+---@field table_blank_field? org.MappingLhs
+--- Toggle table coordinates. Default: `<C-c>}`
+---@field table_coordinates? org.MappingLhs
+--- Table field info. Default: `<C-c>?`
+---@field table_field_info? org.MappingLhs
+--- Rotate table recalculation mark. Default: `<C-#>`
+---@field table_rotate_marks? org.MappingLhs
+--- Toggle table formula debugger. Default: `<C-c>{`
+---@field table_formula_debugger? org.MappingLhs
+--- ASCII bar plot of table column. Default: `<C-c>"a`
+---@field table_ascii_plot? org.MappingLhs
+--- Plot table with gnuplot. Default: `<C-c>"g`
+---@field table_plot? org.MappingLhs
+--- Convert table to/from table.el, or insert one. Default: `<C-c>~`
+---@field table_el? org.MappingLhs
+--- Execute src block. Default: `{ "<C-c><C-v>e", "<C-c><C-v><C-e>" }`
+---@field babel_execute? org.MappingLhs
+--- Execute all src blocks. Default: `{ "<C-c><C-v>b", "<C-c><C-v><C-b>" }`
+---@field babel_execute_buffer? org.MappingLhs
+--- Execute src blocks in subtree. Default: `{ "<C-c><C-v>s", "<C-c><C-v><C-s>" }`
+---@field babel_execute_subtree? org.MappingLhs
+--- Tangle file (count: block / its target). Default: `{ "<C-c><C-v>t", "<C-c><C-v><C-t>" }`
+---@field babel_tangle? org.MappingLhs
+--- Remove src block result (count: all). Default: `<C-c><C-v>k`
+---@field babel_remove_result? org.MappingLhs
+--- Next src block. Default: `{ "<C-c><C-v>n", "<C-c><C-v><C-n>" }`
+---@field babel_next_block? org.MappingLhs
+--- Previous src block. Default: `{ "<C-c><C-v>p", "<C-c><C-v><C-p>" }`
+---@field babel_prev_block? org.MappingLhs
+--- Tangle another file. Default: `{ "<C-c><C-v>f", "<C-c><C-v><C-f>" }`
+---@field babel_tangle_file? org.MappingLhs
+--- Show expanded src block. Default: `{ "<C-c><C-v>v", "<C-c><C-v><C-v>" }`
+---@field babel_expand? org.MappingLhs
+--- Show src block info. Default: `<C-c><C-v>I`
+---@field babel_view_info? org.MappingLhs
+--- Check src block header args. Default: `{ "<C-c><C-v>c", "<C-c><C-v><C-c>" }`
+---@field babel_check? org.MappingLhs
+--- Insert header argument. Default: `{ "<C-c><C-v>j", "<C-c><C-v><C-j>" }`
+---@field babel_insert_header_arg? org.MappingLhs
+--- Go to named src block. Default: `<C-c><C-v>g`
+---@field babel_goto_named? org.MappingLhs
+--- Go to named result. Default: `{ "<C-c><C-v>r", "<C-c><C-v><C-r>" }`
+---@field babel_goto_named_result? org.MappingLhs
+--- Go to src block head. Default: `{ "<C-c><C-v>u", "<C-c><C-v><C-u>" }`
+---@field babel_goto_head? org.MappingLhs
+--- Open src block result. Default: `{ "<C-c><C-v>o", "<C-c><C-v><C-o>" }`
+---@field babel_open_result? org.MappingLhs
+--- Split / wrap src block. Default: `{ "<C-c><C-v>d", "<C-c><C-v><C-d>" }`
+---@field babel_demarcate? org.MappingLhs
+--- Add file's blocks to Library of Babel. Default: `{ "<C-c><C-v>i", "<C-c><C-v><Tab>" }`
+---@field babel_lob_ingest? org.MappingLhs
+--- Load src block into its session. Default: `{ "<C-c><C-v>l", "<C-c><C-v><C-l>" }`
+---@field babel_load_in_session? org.MappingLhs
+--- Show src block session (count: assign vars). Default: `<C-c><C-v><C-z>`
+---@field babel_switch_to_session? org.MappingLhs
+--- Show src block session and edit the block. Default: `<C-c><C-v>z`
+---@field babel_switch_to_session_with_code? org.MappingLhs
+--- Show src block hash. Default: `{ "<C-c><C-v>a", "<C-c><C-v><C-a>" }`
+---@field babel_sha1_hash? org.MappingLhs
+--- List Babel key bindings. Default: `<C-c><C-v>h`
+---@field babel_describe_bindings? org.MappingLhs
+--- Select src block body. Default: `<C-c><C-v><C-M-h>`
+---@field babel_mark_block? org.MappingLhs
+--- Run keys in src edit buffer. Default: `{ "<C-c><C-v>x", "<C-c><C-v><C-x>" }`
+---@field babel_do_key_sequence? org.MappingLhs
+
+--- Insert-mode Emacs keys in org buffers.
+--- Besides the fields below, any `org.ActionName` is accepted as a key.
+---@class org.Config.Mappings.EmacsInsert: org.Config.Mappings.ActionSection
+--- Insert heading after subtree. Default: `<C-CR>`
+---@field insert_heading? org.MappingLhs
+--- Insert TODO heading. Default: `<C-S-CR>`
+---@field insert_todo_heading? org.MappingLhs
+
+--- Buffer-local text objects (operator-pending and visual modes).
+---@class org.Config.Mappings.TextObjects
+--- Text object: inner heading (the heading's body). Default: `ih`
+---@field inner_heading? org.MappingLhs
+--- Text object: around heading (heading line and body, without children). Default: `ah`
+---@field around_heading? org.MappingLhs
+--- Text object: inner subtree (subtree contents without the heading line). Default: `ir`
+---@field inner_subtree? org.MappingLhs
+--- Text object: around subtree (whole subtree). Default: `ar`
+---@field around_subtree? org.MappingLhs
+--- Text object: inner element (a block's or drawer's contents, else the element without affiliated keywords and trailing blank lines). Default: `ie`
+---@field inner_element? org.MappingLhs
+--- Text object: around element (the whole element with its affiliated keywords and trailing blank lines). Default: `ae`
+---@field around_element? org.MappingLhs
+--- Text object: inner list item (its text after the bullet and checkbox, without children). Default: `i-`
+---@field inner_item? org.MappingLhs
+--- Text object: around list item (the item with its children, linewise). Default: `a-`
+---@field around_item? org.MappingLhs
+--- Text object: inner table cell (the field's text). Default: `ic`
+---@field inner_cell? org.MappingLhs
+--- Text object: around table cell (the field with its blanks and a separator). Default: `ac`
+---@field around_cell? org.MappingLhs
+--- Text object: inner table row (between its first and last `|`). Default: `iR`
+---@field inner_row? org.MappingLhs
+--- Text object: around table row (the whole line; a count selects that many rows). Default: `aR`
+---@field around_row? org.MappingLhs
+--- Text object: inner table column (Visual block of the fields; the table must be aligned). Default: `iC`
+---@field inner_column? org.MappingLhs
+--- Text object: around table column (the column with a separator). Default: `aC`
+---@field around_column? org.MappingLhs
+--- Text object: inner link (its description, or its target). Default: `iL`
+---@field inner_link? org.MappingLhs
+--- Text object: around link (the whole link and the blanks after it). Default: `aL`
+---@field around_link? org.MappingLhs
+--- Text object: inner timestamp (the text inside its brackets). Default: `id`
+---@field inner_timestamp? org.MappingLhs
+--- Text object: around timestamp (the whole timestamp or range and the blanks after it). Default: `ad`
+---@field around_timestamp? org.MappingLhs
+
+--- Keys in the agenda buffer (normal mode). Only the agenda action names listed here are recognised.
+---@class org.Config.Mappings.Agenda
+--- Quit the agenda window. Default: `q`
+---@field quit? org.MappingLhs
+--- Quit and delete the agenda buffer (org-agenda-Quit). Default: `Q`
+---@field quit_kill? org.MappingLhs
+--- Exit the agenda, deleting the agenda buffers and the unmodified buffers it loaded. Default: `x`
+---@field exit? org.MappingLhs
+--- Rebuild the agenda (refresh; count: TODO keyword N, or edit the query). Default: `r`
+---@field redo? org.MappingLhs
+--- Rebuild all agenda buffers (org-agenda-redo-all). Emacs: `g`. Default: `gr`
+---@field redo_all? org.MappingLhs
+--- Scroll the window of the last shown entry a page back (org-agenda-show-scroll-down). Default: `<BS>`
+---@field show_scroll_down? org.MappingLhs
+--- Show the entry with the detail given by the count, 1-4 (org-agenda-show-1). Default: unmapped
+---@field show_1? org.MappingLhs
+--- Show the entry; repeated, cycle its visibility (org-agenda-cycle-show). Default: unmapped
+---@field cycle_show? org.MappingLhs
+--- Go to the entry under the mouse (org-agenda-goto-mouse). Default: `<MiddleMouse>`
+---@field goto_mouse? org.MappingLhs
+--- Show the entry under the mouse (org-agenda-show-mouse). Default: `<RightMouse>`
+---@field show_mouse? org.MappingLhs
+--- Edit the entry's subtree in the other window (org-agenda-tree-to-indirect-buffer). Default: `<C-c><C-x>b`
+---@field tree_to_indirect_buffer? org.MappingLhs
+--- Attach to the entry (org-agenda-attach). Default: `<C-c><C-a>`
+---@field attach? org.MappingLhs
+--- Stop the timer. Default: `<C-c><C-x>_`
+---@field timer_stop? org.MappingLhs
+--- Combined filter `+cat-tag<0:10-/re/` (org-agenda-filter). Default: `/`
+---@field filter? org.MappingLhs
+--- Limit the number of entries (count: remove the limits). Default: `~`
+---@field limit? org.MappingLhs
+--- Move the line down (the agenda text only). Default: `<M-Down>`
+---@field drag_line_forward? org.MappingLhs
+--- Move the line up (the agenda text only). Default: `<M-Up>`
+---@field drag_line_backward? org.MappingLhs
+--- Append another agenda view. Default: `A`
+---@field append? org.MappingLhs
+--- Toggle the agenda column view. Default: `<C-c><C-x><C-c>`
+---@field columns? org.MappingLhs
+--- Pick a date in the calendar and go there. Default: `c`
+---@field calendar? org.MappingLhs
+--- The date at point in other calendars (org-agenda-convert-date). Default: `gC`
+---@field convert_date? org.MappingLhs
+--- Phases of the moon around the date at point (org-agenda-phases-of-moon). Default: `M`
+---@field phases_of_moon? org.MappingLhs
+--- Sunrise and sunset on the date at point (org-agenda-sunrise-sunset). Default: `S`
+---@field sunrise_sunset? org.MappingLhs
+--- Holidays around the date at point (org-agenda-holidays). Default: `H`
+---@field holidays? org.MappingLhs
+--- Go forward one span (day/week/...; count: that many). Default: `f`
+---@field later? org.MappingLhs
+--- Go back one span (day/week/...; count: that many). Default: `b`
+---@field earlier? org.MappingLhs
+--- Go to today. Default: `.`
+---@field today? org.MappingLhs
+--- Jump to a date (prompted). Emacs: `j`, kept free for motion here. Default: `gd`
+---@field goto_date? org.MappingLhs
+--- Switch to day view. Default: `vd`
+---@field day_view? org.MappingLhs
+--- Switch to week view. Default: `vw`
+---@field week_view? org.MappingLhs
+--- Switch to fortnight (two-week) view. Default: `vt`
+---@field fortnight_view? org.MappingLhs
+--- Switch to month view. Default: `vm`
+---@field month_view? org.MappingLhs
+--- Switch to year view. Default: `vy`
+---@field year_view? org.MappingLhs
+--- Reset the view span to the default. Default: `v<Space>`
+---@field reset_view? org.MappingLhs
+--- Go to the item's location in another window. Default: `<Tab>`
+---@field ["goto"] org.MappingLhs?
+--- Go to the item's location in this window. Default: `<CR>`
+---@field switch_to? org.MappingLhs
+--- Show the item's location in another window, keeping focus in the agenda. Default: `<Space>`
+---@field show? org.MappingLhs
+--- Show the item in the other window and recenter it. Default: `L`
+---@field recenter? org.MappingLhs
+--- Close all other windows. Default: `o`
+---@field delete_other_windows? org.MappingLhs
+--- Toggle follow mode (the other window tracks the cursor). Default: `{ "F", "vf" }`
+---@field follow_mode? org.MappingLhs
+--- Change the item's TODO state (fast selection when keys are defined, else cycle). Default: `{ "t", "<C-c><C-t>" }`
+---@field todo? org.MappingLhs
+--- Change the TODO state, logged at 23:59 of yesterday (org-agenda-todo-yesterday). Default: unmapped
+---@field todo_yesterday? org.MappingLhs
+--- Cycle the item's TODO state forward. Default: `<C-S-Right>`
+---@field todo_next? org.MappingLhs
+--- Cycle the item's TODO state backward. Default: `<C-S-Left>`
+---@field todo_prev? org.MappingLhs
+--- Set the item's priority. Default: `{ ",", "<C-c>," }`
+---@field priority? org.MappingLhs
+--- Raise the item's priority. Default: `{ "+", "<S-Up>" }`
+---@field priority_up? org.MappingLhs
+--- Lower the item's priority. Default: `{ "-", "<S-Down>" }`
+---@field priority_down? org.MappingLhs
+--- Set the item's tags. Default: `{ ":", "<C-c><C-q>", "<C-c><C-c>" }`
+---@field set_tags? org.MappingLhs
+--- Echo the item's tags. Default: `T`
+---@field show_tags? org.MappingLhs
+--- Set a property on the item. Default: `<C-c><C-x>p`
+---@field set_property? org.MappingLhs
+--- Schedule the item. Default: `{ "<C-c><C-s>", "s" }`
+---@field schedule? org.MappingLhs
+--- Set the item's deadline. Default: `{ "<C-c><C-d>", "d" }`
+---@field deadline? org.MappingLhs
+--- Shift the item's date one day later (count: days; 4 = one hour, 16 = minutes). Default: `{ "<S-Right>", "<C-c><C-x><Right>" }`
+---@field date_later? org.MappingLhs
+--- Shift the item's date one day earlier (count: days; 4 = one hour, 16 = minutes). Default: `{ "<S-Left>", "<C-c><C-x><Left>" }`
+---@field date_earlier? org.MappingLhs
+--- Shift the item's time later by hours (count: hours; <S-Right> with count 4). Default: unmapped
+---@field date_later_hours? org.MappingLhs
+--- Shift the item's time earlier by hours (count: hours; <S-Left> with count 4). Default: unmapped
+---@field date_earlier_hours? org.MappingLhs
+--- Shift the item's time later by `time_stamp_rounding_minutes[2]` minutes (count: steps; <S-Right> with count 16). Default: unmapped
+---@field date_later_minutes? org.MappingLhs
+--- Shift the item's time earlier by `time_stamp_rounding_minutes[2]` minutes (count: steps; <S-Left> with count 16). Default: unmapped
+---@field date_earlier_minutes? org.MappingLhs
+--- Change the item's date via prompt (deadline or scheduled, by item kind). Default: `>`
+---@field date_prompt? org.MappingLhs
+--- Clock in the item. Default: `{ "I", "<C-c><C-x><C-i>" }`
+---@field clock_in? org.MappingLhs
+--- Clock out. Default: `{ "O", "<C-c><C-x><C-o>" }`
+---@field clock_out? org.MappingLhs
+--- Cancel the running clock. Default: `{ "X", "<C-c><C-x><C-x>" }`
+---@field clock_cancel? org.MappingLhs
+--- Go to the clocked task. Default: `{ "J", "<C-c><C-x><C-j>" }`
+---@field clock_goto? org.MappingLhs
+--- Set the item's effort. Default: `{ "e", "<C-c><C-x>e" }`
+---@field set_effort? org.MappingLhs
+--- Start a countdown timer. Default: `;`
+---@field timer? org.MappingLhs
+--- Lock the agenda to the item's subtree / file. Default: `<C-c><C-x><`
+---@field restriction_lock? org.MappingLhs
+--- Remove the agenda restriction lock. Default: `<C-c><C-x>>`
+---@field remove_restriction_lock? org.MappingLhs
+--- Refile the item. Default: `{ "<C-c><C-w>", "R" }`
+---@field refile? org.MappingLhs
+--- Archive the item's subtree. Default: `{ "$", "<C-c>$", "<C-c><C-x><C-s>" }`
+---@field archive? org.MappingLhs
+--- Archive the item with `archive_default_command` (org-agenda-archive-default). Default: `<C-c><C-x><C-a>`
+---@field archive_default? org.MappingLhs
+--- Like archive_default, after confirmation (org-agenda-archive-default-with-confirmation). Default: `a`
+---@field archive_default_confirm? org.MappingLhs
+--- Move the item to its Archive sibling. Default: `<C-c><C-x>A`
+---@field archive_sibling? org.MappingLhs
+--- Toggle the item's ARCHIVE tag. Default: `<C-c><C-x>a`
+---@field toggle_archive_tag? org.MappingLhs
+--- Delete the item's entry from its file (confirmation per `agenda.confirm_kill`). Default: `<C-k>`
+---@field kill? org.MappingLhs
+--- Open a link in the item's entry. Default: `<C-c><C-o>`
+---@field open_link? org.MappingLhs
+--- Add a note to the item. Default: `{ "z", "<C-c><C-z>" }`
+---@field add_note? org.MappingLhs
+--- Toggle log mode (closed / clocked / state-changed entries). Default: `{ "l", "vl" }`
+---@field log_mode? org.MappingLhs
+--- Toggle log mode showing all log entries. Default: `vL`
+---@field log_all_mode? org.MappingLhs
+--- Toggle the clock check: only clocked entries, with their clocking issues
+--- (gaps, overlaps, too long / short, no end). Default: `vc`
+---@field clockcheck_mode? org.MappingLhs
+--- Toggle the clock report table. Default: `{ "C", "vR" }`
+---@field clockreport_mode? org.MappingLhs
+--- Toggle showing entry text under each item. Default: `{ "E", "vE" }`
+---@field entry_text_mode? org.MappingLhs
+--- Toggle including archived trees. Default: `va`
+---@field archives_mode? org.MappingLhs
+--- Toggle including archived trees and archive files. Default: `vA`
+---@field archives_files_mode? org.MappingLhs
+--- Toggle including inactive timestamps. Default: `v[`
+---@field inactive_mode? org.MappingLhs
+--- Toggle the time grid. Emacs: `G`, kept free for motion here. Default: `vG`
+---@field time_grid? org.MappingLhs
+--- Toggle showing deadlines. Default: `{ "!", "v!" }`
+---@field toggle_deadlines? org.MappingLhs
+--- Toggle including the Emacs diary file (org-agenda-toggle-diary). Default: `D`
+---@field toggle_diary? org.MappingLhs
+--- Add a diary entry for the date at point (org-agenda-diary-entry); also in Visual mode. Default: `i`
+---@field diary_entry? org.MappingLhs
+--- Toggle habits; with a count, whether today shows all habits (org-habit-toggle-display-in-agenda, Emacs `K`). Default: `vh`
+---@field toggle_habits_display? org.MappingLhs
+--- Toggle habits (org-habit-toggle-habits). Default: unmapped
+---@field toggle_habits? org.MappingLhs
+--- Toggle dimming of blocked tasks. Default: `#`
+---@field dim_blocked? org.MappingLhs
+--- Filter by one tag: its key, SPC any tag, `?` untagged (org-agenda-filter-by-tag). Default: `\`
+---@field filter_tag? org.MappingLhs
+--- Filter by the category at point (toggle; count: exclude it). Default: `<`
+---@field filter_category? org.MappingLhs
+--- Filter by an Emacs regexp (count: hide matches; again clears). Default: `=`
+---@field filter_regexp? org.MappingLhs
+--- Filter by effort: an operator, then an Effort_ALL value. Default: `_`
+---@field filter_effort? org.MappingLhs
+--- Filter by the item's top-level headline (toggle). Default: `^`
+---@field filter_top_headline? org.MappingLhs
+--- Remove all filters. Default: `|`
+---@field filter_remove? org.MappingLhs
+--- Search view: add a required word to the query. Default: `[`
+---@field query_add? org.MappingLhs
+--- Search view: add an excluded word to the query. Default: `]`
+---@field query_subtract? org.MappingLhs
+--- Search view: add a required regexp to the query. Default: `{`
+---@field query_add_re? org.MappingLhs
+--- Search view: add an excluded regexp to the query. Default: `}`
+---@field query_subtract_re? org.MappingLhs
+--- Mark the item for bulk action. Default: `m`
+---@field mark? org.MappingLhs
+--- Unmark the item. Default: `u`
+---@field unmark? org.MappingLhs
+--- Remove all marks. Default: `U`
+---@field unmark_all? org.MappingLhs
+--- Toggle the item's mark. Default: `<M-m>`
+---@field toggle_mark? org.MappingLhs
+--- Mark all items. Default: `*`
+---@field mark_all? org.MappingLhs
+--- Toggle marks on all items. Default: `<M-*>`
+---@field toggle_mark_all? org.MappingLhs
+--- Mark items matching a regexp. Default: `%`
+---@field mark_regexp? org.MappingLhs
+--- Run a bulk action on marked items. Default: `B`
+---@field bulk_action? org.MappingLhs
+--- Move to the next item. Default: `n`
+---@field next_item? org.MappingLhs
+--- Move to the previous item. Default: `p`
+---@field prev_item? org.MappingLhs
+--- Move to the next date line. Default: `<C-c><C-n>`
+---@field next_date_line? org.MappingLhs
+--- Move to the previous date line. Default: `<C-c><C-p>`
+---@field prev_date_line? org.MappingLhs
+--- Move to the next agenda block. Default: `<C-Down>`
+---@field forward_block? org.MappingLhs
+--- Move to the previous agenda block. Default: `<C-Up>`
+---@field backward_block? org.MappingLhs
+--- Save all modified org buffers. Default: `<C-x><C-s>`
+---@field save_all? org.MappingLhs
+--- Undo the last source edit made from the agenda (org-agenda-undo). Default: `{ "<C-_>", "<C-/>", "<C-x>u" }`
+---@field undo? org.MappingLhs
+--- Capture (date defaults to the date at point). Emacs: `k`, kept free for motion here. Default: `K`
+---@field capture? org.MappingLhs
+--- Write the agenda to a file (`.html` gets an HTML page). Default: `<C-x><C-w>`
+---@field export? org.MappingLhs
+--- Show the agenda keymaps. Default: `g?`
+---@field help? org.MappingLhs
+--- Show the MobileOrg flagging note of the entry; again to unflag it
+--- (org-agenda-show-the-flagging-note). Default: `?`
+---@field show_flagging_note? org.MappingLhs
+--- Pull from the mobile application (org-mobile-pull). Default: `<C-c><C-x><CR>g`
+---@field mobile_pull? org.MappingLhs
+--- Stage files for the mobile application (org-mobile-push). Default: `<C-c><C-x><CR>p`
+---@field mobile_push? org.MappingLhs
+
+--- Keys in the capture buffer (normal mode).
+---@class org.Config.Mappings.Capture
+--- Finalize the capture and file it. Default: `{ "<C-c><C-c>", "<prefix>w" }`
+---@field finalize? org.MappingLhs
+--- Abort the capture. Default: `{ "<C-c><C-k>", "<prefix>k" }`
+---@field kill? org.MappingLhs
+--- Finalize the capture and refile it (prompts for a target). Default: `{ "<C-c><C-w>", "<prefix>r" }`
+---@field refile? org.MappingLhs
+
+--- Keys of the Beamer mode (org-beamer-mode-map), set while `beamer_mode` is on.
+---@class org.Config.Mappings.Beamer
+--- Select the Beamer environment of the entry. Default: `<C-c><C-b>`
+---@field beamer_select_environment? org.MappingLhs
+
+--- Keys in the src-block / special edit buffer (normal mode).
+---@class org.Config.Mappings.EditSrc
+--- Write the edit buffer back and close it. Default: `{ "<C-c>'", "<prefix>'" }`
+---@field save_exit? org.MappingLhs
+--- Close the edit buffer, discarding changes. Default: `{ "<C-c><C-k>", "<prefix>k" }`
+---@field abort? org.MappingLhs
+--- Send the edit buffer (Visual: the selected lines) to the `:session` of
+--- its block (edit buffers of blocks with a session only).
+--- Default: `{ "<C-c><C-c>", "<prefix>e" }`
+---@field send_to_session? org.MappingLhs

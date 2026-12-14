@@ -2,7 +2,11 @@
 *.lua -text -whitespace
 LICENSE* -text -whitespace
 LICENCE* -text -whitespace
+License* -text -whitespace
 license* -text -whitespace
 COPYING* -text -whitespace
 COPYRIGHT* -text -whitespace
 NOTICE* -text -whitespace
+
+# The upstream Markdown title has a seven-character underline.
+loverocks/LICENSE.md conflict-marker-size=8

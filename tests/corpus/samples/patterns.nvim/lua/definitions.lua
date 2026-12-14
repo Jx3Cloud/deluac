@@ -1,0 +1,235 @@
+---@meta
+
+--- Configuration for `patterns.nvim`.
+---@class patterns.config
+---
+--- WARNING, This just changes the priority
+--- of the matchers.
+--- Both matchers will be tried!
+---@field preferred_regex_matcher
+---| "node" Allows matching Javascript's regexp.
+---| "vim" Allows matching Vim's regexp.
+---
+--- Delay for updating explainer UI.
+---@field update_delay integer
+---
+---@field keymaps? patterns.keymaps
+---@field windows patterns.windows
+---@field lua_patterns patterns.lua_patterns
+---@field regex patterns.regex
+
+---@class patterns.keymaps
+---
+---@field hover table<string, patterns.keymap_opts>
+---@field explain_input table<string, patterns.keymap_opts>
+---@field explain_preview table<string, patterns.keymap_opts>
+
+
+--- Action names for the explainer.
+---@alias explain_actions
+---| "toggle" Toggle focus of window.
+---| "mode_change" Switches between the explainer & the matcher.
+---
+--- Changes pattern language backwards.
+---| "lang_prev"
+---| "lang_next" Changes pattern language forwards.
+---
+--- Closes explainer.
+---| "close"
+---| "apply" Applies changes.
+
+
+--- Action names for the hover.
+---@alias hover_actions
+---| "close" Closes hover window.
+---| "edit" Edit pattern.
+
+---@class patterns.keymap_opts
+---
+---@field desc? string
+---@field callback explain_actions | hover_actions | function
+
+
+--- Window configurations for various
+--- windows.
+---@class patterns.windows
+---
+---@field hover? table | fun(q1: "left" | "right" | "center", q2: "top" | "bottom" | "center"): table
+---
+---@field input? table | fun(): table
+---@field preview? table | fun(): table
+
+
+--- Options for Lua patterns.
+--- Option name matches the tree-sitter node name.
+---@class patterns.lua_patterns
+---
+---@field indent_size integer Indentation size.
+---@field indent_marker string Marker used for indentation.
+---@field indent_hl? string Highlight group for the indentation markers.
+---
+---@field pattern pattern_item.opts
+---
+---@field anchor_start pattern_item.opts
+---@field anchor_end pattern_item.opts
+---
+---@field quantifier_optional pattern_item.opts
+---@field quantifier_minus pattern_item.opts
+---@field quantifier_plus pattern_item.opts
+---@field quantifier_star pattern_item.opts
+---
+---@field literal_character pattern_item.opts
+---@field any_character pattern_item.opts
+---@field escape_sequence pattern_item.opts
+---@field escaped_character pattern_item.opts
+---
+---@field capture_group pattern_item.opts
+---@field character_set pattern_item.opts
+---@field character_set_content pattern_item.opts
+---@field character_range pattern_item.opts
+---@field character_class pattern_item.opts
+
+
+--- Options for Regex.
+--- Option name matches the tree-sitter node name.
+---@class patterns.regex
+---
+---@field indent_size integer Indentation size.
+---@field indent_marker string Marker used for indentation.
+---@field indent_hl? string Highlight group for the indentation markers.
+---
+---@field pattern pattern_item.opts
+---@field alternation pattern_item.opts
+---@field term pattern_item.opts
+---
+---@field start_assertion pattern_item.opts
+---@field end_assertion pattern_item.opts
+---@field boundary_assertion pattern_item.opts
+---@field non_boundary_assertion pattern_item.opts
+---@field lookaround_assertion pattern_item.opts
+---
+---@field quantifier_count pattern_item.opts
+---@field quantifier_optional pattern_item.opts
+---@field quantifier_plus pattern_item.opts
+---@field quantifier_star pattern_item.opts
+---
+---@field pattern_character pattern_item.opts
+---@field class_character pattern_item.opts
+---@field any_character pattern_item.opts
+---@field decimal_escape pattern_item.opts
+---@field character_class_escape pattern_item.opts
+---@field unicode_character_escape pattern_item.opts
+---@field unicode_property_value pattern_item.opts
+---@field control_escape pattern_item.opts
+---@field control_letter_escape pattern_item.opts
+---@field identity_escape pattern_item.opts
+---@field backreference_escape pattern_item.opts
+---@field unicode_property_value_expression pattern_item.opts
+---
+---@field character_class pattern_item.opts
+---@field posix_character_class pattern_item.opts
+---@field named_group_backreference pattern_item.opts
+---@field capturing_group pattern_item.opts
+---@field non_capturing_group pattern_item.opts
+---
+---@field flags_group pattern_item.opts
+---@field flags pattern_item.opts
+
+
+--- Options for each node type.
+---@class pattern_item.opts
+---
+--- Can be set to `false` to disable rendering of 
+--- a specific node type.
+---@field enable? boolean | fun(buffer: integer, item: __patterns.item): boolean
+---
+--- Can be set to `true` to show the range of a
+--- node.
+---@field show_range? boolean | fun(buffer: integer, item: __patterns.item): boolean
+---
+--- Highlight group for the text.
+---@field text_hl? string | fun(buffer: integer, item: __patterns.item): string?
+---
+--- Text to show for a node.
+---@field text? string | fun(buffer: integer, item: __patterns.item): string
+---
+--- When set to `true`, shows tooltip for nodes.
+--- By default this only shows tips for the current
+--- node.
+---@field show_tip? boolean | fun(buffer: integer, item: __patterns.item): boolean
+---
+--- Highlight group for the tooltip text.
+---@field tip_hl? string | fun(buffer: integer, item: __patterns.item): string
+---
+--- Number of spaces to add before tooltip text.
+--- This is added AFTER the indentation.
+---@field tip_offset? integer | fun(buffer: integer, item: __patterns.item): integer
+---
+--- Highlight group for the node range.
+---@field range_hl? string | fun(buffer: integer, item: __patterns.item): string?
+---
+--- Bade highlight group. Used by other *_hl
+--- options when they don't have a value.
+---@field hl? string | fun(buffer: integer, item: __patterns.item): string?
+
+
+---@class pattern_item.opts_static
+---
+--- Can be set to `false` to disable rendering of 
+--- a specific node type.
+---@field enable? boolean
+---
+--- Can be set to `true` to show the range of a
+--- node.
+---@field show_range? boolean
+---
+--- Highlight group for the text.
+---@field text_hl? string
+---
+--- Text to show for a node.
+---@field text? string
+---
+--- When set to `true`, shows tooltip for nodes.
+--- By default this only shows tips for the current
+--- node.
+---@field show_tip? boolean
+---
+--- Highlight group for the tooltip text.
+---@field tip_hl? string
+---
+--- Number of spaces to add before tooltip text.
+--- This is added AFTER the indentation.
+---@field tip_offset? integer
+---
+--- Highlight group for the node range.
+---@field range_hl? string?
+---
+--- Bade highlight group. Used by other *_hl
+--- options when they don't have a value.
+---@field hl? string?
+
+
+--- Parsed version of a tree-sitter mode.
+---@class __patterns.item
+---
+--- Item kind.
+---@field kind string
+---
+--- Some nodes(e.g. capture groups) have an id
+--- to distinguish between each others.
+---@field id? integer
+---
+--- Is this the current node?
+---@field current boolean
+---
+--- Indentation level for this node.
+---@field level integer
+---
+--- Text inside this node.
+---@field text string
+---
+--- Output of TSNode:range().
+---   [ row_start, col_start, row_end, col_end ]
+---@field range integer[]
+
+

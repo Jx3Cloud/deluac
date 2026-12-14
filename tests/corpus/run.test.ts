@@ -65,6 +65,9 @@ test("both variants must match, and solving one or both earns one additional sou
     row("debug/e.luac", "different"), row("stripped/e.luac"),
   ].join("\n"));
   expect(summarizeSources(report)).toEqual({ total: 5, exact: 1, additional: 2, score: "1(+2)/5" });
+  const common = new Set(["a.lua", "c.lua", "d.lua"]);
+  expect(summarizeSources(report, common)?.score).toBe("1(+1)/3");
+  expect(summarizeSources(report, new Set(["a.lua", "missing.lua"]))).toBeUndefined();
 });
 
 test("omit zero solver gains and never halve unpaired bytecode reports", () => {
