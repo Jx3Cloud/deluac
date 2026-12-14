@@ -424,11 +424,11 @@ impl Lift<'_> {
     else {
       return None;
     };
-    // The closure can start a new frame when it only captures local
-    // bindings below its destination.
+    // A closure can capture earlier locals and its own slot for a
+    // recursive declaration. Neither requires a higher operand slot.
     (instruction.end <= end
       && bindings.iter().all(|binding| match binding {
-        Ok(Capture::Local(register)) => register < target,
+        Ok(Capture::Local(register)) => register <= target,
         Ok(Capture::Up(_)) => true,
         Err(_) => false,
       }))

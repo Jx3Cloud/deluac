@@ -1208,4 +1208,136 @@ original_fn, extra_fn = math.abs, tostring
 api = {get=function() return 1 end, set=math.abs}
 make(2)
 print(api.get(),api.set(1),original_fn(-1),extra_fn(7))"#,
+  // The target key first occurs in a record value after the first record name.
+  r#"local function reset(t)
+  local update = {before=t.log.value, ok=true}
+  t.log = update
+  return t
+end
+print(reset({log={value=7}}).log.before)"#,
+  // A call can read the destination's key after resolving its callee.
+  r#"local function reset(src)
+  local dst = {}
+  local result = math.abs(src.value)
+  dst.value = result
+  return dst
+end
+print(reset({value=-2}).value)"#,
+  // The first operand of the fallback precedes both assignment keys.
+  r#"local function store(src,t)
+  local value = src.ok and src.info and tostring(src.info)
+  t.item,t.ready = value or nil,true
+end
+local t = {}
+store({ok=true,info=2},t)
+print(t.item,t.ready)"#,
+  // The next field update reuses all three method result slots.
+  r#"local function split(s)
+  local t={s=s,i=1}
+  t.first,t.last,t.word = t.s:find("(%w+)",t.i)
+  t.i = t.last+1
+  return t.word,t.i
+end
+print(split("hello"))"#,
+  // An arithmetic update to an iterator variable keeps its own register.
+  r#"local function f(items)
+  local sum=0
+  for _,v in ipairs(items) do
+    v=v/2
+    sum=sum+v
+  end
+  return sum
+end
+print(f({2,6,4}))"#,
+  // A copied accumulator stays below each succeeding operand frame.
+  r#"local function sum(a,b)
+  local x = a
+  x = x + math.abs(b)
+  x = x + math.abs(a)
+  return x
+end
+print(sum(1,-4))"#,
+  // A repeat overwrites the lower local before reading it on any iteration.
+  r#"local function last(t)
+  local prev,cur
+  repeat
+    prev = cur
+    cur = table.remove(t)
+  until cur == nil
+  return prev
+end
+print(last({1,2,3}))"#,
+  // Successive closures used as keys reserve separate slots.
+  r#"local function assign(t)
+  local function label() return "a" end
+  t[label] = tostring(1)
+  local function next_label() return "b" end
+  t[next_label] = tostring(2)
+  return t
+end
+local count=0
+for _ in pairs(assign({})) do count=count+1 end
+print(count)"#,
+  // A recursive declaration can start above a stored function.
+  r#"local function make(t)
+  local function one(x) return x end
+  t.one=one
+  local function sum(x) if x==0 then return 0 end return x+sum(x-1) end
+  t.sum=sum
+end
+local t={}
+make(t)
+print(t.one(2),t.sum(3))"#,
+  // The alternate branch captures a slot used by the comparison.
+  r#"local function pick()
+  local t={}
+  local f
+  if _VERSION >= "Lua 5.3" then
+    f=function() return t end
+  else
+    local str=tostring
+    local function conv() return str(3) end
+    f=function() return conv() end
+  end
+  return f
+end
+print(type(pick()()))"#,
+  // Every path skips the final flag update in the one-pass repeat.
+  r#"local function visit(items)
+  for i,v in ipairs(items) do
+    local again=false
+    repeat
+      do
+        if v<0 then again=true break end
+        if v==0 then print(i) break end
+        print(v)
+        break
+      end
+      again=true
+    until true
+    if not again then break end
+  end
+end
+visit({-1,-2,3})"#,
+  // An uninitialized field value can remain allocated after its last read.
+  r#"local function api()
+  local t={}
+  local missing
+  t.config=missing
+  function t.make() return 2 end
+  return t
+end
+print(api().make())"#,
+  // A result copied below the call frame is updated in its destination.
+  r#"local function last(s)
+  local at=0
+  local n=1
+  while n>0 do
+    at, ignored, ignored = s:find("(%w)")
+    at=at-1
+    break
+  end
+  return at
+end
+print(last(" abc"))"#,
 ];

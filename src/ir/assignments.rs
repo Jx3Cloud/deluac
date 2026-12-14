@@ -474,6 +474,9 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
     let preserves_layout = match &mut statement {
       Stmt::Set(targets, values) => {
         let references = lift.first_constant_references();
+        if lift.optimization == OptimizationLevel::Roundtrip {
+          order::retain_choice_input(&body[..start], targets, values, references, first);
+        }
         if frame.reused && lift.optimization == OptimizationLevel::Roundtrip {
           targets.retain_address_bindings(base);
         }

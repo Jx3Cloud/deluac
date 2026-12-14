@@ -790,9 +790,11 @@ impl Lift<'_> {
     let initialized_copy = self.optimization == OptimizationLevel::Roundtrip
       && pc > start
       && b == a
-      && c < a
-      && matches!(self.ins(pc - 1), Some((Op::Move, into, from, ..)) if into == a && from < a)
-      && self.graph.value_destination(pc + 1) == Some(a + 1)
+      // A lower local copied below the next allocation, or a higher
+      // result copied down before the update, must keep its MOVE.
+      && matches!(self.ins(pc - 1), Some((Op::Move, into, from, ..)) if into == a
+        && (from < a && c < a && self.graph.value_destination(pc + 1) == Some(a + 1)
+          || from > a && c >= 256))
       && !self.has_external_entry(pc - 1, pc + 1);
     let guard_result = a + 1;
     let initialized_before_guard = self.optimization == OptimizationLevel::Roundtrip

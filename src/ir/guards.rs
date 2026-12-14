@@ -310,7 +310,7 @@ impl Lift<'_> {
   pub(super) fn branch_frame(&self, pc: usize) -> usize {
     let base = self
       .released_comparison_operand(pc)
-      .or_else(|| self.released_field_comparison(pc).map(|(_, base)| base))
+      .or_else(|| self.released_comparison_setup(pc).map(|(_, base)| base))
       .or_else(|| {
         self
           .fallback_updates_local(pc)
@@ -325,14 +325,35 @@ impl Lift<'_> {
     frame.unwrap_or(base)
   }
 
-  fn released_field_comparison(&self, test: usize) -> Option<(usize, usize)> {
+  fn released_comparison_setup(&self, test: usize) -> Option<(usize, usize)> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
     let (left, right) = self.comparison_operands(test)?;
     let base = left.min(right);
-    let start = test.checked_sub(3)?;
+    let high = left.max(right);
     let jump = self.plain_jump_target(test + 1)?;
+    // A closure arm and the alternate declaration can both reuse
+    // the comparison's frame. The other operand may be immediate
+    // or occupy a separate register loaded just before the test.
+    if base < 256
+      && self.all_captures.contains(base)
+      && jump > test + 2
+      && self.graph.value_destination(jump) == Some(base)
+      && matches!(self.ins(test+2),Some((Op::Closure, dst, ..)) if dst <= base)
+    {
+      let width = if high >= 256 { 1 } else { 2 };
+      let begin = test.checked_sub(width)?;
+      if matches!(self.ins(begin),Some((Op::GetGlobal | Op::GetTabUp | Op::GetUpval, into,..)) if into == base)
+        && (width == 1
+          || high == base + 1
+            && matches!(self.ins(begin+1), Some((Op::LoadK,dst,..)) if dst == high))
+        && self.dead_on_edges(test, range(base, base + width))
+      {
+        return Some((begin, base));
+      }
+    }
+    let start = test.checked_sub(3)?;
     (left.max(right) == base + 1
       && self.all_captures & range(base, base + 2) != Registers::EMPTY
       && matches!(self.ins(start),Some((Op::GetUpval | Op::GetGlobal,dst,..)) if dst == base)
@@ -593,14 +614,15 @@ impl Lift<'_> {
     body: &mut Vec<Stmt>,
     condition: &mut Expr,
   ) -> Option<()> {
-    if let Some((begin, _)) = self.released_field_comparison(test) {
-      if begin >= start && body.len() >= 3 && !self.enters_span_after_start(begin, test) {
+    if let Some((begin, _)) = self.released_comparison_setup(test) {
+      if begin >= start && body.len() >= test - begin && !self.enters_span_after_start(begin, test)
+      {
         let budget = self.graph_budget;
         if let Some((folded, written)) = self.inline_operand(begin, test, condition.clone(), depth)
         {
           if self.dead_on_edges(test, written) {
             *condition = folded;
-            body.truncate(body.len() - 3);
+            body.truncate(body.len() - (test - begin));
             return Some(());
           }
         }

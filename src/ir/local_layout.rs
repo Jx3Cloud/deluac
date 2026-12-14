@@ -152,6 +152,7 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
               | Expr::Global(_)
               | Expr::Up(_)
               | Expr::Unary(..)
+              | Expr::Nil
           )
           .then_some(source)
         })
@@ -387,7 +388,7 @@ impl Analyze<(&Lift<'_>, &[Stmt], Store)> for AnalyzeStoredFieldKey {
       {
         key
       }
-      // A call can compute an upvalue table's key inline, or initialize
+      // A call or closure can supply a field key inline, or initialize
       // a local used by the store. A later frame above the result proves
       // the binding, even when evaluating the RHS takes several steps.
       Store::UpvalueField {
@@ -405,7 +406,7 @@ impl Analyze<(&Lift<'_>, &[Stmt], Store)> for AnalyzeStoredFieldKey {
         .and_then(|stmt| AnalyzeRegisterResult.analyze(stmt))
         .is_some_and(|(dst, value)| {
           dst == key
-            && matches!(value, Expr::Call(.., base) | Expr::Method(.., base) if *base == key)
+            && matches!(value, Expr::Call(.., base) | Expr::Method(.., base) | Expr::Closure { base, .. } if *base == key)
         }) =>
       {
         key
@@ -417,6 +418,7 @@ impl Analyze<(&Lift<'_>, &[Stmt], Store)> for AnalyzeStoredFieldKey {
       end: self.end,
     })
     .analyze((lift, &[self.pc + 1]))
+    .or_else(|| lift.closure_frame_base(self.pc + 1, self.end))
       == Some(key + 1)
   }
 }

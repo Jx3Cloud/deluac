@@ -28,6 +28,15 @@ pub(super) fn keeps_nil_group(slots: &[Expr], next: &Stmt) -> bool {
   if matches!(slots.last(), Some(Reg(last)) if frame == Some(*last + 1)) {
     return true;
   }
+  // A repeat may overwrite a lower member of the group before reading
+  // its old value. Dropping just that member would renumber the others.
+  if let Stmt::Repeat(body, ..) = next {
+    if let Some((Reg(low), Reg(high) | RetainedLocal(high))) = body.first().and_then(single_store) {
+      if low < high && slots.contains(&Reg(*low)) && slots.contains(&Reg(*high)) {
+        return true;
+      }
+    }
+  }
   let inputs = match next {
     Stmt::If(test, ..) => test.reads(),
     Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => test.reads(),
@@ -106,14 +115,19 @@ pub(super) fn keeps_consumed_binding(
       {
         return true;
       }
-      // Updating a branch input in its own slot can be followed by
-      // another update and then a read into a lower local. Inlining
-      // would evaluate the whole chain above the live input.
-      if settings.branch_inputs.contains(*r)
-        && matches!(value.arithmetic_operands(), Some((Reg(slot), _)) if slot == r)
+      // Combining updates to a known local evaluates the first one
+      // above its slot. A copy to a lower slot also needs its own MOVE.
+      let updated_local = match value.arithmetic_operands() {
+        Some((Reg(slot), _)) => {
+          slot == r && (settings.branch_inputs | settings.iterator_values).contains(*r)
+        }
+        Some((RetainedLocal(slot), _)) => slot == r,
+        _ => false,
+      };
+      if updated_local
         && dst <= r
-        && matches!(consumer, Binary(..))
-        && consumer.reads().contains(*r)
+        && (matches!(consumer, Binary(..)) && consumer.reads().contains(*r)
+          || dst < r && matches!(consumer, Reg(slot) if slot == r))
       {
         return true;
       }

@@ -6,8 +6,6 @@
       "awestore/src/easing.lua",
       "compat52/compat52/mstrict.lua",
       "jsonschema/lib/jsonschema.lua",
-      "luajson/lua/json/decode/util.lua",
-      "lunitx/lua/lunitx/atexit.lua",
       "org.nvim/lua/org/config/init.lua"
     ]
   },
@@ -15,9 +13,7 @@
     "prototypes": ["main"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "awestore/src/tweened.lua",
-      "i18n/i18n/plural.lua",
-      "lunamark/lunamark/util.lua"
+      "awestore/src/tweened.lua"
     ]
   },
   {
@@ -25,13 +21,6 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "cyan/build/cyan/fs/path.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.3"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "emitter/emitter/init.lua"
     ]
   },
   {
@@ -75,22 +64,6 @@
   },
   {
     "prototypes": ["main"],
-    "counts": {"signature":1,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "lua-language-server/script/meta/bee/filesystem.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.41"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "lua-resty-etcd/lib/resty/etcd/v3.lua",
-      "org.nvim/lua/org/extensions/kanban/init.lua",
-      "org.nvim/lua/org/extensions/timeline/init.lua"
-    ]
-  },
-  {
-    "prototypes": ["main"],
     "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
     "samples": [
       "lunajson/src/lunajson/decoder.lua"
@@ -101,13 +74,6 @@
     "counts": {"signature":0,"instructions":3,"constants":2,"child_count":0},
     "samples": [
       "lunajson/src/lunajson/sax.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.1"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "mega.cmdparse/lua/mega/cmdparse/_cli/argparse_helper.lua"
     ]
   },
   {
@@ -122,13 +88,6 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "org.nvim/lua/org/babel/blocks.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.11"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/clock/clocking.lua"
     ]
   },
   {
@@ -234,13 +193,6 @@
     },
     "samples": [
       "refer.nvim/lua/refer/highlight.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.36"],
-    "counts": {"signature":1,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "tinytoml/tinytoml.lua"
     ]
   },
   {

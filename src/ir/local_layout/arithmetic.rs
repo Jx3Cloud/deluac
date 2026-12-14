@@ -64,7 +64,13 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeArithmeticOperandBinding {
       // Look through it to the preceding write to this same local.
       return setup.analyze((lift, operand)).is_some_and(|producer| {
         let previous = producer.instruction.pc;
-        lift.local_arithmetic_reassignment(previous) == Some(operand)
+        // A lower local can be read directly by the arithmetic instruction.
+        // Copying it below the other operand's setup allocates a new binding.
+        let copied = matches!(producer.instruction.operation,
+          Operation::Load { value: RegisterValue::Copy(from), .. } if from < operand)
+          && !producer.read_during_setup
+          && matches!(lift.graph.arithmetic(self.pc), Some((_,left,right)) if left == operand && right == operand + 1);
+        (copied || lift.local_arithmetic_reassignment(previous) == Some(operand))
           && !lift.has_external_entry(previous, self.pc + 1)
       });
     }

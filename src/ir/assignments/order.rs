@@ -68,6 +68,39 @@ pub(super) fn target_precedes_operand(
   })
 }
 
+// The assignment can already be grouped while the first test of its
+// RHS still refers to an earlier statement. If the test introduced a
+// name before a new assignment key, it declared a local of its own.
+pub(super) fn retain_choice_input(
+  prefix: &[Stmt],
+  targets: &[Expr],
+  values: &mut [Expr],
+  references: &[usize],
+  first: usize,
+) {
+  let (Some(Stmt::Set(to, _)), Some(Expr::Binary("or" | "and", test, _, _))) =
+    (prefix.last(), values.first_mut())
+  else {
+    return;
+  };
+  let (Expr::Reg(input), Some(setup)) = (test.as_ref(), to.range()) else {
+    return;
+  };
+  let follows_setup = |target: &Expr| {
+    let name = match target {
+      Expr::Field(_, key) => key.as_ref(),
+      Expr::Global(_) => target,
+      _ => return false,
+    };
+    matches!(name, Expr::K(k) | Expr::Global(k)
+      if references.get(*k).is_some_and(|&pc| pc >= first)
+        && references[..*k].iter().any(|at| setup.contains(at)))
+  };
+  if to.as_slice() == [Expr::Reg(*input)] && targets.iter().any(follows_setup) {
+    **test = Expr::RetainedLocal(*input);
+  }
+}
+
 pub(super) struct AnalyzeParallelNameOrder;
 
 impl Analyze<(&Lift<'_>, Range<usize>)> for AnalyzeParallelNameOrder {
@@ -123,7 +156,13 @@ fn references_before_store<'a>(
   let Operand::Register(source) = store.value() else {
     return None;
   };
-  (target.first == pc && store.target_reads() & !Registers::below(source) == Registers::EMPTY)
+  // The target name can first appear in a lookup inside the RHS itself.
+  // The dependency walk still requires a lower index in that same value.
+  let read_before_write = target.first < pc
+    && matches!(store, Store::Field { .. })
+    && matches!(lift.ins(target.first),Some((Op::GetTable, into, _, key,..)) if into >= source && key == Operand::RK_LIMIT + target.index);
+  ((target.first == pc || read_before_write)
+    && store.target_reads() & !Registers::below(source) == Registers::EMPTY)
     .then_some((source, &target.references[..target.index]))
 }
 

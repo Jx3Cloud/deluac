@@ -4,6 +4,7 @@ use super::{
 };
 use crate::bytecode::Op;
 use crate::dialect::{BreakMode, CloseMode};
+use crate::pass::Transform;
 use std::ops::Range;
 
 impl Lift<'_> {
@@ -113,7 +114,15 @@ impl Lift<'_> {
       return None;
     }
     let repeated = self.try_lift_loop(|lift| {
-      let body = lift.complete_loop_range(start + 1, test, depth + 1, test)?;
+      // A terminal break can leave the final flag update unreachable.
+      // It still belongs to the repeat and affects its closing jump.
+      let body = super::LowerRetainedRange.apply(super::RegionInput {
+        lift,
+        start: start + 1,
+        end: test,
+        depth: depth + 1,
+        loop_exit: Some(test),
+      })?;
       if !has_free_break(&body) {
         return None;
       }

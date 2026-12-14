@@ -1533,7 +1533,8 @@ fn staged_field_assignment(
     }
     match target {
       Field(table, key)
-        if matches!(table.as_ref(), Reg(slot) if *slot < first) && matches!(key.as_ref(), K(_)) =>
+        if matches!(table.as_ref(), Reg(slot) | RetainedLocal(slot) if *slot < first)
+          && matches!(key.as_ref(), K(_)) =>
       {
         fields += 1;
       }
@@ -1572,6 +1573,9 @@ fn staged_field_assignment(
     || reused_for_return
     || reused_for_assignment
     || reused_for_arithmetic
+    // Substitution can absorb the next operand into its store. The
+    // original input slot still establishes reuse of the call frame.
+    || matches!(following.last(), Some((Stmt::Set(to, from), _)) if to.temporary_base(from) == Some(base))
     || following_call_base == Some(base)
     || following_call_at(following, base)
     || terminal && ordered_method_fields(&targets, &values, settings.constants)
@@ -1583,7 +1587,7 @@ fn staged_field_assignment(
   // Literal keys on these local receivers need no receiver temporaries.
   if fields == count
     && targets.iter().all(|target| {
-      matches!(target, Field(table, _) if matches!(table.as_ref(), Reg(r) if receivers.contains(*r)))
+      matches!(target, Field(table, _) if matches!(table.as_ref(), Reg(r) | RetainedLocal(r) if receivers.contains(*r)))
     })
     && occupied & crate::registers::range(base, base + count) == Live::EMPTY
   {
