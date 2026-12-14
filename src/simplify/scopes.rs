@@ -1637,6 +1637,14 @@ fn analyze_close_scope(
   // Earlier operands can reuse the same register before the binding starts.
   let initializers = &prefix[..capture];
   let single = || {
+    // TBC belongs to the declaration itself. When its initializer is
+    // already folded, there is no earlier write to search for.
+    if matches!(&prefix[capture], Stmt::Set(lhs, _)
+      if lhs.closing_slot() == Some(*base) && slots == bit(*base))
+      && prefix[capture].local_initializer() == Some(slots)
+    {
+      return Some((capture, vec![slots]));
+    }
     if settings.optimization == OptimizationLevel::Roundtrip
       && recursive_declaration(
         &prefix[capture],

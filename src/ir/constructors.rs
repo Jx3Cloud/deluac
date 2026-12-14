@@ -3,7 +3,7 @@ use super::origins::{OperandGroup, StatementOrigin, StatementOrigins};
 use super::stack::OpenValues;
 use super::{Expr, Lift, Stmt};
 use crate::bytecode::{
-  Arity, BlockInstruction, ListBatch, Operation, RegisterValue, FIELDS_PER_SETLIST,
+  Arity, BlockInstruction, ListBatch, Operand, Operation, RegisterValue, Store, FIELDS_PER_SETLIST,
 };
 use crate::pass::{Plan, Transform};
 use crate::registers::Registers;
@@ -162,6 +162,53 @@ impl Plan<ListBatchInput<'_, '_>> for PlanListBatch {
 }
 
 impl Lift<'_> {
+  // A table can reuse a just-closed slot. Complete its fields before
+  // the next captured declaration reserves the same temporaries.
+  pub(super) fn captured_record(
+    &self,
+    instruction: BlockInstruction<'_>,
+    origins: &StatementOrigins,
+    body: &[Stmt],
+    last: &Stmt,
+  ) -> Option<(OperandGroup, Stmt)> {
+    let Operation::Store(Store::Field { table, value, .. }) = instruction.operation else {
+      return None;
+    };
+    let continuation = instruction.end;
+    if !self.all_captures.contains(table)
+      || self.graph.value_destination(continuation) != Some(table + 1)
+      || matches!(value, Operand::Register(r) if r <= table || self.live_at(continuation).contains(r))
+    {
+      return None;
+    }
+    let origin = origins.constructor_at(table)?;
+    let close = origin.instruction.checked_sub(1)?;
+    if !matches!(self.ins(close), Some((crate::bytecode::Op::Close, base, ..)) if base == table) {
+      return None;
+    }
+    let setup = body.get(origin.statement..)?;
+    if remaining_record_fields(setup, table) != Some(1)
+      || self.has_external_entry(origin.instruction, continuation)
+    {
+      return None;
+    }
+    let statement = crate::simplify::constructor_frame(
+      table,
+      setup,
+      Some(last),
+      self.live_at(continuation),
+      self.captured_at(origin.instruction) | self.captured_at(instruction.pc),
+      self.f.constant_pool(),
+    )?;
+    Some((
+      OperandGroup {
+        origin,
+        continuation,
+      },
+      statement,
+    ))
+  }
+
   pub(super) fn list_batch_for_copy(&self, pc: usize, destination: usize) -> Option<ListBatch> {
     // An unbroken run of MOVE instructions prepares the list registers.
     // Keep these copies available to the constructor pass.

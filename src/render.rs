@@ -42,6 +42,36 @@ struct Render<'a> {
   choices: Option<RenderChoices<'a>>,
 }
 
+// Lua 5.2 and 5.3 can patch both closing jumps to the same level.
+// Check the exact end of this suffix before introducing a do block.
+// Another arm may use the same register for an unrelated binding.
+fn shared_close_boundary(n: &Node<'_>, body: &[Stmt], slots: Registers) -> bool {
+  if n.f.compiler.closes != crate::dialect::CloseMode::Jump {
+    return false;
+  }
+  let Some(Stmt::Locals(_, nested, _)) = body.last() else {
+    return false;
+  };
+  let mut last = nested.last();
+  while let Some(Stmt::Locals(_, inner, _)) = last {
+    last = inner.last();
+  }
+  let Some(Stmt::Set(to, _)) = last else {
+    return false;
+  };
+  let Some(range) = to.range() else {
+    return false;
+  };
+  let Some([a, b]) = n.f.code.get(range.end..range.end + 2) else {
+    return false;
+  };
+  let (op, base, ..) = crate::bytecode::fields(*a);
+  op == Op::Close
+    && slots.contains(base)
+    && b.op == Op::Close
+    && crate::bytecode::fields(*b).1 == base
+}
+
 struct Materialization<'a> {
   slot: usize,
   initializer: &'a Expr,
@@ -992,9 +1022,11 @@ impl<'selection> Render<'selection> {
       if rest.len() != body.len() {
         // Suffix locals share the same end unless the original compiler
         // emitted distinct closes for nested captures.
-        if *end != crate::ir::LocalScopeEnd::Shared
-          && n.captured & *slots != Registers::EMPTY
-          && matches!(rest.last(), Some(Stmt::Locals(next, ..)) if *next & s.nested_closes != Registers::EMPTY)
+        if n.captured & *slots != Registers::EMPTY
+          && (*end != crate::ir::LocalScopeEnd::Shared
+            && matches!(rest.last(), Some(Stmt::Locals(next, ..)) if *next & s.nested_closes != Registers::EMPTY)
+            || *slots & s.nested_closes != Registers::EMPTY
+              && shared_close_boundary(n, rest, *slots))
         {
           self.block_statements(rest, n, &inner, id, level, false)?;
           return Ok(());

@@ -105,8 +105,15 @@ fn lower_statement<'code>(
         .checked_sub(1)
         .and_then(|index| state.origins.operand_at(index))
         .map(|origin| origin.instruction);
-      let statement = lift.lift_store(store, pc, bounds, &state.body, value_start);
+      let mut statement = lift.lift_store(store, pc, bounds, &state.body, value_start);
       if lift.optimization == OptimizationLevel::Roundtrip {
+        if let Some((group, record)) =
+          lift.captured_record(instruction, &state.origins, &state.body, &statement)
+        {
+          completed_constructor = true;
+          next = state.replace_operand_group(group, true);
+          statement = record.at_operands(group.origin.instruction..next);
+        }
         if let Some((start, bindings)) = (AnalyzeStoredLocalScope {
           next,
           end: bounds.end,

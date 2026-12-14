@@ -515,15 +515,20 @@ impl Lift<'_> {
     self.track_write(pc, statement)
   }
 
-  pub(super) fn fold_field_before_reused_call(
+  pub(super) fn fold_store_before_reuse(
     &self,
     pc: usize,
     next: usize,
     body: &mut Vec<Stmt>,
     statement: &mut Stmt,
   ) -> Option<()> {
+    if self.optimization != OptimizationLevel::Roundtrip {
+      return None;
+    }
     if self
-      .fold_negated_field_update(pc, next, body, statement)
+      .fold_global_store(pc, next, body, statement)
+      .or_else(|| self.fold_closure_field(pc, next, body, statement))
+      .or_else(|| self.fold_negated_field_update(pc, next, body, statement))
       .is_some()
     {
       return Some(());
@@ -532,8 +537,7 @@ impl Lift<'_> {
       return None;
     };
     let start = pc.checked_sub(3)?;
-    if self.optimization != OptimizationLevel::Roundtrip
-      || value != table + 1
+    if value != table + 1
       || key < 256
       || !matches!(self.ins(start), Some((Op::GetUpval, into, ..)) if into == table)
       || !matches!(self.ins(start + 1), Some((Op::GetGlobal, into, ..)) if into == value)
@@ -590,6 +594,106 @@ impl Lift<'_> {
     Some(())
   }
 
+  // Global and upvalue stores consume the temporary above the active
+  // locals. A load into that slot on the continuing path can start a
+  // separate binding, even when a direct test precedes the load.
+  fn fold_global_store(
+    &self,
+    pc: usize,
+    next: usize,
+    body: &mut Vec<Stmt>,
+    statement: &mut Stmt,
+  ) -> Option<()> {
+    let (prior @ Stmt::Set(to, from), Stmt::Set(dst, rhs)) = (body.last()?, &mut *statement) else {
+      return None;
+    };
+    let ([Reg(slot)], [value], [Expr::Global(_) | Expr::Up(_)], [Reg(src)]) = (
+      to.as_slice(),
+      from.as_slice(),
+      dst.as_slice(),
+      rhs.as_slice(),
+    ) else {
+      return None;
+    };
+    let reused = self.graph.value_destination(next) == Some(*slot)
+      || matches!(self.ins(next), Some((op, ..)) if op.is_plain_test())
+        && self.graph.value_destination(next + 2) == Some(*slot);
+    if slot != src
+      || !reused
+      || !(matches!(value, Expr::Closure {base, ..} if slot == base)
+        || matches!(value, Expr::Global(_) | Expr::Up(_)))
+      || (self.live_at(next) | self.captured_at(pc)).contains(*slot)
+      || self.has_external_entry(to.range()?.start, next)
+    {
+      return None;
+    }
+    rhs[0] = value.clone();
+    statement.absorb_write(prior);
+    body.pop();
+    Some(())
+  }
+
+  // A closure assignment may itself open a capture scope. Collapse
+  // its receiver and value before a later declaration of either slot
+  // can make them look like locals belonging to that scope.
+  fn fold_closure_field(
+    &self,
+    pc: usize,
+    next: usize,
+    body: &mut Vec<Stmt>,
+    statement: &mut Stmt,
+  ) -> Option<()> {
+    let (Op::SetTable, table, key, value, _) = self.ins(pc)? else {
+      return None;
+    };
+    if value != table + 1 || key < 256 {
+      return None;
+    }
+    let frame = range(table, value + 1);
+    if self.all_captures & frame == Registers::EMPTY
+      || (self.live_at(next) | self.captured_at(pc)) & frame != Registers::EMPTY
+    {
+      return None;
+    }
+    let before = body.len().checked_sub(2)?;
+    let [Stmt::Set(receiver, source), Stmt::Set(out, values)] = &body[before..] else {
+      return None;
+    };
+    let (
+      [Reg(r)],
+      [object @ (Expr::Up(_) | Expr::Global(_) | Expr::Field(..))],
+      [Reg(s)],
+      [closure @ Expr::Closure { base, .. }],
+    ) = (
+      receiver.as_slice(),
+      source.as_slice(),
+      out.as_slice(),
+      values.as_slice(),
+    )
+    else {
+      return None;
+    };
+    let origin = receiver.range()?;
+    let made = out.range()?;
+    if *r != table
+      || *s != value
+      || *base != value
+      || origin.end != made.start
+      || made.end != pc
+      || self.has_external_entry(origin.start, next)
+      || (object.reads() | closure.reads()) & frame != Registers::EMPTY
+    {
+      return None;
+    }
+    *statement = Stmt::assign(
+      vec![field(object.clone(), K(key - 256))],
+      vec![closure.clone()],
+    )
+    .at_operands(origin.start..next);
+    body.truncate(before);
+    Some(())
+  }
+
   fn fold_negated_field_update(
     &self,
     pc: usize,
@@ -597,9 +701,6 @@ impl Lift<'_> {
     body: &mut Vec<Stmt>,
     statement: &mut Stmt,
   ) -> Option<()> {
-    if self.optimization != OptimizationLevel::Roundtrip {
-      return None;
-    }
     let (Op::SetTable, table, key, value, _) = self.ins(pc)? else {
       return None;
     };

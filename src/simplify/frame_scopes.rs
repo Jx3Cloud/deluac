@@ -344,7 +344,10 @@ impl PlanFrameScopes {
       let stores_closure = stored_closure_frame_base(&body[end]) == Some(base);
       let closure_binding = body[end].closure_initializer() == Some(base);
       let table = matches!(values.as_slice(), [Expr::Table { .. }]);
-      if !(closure_binding || table && (initializes_table || stores_closure)) {
+      // A loaded receiver below the closure can reuse the slot of a
+      // call whose result was last consumed by a preceding guard.
+      let call = matches!(values.as_slice(), [Expr::Call(..) | Expr::Method(..)]);
+      if !(closure_binding || table && initializes_table || (table || call) && stores_closure) {
         return None;
       }
     }

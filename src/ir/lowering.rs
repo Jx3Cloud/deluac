@@ -371,7 +371,7 @@ impl<'code> Transform<(GroupInput<'_, 'code>, StatementEdit<'code>)> for Publish
     }
     if matches!(operation, Operation::Store(_))
       && lift
-        .fold_field_before_reused_call(pc, next, &mut state.body, &mut statement)
+        .fold_store_before_reuse(pc, next, &mut state.body, &mut statement)
         .is_some()
     {
       state.origins.complete_assignment(state.body.len());

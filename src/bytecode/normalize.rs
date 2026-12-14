@@ -246,6 +246,55 @@ fn nested_arm_base(
   .then_some(inner)
 }
 
+// Three or more consecutive jumps can all be patched to the outermost
+// close level. Match inner scopes to their guards from the inside out.
+// Multiple tests at one base can belong to a single compound guard.
+fn closing_arm_chain(
+  words: &[Word],
+  captures: &[Option<usize>; 256],
+  starts: &[usize],
+  penultimate: usize,
+  level: usize,
+) -> Option<BTreeMap<usize, (usize, usize)>> {
+  let join = penultimate + 2;
+  let begin = (0..penultimate)
+    .rev()
+    .take_while(|&pc| {
+      matches!(fields(words[pc]), (Op::JmpClose, k, ..) if k == level)
+        && jump_target(words, pc) == Some(join)
+        && (pc == 0 || !words[pc - 1].op.is_test())
+    })
+    .last()?;
+  let count = penultimate + 1 - begin;
+  let mut levels = Vec::new();
+  for &first in starts.iter().rev() {
+    let Some(base) = nested_arm_base(words, captures, first, begin, level - 1) else {
+      continue;
+    };
+    if levels.last().is_some_and(|&(_, prev)| base >= prev) {
+      continue;
+    }
+    levels.push((first, base));
+    if levels.len() == count {
+      break;
+    }
+  }
+  // An intervening do block has no guard. It needs a captured local
+  // of its own and a lower capture that survives until the outer arm
+  // ends. Split after the lower capture, retaining uncaptured locals.
+  if levels.len() + 1 == count && levels.len() >= 2 {
+    let (_, inner) = levels[0];
+    let (first, outer) = levels[1];
+    let mut captured = (outer..inner)
+      .rev()
+      .filter(|&slot| captures[slot].is_some_and(|at| at >= first));
+    captured.next()?;
+    let boundary = captured.next()? + 1;
+    levels.insert(1, (first, boundary));
+  }
+  (levels.len() == count).then(|| (begin..=penultimate).zip(levels).collect())
+}
+
 fn arm_closes(
   f: &Function,
   words: &[Word],
@@ -304,6 +353,15 @@ fn arm_closes(
           Some((Op::JmpClose, 0, ..))
         )
         && jump_target(words, pc + 2) == Some(target);
+    if target == pc + 2 && !loops.contains_key(&target) {
+      if let Some(chain) = guards
+        .get(&(level, target))
+        .and_then(|starts| closing_arm_chain(words, &captures, starts, pc, level))
+      {
+        nested.extend(chain);
+        continue;
+      }
+    }
     let inner = if ends_scope {
       guards
         .get(&(level, target))

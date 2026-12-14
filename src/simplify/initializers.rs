@@ -457,6 +457,15 @@ fn scope_capture_initializers(
     // loop analysis already proved it dead on entry and exit and free
     // of captures in the body. The bounds still run in the outer scope.
     let used = match statement {
+      Stmt::If(..) | Stmt::ElseIf(..) => {
+        let fresh = body
+          .get(index + 1)
+          .and_then(Stmt::call_initializer)
+          .unwrap_or_default();
+        (statement.free_registers() & !fresh)
+          | live_in(statement, Live::EMPTY, Live::EMPTY)
+          | super::new_captures(statement)
+      }
       Stmt::For(_, bounds, _, captures) | Stmt::Each(_, _, bounds, _, captures) => {
         statement.free_registers() & !captures.reusable | reads(bounds)
       }
@@ -748,6 +757,18 @@ fn private_call_bindings(
   let private = |stmt: &Stmt, available: Live| {
     stmt
       .call_initializer()
+      .or_else(|| {
+        let Stmt::Set(to, from) = stmt else {
+          return None;
+        };
+        let ([Reg(dst)], [choice @ Binary("and" | "or", ..)]) = (to.as_slice(), from.as_slice())
+        else {
+          return None;
+        };
+        (guard_call_base(first_test(choice)) == Some(*dst))
+          .then(|| stmt.local_initializer())
+          .flatten()
+      })
       .filter(|&frame| frame & available == frame && frame & (captured | cleared) != Live::EMPTY)
       .unwrap_or_default()
   };

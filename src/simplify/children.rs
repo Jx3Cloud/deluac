@@ -109,16 +109,34 @@ pub(super) fn simplify_children(
         Some(Unary(UnaryOp::Not | UnaryOp::MaterializedNot, operand)) => Some(operand.as_ref()),
         test => test,
       };
-      let branch_inputs = if keep_unused_initializers {
-        across | tested.map_or(Live::EMPTY, |test| locals_below_test_call(test, preceding))
+      let locals = if keep_unused_initializers {
+        tested.map_or(Live::EMPTY, |test| locals_below_test_call(test, preceding))
       } else {
-        across
+        Live::EMPTY
       };
       let inner = Simplification {
-        branch_inputs,
+        branch_inputs: across | locals,
         ..*settings
       };
-      simplify(arm, live, on_break, pins | declared_outputs, &inner);
+      // A call in the condition bounds the enclosing local frame.
+      // A new closure in the arm may capture a higher slot only after
+      // that slot has been initialized. Earlier writes are still private.
+      let fresh = if locals != Live::EMPTY && pins & !locals != Live::EMPTY {
+        captures(arm)
+          & pins
+          & !(locals | declared_outputs | parameters | before(arm, live, on_break))
+      } else {
+        Live::EMPTY
+      };
+      simplify_capture_scope(
+        arm,
+        live,
+        on_break,
+        pins | declared_outputs,
+        fresh,
+        Live::EMPTY,
+        &inner,
+      );
     };
     match s {
       Stmt::If(test, a, b) => {
@@ -151,6 +169,19 @@ pub(super) fn simplify_children(
       }
       Stmt::Locals(_, _, LocalScopeEnd::BeforeReuse) => {}
       Stmt::Locals(slots, b, ..) => {
+        // Leaving a recovered local scope also closes its own bindings.
+        // Retain any outer captures closed at the same instruction.
+        if let Some(Stmt::Close {
+          slots: closed,
+          kind: crate::ir::CloseKind::Scope(_),
+          ..
+        }) = b.last_mut()
+        {
+          *closed &= !*slots;
+          if *closed == Live::EMPTY {
+            b.pop();
+          }
+        }
         let captured = captures(b);
         // A call already identified as a declaration must keep its slot
         // when a following choice is inlined into a larger expression.

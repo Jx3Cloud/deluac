@@ -610,8 +610,11 @@ impl Lift<'_> {
         && self.plain_jump_target(pc - 1).is_some_and(|to| {
           to == pc + 1 || to == pc + 2 && self.plain_jump_target(pc + 1).is_some()
         });
+      let skips_close = pc >= region.body.start + 2
+        && matches!(self.ins(pc - 1), Some((Op::Close, ..)))
+        && self.plain_jump_target(pc - 2) == Some(pc + 1);
       (self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
-        || self.f.language.closing_variables && separate
+        || self.f.language.closing_variables && (separate || skips_close)
         || self.label_targets.is_some()
           && target > pc + 1
           && (self.f.compiler.breaks == crate::dialect::BreakMode::DirectBranch

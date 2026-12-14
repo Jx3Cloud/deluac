@@ -866,6 +866,33 @@ impl Analyze<&Lift<'_>> for AnalyzeRegisterLiveness {
   type Facts = RegisterLiveness;
 
   fn analyze(&self, lift: &Lift<'_>) -> Self::Facts {
-    RegisterLiveness(lift.graph.live_registers(|pc| lift.instruction_flow(pc)))
+    // A closing jump can be shared by a path that never created the
+    // upvalue. Ordinary reads cross that join on both paths, but a read
+    // by CLOSE only travels back through an open capture.
+    let mut live = lift.graph.live_registers(|pc| {
+      let mut flow = lift.instruction_flow(pc)?;
+      if lift.ins(pc)?.0 == Op::Close {
+        flow.reads = Registers::EMPTY;
+      }
+      Some(flow)
+    });
+    if lift.all_captures != Registers::EMPTY && lift.f.code.iter().any(|w| w.op == Op::Close) {
+      let closes = lift.graph.live_registers(|pc| {
+        let mut flow = lift.instruction_flow(pc)?;
+        if lift.ins(pc)?.0 != Op::Close {
+          flow.reads = Registers::EMPTY;
+        }
+        // The closure itself reads its new bindings in the ordinary
+        // analysis. A recursive declaration replaces its own slot.
+        for (_, writes) in flow.successors.iter_mut().flatten() {
+          *writes |= !lift.captured_at(pc);
+        }
+        Some(flow)
+      });
+      for (values, captured) in live.iter_mut().zip(closes) {
+        *values |= captured;
+      }
+    }
+    RegisterLiveness(live)
   }
 }

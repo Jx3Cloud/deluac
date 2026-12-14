@@ -652,9 +652,10 @@ impl Lift<'_> {
         matches!(self.ins(first + 1), Some((Op::Eq | Op::Lt | Op::Le, _, left, right, _)) if left == result || right == result)
           && matches!(self.ins(jump), Some((Op::GetUpval | Op::GetGlobal | Op::GetTable, into, ..)) if into == result)
       }
-      (Op::GetUpval | Op::GetGlobal | Op::GetTable, dst, ..) if dst == result => {
+      (Op::GetUpval | Op::GetGlobal | Op::GetTable | Op::GetTabUp, dst, ..) if dst == result => {
         matches!(self.ins(first + 1), Some((Op::Method, base, receiver, ..))
           if base == result && receiver == result)
+          || self.field_closure_finishes_frame(first, first + 1, jump, result)
       }
       _ => prepares_closure || closure_store,
     };
@@ -683,9 +684,14 @@ impl Lift<'_> {
     if *dst != result {
       return None;
     }
+    // A grouped call already includes the operand statements. Removing
+    // one statement per instruction here would erase unrelated writes
+    // immediately preceding the call.
+    let grouped =
+      matches!(value, Expr::Method(..)) || to.range().is_some_and(|words| words.start < prev);
     let (begin, receiver, statements) = match (op, value) {
       (Op::GetTable, Expr::Field(..)) => (prev, Some(input), 1),
-      (Op::Call, Expr::Call(..)) if prepares_closure && input > 0 => {
+      (Op::Call, Expr::Call(..)) if !grouped && prepares_closure && input > 0 => {
         let begin = prev.checked_sub(input)?;
         let simple_setup = (begin..prev).enumerate().all(|(offset, pc)| {
           matches!(self.ins(pc), Some((Op::Move | Op::LoadK | Op::GetUpval | Op::GetGlobal | Op::GetTable, dst, ..)) if dst == result + offset)
@@ -696,7 +702,7 @@ impl Lift<'_> {
         }
         (begin, None, input + 1)
       }
-      (Op::Call, Expr::Method(..)) => {
+      (Op::Call, Expr::Call(..) | Expr::Method(..)) if grouped => {
         if self.enters_span_after_start(prev, test) || !self.dead_on_edges(test, slot(result)) {
           return None;
         }

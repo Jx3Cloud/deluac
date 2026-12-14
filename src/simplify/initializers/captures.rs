@@ -36,7 +36,7 @@ pub(crate) fn captures_reusing_branch_slots(
           // A direct call result or table allocation declares new locals.
           // Earlier control flow can reuse those slots before the capture.
           if slots & occupied == Registers::EMPTY && statement.local_initializer() == Some(slots) {
-            reused |= slots & nested_uses & captured;
+            reused |= !Registers::below(*base) & nested_uses & captured & !occupied;
           }
         }
         occupied |= used;

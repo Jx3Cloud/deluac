@@ -602,6 +602,20 @@ for _,row in ipairs(rows) do
 end"#,
     true,
   ),
+  // The early transfer closes the loop scope before any capture is created.
+  (
+    r#"local function visit(items,save)
+  for i=1,#items do
+    local value = items[i]
+    if value == false then goto skip end
+    local key = tostring(value)
+    save(function() return key end)
+    ::skip::
+  end
+end
+visit({1,false,2}, function(read) print(read()) end)"#,
+    true,
+  ),
   (
     r#"local t = {}
 for i=1,4 do

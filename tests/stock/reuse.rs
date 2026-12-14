@@ -1076,4 +1076,136 @@ print(find("|| ok",2))"#,
   return x,y
 end
 print(pick({}, tostring, function(x) return x+1, x+2, true end))"#,
+  // Two closing jumps can share their level and still delimit a nested block.
+  r#"local function example(t,flag)
+  if flag then
+    local x = t.x
+    do
+      local y = t.y
+      t.f = function() return x+y end
+    end
+  end
+  return t
+end
+print(example({x=1,y=4},true).f())"#,
+  // An elseif arm captures locals in the callee and argument slots of the preceding test.
+  r#"local function format(v, make)
+  if v == nil then
+    return "nil"
+  elseif type(v) == "string" then
+    return v
+  elseif type(v) == "table" then
+    local kind = make(v)
+    local label = kind == 1 and "+" or "-"
+    local function show() return label, kind end
+    return show()
+  end
+end
+print(format("text"))
+print(format({}, function() return 1 end))"#,
+  // Folding a guard call must leave the previous field update in place.
+  r#"local function do_work(t, opts)
+  if opts.x == nil then opts.x = 42 end
+  if type(opts.print) ~= "function" then opts.print = function(x) print(x) end end
+  local x, y = opts.x, t
+  return function() return x,y end
+end
+print(do_work(1,{})())"#,
+  // An arm can reuse a call's frame for a choice and a captured table.
+  r#"local function select_item(p, q)
+  if type(p) == "table" and p.key then
+    local item = q[p.key]
+    local f = type(item) == "function" and item or type(item) == "table" and item[1]
+    if type(f) ~= "function" then print("bad") return end
+    local args = {}
+    if type(item) == "table" and item.args then args = item.args end
+    return function() return f(args) end
+  end
+end
+print(select_item({key="a"}, {a={function(t) return #t end, args={1,2}}})())"#,
+  // The same pair of call results serves a nested arm before one slot is captured.
+  r#"local function f(flag, text, read, set)
+  if flag then
+    local option = text or ""
+    if option == "" then return end
+    if text then
+      local a, b = text:match("(.)(.)")
+      if not a then return end
+      option = b .. a
+    end
+    local callback, err = read(option)
+    if not callback then print(err) return end
+    set(function() return callback() end)
+  end
+end
+f(true, "ab", function(x) return function() return x end end, function(cb) print(cb()) end)"#,
+  // A captured index reuses an iteration flag above the next call's result.
+  r#"local function run(t, read)
+  local i = #t
+  while i >= 1 do
+    local first = math.min(i, 1)
+    local batch = read(t)
+    local done = false
+    for j = #batch, 1, -1 do
+      if batch[j] then done = true break end
+    end
+    if done then break end
+    i = first - 1
+  end
+  local size = read(t)
+  local items = {}
+  local pos = i + 1
+  local function next_item() return size[pos], items[pos] end
+  return next_item()
+end
+print(run({true},function(t) return t end))"#,
+  // A constructor reuses slots released at the preceding close.
+  r#"local function make(t)
+  do
+    local x = t.x
+    local y = t.y
+    t.add = function() return x+y end
+  end
+  local info = {first = t.x}
+  local convert = tostring
+  t.show = function() return convert(info.first) end
+end
+local t = {x=1,y=4}
+make(t)
+print(t.add(),t.show())"#,
+  // An unguarded block can close between two arms on the same exit path.
+  r#"local function bind(t,outer,inner)
+  if outer then
+    local x = t.x
+    if inner then
+      local y = t.y
+      t.one = function() return x+y end
+      do
+        local z = t.z
+        if t.enabled then
+          local w = t.w
+          t.two = function() return w + z + x + y end
+        end
+      end
+    end
+  end
+end
+local t = {x=1, y=2, z=3, w=4, enabled=true}
+bind(t,true,true)
+print(t.one(), t.two())"#,
+  // Successive global and field function assignments release their setup slots.
+  r#"local function make(o)
+  local original = original_fn
+  original_fn = function(x) return original(x) end
+  local next_fn = extra_fn
+  extra_fn = function(x) return next_fn(x) end
+  local get = api.get
+  api.get = function() return get() + o end
+  local set = api.set
+  api.set = function(v) return set(v+o) end
+end
+original_fn, extra_fn = math.abs, tostring
+api = {get=function() return 1 end, set=math.abs}
+make(2)
+print(api.get(),api.set(1),original_fn(-1),extra_fn(7))"#,
 ];
