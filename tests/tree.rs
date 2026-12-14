@@ -531,6 +531,62 @@ fn roundtrip_explains_boolean_conversion_bytecode() -> Result<()> {
 }
 
 #[test]
+fn missing_compilers_only_skip_verification_for_their_own_dialect() -> Result<()> {
+  use deluac::func::{LuaVersion, UpvalueBinding};
+  let dir = tempfile::tempdir()?;
+  let input = dir.path().join("input");
+  let dest = dir.path().join("output");
+  fs::create_dir(&input)?;
+  let original = Lua::new().load("return 1").into_function()?.dump(true);
+  fs::write(input.join("lua51.luac"), &original)?;
+  // A single RETURN with no results, encoded in each later format.
+  for (version, filename, ret) in [
+    (LuaVersion::Lua52, "lua52.luac", 31),
+    (LuaVersion::Lua53, "lua53.luac", 38),
+  ] {
+    let mut chunk = Chunk::decode(&original)?;
+    chunk.layout.integer = (version == LuaVersion::Lua53).then_some(8);
+    chunk.main.version = version;
+    chunk.main.signature = [1, 0, 1, 2];
+    chunk.main.bindings = Some(vec![UpvalueBinding::Stack(0)]);
+    chunk.main.constants.clear();
+    chunk.main.code = vec![ret | (1 << 23)];
+    fs::write(input.join(filename), chunk.encode(chunk.layout)?)?;
+  }
+
+  let run = |out: &Path, solve: bool| {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_deluac"));
+    command
+      .env("PATH", dir.path())
+      .arg("--source")
+      .arg(&input)
+      .arg("--output-dir")
+      .arg(out);
+    if solve {
+      command.arg("--solve");
+    }
+    command.output()
+  };
+  let result = run(&dest, false)?;
+  assert!(
+    result.status.success(),
+    "{}",
+    String::from_utf8_lossy(&result.stderr)
+  );
+  let bundled = fs::read_to_string(dest.join("lua51.luac"))?;
+  assert!(bundled.contains("Executable bytecode: identical"));
+  for (filename, version) in [("lua52.luac", "5.2"), ("lua53.luac", "5.3")] {
+    let text = fs::read_to_string(dest.join(filename))?;
+    assert!(text.contains(&format!("Reconstructed Lua {version}")));
+    assert!(text.contains("Verification skipped"));
+  }
+  let strict = dir.path().join("strict");
+  assert!(!run(&strict, true)?.status.success());
+  assert!(!strict.exists());
+  Ok(())
+}
+
+#[test]
 fn roundtrip_checks_the_selected_compiler_before_creating_an_export() -> Result<()> {
   let dir = tempfile::tempdir()?;
   let input = dir.path().join("sample.luac");

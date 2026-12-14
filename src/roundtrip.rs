@@ -1,252 +1,18 @@
+use crate::compiler::{missing_compiler, CompilerVersion, Compilers};
 use anyhow::{ensure, Context, Result};
 use deluac::{
-  func::{Chunk, Function, LuaVersion, LUA},
+  func::{Chunk, Function, LUA},
   source::{
     compare_ir, render_source_with_encoding, solve_roundtrip_with_encoding, EncodingOptions,
-    OptimizationLevel, BUNDLED_COMPILER,
+    OptimizationLevel,
   },
 };
-use mlua::Lua;
 use serde_json::{json, Value};
 use std::{
-  cell::OnceCell,
   fs::{self, File},
   io::{self, BufWriter, Read, Write},
   path::Path,
-  process::{Command, Stdio},
 };
-
-#[derive(Clone, Copy, clap::ValueEnum)]
-pub(super) enum CompilerVersion {
-  #[value(name = "5.1.2")]
-  Lua512,
-  #[value(name = "5.1.5")]
-  Lua515,
-  #[value(name = "5.2.4")]
-  Lua524,
-  #[value(name = "5.3.6")]
-  Lua536,
-}
-
-impl CompilerVersion {
-  fn release(self) -> &'static str {
-    match self {
-      Self::Lua512 => "5.1.2",
-      Self::Lua515 => "5.1.5",
-      Self::Lua524 => "5.2.4",
-      Self::Lua536 => "5.3.6",
-    }
-  }
-}
-
-pub(super) enum Compilers<'a> {
-  Selected(Compiler<'a>),
-  Auto {
-    bundled: Compiler<'a>,
-    lua52: OnceCell<Result<Compiler<'a>>>,
-    lua53: OnceCell<Result<Compiler<'a>>>,
-  },
-}
-
-impl<'a> Compilers<'a> {
-  pub(super) fn select(
-    program: Option<&'a Path>,
-    requested: Option<CompilerVersion>,
-  ) -> Result<Self> {
-    let program = match (program, requested) {
-      (Some(path), _) => path,
-      (None, Some(CompilerVersion::Lua512)) => Path::new("luac5.1.2"),
-      (None, Some(CompilerVersion::Lua524)) => Path::new("luac5.2"),
-      (None, Some(CompilerVersion::Lua536)) => Path::new("luac5.3"),
-      (None, Some(CompilerVersion::Lua515)) => {
-        return Ok(Self::Selected(Compiler::Bundled(Lua::new())))
-      }
-      (None, None) => {
-        return Ok(Self::Auto {
-          bundled: Compiler::Bundled(Lua::new()),
-          lua52: OnceCell::new(),
-          lua53: OnceCell::new(),
-        })
-      }
-    };
-    Ok(Self::Selected(Compiler::external(program, requested)?))
-  }
-
-  pub(super) fn for_chunk(&self, chunk: &Chunk) -> Result<Option<&Compiler<'a>>> {
-    let compiler = match self {
-      Self::Selected(compiler) => compiler,
-      Self::Auto {
-        bundled,
-        lua52,
-        lua53,
-      } => {
-        let (slot, program) = match chunk.version() {
-          LuaVersion::Lua51 => return Ok(Some(bundled)),
-          LuaVersion::Lua52 => (lua52, "luac5.2"),
-          LuaVersion::Lua53 => (lua53, "luac5.3"),
-        };
-        let compiler = slot.get_or_init(|| Compiler::external(Path::new(program), None));
-        match compiler {
-          Ok(compiler) => compiler,
-          Err(e)
-            if e
-              .downcast_ref::<io::Error>()
-              .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
-          {
-            return Ok(None)
-          }
-          Err(e) => anyhow::bail!("{e:#}"),
-        }
-      }
-    };
-    let version = match compiler {
-      Compiler::Bundled(_) => LuaVersion::Lua51,
-      Compiler::External { version, .. } => *version,
-    };
-    ensure!(
-      version == chunk.version(),
-      "Lua {} chunk requires a matching compiler, got Lua {version}",
-      chunk.version()
-    );
-    Ok(Some(compiler))
-  }
-}
-
-pub(super) fn missing_compiler(version: LuaVersion) -> String {
-  format!("Lua {version} verification requires luac{version} on PATH or --luac PROGRAM")
-}
-
-pub(super) enum Compiler<'a> {
-  Bundled(Lua),
-  External {
-    program: &'a Path,
-    source_dir: tempfile::TempDir,
-    label: String,
-    version: LuaVersion,
-  },
-}
-
-impl<'a> Compiler<'a> {
-  fn external(program: &'a Path, requested: Option<CompilerVersion>) -> Result<Self> {
-    let mut compiler = Self::External {
-      program,
-      source_dir: tempfile::tempdir()?,
-      label: String::new(),
-      version: LuaVersion::Lua51,
-    };
-    let probe = compiler
-      .compile(b"return", Path::new("check.lua"))
-      .with_context(|| format!("check Lua compiler at {}", program.display()))?;
-    let detected = compiler_version(program);
-    if let Some(requested) = requested {
-      ensure!(
-        detected.as_deref() == Some(requested.release()),
-        "expected Lua {} from {}, got {}",
-        requested.release(),
-        program.display(),
-        detected.as_deref().unwrap_or("unknown version")
-      );
-    }
-    if let Self::External { label, version, .. } = &mut compiler {
-      *version = probe.version();
-      let release = detected.unwrap_or_else(|| version.to_string());
-      ensure!(
-        release == version.to_string() || release.starts_with(&format!("{version}.")),
-        "compiler version disagrees with bytecode header"
-      );
-      *label = format!("Lua {release} (external)");
-    }
-    Ok(compiler)
-  }
-
-  pub(super) fn label(&self) -> &str {
-    match self {
-      Self::Bundled(_) => BUNDLED_COMPILER,
-      Self::External { label, .. } => label,
-    }
-  }
-
-  pub(super) fn compile(&self, source: &[u8], name: &Path) -> Result<Chunk> {
-    let bytecode = match self {
-      Self::Bundled(lua) => lua
-        .load(source)
-        .set_name(name.to_string_lossy())
-        .into_function()?
-        .dump(true),
-      Self::External {
-        program,
-        source_dir,
-        ..
-      } => {
-        // Pass a file to luac so the child can read arbitrarily large source
-        // while its output and diagnostics are captured.
-        let input = source_dir.path().join("source.lua");
-        fs::write(&input, source)?;
-        // Luac opens its output file in binary mode on every host.
-        let compiled = tempfile::NamedTempFile::new_in(source_dir.path())?.into_temp_path();
-        let output = Command::new(program)
-          .arg("-o")
-          .arg(compiled.as_os_str())
-          .arg(&input)
-          .stdin(Stdio::null())
-          .output()
-          .with_context(|| format!("run {}", program.display()))?;
-        ensure!(
-          output.status.success(),
-          "{} exited with {}: {}",
-          program.display(),
-          output.status,
-          String::from_utf8_lossy(&output.stderr).trim()
-        );
-        fs::read(&compiled).context("read luac output")?
-      }
-    };
-    let mut chunk = Chunk::decode(&bytecode).context("decode recompiled chunk")?;
-    if matches!(self, Self::External { .. }) {
-      // Lua 5.2 stores the temporary filename in every child prototype.
-      // Keep inherited names empty when a compiler omits them.
-      fn rename(f: &mut Function, name: &[u8]) {
-        if !f.source.is_empty() {
-          f.source.clear();
-          f.source.extend_from_slice(name);
-          f.source.push(0);
-        }
-        for child in &mut f.children {
-          rename(child, name);
-        }
-      }
-      rename(&mut chunk.main, name.to_string_lossy().as_bytes());
-    }
-    Ok(chunk)
-  }
-}
-
-fn compiler_version(program: &Path) -> Option<String> {
-  let output = Command::new(program)
-    .arg("-v")
-    .stdin(Stdio::null())
-    .output()
-    .ok()?;
-  if !output.status.success() {
-    return None;
-  }
-  [output.stdout, output.stderr]
-    .into_iter()
-    .find_map(|stream| {
-      let text = std::str::from_utf8(&stream).ok()?;
-      let version = text
-        .trim_start()
-        .strip_prefix("Lua ")?
-        .split_whitespace()
-        .next()?;
-      version
-        .strip_prefix("5.1.")
-        .or_else(|| version.strip_prefix("5.2."))
-        .or_else(|| version.strip_prefix("5.3."))
-        .filter(|patch| !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit()))
-        .map(|_| version.to_owned())
-    })
-}
 
 #[derive(Default)]
 struct Differences {
@@ -337,7 +103,7 @@ fn prototype_shape(f: &Function) -> Value {
 }
 
 fn compare(
-  compilers: &Compilers<'_>,
+  compilers: &Compilers,
   path: &Path,
   bytes: &[u8],
   export: Option<&Path>,

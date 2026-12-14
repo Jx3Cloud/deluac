@@ -1,3 +1,4 @@
+mod compiler;
 mod roundtrip;
 mod tree;
 
@@ -47,7 +48,7 @@ struct Args {
   solve: bool,
   /// Choose the patch release for verification. The header determines the bytecode dialect.
   #[arg(long, value_enum, requires = "reconstruction")]
-  lua_version: Option<roundtrip::CompilerVersion>,
+  lua_version: Option<compiler::CompilerVersion>,
   /// Use this compiler to check reconstructed source.
   #[arg(long, requires = "reconstruction", value_name = "PROGRAM")]
   luac: Option<PathBuf>,
@@ -105,7 +106,7 @@ fn main() -> Result<()> {
   }
   let compiler = args
     .source
-    .then(|| roundtrip::Compilers::select(args.luac.as_deref(), args.lua_version))
+    .then(|| compiler::Compilers::select(args.luac.as_deref(), args.lua_version))
     .transpose()?;
   if let (Some(dest), Some(compiler)) = (args.output_dir, compiler.as_ref()) {
     let counts = tree::reconstruct_tree(&args.name, &dest, |chunk, name, out| {
@@ -154,11 +155,11 @@ fn write_source(
   out: &mut impl Write,
   optimization: OptimizationLevel,
   encoding: EncodingOptions,
-  compilers: &roundtrip::Compilers<'_>,
+  compilers: &compiler::Compilers,
   solve: bool,
 ) -> Result<()> {
   let Some(compiler) = compilers.for_chunk(chunk)? else {
-    ensure!(!solve, "{}", roundtrip::missing_compiler(chunk.version()));
+    ensure!(!solve, "{}", compiler::missing_compiler(chunk.version()));
     return deluac::source::write_unverified_source(chunk, out, optimization, encoding);
   };
   let label = compiler.label();
