@@ -166,6 +166,10 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
     let join = region.continuation;
     let stored_test = matches!(lift.ins(join), Some((Op::Test, test, ..)) if test == dst);
     let operand = join == end && operand_results.contains(dst)
+      // An inner choice can supply the receiver of a method or another
+      // operation inside this operand, before the final test reads it.
+      || join < end && operand_results != Registers::EMPTY
+        && lift.live_at(join).contains(dst)
       || join + 1 == end && lift.tests_choice_field(join, dst)
       // A comparison can consume the result before the loop body
       // starts. Keep the short circuit in the loop condition.
@@ -492,6 +496,10 @@ impl ValueGroupContext<'_> {
       // fallback can use higher registers to compute that list entry.
       && !matches!(lift.graph.lift(join).map(|instruction| instruction.operation),
         Ok(Operation::List(batch)) if batch.reads_fixed_operand(dst))
+      // An in-place receiver choice can use the next slot for a
+      // computed key and return the field in the receiver slot.
+      && !matches!(lift.ins(fallback_end - 1), Some((Op::GetTable, into, table, key, _))
+        if into == dst && table == dst && key == dst + 1)
       // CONCAT starts its contiguous operand range in the result slot.
       // The higher registers belong to the same expression.
       && !matches!(&value, Expr::Binary("..", _, _, Some(base)) if *base == dst)
@@ -729,7 +737,16 @@ impl ValueGroup {
 
   fn merge(mut self, groups: &mut Vec<Self>) {
     while let Some(left) = groups.last() {
-      let op = if left.yes == self.instructions.start && left.no == self.no {
+      // A branch to the end of this test can select the next
+      // operand without supplying the result. Restore its polarity
+      // before grouping the guard with a short-circuit fallback.
+      let flip = left.no == self.yes
+        && self.yes == self.instructions.end
+        && left.yes == self.instructions.start
+        && self.no != self.yes;
+      let op = if flip {
+        "or"
+      } else if left.yes == self.instructions.start && left.no == self.no {
         "and"
       } else if left.no == self.instructions.start && left.yes == self.yes {
         "or"
@@ -739,7 +756,15 @@ impl ValueGroup {
       let left = groups.pop().unwrap();
       self.instructions.start = left.instructions.start;
       self.live_hidden_writes |= left.live_hidden_writes;
-      self.value = binary(op, left.value, self.value);
+      self.value = binary(
+        op,
+        if flip {
+          invert_guard(left.value)
+        } else {
+          left.value
+        },
+        self.value,
+      );
     }
     groups.push(self);
   }

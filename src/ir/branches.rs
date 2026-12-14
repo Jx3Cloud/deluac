@@ -92,10 +92,16 @@ impl LiftedTest {
 
 impl Lift<'_> {
   fn iteration_jump(&self, pc: usize, loop_exit: Option<usize>) -> Option<Stmt> {
-    if self.iteration_labels.is_empty() {
+    if self.iteration_labels.is_empty() && self.label_targets.is_none() {
       return None;
     }
     let target = self.plain_jump_target(pc)?;
+    if target < pc && self.has_label(target) {
+      return Some(Stmt::Goto {
+        label: target,
+        live: self.live_at(target) & !self.hidden_slots,
+      });
+    }
     let &(label, live) = self
       .iteration_labels
       .iter()
@@ -115,7 +121,13 @@ impl Lift<'_> {
         || self
           .plain_jump_target(pc - 1)
           .is_some_and(|to| to == pc + 1 || to == pc + 2));
-    if marked || closes || separate {
+    // A transfer across nested loops needs no close when the
+    // destination preserves all captured locals. A second consecutive
+    // jump is the skip over an else arm, outside that transfer.
+    let unmarked = self.label_targets.is_some()
+      && (pc == 0 || self.f.code[pc - 1].op != Op::Jmp)
+      && self.f.compiler.breaks == BreakMode::DirectBranch;
+    if marked || closes || separate || unmarked || self.doubled_back_edge(pc, target) {
       return Some(Stmt::Goto { label, live });
     }
     None
@@ -580,6 +592,21 @@ impl Lift<'_> {
       && Some(end) == loop_exit
       && self.f.compiler.closes == CloseMode::Jump
       && matches!((self.ins(last + 1), self.ins(end)), (Some((Op::Jmp, level, ..)), Some((Op::Close, base, ..))) if level == base + 1);
+    if (jump > end || raw_jump < first && jump != end)
+      && self.label_targets.is_some()
+      && self.f.compiler.breaks == BreakMode::DirectBranch
+    {
+      if let Some(skip) = self.iteration_jump(last + 1, loop_exit) {
+        return Some(BranchStep::plain(
+          fall,
+          Stmt::If(
+            test.predicate.map_expr(super::invert_guard),
+            vec![skip],
+            Vec::new(),
+          ),
+        ));
+      }
+    }
     if jump > end || closing_break {
       return self.lift_conditional_break(test, bounds);
     }
@@ -659,7 +686,7 @@ impl Lift<'_> {
     {
       return None;
     }
-    let mut region = self.analyze_branch(test..=test, bounds)?;
+    let mut region = self.analyze_branch(test..=test, bounds, self.graph_budget.is_some())?;
     if region.on_jump_copy.is_some() || !region.then_arm.contains(&body_start) {
       return None;
     }
@@ -890,9 +917,16 @@ impl Lift<'_> {
       }
       self.graph_budget = budget;
     }
-    let allow_shared = self.graph_budget.is_some();
+    // A marked goto in the arm already has its own exit. Duplicating
+    // the following statements in both arms would bypass that label.
+    let allow_shared = self.graph_budget.is_some()
+      && (self.iteration_labels.is_empty()
+        || !(fall..test.jump).any(|pc| {
+          self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+            && self.iteration_jump(pc, loop_exit).is_some()
+        }));
     if test.raw_jump == test.jump {
-      if let Some(region) = self.analyze_branch(test.first..=test.last, bounds) {
+      if let Some(region) = self.analyze_branch(test.first..=test.last, bounds, allow_shared) {
         return LiftBranchRegion
           .apply(BranchInput {
             condition: test.predicate,
@@ -1009,12 +1043,13 @@ impl Lift<'_> {
     &self,
     tests: RangeInclusive<usize>,
     bounds: &RegionBounds,
+    allow_shared: bool,
   ) -> Option<BranchRegion> {
     let mut branch = AnalyzeBranchRegion {
       graph: self.blocks.as_ref()?,
       end: bounds.end,
       loop_exit: bounds.loop_exit,
-      allow_shared: self.graph_budget.is_some(),
+      allow_shared,
     }
     .analyze((tests, |target| bounds.target(target)))?;
     // A goto to the loop's terminal label can have the same edges
@@ -1100,7 +1135,7 @@ impl Lift<'_> {
     let condition = self.condition(pc, condition);
     let allow_shared = self.graph_budget.is_some();
     if jump == raw_jump {
-      if let Some(region) = self.analyze_branch(pc..=pc, bounds) {
+      if let Some(region) = self.analyze_branch(pc..=pc, bounds, allow_shared) {
         return LiftBranchRegion.apply(BranchInput {
           lift: self,
           region,

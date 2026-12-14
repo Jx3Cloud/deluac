@@ -218,4 +218,88 @@ print(process(function(...) return ... end))"#,
   if a < b then return x else return y end
 end
 print(less("a","bc",string.len))"#,
+  // A method can consume a choice inside a compound loop condition.
+  r#"local function trim(lines, first, last)
+  while last > first and (lines[last] or ""):match("^%s*$") do
+    last = last - 1
+  end
+  return last
+end
+print(trim({"x", " "},1,3))"#,
+  // Two comparisons guard a pair of calls with their own fallback.
+  r#"local function pick(row,f,g)
+  return (row.kind == 1 or row.kind == 2) and (f(row) or g(row))
+end
+print(pick({kind=2}, function() end, type))"#,
+  // The key is computed after selecting the receiver.
+  r#"local function get(args, t)
+  local item = not args[2] and t.key and (t.map or {})[t.key]
+  if item then return item end
+end
+print(get({}, {map={x=6}, key="x"}))"#,
+  // Two consecutive skips over breaks belong to different conditions.
+  r#"local function scan(rows)
+  local i = 1
+  while i <= #rows do
+    local row = rows[i]
+    if row then
+      if row.left or row.right then
+        print(i)
+        if row.done then i=i+1 else break end
+      else break end
+    else i=i+1 end
+  end
+  return i
+end
+print(scan({{left=true,done=true}, {}}))"#,
+  // The right operand can change a captured left operand before subtraction.
+  r#"local function run(install, now, get)
+  local result
+  do
+    local deadline
+    install(function(t) deadline = t end)
+    while true do
+      local timeout = deadline and deadline - now() or 0
+      result = get(timeout)
+      if result then break end
+    end
+  end
+  return result
+end
+local update
+print(run(function(set) update = set set(7) end,
+  function() update(11) return 3 end, tostring))"#,
+  // The tested field stays bound while the first constructor is allocated.
+  r#"local function group(list, read)
+  local out
+  while true do
+    local key = list[read()]
+    if key ~= "a" then break end
+    if not out then out = { count=0 } end
+    out.count = out.count + 1
+  end
+  return out.count
+end
+local i=0
+print(group({"a","a","b"},function() i=i+1 return i end))"#,
+  // The inner break and the enclosing else-break have separate exits.
+  r#"local function choose(a, stop)
+  local i=1
+  while true do
+    local x = a[i]
+    if x then
+      if x.done then
+        if stop then break end
+        i=i+2
+      else
+        i=i+1
+        if stop then print(i) end
+      end
+    else
+      break
+    end
+  end
+  return i
+end
+print(choose({ {},{done=true} },true))"#,
 ];

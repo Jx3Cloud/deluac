@@ -1872,11 +1872,31 @@ impl Lift<'_> {
         || self.cuts_loop(start, after)
         || self.has_external_entry(start, after)
         || self.has_edge(start..then_end, then_end + 1..after)
-        || (start..then_end).any(|pc| {
-          self.ins(pc).is_some_and(|(op, ..)| op.is_test()) && jumps_to_exit(self, pc + 1)
-        })
       {
         continue;
+      }
+      if (start..then_end)
+        .any(|pc| self.ins(pc).is_some_and(|(op, ..)| op.is_test()) && jumps_to_exit(self, pc + 1))
+      {
+        // A test in the body can have its own break before an outer
+        // else-break. The outer skip either reaches the latch on a
+        // direct branch or follows the inner skip and break pair.
+        // A jump back to the test itself belongs to a while header.
+        let at_latch = self.f.compiler.breaks == crate::dialect::BreakMode::DirectBranch
+          && after == end
+          && self
+            .unconditional_back_edge(after)
+            .is_some_and(|head| head < start);
+        let nested = then_end >= start + 3
+          && !self.f.code[then_end - 3].op.is_test()
+          && jumps_to_exit(self, then_end - 1)
+          && self.plain_jump_target(then_end - 2) == self.plain_jump_target(then_end);
+        let loop_header = self
+          .unconditional_back_edge(after)
+          .is_some_and(|head| head + 2 == start);
+        if loop_header || !(at_latch || nested) {
+          continue;
+        }
       }
       let budget = self.graph_budget;
       if let Some(body) = self.region(start, then_end, depth, Some(exit)) {

@@ -346,7 +346,10 @@ impl AnalyzeValueRegion<'_, '_> {
               table,
               key: Operand::Register(key),
             },
-        } => key == argument && table == destination && destination < key,
+        } => {
+          table == destination
+            && (key == argument && destination < key || table == argument && key > argument)
+        }
         Operation::Load {
           destination,
           value:

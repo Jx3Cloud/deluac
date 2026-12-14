@@ -74,7 +74,6 @@ fn while_region(graph: &ControlFlowGraph, span: LoopSpan) -> Option<WhileRegion>
 
 fn operand_value_join(graph: &ControlFlowGraph, span: LoopSpan, input: BlockId) -> Option<BlockId> {
   let block = &graph.blocks[input];
-  block.on_jump_copy?;
   if input != span.header
     && block
       .predecessors
@@ -85,7 +84,12 @@ fn operand_value_join(graph: &ControlFlowGraph, span: LoopSpan, input: BlockId) 
   }
   let (copy, fallback, join) = graph.paired_jump(input)?;
   let default = &graph.blocks[fallback];
-  // A TESTSET and its fallback can prepare any operand of a compound
+  // A choice whose result stays in the tested slot uses TEST in
+  // place of TESTSET. Its fallback must supply the same register.
+  if !block.selects_value_with(default) {
+    return None;
+  }
+  // A choice and its fallback can prepare any operand of a compound
   // guard. Both arms must reach the test through this private join.
   (join == fallback + 1
     && join < span.latch

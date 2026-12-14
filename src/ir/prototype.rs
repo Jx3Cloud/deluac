@@ -14,8 +14,8 @@ use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
 use crate::simplify::{PropagateInitialNil, RecoverCloseScopes, ScopeTerminalCaptures};
 use crate::source::OptimizationLevel;
-use crate::structure::{AnalyzeLoopRegions, ControlFlowGraph};
-use std::collections::{HashMap, HashSet};
+use crate::structure::{AnalyzeLoopRegions, ControlFlowGraph, LoopRegion};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use Expr::Reg;
 
 mod reservations;
@@ -25,6 +25,7 @@ pub(crate) type LiftAlternatives = HashMap<String, LiftOptions>;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct LiftOptions {
   pub terminal_assignments: bool,
+  pub prefer_labels: bool,
   pub capture_scopes: bool,
   pub register_lifetimes: bool,
   pub assignment_windows: AssignmentWindowRecovery,
@@ -102,6 +103,7 @@ impl<'a> Node<'a> {
       .unwrap_or_default();
     let mut lift = Lift::new(f, optimization);
     lift.assignment_windows = options.assignment_windows;
+    let mut possible_cells = Registers::EMPTY;
     let mut has_explicit_close = false;
     let mut has_tests = false;
     let mut has_closing_local = false;
@@ -114,7 +116,7 @@ impl<'a> Node<'a> {
         | Operation::Store(Store::Global { name, .. }) => globals.extend(global_name(f, name)),
         Operation::Close(base) => {
           has_explicit_close = true;
-          lift.possible_cells |= lift.all_captures & !Registers::below(base);
+          possible_cells |= lift.all_captures & !Registers::below(base);
         }
         Operation::Test(_) => has_tests = true,
         Operation::ToClose(_) => has_closing_local = true,
@@ -122,10 +124,6 @@ impl<'a> Node<'a> {
       }
     }
     let incoming = f.incoming_registers();
-    let (mut body, retained_suffix) = match recover_function_body(&mut lift) {
-      Some(body) => (Some(body.statements), body.retained_suffix),
-      None => (None, false),
-    };
     let layout = PrototypeLayout {
       incoming,
       optimization,
@@ -133,9 +131,31 @@ impl<'a> Node<'a> {
       capture_scopes: options.capture_scopes,
       register_lifetimes: options.register_lifetimes,
     };
-    let cells = body.as_mut().map_or(Registers::EMPTY, |body| {
-      layout.prepare_captures(&lift, body, has_explicit_close)
-    });
+    // A CLOSE can often be represented by a lexical block. In that
+    // case captured operands still use native registers, which Lua reads
+    // after evaluating the other operand of a binary operation. Only a
+    // generated cell introduces an earlier table read. If one is needed,
+    // repeat lowering with those substitutions disabled.
+    let recover = |lift: &mut Lift<'_>| {
+      let mut body = recover_function_body(lift, options.prefer_labels)?;
+      let cells = layout.prepare_captures(lift, &mut body.statements, has_explicit_close);
+      Some((body, cells))
+    };
+    let mut recovered = recover(&mut lift);
+    if possible_cells != Registers::EMPTY
+      && recovered
+        .as_ref()
+        .is_none_or(|(_, cells)| *cells != Registers::EMPTY)
+    {
+      lift = Lift::new(f, optimization);
+      lift.assignment_windows = options.assignment_windows;
+      lift.possible_cells = possible_cells;
+      recovered = recover(&mut lift);
+    }
+    let (mut body, retained_suffix, cells) = match recovered {
+      Some((body, cells)) => (Some(body.statements), body.retained_suffix, cells),
+      None => (None, false, Registers::EMPTY),
+    };
     if (has_closing_local || cells != Registers::EMPTY)
       && f.language.closing_variables
       && body
@@ -354,7 +374,7 @@ fn entry_closure_base(lift: &Lift<'_>) -> Option<usize> {
   }
 }
 
-fn recover_function_body(lift: &mut Lift<'_>) -> Option<FunctionOutput> {
+fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<FunctionOutput> {
   let f = lift.f;
   if f.incoming_registers() > usize::from(f.signature.stack) || f.signature.parameters > 200 {
     return None;
@@ -387,11 +407,85 @@ fn recover_function_body(lift: &mut Lift<'_>) -> Option<FunctionOutput> {
     lift.loop_regions = AnalyzeLoopRegions.analyze(&blocks);
     lift.blocks = Some(blocks);
   }
-  LowerFunction.apply(lift).or_else(|| {
-    // Shared branch tails can need more than one copy. Bound that work.
-    lift.graph_budget = Some(256 + 8 * f.code.len());
+  if let Some(body) = LowerFunction.apply(lift) {
+    return Some(body);
+  }
+  // Sharing a tail can repeat work. Bound that pass and keep the
+  // reservations of a failed attempt out of the next one.
+  let shared = Some(256 + 8 * f.code.len());
+  let retry = |lift: &mut Lift<'_>, budget, labels| {
+    lift.graph_budget = budget;
+    lift.label_targets = labels;
+    lift.assignment_nils.clear();
+    lift.entry_assignment_base = None;
     LowerFunction.apply(lift)
-  })
+  };
+  let structured = retry(lift, shared, None);
+  if !f.language.goto_keyword
+    || lift.optimization != OptimizationLevel::Roundtrip
+    || lift.graph_budget == Some(0)
+  {
+    return structured;
+  }
+  // A goto can bypass a loop's ordinary successor. If the structured
+  // solution has to duplicate a write, prefer a branch that emits it
+  // just once. If either layout already needs cells, the solver can
+  // compare the two compiled results before choosing a representation.
+  if structured.as_ref().is_some_and(|body| {
+    !prefer_labels
+      && (lift.possible_cells != Registers::EMPTY
+        || !super::write::copies_assignment(&body.statements))
+  }) {
+    return structured;
+  }
+  let saved = (
+    std::mem::take(&mut lift.assignment_nils),
+    lift.entry_assignment_base,
+    lift.graph_budget,
+  );
+  let labels = explicit_labels(lift);
+  if let Some(body) = retry(lift, None, Some(labels.clone())) {
+    return Some(body);
+  }
+  if structured.is_some() {
+    (
+      lift.assignment_nils,
+      lift.entry_assignment_base,
+      lift.graph_budget,
+    ) = saved;
+    lift.label_targets = None;
+    return structured;
+  }
+  retry(lift, shared, Some(labels))
+}
+
+fn explicit_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
+  let mut labels = lift
+    .loop_regions
+    .values()
+    .flatten()
+    .filter_map(|region| match region {
+      LoopRegion::Iterator(region) => region.external_label,
+      _ => None,
+    })
+    .collect::<BTreeSet<_>>();
+  // A backward goto can leave locals that belong to the current arm.
+  // Its close or a jump over the following else arm distinguishes the
+  // transfer from an ordinary loop latch.
+  for (pc, _) in lift.graph.iter() {
+    let Some(target) = lift.unconditional_back_edge(pc) else {
+      continue;
+    };
+    if pc > 0 && matches!(lift.ins(pc - 1), Some((Op::Close, ..)))
+      || lift.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+      || lift
+        .plain_jump_target(pc + 1)
+        .is_some_and(|next| next > pc + 1)
+    {
+      labels.insert(target);
+    }
+  }
+  labels
 }
 
 struct PrototypeLayout {

@@ -192,7 +192,7 @@ enum Environment {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SourceDialect {
   environment: Environment,
-  goto_keyword: bool,
+  pub goto_keyword: bool,
   pub implicit_arg: bool,
   pub integer_loops: bool,
   pub closing_variables: bool,

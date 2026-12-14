@@ -36,6 +36,16 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
     // In (a and b) or c the first jump can lead to c. Require a
     // short-circuit edge to the loop exit before the final break.
     let target = bounds.target(lift.target(first + 1)?);
+    let exit = if target > bounds.end
+      && lift
+        .iteration_labels
+        .iter()
+        .any(|&(label, _)| label == target)
+    {
+      target
+    } else {
+      exit
+    };
     if target != exit && (target <= first + 2 || target >= bounds.end) {
       return None;
     }
@@ -85,7 +95,10 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
             Some(bounds.end)
           } else if join > raw_jump
             && join <= bounds.end
-            && lift.f.code[break_jump].jump_kind == crate::bytecode::JumpKind::ReservedClose
+            // A separate break is followed by the jump over its else
+            // arm. A direct branch needs an explicit close as evidence.
+            && (lift.f.compiler.breaks == crate::dialect::BreakMode::SeparateJump
+              || lift.f.code[break_jump].jump_kind == crate::bytecode::JumpKind::ReservedClose)
           {
             Some(join)
           } else {
@@ -156,7 +169,7 @@ impl Plan<&mut Lift<'_>> for PlanLoopBreakGuard<'_> {
           edges.continuation,
           end,
           self.bounds.depth + 1,
-          Some(edges.exit),
+          self.bounds.loop_exit,
         ) else {
           lift.graph_budget = budget;
           return None;
@@ -165,7 +178,17 @@ impl Plan<&mut Lift<'_>> for PlanLoopBreakGuard<'_> {
       } else {
         (edges.continuation, Vec::new())
       };
-      return Some((join, Stmt::If(condition, vec![Stmt::Break], otherwise)));
+      let transfer = if self.bounds.loop_exit == Some(edges.exit) {
+        Stmt::Break
+      } else {
+        let &(label, live) = lift
+          .iteration_labels
+          .iter()
+          .rev()
+          .find(|&&(label, _)| label == edges.exit)?;
+        Stmt::Goto { label, live }
+      };
+      return Some((join, Stmt::If(condition, vec![transfer], otherwise)));
     }
     lift.graph_budget = budget;
     None

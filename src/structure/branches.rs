@@ -39,7 +39,7 @@ impl<F: Fn(usize) -> usize> Analyze<(RangeInclusive<usize>, F)> for AnalyzeBranc
     } = *self;
     let last = *tests.end();
     let test = graph.paired_test_block_at(last)?;
-    let on_jump_copy = graph.blocks[test].on_jump_copy;
+    let on_jump_copy = graph.blocks[test].on_jump_copy();
     let (_, fall, otherwise) = if let Some(copy) = on_jump_copy {
       if *tests.start() != last || graph.blocks[test].exit_writes != slot(copy.destination) {
         return None;

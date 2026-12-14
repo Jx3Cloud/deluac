@@ -15,6 +15,7 @@ pub(crate) struct IteratorRegion {
   pub base: usize,
   pub body: Range<usize>,
   pub continuation: usize,
+  pub external_label: Option<usize>,
   pub kind: IteratorKind,
 }
 
@@ -59,24 +60,25 @@ fn iterator_region(graph: &ControlFlowGraph, entry: BlockId) -> Option<IteratorR
     }
     _ => return None,
   };
-  if !has_iterator_boundaries(graph, entry, body..continuation, latch) {
-    return None;
-  }
-  Some(IteratorRegion {
+  let mut iterator = IteratorRegion {
     entry: prepare.terminator,
     base,
     body: graph.blocks[body].words.start..advance.terminator,
     continuation: graph.blocks[continuation].words.start,
     kind,
-  })
+    external_label: None,
+  };
+  check_iterator_boundaries(graph, entry, body..continuation, latch, &mut iterator)?;
+  Some(iterator)
 }
 
-fn has_iterator_boundaries(
+fn check_iterator_boundaries(
   graph: &ControlFlowGraph,
   entry: BlockId,
   region: Range<BlockId>,
   latch: BlockId,
-) -> bool {
+  iterator: &mut IteratorRegion,
+) -> Option<()> {
   let mut exits = vec![region.end];
   // The compiler can forward a break through the jump after an iterator.
   // Only an instruction-free edge after the loop can supply that alias.
@@ -96,26 +98,42 @@ fn has_iterator_boundaries(
     }
     exits.push(next);
   }
-  region.clone().all(|id| {
+  for id in region.clone() {
     let block = &graph.blocks[id];
-    block
+    if !block
       .predecessors
       .iter()
       .all(|pred| region.contains(pred) || *pred == entry && id == latch)
-      && block.successors.into_iter().flatten().all(|next| {
-        region.contains(&next)
-          || exits.contains(&next)
-          || (block.plain_jump
-            && next >= region.end
-            && !graph.is_test_jump(id)
-            && is_enclosing_latch(graph, next, entry))
-      })
-  })
+    {
+      return None;
+    }
+    for next in block.successors.into_iter().flatten() {
+      if region.contains(&next) || exits.contains(&next) {
+        continue;
+      }
+      if !block.plain_jump {
+        return None;
+      }
+      // A conditional goto can jump directly to an enclosing latch.
+      if next >= region.end && is_enclosing_latch(graph, next, entry) {
+        continue;
+      }
+      // A loop can also jump past its ordinary exit or back to a label
+      // before the control expressions. The lifter must be able to put
+      // that label in the surrounding block.
+      let at = graph.blocks[next].words.start;
+      if (next <= region.end && at >= iterator.entry)
+        || *iterator.external_label.get_or_insert(at) != at
+      {
+        return None;
+      }
+    }
+  }
+  Some(())
 }
 
 // A goto can leave several nested iterators to resume an enclosing
-// one. Only its actual step block is a valid additional exit. The
-// structured lifter still has to find an active label for that edge.
+// one. Its step block identifies the right loop to receive the label.
 fn is_enclosing_latch(graph: &ControlFlowGraph, next: BlockId, inner: BlockId) -> bool {
   let next = next + usize::from(graph.blocks[next].single_close);
   let Some(block) = graph.blocks.get(next) else {

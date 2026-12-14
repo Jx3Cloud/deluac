@@ -943,6 +943,118 @@ if n < 3 then goto again end
 print(n)"#,
       false,
     ),
+    // A conditional goto crosses an inner loop and resumes the outer one.
+    (
+      r#"local function filter(t, keys)
+  local n=0
+  for i=1,#t do
+    for _,key in ipairs(keys) do
+      if t[i] == key then goto skip end
+    end
+    n=n+1
+    ::skip::
+  end
+  return n
+end
+print(filter({4,5,6},{4,6}))"#,
+      true,
+    ),
+    // A goto reaches a label immediately after a return.
+    (
+      r#"local function first(t, key)
+  for i, row in ipairs(t) do
+    if row == key then goto found end
+  end
+  do return 0 end
+  ::found::
+  return key
+end
+print(first({4,5,6},5))"#,
+      true,
+    ),
+    // A backward edge out of a loop re-enters the enclosing block.
+    (
+      r#"local function walk(root)
+  local current = root
+  ::next_node::
+  local children = current.children
+  for _, child in ipairs(children) do
+    if child.ready then
+      current = child
+      goto next_node
+    end
+  end
+  return current.name
+end
+print(walk({children={{ready=true,name="leaf",children={}}}}))"#,
+      true,
+    ),
+    // An assignment precedes the jump to an enclosing iterator.
+    (
+      r#"local function find(keys, values)
+  local out = {}
+  for i, v in ipairs(values) do
+    for j,k in ipairs(keys) do
+      if k == v then out[j] = i goto continue end
+    end
+    out[i]=v
+    ::continue::
+  end
+  return out[1],out[2]
+end
+print(find({5,6},{5,8}))"#,
+      true,
+    ),
+    // A jump to the next iteration is followed by a jump over the else.
+    (
+      r#"local function tally(t)
+  local i, n = 1, 0
+  while true do
+    local val = t[i]
+    if not val then break end
+    if val < 0 then
+      i = i + 1
+      goto again
+    else
+      n = n + val
+      i = i + 1
+    end
+    ::again::
+  end
+  return n
+end
+print(tally({-2,3,4}))"#,
+      true,
+    ),
+    // The continuation after a nested goto must appear only once.
+    (
+      r#"local function score(t)
+  local n,i = 0,1
+  while true do
+    local row=t[i]
+    i=i+1
+    if not row then break end
+    if row.skip then goto step end
+    local key=row[1]
+    if key then
+      local item=row[2]
+      if item then
+        if item>0 then
+          n=n+item
+          goto step
+        end
+      end
+      print(key)
+    end
+    local extra=row[3]
+    if extra then n=n+extra end
+    ::step::
+  end
+  return n
+end
+print(score({{1,2,3},{skip=true},{2,-1,3}}))"#,
+      true,
+    ),
   ];
   let reuse = reuse::CASES.iter().map(|&program| (program, true));
   for (code, exact) in cases.into_iter().chain(reuse).chain(extra.iter().copied()) {

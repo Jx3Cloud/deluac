@@ -223,6 +223,18 @@ pub(super) fn simplify_children(
             tail |= bit(*slot);
           }
         }
+        // A field read can introduce a binding before a break test.
+        // If the first allocation in the body starts above it, the
+        // tested slot must stay reserved even after its last read.
+        if let (true, Some(Stmt::Set(to, values))) = (keep_unused_initializers, setup.last()) {
+          if let ([Reg(slot)], [Field(..)]) = (to.as_slice(), values.as_slice()) {
+            if c.reads().contains(*slot)
+              && super::allocation::first_arm_frame(b, &[]) == Some(slot + 1)
+            {
+              tail |= bit(*slot);
+            }
+          }
+        }
         setup.push(Stmt::If(
           std::mem::replace(c, Condition::synthetic(Nil)),
           vec![],

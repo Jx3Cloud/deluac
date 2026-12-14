@@ -179,6 +179,10 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
     }
     let unselected_source = self.result.source.clone();
     self.search_renderer(sites)?;
+    if self.main.language.goto_keyword && self.can_compile() && !self.differences.is_empty() {
+      let alternate = self.alternative_lift(|options| options.prefer_labels = true);
+      self.try_full_lift(alternate, Some(&unselected_source))?;
+    }
     self.try_scope_and_lifetime_lifts(&unselected_source)?;
     self.search_composed_lifts()?;
     self.search_iteration_scopes()

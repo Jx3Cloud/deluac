@@ -1,4 +1,4 @@
-use crate::bytecode::{Exit, InstructionGraph, Operation, RegisterCopy};
+use crate::bytecode::{Exit, InstructionGraph, Operation, RegisterCopy, Test};
 use crate::registers::Registers;
 use std::ops::Range;
 
@@ -11,18 +11,43 @@ pub(super) enum IteratorInstruction {
   AdvanceGeneric { base: usize, count: usize },
 }
 
+// The last instruction can select a value on its jump edge, test a
+// value in place, or supply the alternative at a subsequent join.
+enum BlockValue {
+  Copy(RegisterCopy),
+  Test(usize),
+  Write(usize),
+}
+
 pub(super) struct Block {
   pub words: Range<usize>,
   pub terminator: usize,
   pub exit: Exit,
   pub plain_jump: bool,
   pub exit_writes: Registers,
-  pub on_jump_copy: Option<RegisterCopy>,
+  value: Option<BlockValue>,
   pub close_before_jump: Option<usize>,
   pub single_close: bool,
   pub iterator: Option<IteratorInstruction>,
   pub successors: [Option<BlockId>; 2],
   pub predecessors: Vec<BlockId>,
+}
+
+impl Block {
+  pub(super) fn on_jump_copy(&self) -> Option<RegisterCopy> {
+    match self.value {
+      Some(BlockValue::Copy(copy)) => Some(copy),
+      _ => None,
+    }
+  }
+
+  pub(super) fn selects_value_with(&self, fallback: &Block) -> bool {
+    match (&self.value, &fallback.value) {
+      (Some(BlockValue::Copy(_)), _) => true,
+      (Some(BlockValue::Test(source)), Some(BlockValue::Write(dst))) => source == dst,
+      _ => false,
+    }
+  }
 }
 
 pub(crate) struct ControlFlowGraph {
@@ -92,9 +117,10 @@ impl ControlFlowGraph {
         plain_jump: matches!(terminator.operation, Operation::Jump),
         close_before_jump,
         iterator,
-        on_jump_copy: match terminator.operation {
-          Operation::TestSet(test) => Some(test.copy),
-          _ => None,
+        value: match terminator.operation {
+          Operation::TestSet(test) => Some(BlockValue::Copy(test.copy)),
+          Operation::Test(Test::Truth { register, .. }) => Some(BlockValue::Test(register)),
+          _ => terminator.value_destination().map(BlockValue::Write),
         },
         exit_writes: graph
           .at(terminator.pc)?
@@ -149,7 +175,7 @@ impl ControlFlowGraph {
       };
       *test < join
         && self.blocks[*test]
-          .on_jump_copy
+          .on_jump_copy()
           .is_some_and(|copy| copy.destination == register)
         && self
           .paired_jump(*test)
@@ -160,7 +186,7 @@ impl ControlFlowGraph {
   pub(crate) fn has_private_test_set_jump(&self, pc: usize) -> bool {
     self
       .paired_test_block_at(pc)
-      .is_some_and(|id| self.blocks[id].on_jump_copy.is_some() && self.paired_jump(id).is_some())
+      .is_some_and(|id| self.blocks[id].on_jump_copy().is_some() && self.paired_jump(id).is_some())
   }
 
   pub(super) fn test_pair(&self, test: BlockId) -> Option<(BlockId, BlockId, BlockId)> {

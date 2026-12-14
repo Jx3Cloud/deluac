@@ -194,8 +194,12 @@ impl LowerRegion {
     let mut continuation = start;
     while continuation < end {
       spend_step(lift)?;
+      let explicit_label = lift.has_label(continuation);
+      if explicit_label {
+        state.body.push(Stmt::Label(continuation));
+      }
       let (group, offset, loop_entry) = schedule.group_at(continuation)?;
-      if loop_entry {
+      if loop_entry && !explicit_label {
         match LiftLoopEntry.apply(LoopEntryInput {
           lift,
           head: continuation,
@@ -238,6 +242,12 @@ impl LowerRegion {
       match progress {
         Boundary::Continue(next) => continuation = next,
         Boundary::Stop(next) => {
+          // A return ends one path. An earlier goto can still enter
+          // the following block at its label.
+          if next > continuation && lift.has_label(next) {
+            continuation = next;
+            continue;
+          }
           continuation = next;
           break;
         }

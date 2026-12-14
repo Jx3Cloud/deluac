@@ -53,6 +53,18 @@ fn set(dst: usize, input: usize, range: Range<usize>) -> Stmt {
 }
 
 #[test]
+fn shared_instruction_and_repeated_assignment_are_distinct() {
+  let pair = [set(2, 0, 5..6), set(3, 0, 5..6)];
+  assert!(!copies_assignment(&pair));
+  let branch = Stmt::If(
+    Condition::synthetic(Expr::Reg(0)),
+    Vec::from(pair),
+    vec![set(3, 0, 5..6)],
+  );
+  assert!(copies_assignment(&[branch]));
+}
+
+#[test]
 fn only_adjacent_operands_extend_the_instruction_range() {
   let words = [0, 1, 2, 3, 4, 5].map(|r| Word::abc(Op::Move, r, 0, 0));
   let mut write = set(0, 2, 4..5);

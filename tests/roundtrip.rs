@@ -74,6 +74,32 @@ print(get(nil,{5}))"#,
   )
 }
 
+#[test]
+fn compound_loop_tests_preserve_break_and_elseif_edges() -> Result<()> {
+  check_executable_roundtrip(
+    r#"local function trim(lines, first, last)
+  while last > first and (lines[last] or ""):match("^%s*$") do
+    last = last - 1
+  end
+  return last
+end
+print(trim({"x", " "},1,3))"#,
+  )?;
+  check_executable_roundtrip(
+    r#"local function scan(t)
+  for i=1,#t do
+    local x=t[i]
+    if x.key == "x" or x.key == "y" or x.key == "z" then
+      break
+    elseif x.key then
+      print(x.key)
+    end
+  end
+end
+scan({{key="a"},{key="z"}})"#,
+  )
+}
+
 fn check_solved_roundtrip(sample: &str, exercise: &str) -> Result<()> {
   check_solver_result(sample, exercise, true)
 }

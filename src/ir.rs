@@ -237,6 +237,8 @@ struct Lift<'a> {
   // source-level bindings even while their values are live.
   hidden_slots: Registers,
   iteration_labels: Vec<(usize, Registers)>,
+  // Only populated on the pass that admits explicit jumps between blocks.
+  label_targets: Option<std::collections::BTreeSet<usize>>,
   open_at: std::cell::OnceCell<Vec<Registers>>,
   loop_headers: std::cell::OnceCell<std::collections::BTreeMap<usize, usize>>,
   loop_regions: std::collections::BTreeMap<usize, Vec<LoopRegion>>,
@@ -256,6 +258,7 @@ impl<'a> Lift<'a> {
       f,
       possible_cells: Registers::EMPTY,
       iteration_labels: Vec::new(),
+      label_targets: None,
       hidden_slots: crate::registers::range(
         usize::from(f.signature.parameters),
         f.argument_slots(),
@@ -446,6 +449,12 @@ impl<'a> Lift<'a> {
   }
   fn target(&self, pc: usize) -> Option<usize> {
     jump_target(&self.f.code, pc)
+  }
+  fn has_label(&self, pc: usize) -> bool {
+    self
+      .label_targets
+      .as_ref()
+      .is_some_and(|labels| labels.contains(&pc))
   }
   fn plain_jump_target(&self, pc: usize) -> Option<usize> {
     let instruction = self.graph.lift(pc).ok()?;

@@ -191,8 +191,13 @@ impl Lift<'_> {
   }
 
   // A goto to a terminal label in a while body has been threaded
-  // through the latch to the next condition. A reserved close identifies
-  // this transfer independently of ordinary branches with the same target.
+  // through the latch to the next condition. When an else arm follows,
+  // both the goto and the jump over the else lead to that same head.
+  pub(super) fn doubled_back_edge(&self, pc: usize, head: usize) -> bool {
+    self.unconditional_back_edge(pc) == Some(head)
+      && self.unconditional_back_edge(pc + 1) == Some(head)
+  }
+
   fn with_while_label(
     &mut self,
     head: usize,
@@ -200,9 +205,11 @@ impl Lift<'_> {
     lift: impl FnOnce(&mut Self) -> Option<Stmt>,
   ) -> Option<Stmt> {
     let label = self.optimization == OptimizationLevel::Roundtrip
-      && self.f.language.closing_variables
+      && self.f.language.goto_keyword
       && (head..latch).any(|pc| {
-        self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+        (self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+          || self.label_targets.is_some()
+          || pc + 1 < latch && self.doubled_back_edge(pc, head))
           && self.plain_jump_target(pc) == Some(head)
       });
     if !label {
@@ -480,7 +487,7 @@ impl Lift<'_> {
   }
 
   fn iteration_label(&self, region: &IteratorRegion) -> Option<usize> {
-    if self.optimization != OptimizationLevel::Roundtrip || !self.f.language.closing_variables {
+    if self.optimization != OptimizationLevel::Roundtrip || !self.f.language.goto_keyword {
       return None;
     }
     let end = region.body.end;
@@ -510,8 +517,13 @@ impl Lift<'_> {
         && self.plain_jump_target(pc - 1).is_some_and(|to| {
           to == pc + 1 || to == pc + 2 && self.plain_jump_target(pc + 1).is_some()
         });
-      (self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose || separate)
-        .then_some(target)
+      (self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+        || self.f.language.closing_variables && separate
+        || self.label_targets.is_some()
+          && target > pc + 1
+          && (self.f.compiler.breaks == crate::dialect::BreakMode::DirectBranch
+            || pc > region.body.start && matches!(self.ins(pc - 1), Some((Op::Close, ..)))))
+      .then_some(target)
     })
   }
 
@@ -531,6 +543,15 @@ impl Lift<'_> {
     // outer frame even when the proposed loop fails to lift.
     let outer = self.hidden_slots;
     self.hidden_slots |= range(region.base, first);
+    if let Some(target) = region.external_label {
+      if !self.has_label(target) {
+        self.hidden_slots = outer;
+        return None;
+      }
+      self
+        .iteration_labels
+        .push((target, self.live_at(target) & !self.hidden_slots));
+    }
     let mut label = self.iteration_label(&region);
     if let Some(at) = label {
       self
@@ -568,6 +589,9 @@ impl Lift<'_> {
           Some(region.continuation),
         );
       }
+    }
+    if region.external_label.is_some() {
+      self.iteration_labels.pop();
     }
     self.hidden_slots = outer;
     let mut body = body?;
