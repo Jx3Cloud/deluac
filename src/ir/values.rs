@@ -5,7 +5,7 @@ use super::{
   binary, boolean, negate, regs, retain_local_operand, Expr, Lift, LocalScopeEnd,
   OptimizationLevel, Stmt, UnaryOp,
 };
-use crate::bytecode::{Operation, Store};
+use crate::bytecode::{Op, Operation, Store};
 use crate::func::boolean::literal_boolean_tail;
 use crate::pass::Plan;
 use crate::registers::{range, slot, Registers};
@@ -110,22 +110,26 @@ impl Lift<'_> {
     let count = last.checked_sub(first)? + 1;
     let receiver = last + 1;
     let limit = usize::from(self.f.signature.stack);
-    let load = pc + usize::from(matches!(self.ins(pc), Some((3, ..))));
+    let load = pc + usize::from(matches!(self.ins(pc), Some((Op::LoadNil, ..))));
     let (op, loaded, index, _, constant) = self.ins(load)?;
     let mut source = match op {
-      4 if index < usize::from(self.f.signature.upvalues) => Expr::Up(index),
-      5 if constant < self.f.constants.len() => Expr::Global(constant),
+      Op::GetUpval if index < usize::from(self.f.signature.upvalues) => Expr::Up(index),
+      Op::GetGlobal if constant < self.f.constants.len() => Expr::Global(constant),
       _ => return None,
     };
     // A call can produce the temporary receiver. All lookups must
     // then share its single result before the next frame reuses it.
     let mut fields = load + 1;
-    if matches!(self.ins(load + 2), Some((28, into, 2, 2, _)) if into == receiver) {
+    if matches!(self.ins(load + 2), Some((Op::Call, into, 2, 2, _)) if into == receiver) {
       let arg = match self.ins(load + 1)? {
-        (1, into, _, _, index) if into == receiver + 1 && index < self.f.constants.len() => {
+        (Op::LoadK, into, _, _, index)
+          if into == receiver + 1 && index < self.f.constants.len() =>
+        {
           Expr::K(index)
         }
-        (0, into, from, ..) if into == receiver + 1 && from < first => Expr::RetainedLocal(from),
+        (Op::Move, into, from, ..) if into == receiver + 1 && from < first => {
+          Expr::RetainedLocal(from)
+        }
         _ => return None,
       };
       source = Expr::Call(Box::new(source), vec![arg], receiver);
@@ -141,7 +145,7 @@ impl Lift<'_> {
     // the last field, which can write directly into its destination.
     let values = (0..count)
       .map(|offset| {
-        let (6, dst, table, key, _) = self.ins(fields + offset)? else {
+        let (Op::GetTable, dst, table, key, _) = self.ins(fields + offset)? else {
           return None;
         };
         let expected = if offset + 1 == count {
@@ -159,7 +163,7 @@ impl Lift<'_> {
       })
       .collect::<Option<Vec<_>>>()?;
     if !(first..last).rev().enumerate().all(|(offset, dst)| {
-      matches!(self.ins(copies + offset), Some((0, to, from, ..))
+      matches!(self.ins(copies + offset), Some((Op::Move, to, from, ..))
         if to == dst && from == receiver + 1 + dst - first)
     }) || self.live_at(after) & range(receiver, receiver + count) != Registers::EMPTY
       || self.captured_at(pc) & range(first, receiver + count) != Registers::EMPTY
@@ -190,7 +194,7 @@ impl Lift<'_> {
   fn bool_arm(&self, start: usize, end: usize) -> Option<(usize, bool, usize, bool)> {
     let forward = |mut pc: usize| -> Option<usize> {
       for _ in 0..8 {
-        if pc >= end || self.ins(pc)?.0 != 22 {
+        if pc >= end || self.ins(pc)?.0 != Op::Jmp {
           return Some(pc);
         }
         let next = self.target(pc)?;
@@ -206,7 +210,7 @@ impl Lift<'_> {
       return None;
     }
     let (op, reg, value, skip, _) = self.ins(pc)?;
-    if op != 2 || reg >= self.f.signature.stack as usize {
+    if op != Op::LoadBool || reg >= self.f.signature.stack as usize {
       return None;
     }
     let join = forward(pc + 1 + usize::from(skip != 0))?;
@@ -222,11 +226,11 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (26, tested, ..) = self.ins(first)? else {
+    let (Op::Test, tested, ..) = self.ins(first)? else {
       return None;
     };
     let fallback = self.plain_jump_target(first + 1)?;
-    let (3, dst, last, ..) = self.ins(fallback)? else {
+    let (Op::LoadNil, dst, last, ..) = self.ins(fallback)? else {
       return None;
     };
     let join = fallback + 1;
@@ -238,10 +242,10 @@ impl Lift<'_> {
       || dst != last
       || tail <= start
       || join >= end
-      || !matches!(self.ins(tail), Some((26, register, _, 1, _)) if register == dst)
+      || !matches!(self.ins(tail), Some((Op::Test, register, _, 1, _)) if register == dst)
       || self.plain_jump_target(tail + 1) != Some(join)
-      || !matches!(self.ins(join), Some((26, register, ..)) if register == dst)
-      || !matches!(self.ins(start), Some((4..=6, into, ..)) if into == dst)
+      || !matches!(self.ins(join), Some((Op::Test, register, ..)) if register == dst)
+      || !matches!(self.ins(start), Some((Op::GetUpval | Op::GetGlobal | Op::GetTable, into, ..)) if into == dst)
       || self.has_external_entry(first, join)
     {
       return None;
@@ -290,9 +294,9 @@ impl Lift<'_> {
       if on_fall
         || jump != fall + 3
         || join != fall + 4
-        || self.ins(fall + 1)?.0 != 22
+        || self.ins(fall + 1)?.0 != Op::Jmp
         || self.target(fall + 1)? != join
-        || !matches!(self.ins(fall + 2), Some((2, dst, 0, 1, _)) if dst == reg)
+        || !matches!(self.ins(fall + 2), Some((Op::LoadBool, dst, 0, 1, _)) if dst == reg)
       {
         return None;
       }
@@ -328,7 +332,7 @@ impl Lift<'_> {
       grouped.clone()
     } else {
       match self.ins(test)? {
-        (26, input, 0, sense @ 0..=1, _) if input < self.f.signature.stack as usize => {
+        (Op::Test, input, 0, sense @ 0..=1, _) if input < self.f.signature.stack as usize => {
           let input = retain_local_operand(input, result);
           if sense == 0 {
             input
@@ -336,7 +340,7 @@ impl Lift<'_> {
             negate(input)
           }
         }
-        (23..=25, ..) => self.predicate_with_base(test, result)?,
+        (Op::Eq | Op::Lt | Op::Le, ..) => self.predicate_with_base(test, result)?,
         _ => return None,
       }
     };
@@ -364,14 +368,14 @@ impl Lift<'_> {
     if join > end || !(fall + 1..=fall + 2).contains(&jump) {
       return None;
     }
-    let (2, reg, 0, 1, _) = self.ins(fall + 1)? else {
+    let (Op::LoadBool, reg, 0, 1, _) = self.ins(fall + 1)? else {
       return None;
     };
     // An assignment such as `x = not test() or x` jumps over both boolean
     // loads when it keeps x. The other edge selects one load in the pair.
     if reg >= usize::from(self.f.signature.stack)
-      || !matches!(self.ins(fall + 2), Some((2, dst, 1, 0, _)) if dst == reg)
-      || self.ins(fall)?.0 != 22
+      || !matches!(self.ins(fall + 2), Some((Op::LoadBool, dst, 1, 0, _)) if dst == reg)
+      || self.ins(fall)?.0 != Op::Jmp
       || self.target(fall)? != join
       || self.has_external_entry(first, join)
     {
@@ -443,7 +447,7 @@ impl Lift<'_> {
     let registers = usize::from(self.f.signature.stack);
     if dst >= registers
       || src >= registers
-      || self.ins(join - 1)?.0 != 22
+      || self.ins(join - 1)?.0 != Op::Jmp
       || self.target(join - 1)? != join
       || self.has_external_entry(first, join)
       || !self.choice_value_setup(test + 2, join - 2, src)
@@ -522,12 +526,12 @@ impl Lift<'_> {
     if default < pc + 4 || default >= end || self.target(pc + 1)? != default {
       return None;
     }
-    if self.ins(default - 1)?.0 != 22 {
+    if self.ins(default - 1)?.0 != Op::Jmp {
       return None;
     }
     let test_pc = default - 2;
     let (dst, tested, jump_on_true) = match self.ins(test_pc)? {
-      (27, ..) => {
+      (Op::TestSet, ..) => {
         let test = self.test_set_for_lift(test_pc)?;
         (
           test.copy.destination,
@@ -535,7 +539,7 @@ impl Lift<'_> {
           test.jump_on_truthy()?,
         )
       }
-      (26, operand, _, sense, _) => (operand, operand, sense != 0),
+      (Op::Test, operand, _, sense, _) => (operand, operand, sense != 0),
       _ => return None,
     };
     let join = self.target(default - 1)?;

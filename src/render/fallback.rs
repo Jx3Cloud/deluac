@@ -1,8 +1,7 @@
 //! Reconstruct short-circuit values that occupy a named slot before use.
 
 use super::{arithmetic_opcode, comparison_opcode, operand, register_or_constant, Materialization};
-use crate::bytecode::fields;
-use crate::bytecode::jump_target;
+use crate::bytecode::{fields, jump_target, Op, Word};
 use crate::ir::{Expr, Node, Stmt};
 use crate::registers::Registers;
 
@@ -12,7 +11,7 @@ use crate::registers::Registers;
 pub(super) struct OperandCode<'a> {
   node: &'a Node<'a>,
   start: usize,
-  words: &'a [u32],
+  words: &'a [Word],
 }
 
 impl<'a> OperandCode<'a> {
@@ -32,36 +31,48 @@ impl<'a> OperandCode<'a> {
   }
 }
 
-fn matches_test(word: u32, opcode: usize, slot: usize, operator: &str) -> bool {
+fn matches_test(word: Word, opcode: Op, slot: usize, operator: &str) -> bool {
   let (op, a, b, sense, _) = fields(word);
   op == opcode
     && (sense != 0) == (operator == "or")
-    && if opcode == 26 {
+    && if opcode == Op::Test {
       a == slot
     } else {
       b == slot && a > slot
     }
 }
 
-fn writes_result(word: u32, slot: usize) -> bool {
+fn writes_result(word: Word, slot: usize) -> bool {
   match fields(word) {
-    (3, start, end, ..) => (start..=end).contains(&slot),
-    (op, dst, ..) if op != 21 && crate::bytecode::is_operator(op) => dst == slot,
-    (0..=1 | 4..=6 | 10 | 11, dst, ..) | (2, dst, _, 0, _) | (28, dst, _, 2, _) => dst == slot,
+    (Op::LoadNil, start, end, ..) => (start..=end).contains(&slot),
+    (op, dst, ..) if op != Op::Concat && op.is_operator() => dst == slot,
+    (
+      Op::Move
+      | Op::LoadK
+      | Op::GetUpval
+      | Op::GetGlobal
+      | Op::GetTable
+      | Op::NewTable
+      | Op::Method,
+      dst,
+      ..,
+    )
+    | (Op::LoadBool, dst, _, 0, _)
+    | (Op::Call, dst, _, 2, _) => dst == slot,
     _ => false,
   }
 }
 
 fn updates_before_use(
-  code: &[u32],
+  code: &[Word],
   slot: usize,
   logic: &str,
-  opcode: usize,
+  opcode: Op,
   use_c: bool,
   other: &Expr,
 ) -> bool {
   code.windows(2).enumerate().any(|(pc, pair)| {
-    if !matches_test(pair[0], 26, slot, logic) || pair[1] & 63 != 22 {
+    if !matches_test(pair[0], Op::Test, slot, logic) || pair[1].op != Op::Jmp {
       return false;
     }
     jump_target(code, pc + 1).is_some_and(|join| {
@@ -116,11 +127,11 @@ fn comparison_local(
     // short-circuit value uses that local below its own operands.
     (!occupied.contains(result)
       && matches!(fields(words[0]), (op, a, b, c, _) if op == opcode && a == sense && matches_operand(left, b) && matches_operand(right, c))
-      && words[1] & 63 == 22
+      && words[1].op == Op::Jmp
       && jump_target(code, pc + 1) == Some(pc + 3)
-      && words[5] & 63 == 22
-      && (matches_test(words[4], 27, result, logic)
-        || matches_test(words[4], 26, result, logic)
+      && words[5].op == Op::Jmp
+      && (matches_test(words[4], Op::TestSet, result, logic)
+        || matches_test(words[4], Op::Test, result, logic)
           && source.reserves(pc + 4, result)))
     .then_some(result)
   })
@@ -150,10 +161,10 @@ pub(super) fn materialize<'a>(
     if let Call(_, _, base) | Method(_, _, _, base) = left.as_ref() {
       if !occupied.contains(*base)
         && code.windows(3).enumerate().any(|(pc, seq)| {
-          matches!(fields(seq[0]), (28, dst, _, 2, _) if dst == *base)
-            && seq[2] & 63 == 22
-            && (matches_test(seq[1], 27, *base, operator)
-              || matches_test(seq[1], 26, *base, operator) && source.reserves(pc + 1, *base))
+          matches!(fields(seq[0]), (Op::Call, dst, _, 2, _) if dst == *base)
+            && seq[2].op == Op::Jmp
+            && (matches_test(seq[1], Op::TestSet, *base, operator)
+              || matches_test(seq[1], Op::Test, *base, operator) && source.reserves(pc + 1, *base))
         })
       {
         return Some(Materialization {

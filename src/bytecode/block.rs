@@ -1,6 +1,6 @@
 //! Ordered operations and exits that can be read without recovering Lua regions.
-use super::NormalizedPrototype;
 use super::{fields, jump_target, InstructionGraph, FIELDS_PER_SETLIST};
+use super::{Arithmetic, Fields, NormalizedPrototype, Op, Operand, Word};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,98 +105,6 @@ pub(crate) enum Operation<'a> {
     bindings: ClosureBindings<'a>,
   },
   Vararg(Values),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Operand {
-  Register(usize),
-  Constant(usize),
-}
-
-impl Operand {
-  pub(crate) fn decode(encoded: usize) -> Self {
-    match encoded.checked_sub(256) {
-      Some(index) => Self::Constant(index),
-      None => Self::Register(encoded),
-    }
-  }
-
-  // Bytecode layout recognizers still compare nearby encoded operands.
-  pub fn encoded(self) -> usize {
-    match self {
-      Self::Register(register) => register,
-      Self::Constant(index) => 256 + index,
-    }
-  }
-
-  pub fn constant(self) -> Option<usize> {
-    match self {
-      Self::Constant(index) => Some(index),
-      Self::Register(_) => None,
-    }
-  }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(usize)]
-pub(crate) enum Arithmetic {
-  Add = 12,
-  Subtract,
-  Multiply,
-  Divide,
-  Modulo,
-  Power,
-  FloorDivide = super::normalize::IDIV,
-  BitAnd,
-  BitOr,
-  BitXor,
-  ShiftLeft,
-  ShiftRight,
-}
-
-impl Arithmetic {
-  const ALL: [Self; 12] = [
-    Self::Add,
-    Self::Subtract,
-    Self::Multiply,
-    Self::Divide,
-    Self::Modulo,
-    Self::Power,
-    Self::FloorDivide,
-    Self::BitAnd,
-    Self::BitOr,
-    Self::BitXor,
-    Self::ShiftLeft,
-    Self::ShiftRight,
-  ];
-
-  pub fn decode(opcode: usize) -> Option<Self> {
-    Self::ALL.into_iter().find(|&op| op as usize == opcode)
-  }
-
-  pub fn opcode(symbol: &str) -> Option<usize> {
-    Self::ALL
-      .into_iter()
-      .find(|op| op.symbol() == symbol)
-      .map(|op| op as usize)
-  }
-
-  pub fn symbol(self) -> &'static str {
-    match self {
-      Self::Add => "+",
-      Self::Subtract => "-",
-      Self::Multiply => "*",
-      Self::Divide => "/",
-      Self::Modulo => "%",
-      Self::Power => "^",
-      Self::FloorDivide => "//",
-      Self::BitAnd => "&",
-      Self::BitOr => "|",
-      Self::BitXor => "~",
-      Self::ShiftLeft => "<<",
-      Self::ShiftRight => ">>",
-    }
-  }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -382,13 +290,13 @@ impl Operation<'_> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ClosureBindings<'a>(&'a [u32]);
+pub(crate) struct ClosureBindings<'a>(&'a [Word]);
 
 impl ClosureBindings<'_> {
   pub fn iter(&self) -> impl Iterator<Item = Result<Capture, &'static str>> + '_ {
     self.0.iter().map(|&word| match fields(word) {
-      (0, _, index, ..) => Ok(Capture::Local(index)),
-      (4, _, index, ..) => Ok(Capture::Up(index)),
+      (Op::Move, _, index, ..) => Ok(Capture::Local(index)),
+      (Op::GetUpval, _, index, ..) => Ok(Capture::Up(index)),
       _ => Err("unexpected closure binding"),
     })
   }
@@ -424,7 +332,7 @@ impl Exit {
 pub(crate) struct BlockInstruction<'a> {
   pub pc: usize,
   pub end: usize,
-  word: u32,
+  word: Word,
   pub operation: Operation<'a>,
   pub exit: Exit,
 }
@@ -512,7 +420,7 @@ impl BlockInstruction<'_> {
   // Compiler layout patterns require the canonical encodings.
   pub fn boolean_load(&self, value: bool, skip: bool) -> Option<usize> {
     match fields(self.word) {
-      (2, destination, literal, skips, _)
+      (Op::LoadBool, destination, literal, skips, _)
         if literal == usize::from(value) && skips == usize::from(skip) =>
       {
         Some(destination)
@@ -522,7 +430,7 @@ impl BlockInstruction<'_> {
   }
 
   pub fn has_zero_jump_operand(&self) -> bool {
-    matches!(fields(self.word), (22, 0, ..))
+    matches!(fields(self.word), (Op::Jmp, 0, ..))
   }
 }
 
@@ -559,9 +467,9 @@ impl<'a> InstructionGraph<'a> {
   pub fn lift(&self, pc: usize) -> Result<BlockInstruction<'a>, &'static str> {
     let word = *self.code.get(pc).ok_or("instruction outside prototype")?;
     let instruction = self.at(pc).ok_or_else(|| match fields(word) {
-      (34, _, _, 0, _) => "missing SETLIST data",
-      (36, ..) => "unknown child prototype or missing closure binding",
-      (22 | 31 | 32, ..) => "invalid jump",
+      (Op::SetList, _, _, 0, _) => "missing SETLIST data",
+      (Op::Closure, ..) => "unknown child prototype or missing closure binding",
+      (Op::Jmp | Op::ForLoop | Op::ForPrep, ..) => "invalid jump",
       _ => "unknown instruction or branch into instruction data",
     })?;
     Ok(BlockInstruction {
@@ -596,10 +504,10 @@ impl<'a> InstructionGraph<'a> {
 }
 
 pub(super) fn decode(
-  code: &[u32],
+  code: &[Word],
   pc: usize,
   end: usize,
-  (op, a, b, c, bx): (usize, usize, usize, usize, usize),
+  (op, a, b, c, bx): Fields,
 ) -> Option<(Operation<'_>, Exit)> {
   let arguments = || Values {
     first: a + 1,
@@ -611,40 +519,40 @@ pub(super) fn decode(
   };
   let rk = Operand::decode;
   let operation = match op {
-    0 => load(RegisterValue::Copy(b)),
-    1 => load(RegisterValue::Constant(bx)),
-    super::normalize::LOADKX => load(RegisterValue::Constant(code[pc + 1] as usize)),
-    super::normalize::GETTABUP => load(RegisterValue::UpvalueField {
+    Op::Move => load(RegisterValue::Copy(b)),
+    Op::LoadK => load(RegisterValue::Constant(bx)),
+    Op::LoadKx => load(RegisterValue::Constant(code[pc + 1].extra()?)),
+    Op::GetTabUp => load(RegisterValue::UpvalueField {
       index: b,
       key: rk(c),
     }),
-    super::normalize::SETTABUP => Operation::Store(Store::UpvalueField {
+    Op::SetTabUp => Operation::Store(Store::UpvalueField {
       index: a,
       key: rk(b),
       value: rk(c),
     }),
-    2 => load(RegisterValue::Boolean(b != 0)),
-    3 => Operation::Clear { first: a, last: b },
-    4 => load(RegisterValue::Upvalue(b)),
-    5 => load(RegisterValue::Global(bx)),
-    6 => load(RegisterValue::Field {
+    Op::LoadBool => load(RegisterValue::Boolean(b != 0)),
+    Op::LoadNil => Operation::Clear { first: a, last: b },
+    Op::GetUpval => load(RegisterValue::Upvalue(b)),
+    Op::GetGlobal => load(RegisterValue::Global(bx)),
+    Op::GetTable => load(RegisterValue::Field {
       table: b,
       key: rk(c),
     }),
-    7 => Operation::Store(Store::Global {
+    Op::SetGlobal => Operation::Store(Store::Global {
       name: bx,
       source: a,
     }),
-    8 => Operation::Store(Store::Upvalue {
+    Op::SetUpval => Operation::Store(Store::Upvalue {
       index: b,
       source: a,
     }),
-    9 => Operation::Store(Store::Field {
+    Op::SetTable => Operation::Store(Store::Field {
       table: a,
       key: rk(b),
       value: rk(c),
     }),
-    10 => Operation::NewTable {
+    Op::NewTable => Operation::NewTable {
       target: a,
       // NEWTABLE's C operand uses Lua's floating-byte size encoding.
       record_capacity: match c >> 3 {
@@ -652,81 +560,92 @@ pub(super) fn decode(
         exponent => (1u64 << (exponent - 1)).saturating_mul((8 + (c & 7)) as u64),
       },
     },
-    11 => Operation::Method {
+    Op::Method => Operation::Method {
       destination: a,
       receiver: b,
       key: rk(c),
     },
-    12..=17 | super::normalize::IDIV..=super::normalize::SHR => load(RegisterValue::Arithmetic {
-      operator: Arithmetic::decode(op)?,
+    Op::Arithmetic(operator) => load(RegisterValue::Arithmetic {
+      operator,
       left: rk(b),
       right: rk(c),
     }),
-    super::normalize::BNOT => load(RegisterValue::Unary {
-      operator: Unary::BitNot,
+    Op::Unm | Op::Bnot | Op::Not | Op::Len => load(RegisterValue::Unary {
+      operator: match op {
+        Op::Unm => Unary::Minus,
+        Op::Bnot => Unary::BitNot,
+        Op::Not => Unary::Not,
+        _ => Unary::Length,
+      },
       register: b,
     }),
-    18..=20 => load(RegisterValue::Unary {
-      operator: [Unary::Minus, Unary::Not, Unary::Length][op - 18],
-      register: b,
-    }),
-    21 => load(RegisterValue::Concat { first: b, last: c }),
-    22 => Operation::Jump,
-    23..=25 => Operation::Test(Test::Compare {
-      operator: [Comparison::Equal, Comparison::Less, Comparison::LessEqual][op - 23],
+    Op::Concat => load(RegisterValue::Concat { first: b, last: c }),
+    Op::Jmp => Operation::Jump,
+    Op::Eq | Op::Lt | Op::Le => Operation::Test(Test::Compare {
+      operator: match op {
+        Op::Eq => Comparison::Equal,
+        Op::Lt => Comparison::Less,
+        _ => Comparison::LessEqual,
+      },
       left: rk(b),
       right: rk(c),
       sense: a,
     }),
-    26 => Operation::Test(Test::Truth {
+    Op::Test => Operation::Test(Test::Truth {
       register: a,
       jump_on_truthy: c != 0,
     }),
-    27 => Operation::TestSet(TestSet {
+    Op::TestSet => Operation::TestSet(TestSet {
       copy: RegisterCopy {
         source: b,
         destination: a,
       },
       sense: c,
     }),
-    28 => Operation::Call {
+    Op::Call => Operation::Call {
       callee: a,
       arguments: arguments(),
       results: Arity::biased(c),
     },
-    29 => Operation::TailCall {
+    Op::TailCall => Operation::TailCall {
       callee: a,
       arguments: arguments(),
     },
-    30 => Operation::Return(Values {
+    Op::Return => Operation::Return(Values {
       first: a,
       count: Arity::biased(b),
     }),
-    31 => Operation::ForStep(a),
-    32 => Operation::ForPrepare(a),
-    33 => Operation::IteratorStep {
+    Op::ForLoop => Operation::ForStep(a),
+    Op::ForPrep => Operation::ForPrepare(a),
+    Op::TForLoop => Operation::IteratorStep {
       base: a,
       results: c,
     },
-    34 => Operation::List(ListBatch {
+    Op::SetList => Operation::List(ListBatch {
       table: a,
-      block: if c == 0 { code[pc + 1] as usize } else { c },
+      block: if c == 0 { code[pc + 1].extra()? } else { c },
       values: Values {
         first: a + 1,
         count: Arity::list(b),
       },
     }),
-    35 => Operation::Close(a),
-    36 => Operation::Closure {
+    Op::Close => Operation::Close(a),
+    Op::Closure => Operation::Closure {
       target: a,
       prototype: bx,
       bindings: ClosureBindings(&code[pc + 1..end]),
     },
-    37 => Operation::Vararg(Values {
+    Op::Vararg => Operation::Vararg(Values {
       first: a,
       count: Arity::biased(b),
     }),
-    _ => return None,
+    Op::LoadNilCount
+    | Op::JmpClose
+    | Op::TForCall
+    | Op::TForJump
+    | Op::ExtraArg
+    | Op::ExtraConstant
+    | Op::Block => return None,
   };
   let exit = match operation {
     Operation::Load {

@@ -1,4 +1,5 @@
 //! Recover locals that remain allocated across a value-producing guard.
+use crate::bytecode::Op;
 use crate::ir::{Expr, Lift, Stmt};
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, Registers};
@@ -61,7 +62,7 @@ impl AnalyzeGuardBindings<'_, '_> {
       .or_else(|| {
         // A following direct test can branch before any operand is loaded.
         let (op, ..) = lift.ins(next)?;
-        (matches!(op, 23..=26) && next + 2 < end && lift.ins(next + 1)?.0 == 22)
+        (op.is_plain_test() && next + 2 < end && lift.ins(next + 1)?.0 == Op::Jmp)
           .then(|| lift.assignment_reuse_base(next + 2, end, false))
           .flatten()
       })

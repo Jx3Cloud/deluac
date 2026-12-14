@@ -1,54 +1,25 @@
 //! Translate Lua 5.2 and 5.3 instructions into the register operations used by the
 //! analysis passes. Serialization, listings and exact comparisons always use
 //! the original words and prototype bindings.
-use super::{fields, jump_target};
-use crate::func::{Function, LuaVersion, UpvalueBinding};
+use super::opcode::{decode_words, fields, jump_target, Op, Word, JUMP_BIAS};
+use crate::func::{Function, UpvalueBinding};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
 
-// The shared instruction stream uses Lua 5.1 numbering for common operations.
-// These additional operations have no single-word Lua 5.1 equivalent.
-pub(crate) const GETTABUP: usize = 38;
-pub(crate) const SETTABUP: usize = 39;
-pub(crate) const LOADKX: usize = 40;
-
-// The prototype-based encodings share the operand formats and control
-// flow of Lua 5.2. Translate only the six opcode bits before inspecting
-// jumps. The seven additional operations keep distinct codes all the
-// way into the instruction graph.
-pub(crate) const IDIV: usize = 41;
-pub(crate) const SHR: usize = 46;
-pub(crate) const BNOT: usize = 47;
-
-pub(crate) fn prototype_opcode(version: LuaVersion, op: usize) -> Option<usize> {
-  match (version, op) {
-    (LuaVersion::Lua52, 0..=39) | (LuaVersion::Lua53, 0..=15) => Some(op),
-    (LuaVersion::Lua53, 16 | 17) => Some(op + 1), // MOD, POW
-    (LuaVersion::Lua53, 18) => Some(16),          // DIV
-    (LuaVersion::Lua53, 19..=24) => Some(IDIV + op - 19),
-    (LuaVersion::Lua53, 25) => Some(19), // UNM
-    (LuaVersion::Lua53, 26) => Some(BNOT),
-    (LuaVersion::Lua53, 27..=46) => Some(op - 7), // NOT through EXTRAARG
-    _ => None,
-  }
-}
-
-fn abc(op: usize, a: usize, b: usize, c: usize) -> u32 {
-  (op | (a << 6) | (c << 14) | (b << 23)) as u32
-}
-
-fn jump_forward(skip: u32) -> u32 {
-  22 | ((131_071 + skip) << 14)
+fn jump_forward(skip: usize) -> Word {
+  let mut word = Word::abc(Op::Jmp, 0, 0, 0);
+  word.set_bx(JUMP_BIAS as usize + skip);
+  word
 }
 
 // Lua 5.2 and 5.3 close captured locals on both paths of a repeat test.
 // On failure the closing JMP goes back to the loop head. On success
 // another closing JMP falls through to the next statement.
-fn repeat_closes(words: &[u32], pc: usize, base: usize, target: usize) -> bool {
+fn repeat_closes(words: &[Word], pc: usize, base: usize, target: usize) -> bool {
   base > 0
     && target < pc
-    && matches!(words[pc - 1] & 63, 24..=27)
-    && matches!(words.get(pc + 1).copied().map(fields), Some((23, level, ..)) if level == base)
+    && words[pc - 1].op.is_plain_test()
+    && matches!(words.get(pc + 1).copied().map(fields), Some((Op::JmpClose, level, ..)) if level == base)
     && jump_target(words, pc + 1) == Some(pc + 2)
 }
 
@@ -61,10 +32,10 @@ struct RepeatRestart {
   jumps: Vec<usize>,
 }
 
-fn repeat_restarts(words: &[u32]) -> BTreeMap<(usize, usize), RepeatRestart> {
+fn repeat_restarts(words: &[Word]) -> BTreeMap<(usize, usize), RepeatRestart> {
   let mut groups = BTreeMap::new();
   for (pc, &word) in words.iter().enumerate() {
-    let (23, level, ..) = fields(word) else {
+    let (Op::JmpClose, level, ..) = fields(word) else {
       continue;
     };
     if let Some(head) = jump_target(words, pc).filter(|&head| repeat_closes(words, pc, level, head))
@@ -78,19 +49,19 @@ fn repeat_restarts(words: &[u32]) -> BTreeMap<(usize, usize), RepeatRestart> {
   groups
 }
 
-fn patch_jump(code: &mut [u32], at: usize, target: usize) -> Result<()> {
-  let bx = target as i64 - at as i64 - 1 + 131071;
+fn patch_jump(code: &mut [Word], at: usize, target: usize) -> Result<()> {
+  let bx = target as i64 - at as i64 - 1 + JUMP_BIAS as i64;
   ensure!((0..=262143).contains(&bx), "expanded jump out of range");
-  code[at] |= (bx as u32) << 14;
+  code[at].set_bx(bx as usize);
   Ok(())
 }
 
 // Only instructions that start a value in a register can establish
 // the base of a local declaration. A call may discard all its results.
-fn initializer_base(word: u32) -> Option<usize> {
+fn initializer_base(word: Word) -> Option<usize> {
   match fields(word) {
-    (0..=7 | 11..=22 | 37 | 38 | IDIV..=BNOT, dst, ..) => Some(dst),
-    (29, dst, _, results, _) if results != 1 => Some(dst),
+    (op, dst, ..) if op.starts_value() => Some(dst),
+    (Op::Call, dst, _, results, _) if results != 1 => Some(dst),
     _ => None,
   }
 }
@@ -107,14 +78,14 @@ struct LoopClose {
 // close, replacing its level. Recover the first local initialized after
 // the guard when the closure has bindings on both sides of that level.
 fn nested_loop_close(
-  words: &[u32],
+  words: &[Word],
   captures: &[Option<usize>; 256],
   start: usize,
   end: usize,
   first: usize,
 ) -> Option<LoopClose> {
   let closes_body = |pc| {
-    matches!(fields(words[pc]), (23, a, ..) if a == first + 1)
+    matches!(fields(words[pc]), (Op::JmpClose, a, ..) if a == first + 1)
       && jump_target(words, pc) == Some(end)
   };
   if !closes_body(end - 2) || !closes_body(end - 1) {
@@ -128,10 +99,11 @@ fn nested_loop_close(
     .min()?;
   let guard = (start + 1..capture)
     .rev()
-    .find(|&pc| closes_body(pc) && matches!(words[pc - 1] & 63, 24..=28))?;
+    .find(|&pc| closes_body(pc) && words[pc - 1].op.is_test())?;
   // Only instructions that begin an expression with a register write
   // can establish the inner level. Stores and tests carry other operands.
-  let (0..=7 | 11..=22 | 37 | 38 | IDIV..=BNOT, inner, ..) = fields(words[guard + 1]) else {
+  let (op, inner, ..) = fields(words[guard + 1]);
+  if !op.starts_value() {
     return None;
   };
   let captured = |slot: &Option<usize>| slot.is_some_and(|at| at >= start);
@@ -161,24 +133,24 @@ fn record_captures(f: &Function, child: usize, pc: usize, captures: &mut [Option
 // A loop closing its variables and its body can have two JMPs with the
 // same close level. Track the first body slot separately, so an earlier
 // guard can skip a narrower scope nested inside the loop.
-fn loop_closes(f: &Function, words: &[u32]) -> BTreeMap<usize, LoopClose> {
+fn loop_closes(f: &Function, words: &[Word]) -> BTreeMap<usize, LoopClose> {
   let mut last_capture = [None; 256];
   let mut closes = BTreeMap::new();
   for (pc, &word) in words.iter().enumerate() {
     let (op, base, _, count, bx) = fields(word);
     let (first_local, latch) = match op {
-      37 => {
+      Op::Closure => {
         record_captures(f, bx, pc, &mut last_capture);
         continue;
       }
-      32 => (base + 4, pc),
-      34 => (base + 3 + count, pc + 1),
+      Op::ForLoop => (base + 4, pc),
+      Op::TForCall => (base + 3 + count, pc + 1),
       _ => continue,
     };
     if pc < 2 || first_local >= 256 {
       continue;
     }
-    let (23, level, ..) = fields(words[pc - 1]) else {
+    let (Op::JmpClose, level, ..) = fields(words[pc - 1]) else {
       continue;
     };
     if let Some(start) = jump_target(words, latch) {
@@ -236,7 +208,7 @@ enum ArmExit {
 // close level with the outer one. Look for an arm that allocates locals
 // above that level and actually captures one of them within the arm.
 fn nested_arm_base(
-  words: &[u32],
+  words: &[Word],
   captures: &[Option<usize>; 256],
   first: usize,
   close: usize,
@@ -259,7 +231,7 @@ fn nested_arm_base(
 
 fn arm_closes(
   f: &Function,
-  words: &[u32],
+  words: &[Word],
   loops: &BTreeMap<usize, LoopClose>,
 ) -> BTreeMap<usize, ArmExit> {
   // The last test that skips an arm identifies its first instruction.
@@ -269,16 +241,16 @@ fn arm_closes(
   let mut captures = [None; 256];
   for (pc, &word) in words.iter().enumerate() {
     let (op, level, _, _, bx) = fields(word);
-    if op == 37 {
+    if op == Op::Closure {
       record_captures(f, bx, pc, &mut captures);
     }
-    if op != 23 {
+    if op != Op::JmpClose {
       continue;
     }
     let Some(target) = jump_target(words, pc) else {
       continue;
     };
-    if pc > 0 && matches!(words[pc - 1] & 63, 24..=28) {
+    if pc > 0 && words[pc - 1].op.is_test() {
       if target > pc + 1 {
         arms.insert(target, pc + 1);
         if level != 0 {
@@ -291,7 +263,7 @@ fn arm_closes(
       continue;
     }
     if level == 0
-      || !matches!(words.get(pc+1).copied().map(fields), Some((23,a,..)) if a == level)
+      || !matches!(words.get(pc+1).copied().map(fields), Some((Op::JmpClose,a,..)) if a == level)
       || jump_target(words, pc + 1) != Some(target)
     {
       continue;
@@ -303,7 +275,10 @@ fn arm_closes(
     // the else arm. Otherwise the guard can target the else arm itself.
     let ends_scope = target == pc + 2 && !loops.contains_key(&target)
       || target > pc + 3
-        && matches!(words.get(pc + 2).copied().map(fields), Some((23, 0, ..)))
+        && matches!(
+          words.get(pc + 2).copied().map(fields),
+          Some((Op::JmpClose, 0, ..))
+        )
         && jump_target(words, pc + 2) == Some(target);
     let inner = if ends_scope {
       guards
@@ -321,7 +296,7 @@ fn arm_closes(
   let mut exits: BTreeMap<_, Vec<(Option<usize>, usize)>> = BTreeMap::new();
   let mut shared = BTreeMap::new();
   for (pc, &word) in words.iter().enumerate().rev() {
-    let (23, base, ..) = fields(word) else {
+    let (Op::JmpClose, base, ..) = fields(word) else {
       continue;
     };
     if base == 0 {
@@ -330,7 +305,7 @@ fn arm_closes(
     let Some(target) = jump_target(words, pc).filter(|t| *t != pc + 1) else {
       continue;
     };
-    let paired = pc > 0 && matches!(words[pc - 1] & 63, 24..=28);
+    let paired = pc > 0 && words[pc - 1].op.is_test();
     // Nested arms can share both the close level and the target.
     // Once we pass the inner guard, earlier exits use the outer close.
     let active = exits.entry((base, target)).or_default();
@@ -354,18 +329,18 @@ fn arm_closes(
       continue;
     }
     match words.get(pc + 1).copied().map(fields) {
-      Some((23, 0, ..)) if target < pc => {
+      Some((Op::JmpClose, 0, ..)) if target < pc => {
         // Exits threaded to a while loop's head still pass through the
         // last close immediately before the unconditional back edge.
         active.push((Some(target + 1), pc));
       }
-      Some((23, 0, ..)) => {
+      Some((Op::JmpClose, 0, ..)) => {
         // The instruction after the plain jump starts the else arm.
         // Any branch inside the skipped region can share the close,
         // including a plain jump after an assignment or a call.
         active.push((arms.get(&(pc + 2)).copied(), pc));
       }
-      Some((23, other, ..)) if base == other && target > pc + 3 => {
+      Some((Op::JmpClose, other, ..)) if base == other && target > pc + 3 => {
         if let (Some(&first), Some(scope)) = (arms.get(&(pc + 2)), loops.get(&target)) {
           active.push((Some(first), pc));
           shared.insert(pc, ArmExit::Close(scope.inner_base));
@@ -381,26 +356,26 @@ fn arm_closes(
 // edge only. Emit the corresponding CLOSE and return the destination of
 // the following JMP, or None when control can fall through.
 fn emit_close(
-  words: &[u32],
+  words: &[Word],
   pc: usize,
   a: usize,
   target: usize,
   loop_close: Option<&LoopClose>,
-  code: &mut Vec<u32>,
+  code: &mut Vec<Word>,
   start: &mut Option<usize>,
 ) -> Result<Option<usize>> {
-  let paired = pc > 0 && matches!(words[pc - 1] & 63, 24..=28);
+  let paired = pc > 0 && words[pc - 1].op.is_test();
   // Lua may thread a scope's closing jump through the jump at the end
   // of an if arm. The latter is still present in the instruction stream.
   let threaded = words
     .get(pc + 1)
-    .is_some_and(|&next| matches!(fields(next), (23, 0, ..)))
+    .is_some_and(|&next| matches!(fields(next), (Op::JmpClose, 0, ..)))
     && jump_target(words, pc + 1) == Some(target);
   // Share a final close at the join unless the next instruction is
   // already the jump over an else arm.
   let closes_at = |from: usize| {
     words.get(from).is_some_and(|&next| {
-      matches!(fields(next), (23, base, ..) if base == a)
+      matches!(fields(next), (Op::JmpClose, base, ..) if base == a)
         && jump_target(words, from) == Some(target)
     })
   };
@@ -409,13 +384,13 @@ fn emit_close(
     // Adjacent closing jumps can delimit a branch, the loop body and
     // the iterator variables. A guard can bypass the narrower scope
     // when no corresponding upvalue has been captured on its path.
-    let standalone = |at: usize| at == 0 || !matches!(words[at - 1] & 63, 24..=28);
+    let standalone = |at: usize| at == 0 || !words[at - 1].op.is_test();
     if double && standalone(target - 2) {
       if let Some(scope) = loop_close {
         let nested = target >= 3 && closes_at(target - 3) && standalone(target - 3);
         let inner = target - if nested { 3 } else { 2 };
         if pc >= inner {
-          code.push(abc(35, scope.inner_base, 0, 0));
+          code.push(Word::abc(Op::Close, scope.inner_base, 0, 0));
           return Ok(None);
         }
         let entered = scope.captured_above.is_some_and(|at| at < pc)
@@ -425,7 +400,7 @@ fn emit_close(
       // A conditional can close its own locals immediately before a
       // second jump closes the enclosing block.
       if pc == target - 2 {
-        code.push(abc(35, a - 1, 0, 0));
+        code.push(Word::abc(Op::Close, a - 1, 0, 0));
         return Ok(None);
       }
       return Ok(Some(target - 1));
@@ -435,32 +410,32 @@ fn emit_close(
     }
   }
   if paired {
-    let test = words[pc - 1] & 63;
-    if test == 28 {
+    let test = words[pc - 1].op;
+    if test == Op::TestSet {
       // TESTSET copies a register on just one path. Preserve its polarity.
       code.push(jump_forward(1));
     } else {
       // Invert the test to skip over CLOSE and its following JMP.
-      *code.last_mut().context("missing jump test")? ^= if test == 27 { 1 << 14 } else { 1 << 6 };
+      let condition = code.last_mut().context("missing jump test")?;
+      let (op, a, b, c, _) = fields(*condition);
+      *condition = if op == Op::Test {
+        Word::abc(op, a, b, c ^ 1)
+      } else {
+        Word::abc(op, a ^ 1, b, c)
+      };
     }
     code.push(jump_forward(2));
     *start = Some(code.len());
   }
-  code.push(abc(35, a - 1, 0, 0));
+  code.push(Word::abc(Op::Close, a - 1, 0, 0));
   Ok((paired || (target != pc + 1 && !threaded)).then_some(target))
 }
 
 pub(super) fn normalize(
   f: &Function,
   environment: Option<usize>,
-) -> Result<(Vec<u32>, Vec<Option<usize>>)> {
-  let mut words = f.code.clone();
-  for (pc, word) in words.iter_mut().enumerate() {
-    let op = (*word & 63) as usize;
-    let mapped = prototype_opcode(f.version(), op)
-      .with_context(|| format!("unexpected Lua {} opcode {op} at {pc}", f.version()))?;
-    *word = (*word & !63) | mapped as u32;
-  }
+) -> Result<(Vec<Word>, Vec<Option<usize>>)> {
+  let words = decode_words(f)?;
   let loops = loop_closes(f, &words);
   let arms = arm_closes(f, &words, &loops);
   let mut repeats = repeat_restarts(&words);
@@ -480,45 +455,39 @@ pub(super) fn normalize(
   while let Some(&word) = words.get(pc) {
     let (op, a, b, c, bx) = fields(word);
     starts[pc] = Some(code.len());
-    let extra = || -> Result<u32> {
-      let next = words.get(pc + 1).context("missing EXTRAARG")?;
-      ensure!(next & 63 == 39, "expected EXTRAARG at {}", pc + 1);
-      Ok(next >> 6)
-    };
     match op {
-      0 | 1 | IDIV..=BNOT => code.push(word),
-      2 => {
-        let constant = extra()?;
-        code.extend([abc(LOADKX, a, 0, 0), constant]);
+      _ if word.has_extra() => {
+        // Decoding has validated the payload. Keep its offset out of the jump map.
+        code.extend([word, words[pc + 1]]);
         pc += 1;
       }
-      4 => {
+      Op::LoadNilCount => {
         ensure!(a + b < 256, "invalid LOADNIL range");
-        code.push(abc(3, a, a + b, 0));
+        code.push(Word::abc(Op::LoadNil, a, a + b, 0));
       }
-      6 => code.push(match global(b, c) {
-        Some(name) => abc(5, a, 0, name),
-        None => abc(GETTABUP, a, b, c),
+      Op::GetTabUp => code.push(match global(b, c) {
+        Some(name) => Word::abc(Op::GetGlobal, a, 0, name),
+        None => word,
       }),
-      8 => code.push(match global(a, b) {
-        Some(name) if c < 256 => abc(7, c, 0, name),
-        _ => abc(SETTABUP, a, b, c),
+      Op::SetTabUp => code.push(match global(a, b) {
+        Some(name) if c < 256 => Word::abc(Op::SetGlobal, c, 0, name),
+        _ => word,
       }),
-      23 | 32 | 33 | 35 => {
+      Op::JmpClose | Op::ForLoop | Op::ForPrep | Op::TForJump => {
         let mut target = jump_target(&words, pc).context("invalid Lua jump")?;
-        if op == 23 && target < pc && a > 0 && matches!(words[pc - 1] & 63, 24..=27) {
+        if op == Op::JmpClose && target < pc && a > 0 && words[pc - 1].op.is_plain_test() {
           if let Some(group) = repeats
             .get_mut(&(target, a))
             .filter(|group| pc <= group.last)
           {
             if !repeat_closes(&words, pc, a, target) {
               group.jumps.push(code.len());
-              code.push(abc(22, 0, 0, 0));
+              code.push(Word::abc(Op::Jmp, 0, 0, 0));
               pc += 1;
               continue;
             }
             // True edges reach the first CLOSE, false edges the second.
-            let close = abc(35, a - 1, 0, 0);
+            let close = Word::abc(Op::Close, a - 1, 0, 0);
             code.push(jump_forward(2));
             starts[pc + 1] = Some(code.len());
             code.extend([close, jump_forward(2)]);
@@ -528,19 +497,19 @@ pub(super) fn normalize(
             }
             code.push(close);
             jumps.push((code.len(), target));
-            code.push(abc(22, 0, 0, 0));
+            code.push(Word::abc(Op::Jmp, 0, 0, 0));
             pc += 2;
             continue;
           }
         }
         let (jump, base) = match op {
-          23 => {
+          Op::JmpClose => {
             let mut level = 0;
             if let Some(&exit) = arms.get(&pc) {
               match exit {
                 ArmExit::Jump(close) => target = close,
                 ArmExit::Close(base) => {
-                  code.push(abc(35, base, 0, 0));
+                  code.push(Word::abc(Op::Close, base, 0, 0));
                   pc += 1;
                   continue;
                 }
@@ -562,42 +531,38 @@ pub(super) fn normalize(
               // A TEST that already closes locals can share the next
               // CLOSE. Keep its jump level so value recovery can tell
               // it apart from a plain jump to the closing instruction.
-              if pc > 0 && words[pc - 1] & 63 == 27 && destination > pc && destination + 1 == target
+              if pc > 0
+                && words[pc - 1].op == Op::Test
+                && destination > pc
+                && destination + 1 == target
               {
                 level = a;
               }
               target = destination;
             }
-            (22, level)
+            (Op::Jmp, level)
           }
-          35 => {
+          Op::TForJump => {
             ensure!(
-              pc > 0 && matches!(fields(words[pc-1]), (34, base, ..) if base + 2 == a),
+              pc > 0 && matches!(fields(words[pc-1]), (Op::TForCall, base, ..) if base + 2 == a),
               "unpaired TFORLOOP"
             );
-            (22, 0)
+            (Op::Jmp, 0)
           }
-          _ => (op - 1, a),
+          _ => (op, a),
         };
         jumps.push((code.len(), target));
-        code.push(abc(jump, base, 0, 0));
+        code.push(Word::abc(jump, base, 0, 0));
       }
-      34 => {
+      Op::TForCall => {
         ensure!(
-          words.get(pc + 1).is_some_and(|w| w & 63 == 35),
+          words.get(pc + 1).is_some_and(|w| w.op == Op::TForJump),
           "unpaired TFORCALL"
         );
-        code.push(abc(33, a, 0, c));
+        code.push(Word::abc(Op::TForLoop, a, 0, c));
       }
-      36 => {
-        code.push(abc(34, a, b, c));
-        if c == 0 {
-          code.push(extra()?);
-          pc += 1;
-        }
-      }
-      37 => {
-        code.push(abc(36, a, b, c));
+      Op::Closure => {
+        code.push(word);
         let child = f.children.get(bx).context("unknown Lua child prototype")?;
         for binding in child
           .bindings
@@ -605,15 +570,15 @@ pub(super) fn normalize(
           .context("missing closure bindings")?
         {
           let (op, index) = match *binding {
-            UpvalueBinding::Stack(r) if r < f.signature[3] => (0, r),
-            UpvalueBinding::Outer(i) if i < f.signature[0] => (4, i),
+            UpvalueBinding::Stack(r) if r < f.signature[3] => (Op::Move, r),
+            UpvalueBinding::Outer(i) if i < f.signature[0] => (Op::GetUpval, i),
             _ => bail!("invalid closure binding"),
           };
-          code.push(abc(op, 0, usize::from(index), 0));
+          code.push(Word::abc(op, 0, usize::from(index), 0));
         }
       }
-      3 | 5 | 7 | 9..=22 | 24..=31 | 38 => code.push(word - 1),
-      _ => bail!("unexpected prototype opcode {op} at {pc}"),
+      Op::ExtraArg | Op::ExtraConstant | Op::Block => bail!("unexpected payload at {pc}"),
+      _ => code.push(word),
     }
     pc += 1;
   }

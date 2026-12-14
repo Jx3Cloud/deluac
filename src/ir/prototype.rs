@@ -4,8 +4,10 @@ use super::lowering::{FunctionOutput, LowerFunction};
 use super::{
   closed_slots, global_name, names, AssignmentWindowRecovery, Expr, Lift, LocalScopeEnd, Node, Stmt,
 };
-use crate::bytecode::{fields, Arity, InstructionGraph, Operation, RegisterValue, Store, Values};
-use crate::bytecode::{NormalizedPrototype, Varargs};
+use crate::bytecode::{
+  fields, Arity, InstructionGraph, NormalizedPrototype, Op, Operation, RegisterValue, Store,
+  Values, Varargs,
+};
 use crate::func::LuaVersion;
 use crate::ir::ReturnSite;
 use crate::pass::{Analyze, Transform};
@@ -249,7 +251,7 @@ fn entry_closure_base(lift: &Lift<'_>) -> Option<usize> {
   // A closure allocated above the incoming parameters can follow
   // nil declarations that the compiler leaves to the VM at entry.
   match lift.ins(0) {
-    Some((36, base, ..))
+    Some((Op::Closure, base, ..))
       if lift.optimization == OptimizationLevel::Roundtrip
         && !lift.f.signature.varargs.creates_arg() =>
     {
@@ -581,17 +583,17 @@ fn guarded_entry_write_base(f: &NormalizedPrototype<'_>, body: &[Stmt]) -> Optio
   if f.signature.varargs.is_variadic() || dest != other || *dest < parameters {
     return None;
   }
-  let [test, jump, ..] = f.code.as_ref() else {
+  let [test, jump, ..] = &f.code[..] else {
     return None;
   };
   let parameter_or_constant = |operand| operand < parameters || operand >= 256;
   match fields(*test) {
-    (23..=25, _, left, right, _) if parameter_or_constant(left) && parameter_or_constant(right) => {
-    }
-    (26, input, ..) if input < parameters => {}
+    (Op::Eq | Op::Lt | Op::Le, _, left, right, _)
+      if parameter_or_constant(left) && parameter_or_constant(right) => {}
+    (Op::Test, input, ..) if input < parameters => {}
     _ => return None,
   }
-  let (22, _, _, _, offset) = fields(*jump) else {
+  let (Op::Jmp, _, _, _, offset) = fields(*jump) else {
     return None;
   };
   let target = 2usize.checked_add_signed(offset as isize - 131071)?;
@@ -672,11 +674,11 @@ fn trim_implicit_return(
   }
   let is_bare_return = |word| {
     let (op, _, results, _, _) = fields(word);
-    op == 30 && results == 1
+    op == Op::Return && results == 1
   };
   // Lua appends an implicit return even after an explicit bare return.
   let explicit = optimization == OptimizationLevel::Roundtrip
-    && matches!(f.code.as_ref(), [.., a, b] if is_bare_return(*a) && is_bare_return(*b))
+    && matches!(&f.code[..], [.., a, b] if is_bare_return(*a) && is_bare_return(*b))
     && {
       let implicit = f.code.len() - 1;
       let graph = InstructionGraph::new(f);
@@ -703,15 +705,16 @@ pub(super) fn entry_method_setup(f: &NormalizedPrototype<'_>, incoming: usize) -
     return None;
   }
   let (op, dest, ..) = fields(*f.code.first()?);
-  let loads_receiver = matches!(op, 4..=6) && dest == incoming;
+  let loads_receiver =
+    matches!(op, Op::GetUpval | Op::GetGlobal | Op::GetTable) && dest == incoming;
   let start = usize::from(loads_receiver);
   let [method, call] = f.code.get(start..start + 2)? else {
     return None;
   };
-  let (11, base, receiver, ..) = fields(*method) else {
+  let (Op::Method, base, receiver, ..) = fields(*method) else {
     return None;
   };
-  let (28, called, 2, 2, _) = fields(*call) else {
+  let (Op::Call, called, 2, 2, _) = fields(*call) else {
     return None;
   };
   let receiver_ready = if loads_receiver {
@@ -736,24 +739,24 @@ fn unused_entry_locals(
   for (pc, (stmt, word)) in body.iter().zip(f.code.iter()).enumerate() {
     let register = incoming + pc;
     let (op, dest, b, c, _) = fields(*word);
-    let inert = (op == 0 && b < register)
-      || op == 1
-      || (op == 2 && c == 0)
-      || (roundtrip && op == 10 && b == 0 && c == 0);
+    let inert = (op == Op::Move && b < register)
+      || op == Op::LoadK
+      || (op == Op::LoadBool && c == 0)
+      || (roundtrip && op == Op::NewTable && b == 0 && c == 0);
     // A direct constant store into a parameter allocates no temporaries.
     // The preceding parameter copy still has its own slot.
     let direct_store_after_copy = roundtrip
-      && op == 0
+      && op == Op::Move
       && b < parameters
       && f.code.get(pc + 1).is_some_and(|word| {
-        matches!(fields(*word), (9, table, key, value, _)
+        matches!(fields(*word), (Op::SetTable, table, key, value, _)
           if table < parameters && key >= 256 && value >= 256)
       });
     let before_closure_or_return = roundtrip
       && inert
       && f.code.get(pc + 1).is_some_and(|word| match fields(*word) {
-        (36, base, ..) => base > register,
-        (30, _, 1, _, _) => true,
+        (Op::Closure, base, ..) => base > register,
+        (Op::Return, _, 1, _, _) => true,
         _ => false,
       });
     // Constant field writes need no temporary. A following allocation above
@@ -762,8 +765,9 @@ fn unused_entry_locals(
     if roundtrip && inert {
       while let Some(&word) = f.code.get(after_stores) {
         match fields(word) {
-          (9, table, key, value, _) if table < register && key >= 256 && value >= 256 => {}
-          (7 | 8, value, ..) if value == register => {}
+          (Op::SetTable, table, key, value, _)
+            if table < register && key >= 256 && value >= 256 => {}
+          (Op::SetGlobal | Op::SetUpval, value, ..) if value == register => {}
           _ => break,
         }
         after_stores += 1;
@@ -776,13 +780,13 @@ fn unused_entry_locals(
     // Testing an earlier local uses its existing register. A new operand
     // above this initializer on the fallthrough still needs the slot.
     let guard_keeps_slot = roundtrip
-      && matches!(op, 1 | 2)
+      && matches!(op, Op::LoadK | Op::LoadBool)
       && matches!(f.code.get(pc + 1..pc + 3), Some([test, jump])
-        if matches!(fields(*test), (26, tested, ..) if tested < register)
-          && matches!(fields(*jump), (22, _, _, _, offset) if offset > 131071))
+        if matches!(fields(*test), (Op::Test, tested, ..) if tested < register)
+          && matches!(fields(*jump), (Op::Jmp, _, _, _, offset) if offset > 131071))
       && f.initial_write_base(pc + 3) == Some(register + 1);
     if dest != register
-      || !(inert || matches!(op, 5 | 6))
+      || !(inert || matches!(op, Op::GetGlobal | Op::GetTable))
       || stmt.local_initializer() != Some(slot(register))
       || !(direct_store_after_copy
         || before_closure_or_return
@@ -859,9 +863,9 @@ fn fits_wide_frame(
     .map(|w| {
       let (op, _, b, c, _) = fields(*w);
       match op {
-        28 => b.max(c.saturating_sub(1)),
-        29 | 30 | 37 => b,
-        34 => b + 3, // the list helper also receives the table and offset
+        Op::Call => b.max(c.saturating_sub(1)),
+        Op::TailCall | Op::Return | Op::Vararg => b,
+        Op::SetList => b + 3, // the list helper also receives the table and offset
         _ => 0,
       }
     })

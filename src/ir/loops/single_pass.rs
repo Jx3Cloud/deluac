@@ -2,6 +2,7 @@
 use super::{
   has_free_break, negate, Condition, Expr, IteratorRegion, Lift, OptimizationLevel, Registers, Stmt,
 };
+use crate::bytecode::Op;
 use crate::func::LuaVersion;
 use std::ops::Range;
 
@@ -29,11 +30,11 @@ impl Lift<'_> {
     if latch < head + 4 {
       return None;
     }
-    let (35, base, ..) = self.ins(latch - 3)? else {
+    let (Op::Close, base, ..) = self.ins(latch - 3)? else {
       return None;
     };
     (self.plain_jump_target(latch - 2) == Some(latch + 1)
-      && matches!(self.ins(latch - 1), Some((35, other, ..)) if other == base)
+      && matches!(self.ins(latch - 1), Some((Op::Close, other, ..)) if other == base)
       && !self.has_external_entry(head, latch + 1)
       && !self.has_edge(head..latch - 3, latch - 2..latch + 1))
     .then_some(latch)
@@ -76,11 +77,11 @@ impl Lift<'_> {
     let test = match self.f.version() {
       LuaVersion::Lua51
         if self.plain_jump_target(end - 2) == Some(end)
-          && matches!(self.ins(end - 3), Some((26, r, _, 1, ..)) if r == flag) =>
+          && matches!(self.ins(end - 3), Some((Op::Test, r, _, 1, ..)) if r == flag) =>
       {
         end - 3
       }
-      LuaVersion::Lua52 | LuaVersion::Lua53 if matches!(self.ins(end - 2), Some((26, r, _, 0, ..)) if r == flag) => {
+      LuaVersion::Lua52 | LuaVersion::Lua53 if matches!(self.ins(end - 2), Some((Op::Test, r, _, 0, ..)) if r == flag) => {
         end - 2
       }
       _ => return None,
@@ -136,7 +137,7 @@ impl Lift<'_> {
     if end < start + 5 {
       return None;
     }
-    let closes = |pc, slot| matches!(self.ins(pc), Some((35, base, ..)) if base == slot);
+    let closes = |pc, slot| matches!(self.ins(pc), Some((Op::Close, base, ..)) if base == slot);
     let nested = closes(end - 1, region.base + 3) && closes(end - 2, first);
     let close = if nested { end - 3 } else { end - 1 };
     if !closes(close, first) {
@@ -165,7 +166,7 @@ impl Lift<'_> {
       close + 1
     } else {
       let test = self.next_guard_test(start, close)?;
-      if !matches!(self.ins(test + 1), Some((22, a, ..)) if a == base + 1)
+      if !matches!(self.ins(test + 1), Some((Op::Jmp, a, ..)) if a == base + 1)
         || self.target(test + 1) != Some(close)
         || self.captured_at(test) & !Registers::below(base) != Registers::EMPTY
       {

@@ -29,6 +29,8 @@ The [test reservation analysis](src/ir/flow/test_reservations.rs) follows forwar
 
 The [header reader](src/func/layout.rs) keeps each dialect and its numeric configuration separate from the widths used for counts and offsets. Lua 5.3 records both integer and floating-point sizes. Its two numeric tags and two string tags survive decoding, comparison and serialization. Compact and extended string lengths include a terminator that Lua 5.3 omits from the byte stream.
 
+The [opcode table](src/bytecode/opcode.rs) maps each version’s instruction numbers to named operations, operand roles and arithmetic symbols. Opcodes with the same mnemonic and different effects have separate entries, such as the two forms of `LOADNIL`. The decoder keeps one `Word` per original position and assigns payloads to their producers. `LOADKX` supplies a constant reference, while an extended `SETLIST` supplies a batch number. The listing, reference comparison and first-use analysis share those roles.
+
 [`Function::for_lift`](src/bytecode/prototype.rs) builds a `NormalizedPrototype` tree for the instruction graph and the lifter. Each node borrows constants, local names and upvalue descriptors from the original `Function`. [Normalization](src/bytecode/normalize.rs) expands closure captures and closing jumps, translates generic loops and extended operands, and remaps jump destinations and local lifetimes. Listings, serialization and exact comparisons keep the original words and offsets.
 
 The normalized signature distinguishes a fixed parameter list, ordinary varargs, the Lua 5.1 compatibility slot and the Lua 5.1 `arg` table. Lua 5.3.2 and 5.3.3 use a separate flag for a function that declares varargs and never reads them. Both encodings produce the same variadic parameter list while their binary flags stay intact.
@@ -39,7 +41,7 @@ Lua 5.2 and 5.3 access globals through the lexical environment. On load, Lua 5.2
 
 Lua 5.2 and 5.3 can give two closing jumps at the end of a loop the same destination and close level. [Loop close recovery](src/bytecode/normalize.rs) separates the iterator bindings from locals declared in the body and checks which slots the closures capture. For `repeat` loops, the shared analysis sees a close on both the exit and restart paths before it reconstructs the test. When a compound test branches directly to a loop exit, [branch lifting](src/ir/branches.rs) inverts each test to preserve short-circuit evaluation without introducing an extra `NOT`.
 
-The [instruction graph](src/bytecode/block.rs) uses a shared set of arithmetic operators. Normalization maps the reordered Lua 5.3 instructions and keeps integer division, shifts, bitwise operators and unary complement distinct. The [renderer](src/render.rs) uses Lua precedence and associativity to group expressions. When control flow requires basic blocks, the [Lua 5.3 numeric loop helper](src/source/numeric_for.lua) preserves the counter type and converts limits in the direction of the step.
+The [instruction graph](src/bytecode/block.rs) uses a shared set of arithmetic operators. The opcode table maps the reordered Lua 5.3 instructions and keeps integer division, shifts, bitwise operators and unary complement distinct. The [renderer](src/render.rs) uses Lua precedence and associativity to group expressions. When control flow requires basic blocks, the [Lua 5.3 numeric loop helper](src/source/numeric_for.lua) preserves the counter type and converts limits in the direction of the step.
 
 ## Lowering schedule
 

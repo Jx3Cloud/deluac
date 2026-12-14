@@ -2,8 +2,7 @@
 
 use super::write::AssignmentTargets;
 use super::Condition;
-use crate::bytecode::NormalizedPrototype;
-use crate::bytecode::{Capture, Operand};
+use crate::bytecode::{Capture, NormalizedPrototype, Operand, Word};
 use crate::registers::{range, slot, Registers};
 use std::collections::HashSet;
 
@@ -116,11 +115,11 @@ impl ReturnSite {
     self.instructions.clone()
   }
 
-  pub fn instructions<'a>(&self, code: &'a [u32]) -> Option<&'a [u32]> {
+  pub fn instructions<'a>(&self, code: &'a [Word]) -> Option<&'a [Word]> {
     code.get(self.instructions.clone())
   }
 
-  pub fn through<'a>(&self, code: &'a [u32]) -> Option<&'a [u32]> {
+  pub fn through<'a>(&self, code: &'a [Word]) -> Option<&'a [Word]> {
     code.get(..self.instructions.end)
   }
 }

@@ -39,8 +39,9 @@ pub(crate) use nodes::{
 use prototype::entry_method_setup;
 pub(crate) use prototype::{LiftAlternatives, LiftOptions};
 
-use crate::bytecode::NormalizedPrototype;
-use crate::bytecode::{fields, jump_target, Exit, InstructionGraph, Operand, Store};
+use crate::bytecode::{
+  fields, jump_target, Exit, InstructionGraph, NormalizedPrototype, Op, Operand, Store,
+};
 use crate::func::Constant;
 use crate::pass::Transform;
 use crate::registers::Registers;
@@ -268,7 +269,7 @@ impl<'a> Lift<'a> {
       lowering: std::cell::OnceCell::new(),
     }
   }
-  fn ins(&self, pc: usize) -> Option<(usize, usize, usize, usize, usize)> {
+  fn ins(&self, pc: usize) -> Option<crate::bytecode::Fields> {
     Some(fields(*self.f.code.get(pc)?))
   }
   fn tracks_assignment_operands(&self) -> bool {
@@ -290,52 +291,15 @@ impl<'a> Lift<'a> {
     self.first_references.get_or_init(|| {
       let mut constants = vec![usize::MAX; self.f.constants.len()];
       let mut upvalues = vec![usize::MAX; usize::from(self.f.signature.upvalues)];
-      let mut code = self.f.code.iter().copied().enumerate();
-      while let Some((pc, word)) = code.next() {
-        let (op, a, b, c, bx) = fields(word);
-        let mut mark = |index: usize| {
-          if let Some(first) = constants.get_mut(index) {
-            *first = (*first).min(pc);
-          }
+      for (pc, arg) in self.f.code.arguments() {
+        use crate::bytecode::Argument;
+        let entry = match arg {
+          Argument::Constant(index) => constants.get_mut(index),
+          Argument::Upvalue(index) => upvalues.get_mut(index),
+          _ => None,
         };
-        use crate::bytecode::normalize::{GETTABUP, LOADKX, SETTABUP};
-        match op {
-          1 | 5 | 7 => mark(bx),
-          LOADKX => {
-            if let Some((_, index)) = code.next() {
-              mark(index as usize);
-            }
-          }
-          GETTABUP | SETTABUP => {
-            if let Some(first) = upvalues.get_mut(if op == GETTABUP { b } else { a }) {
-              *first = (*first).min(pc);
-            }
-            if op == SETTABUP && b >= 256 {
-              mark(b - 256);
-            }
-            if c >= 256 {
-              mark(c - 256);
-            }
-          }
-          4 | 8 => {
-            // GETUPVAL after a CLOSURE can be the first reference too.
-            if let Some(first) = upvalues.get_mut(b) {
-              *first = (*first).min(pc);
-            }
-          }
-          6 | 11 if c >= 256 => mark(c - 256),
-          _ if matches!(op, 9 | 23..=25) || crate::bytecode::Arithmetic::decode(op).is_some() => {
-            if b >= 256 {
-              mark(b - 256);
-            }
-            if c >= 256 {
-              mark(c - 256);
-            }
-          }
-          34 if c == 0 => {
-            code.next(); // An extended SETLIST block number is data.
-          }
-          _ => {}
+        if let Some(first) = entry {
+          *first = (*first).min(pc);
         }
       }
       FirstReferences {
@@ -357,10 +321,10 @@ impl<'a> Lift<'a> {
       return None;
     }
     let copied_result = |copy: usize| {
-      let (28, base, _, 2, _) = self.ins(copy.checked_sub(1)?)? else {
+      let (Op::Call, base, _, 2, _) = self.ins(copy.checked_sub(1)?)? else {
         return None;
       };
-      let (0, dst, src, ..) = self.ins(copy)? else {
+      let (Op::Move, dst, src, ..) = self.ins(copy)? else {
         return None;
       };
       (base == src && dst < src).then_some((dst, base))
@@ -396,10 +360,10 @@ impl<'a> Lift<'a> {
     table < result
       && result < 256
       && pc >= 4
-      && matches!(self.ins(pc - 4), Some((28, slot, _, 2, _)) if slot == result)
-      && matches!(self.ins(pc - 3), Some((0, dst, src, ..)) if dst == table && src == result)
-      && matches!(self.ins(pc - 2), Some((4 | 5, slot, ..)) if slot == result)
-      && matches!(self.ins(pc - 1), Some((28, slot, 1, 2, _)) if slot == result)
+      && matches!(self.ins(pc - 4), Some((Op::Call, slot, _, 2, _)) if slot == result)
+      && matches!(self.ins(pc - 3), Some((Op::Move, dst, src, ..)) if dst == table && src == result)
+      && matches!(self.ins(pc - 2), Some((Op::GetUpval | Op::GetGlobal, slot, ..)) if slot == result)
+      && matches!(self.ins(pc - 1), Some((Op::Call, slot, 1, 2, _)) if slot == result)
   }
 
   fn retain_field_read_before_next_store(&self, pc: usize, table: usize, result: usize) -> bool {
@@ -409,11 +373,11 @@ impl<'a> Lift<'a> {
     // The next field read allocates above this store's value. Inlining the
     // first read would free its slot and shift the second read down.
     pc.checked_sub(1).is_some_and(|read| {
-      matches!(self.ins(read), Some((6, dst, receiver, key, _))
+      matches!(self.ins(read), Some((Op::GetTable, dst, receiver, key, _))
         if dst == result && receiver < result && key >= 256)
-    }) && matches!(self.ins(pc + 1), Some((6, dst, receiver, key, _))
+    }) && matches!(self.ins(pc + 1), Some((Op::GetTable, dst, receiver, key, _))
       if dst == result + 1 && receiver < result && key >= 256)
-      && matches!(self.ins(pc + 2), Some((9, dst, key, value, _))
+      && matches!(self.ins(pc + 2), Some((Op::SetTable, dst, key, value, _))
         if dst < result && key >= 256 && value == result + 1)
   }
 
@@ -431,14 +395,14 @@ impl<'a> Lift<'a> {
       || key <= table
       || value != key + 1
       || pc < 2
-      || !matches!(self.ins(pc - 2), Some((28, a, _, 2, _)) if a == key)
-      || !matches!(self.ins(pc - 1), Some((6, a, _, _, _)) if a == value)
-      || !matches!(self.ins(pc + 1), Some((5, a, _, _, _)) if a == value)
-      || !matches!(self.ins(pc + 2), Some((6, a, b, _, _)) if a == value && b == value)
+      || !matches!(self.ins(pc - 2), Some((Op::Call, a, _, 2, _)) if a == key)
+      || !matches!(self.ins(pc - 1), Some((Op::GetTable, a, _, _, _)) if a == value)
+      || !matches!(self.ins(pc + 1), Some((Op::GetGlobal, a, _, _, _)) if a == value)
+      || !matches!(self.ins(pc + 2), Some((Op::GetTable, a, b, _, _)) if a == value && b == value)
     {
       return false;
     }
-    if matches!(self.ins(pc + 3), Some((9, a, b, _, _)) if a == table && b == value) {
+    if matches!(self.ins(pc + 3), Some((Op::SetTable, a, b, _, _)) if a == table && b == value) {
       return true;
     }
 
@@ -447,11 +411,11 @@ impl<'a> Lift<'a> {
     let result = value + 1;
     let supplies_result = |at| self.graph.value_destination(at) == Some(result);
     supplies_result(pc + 3)
-      && matches!(self.ins(pc + 4), Some((26, tested, _, _, _)) if tested == result)
-      && matches!(self.ins(pc + 5), Some((22, ..)))
+      && matches!(self.ins(pc + 4), Some((Op::Test, tested, _, _, _)) if tested == result)
+      && matches!(self.ins(pc + 5), Some((Op::Jmp, ..)))
       && self.target(pc + 5) == Some(pc + 7)
       && supplies_result(pc + 6)
-      && matches!(self.ins(pc + 7), Some((9, a, b, c, _)) if a == table && b == value && c == result)
+      && matches!(self.ins(pc + 7), Some((Op::SetTable, a, b, c, _)) if a == table && b == value && c == result)
   }
   fn target(&self, pc: usize) -> Option<usize> {
     jump_target(&self.f.code, pc)
@@ -498,11 +462,11 @@ impl<'a> Lift<'a> {
     // test. The false edge lands on its CLOSE before going around again.
     matches!(
       (self.ins(test), self.ins(latch - 3), self.ins(latch - 1)),
-      (Some((23..=26, ..)), Some((35, exit_base, ..)), Some((35, repeat_base, ..)))
+      (Some((Op::Eq | Op::Lt | Op::Le | Op::Test, ..)), Some((Op::Close, exit_base, ..)), Some((Op::Close, repeat_base, ..)))
         if exit_base == repeat_base
     ) && self.target(test + 1) == Some(latch - 1)
-      && self.ins(test + 1).is_some_and(|ins| ins.0 == 22)
-      && self.ins(latch - 2).is_some_and(|ins| ins.0 == 22)
+      && self.ins(test + 1).is_some_and(|ins| ins.0 == Op::Jmp)
+      && self.ins(latch - 2).is_some_and(|ins| ins.0 == Op::Jmp)
       && self.target(latch - 2) == Some(exit)
   }
   fn iteration_captures(
@@ -551,7 +515,7 @@ impl<'a> Lift<'a> {
     // the visible iterator bindings or just above them when only
     // body locals need closing.
     let exits_loop = |pc| {
-      let Some((35, first, ..)) = self.ins(pc) else {
+      let Some((Op::Close, first, ..)) = self.ins(pc) else {
         return false;
       };
       let iterator_close = self.f.version().closes_on_jump()
@@ -561,7 +525,7 @@ impl<'a> Lift<'a> {
       // The unreachable scope close identifies their original base.
       let local_exit = self.f.version().closes_on_jump()
         && first >= base
-        && matches!(self.ins(pc+2), Some((35, local, ..)) if local==first);
+        && matches!(self.ins(pc+2), Some((Op::Close, local, ..)) if local==first);
       (first == base || iterator_close || local_exit)
         && self
           .plain_jump_target(pc + 1)
@@ -569,7 +533,7 @@ impl<'a> Lift<'a> {
     };
     for (pc, word) in self.f.code.iter().enumerate().take(latch - 1).skip(start) {
       let (op, a, _, _, _) = fields(*word);
-      if op == 35 && !exits_loop(pc) {
+      if op == Op::Close && !exits_loop(pc) {
         native &= !(self.captured_at(pc) & !Registers::below(a));
       }
     }
@@ -620,7 +584,7 @@ impl<'a> Lift<'a> {
     end: usize,
     local_target: impl FnOnce(usize) -> usize,
   ) -> Option<usize> {
-    let (22, ..) = self.ins(jump)? else {
+    let (Op::Jmp, ..) = self.ins(jump)? else {
       return None;
     };
     let target = local_target(self.target(jump)?);
@@ -628,7 +592,7 @@ impl<'a> Lift<'a> {
   }
 
   fn threaded_arm_join(&self, end: usize, loop_exit: Option<usize>) -> Option<usize> {
-    let (22, ..) = self.ins(end)? else {
+    let (Op::Jmp, ..) = self.ins(end)? else {
       return None;
     };
     let target = self.target(end)?;

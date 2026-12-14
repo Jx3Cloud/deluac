@@ -1,11 +1,12 @@
 use super::{Function, LuaVersion};
-use crate::bytecode::{fields, jump_target};
+use crate::bytecode::{decode_words, fields, jump_target, Op, Word};
 
 #[derive(PartialEq, Eq)]
 enum Instruction<'a> {
-  Words(&'a [u32]),
+  Words(&'a [Word]),
   Jump {
-    opcode_and_register: u32,
+    op: Op,
+    register: usize,
     target: usize,
   },
   Boolean {
@@ -24,38 +25,43 @@ impl Function {
       && self.code != other.code
       && self.signature == other.signature
       && self.constants == other.constants
-      && matches!((normalized(self), normalized(other)), (Some(a), Some(b)) if a == b)
+      && match (decode_words(self), decode_words(other)) {
+        (Ok(a), Ok(b)) => {
+          matches!((normalized(self, &a), normalized(other, &b)), (Some(a), Some(b)) if a == b)
+        }
+        _ => false,
+      }
   }
 }
 
 // The parser lowers `value and true or false` through conditional lists.
 // Lua 5.1.4 can jump unconditionally from the literal true. Lua 5.1.5
 // writes true and tests it before joining the false edge.
-pub(crate) fn literal_boolean_tail(code: &[u32], pc: usize) -> Option<(usize, usize)> {
+pub(crate) fn literal_boolean_tail(code: &[Word], pc: usize) -> Option<(usize, usize)> {
   let word = |offset| code.get(pc + offset).copied().map(fields);
   let jump = |from, to| {
-    matches!(word(from), Some((22, 0, ..))) && jump_target(code, pc + from) == Some(pc + to)
+    matches!(word(from), Some((Op::Jmp, 0, ..))) && jump_target(code, pc + from) == Some(pc + to)
   };
   let (result, len) = if jump(1, 3) {
-    let (2, result, 0, 0, _) = word(3)? else {
+    let (Op::LoadBool, result, 0, 0, _) = word(3)? else {
       return None;
     };
     if !jump(2, 6)
       || !jump(4, 7)
-      || !matches!(word(5), Some((2, r, 0, 1, _)) if r == result)
-      || !matches!(word(6), Some((2, r, 1, 0, _)) if r == result)
+      || !matches!(word(5), Some((Op::LoadBool, r, 0, 1, _)) if r == result)
+      || !matches!(word(6), Some((Op::LoadBool, r, 1, 0, _)) if r == result)
     {
       return None;
     }
     (result, 7)
   } else {
-    let (2, result, 1, 0, _) = word(2)? else {
+    let (Op::LoadBool, result, 1, 0, _) = word(2)? else {
       return None;
     };
     if !jump(1, 5)
-      || !matches!(word(3), Some((26, r, 0, 1, _)) if r == result)
+      || !matches!(word(3), Some((Op::Test, r, 0, 1, _)) if r == result)
       || !jump(4, 6)
-      || !matches!(word(5), Some((2, r, 0, 0, _)) if r == result)
+      || !matches!(word(5), Some((Op::LoadBool, r, 0, 0, _)) if r == result)
     {
       return None;
     }
@@ -64,15 +70,15 @@ pub(crate) fn literal_boolean_tail(code: &[u32], pc: usize) -> Option<(usize, us
   Some((result, pc + len))
 }
 
-fn coercion(code: &[u32], pc: usize, stack: usize) -> Option<(Instruction<'_>, usize)> {
+fn coercion(code: &[Word], pc: usize, stack: usize) -> Option<(Instruction<'_>, usize)> {
   let (input, result, inverted, len) = match fields(code[pc]) {
-    (19, dst, src, 0, _) => {
+    (Op::Not, dst, src, 0, _) => {
       let doubled = code
         .get(pc + 1)
-        .is_some_and(|word| matches!(fields(*word), (19, a, b, 0, _) if a == dst && b == dst));
+        .is_some_and(|word| matches!(fields(*word), (Op::Not, a, b, 0, _) if a == dst && b == dst));
       (src, dst, !doubled, 1 + usize::from(doubled))
     }
-    (26, input, 0, sense @ 0..=1, _) => {
+    (Op::Test, input, 0, sense @ 0..=1, _) => {
       let (result, end) = literal_boolean_tail(code, pc)?;
       (input, result, sense != 0, end - pc)
     }
@@ -88,8 +94,7 @@ fn coercion(code: &[u32], pc: usize, stack: usize) -> Option<(Instruction<'_>, u
   ))
 }
 
-fn normalized(f: &Function) -> Option<Vec<Instruction<'_>>> {
-  let code = &f.code;
+fn normalized<'a>(f: &Function, code: &'a [Word]) -> Option<Vec<Instruction<'a>>> {
   let mut instructions = Vec::new();
   let mut starts = vec![None; code.len()];
   let mut skips = Vec::new();
@@ -103,23 +108,25 @@ fn normalized(f: &Function) -> Option<Vec<Instruction<'_>>> {
       pc += words;
       continue;
     }
-    let (op, _, _, c, bx) = fields(code[pc]);
+    let (op, register, _, c, bx) = fields(code[pc]);
     let words = match op {
-      34 if c == 0 => 2,
-      36 => 1 + usize::from(f.children.get(bx)?.signature[0]),
-      0..=37 => 1,
-      _ => return None,
+      Op::SetList if c == 0 => 2,
+      Op::Closure => 1 + usize::from(f.children.get(bx)?.signature[0]),
+      _ => 1,
     };
-    let instruction = if matches!(op, 22 | 31 | 32) {
+    let instruction = if matches!(op, Op::Jmp | Op::ForLoop | Op::ForPrep) {
       Instruction::Jump {
-        opcode_and_register: code[pc] & 0x3fff,
+        op,
+        register,
         target: jump_target(code, pc)?,
       }
     } else {
-      if matches!(op, 23..=27 | 33) && code.get(pc + 1).is_none_or(|word| word & 63 != 22) {
+      if (op.is_test() || op == Op::TForLoop)
+        && code.get(pc + 1).is_none_or(|word| word.op != Op::Jmp)
+      {
         return None;
       }
-      if matches!(op, 23..=27 | 33) || op == 2 && c != 0 {
+      if (op.is_test() || op == Op::TForLoop) || op == Op::LoadBool && c != 0 {
         skips.push((pc + 2, instructions.len() + 2));
       }
       Instruction::Words(code.get(pc..pc + words)?)

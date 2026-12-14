@@ -10,7 +10,7 @@ use super::{
   has_free_break, negate, regs, retained_repeat_test_base, Condition, ConditionalScope, Expr,
   IterationCaptures, Lift, OptimizationLevel, Stmt,
 };
-use crate::bytecode::Operation;
+use crate::bytecode::{Op, Operation};
 
 use crate::pass::Transform;
 use crate::registers::{range, Registers};
@@ -163,7 +163,7 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip
       || self.all_captures & slots == Registers::EMPTY
       || (self.live_at(end) | self.captured_at(head)) & slots != Registers::EMPTY
-      || !matches!(self.ins(call), Some((28, callee, _, 4, _)) if callee == base)
+      || !matches!(self.ins(call), Some((Op::Call, callee, _, 4, _)) if callee == base)
       || self.has_external_entry(call, head + 1)
       || body
         .iter()

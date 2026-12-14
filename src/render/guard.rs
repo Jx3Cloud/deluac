@@ -4,8 +4,7 @@ use super::{
   branch_arms, comparison_opcode, fallback, first_call_slot, fits_expression, logical_terms,
   operand, register_or_constant, BranchArm, LayoutChoice, Materialization,
 };
-use crate::bytecode::fields;
-use crate::bytecode::jump_target;
+use crate::bytecode::{fields, jump_target, Op, Word};
 use crate::ir::{binary, invert_guard, Expr, Node, Stmt, UnaryOp};
 use crate::registers::{slot, Registers};
 use std::ops::Range;
@@ -19,7 +18,7 @@ pub(super) fn guarded_negation<'a>(
   operator: &'static str,
   terms: &[&'a Expr],
   dst: usize,
-  code: &[u32],
+  code: &[Word],
 ) -> Option<GuardedNegation<'a>> {
   fn replace_first_operand(value: &Expr, scratch: usize) -> Option<(&Expr, usize, Expr)> {
     match value {
@@ -52,11 +51,11 @@ pub(super) fn guarded_negation<'a>(
     .windows(5)
     .enumerate()
     .any(|(pc, words)| {
-      matches!(fields(words[0]), (26, reg, 0, sense, _) if reg == dst && sense == skip_on_truthy)
-        && words[1] & 63 == 22
-        && matches!(fields(words[2]), (19, reg, source, 0, _) if reg == scratch && source == input)
-        && matches!(fields(words[3]), (26, reg, ..) if reg == scratch)
-        && words[4] & 63 == 22
+      matches!(fields(words[0]), (Op::Test, reg, 0, sense, _) if reg == dst && sense == skip_on_truthy)
+        && words[1].op == Op::Jmp
+        && matches!(fields(words[2]), (Op::Not, reg, source, 0, _) if reg == scratch && source == input)
+        && matches!(fields(words[3]), (Op::Test, reg, ..) if reg == scratch)
+        && words[4].op == Op::Jmp
         && matches!((jump_target(code, pc + 1), jump_target(code, pc + 4)), (Some(exit), Some(branch))
           if (pc + 5..=exit).contains(&branch) && exit <= code.len())
     })
@@ -177,7 +176,7 @@ pub(super) fn terminal_break_arm(tail: &[Stmt]) -> Option<(Expr, &[Stmt], &[Stmt
     .then_some((condition, continuation, exit))
 }
 
-fn guard_operand_write(code: &[u32], slot: usize, value: &Expr) -> bool {
+fn guard_operand_write(code: &[Word], slot: usize, value: &Expr) -> bool {
   // Scan back over straight-line instructions that can prepare an operand.
   let write = code
     .iter()
@@ -185,17 +184,19 @@ fn guard_operand_write(code: &[u32], slot: usize, value: &Expr) -> bool {
     .copied()
     .map(fields)
     .take_while(|(op, _, _, c, _)| {
-      matches!(op, 0..=6 | 11) || crate::bytecode::is_operator(*op) || *op == 28 && *c == 2
+      op.is_plain_load() || op.is_operator() || *op == Op::Call && *c == 2
     })
     .find(|(_, a, ..)| *a == slot);
   match (write, value) {
-    (Some((4, _, b, ..)), Expr::Up(up)) => b == *up,
-    (Some((5, _, _, _, k)), Expr::Global(global)) => k == *global,
-    (Some((6, _, b, c, _)), Expr::Field(table, key)) => {
+    (Some((Op::GetUpval, _, b, ..)), Expr::Up(up)) => b == *up,
+    (Some((Op::GetGlobal, _, _, _, k)), Expr::Global(global)) => k == *global,
+    (Some((Op::GetTable, _, b, c, _)), Expr::Field(table, key)) => {
       register_or_constant(table).is_none_or(|rk| rk == b)
         && register_or_constant(key).is_none_or(|rk| rk == c)
     }
-    (Some((28, _, _, 2, _)), Expr::Call(_, _, base) | Expr::Method(_, _, _, base)) => *base == slot,
+    (Some((Op::Call, _, _, 2, _)), Expr::Call(_, _, base) | Expr::Method(_, _, _, base)) => {
+      *base == slot
+    }
     _ => false,
   }
 }
@@ -204,7 +205,7 @@ pub(super) struct Operand<'a> {
   test: &'a Expr,
   initializer: &'a Expr,
   compare_with: Option<&'a Expr>,
-  opcode: usize,
+  opcode: Op,
   use_c: bool,
   right_operand: bool,
 }
@@ -234,8 +235,8 @@ impl<'a> Operand<'a> {
           Some(other.as_ref()),
         )
       }
-      Unary(UnaryOp::Not, value) if !right_operand => (value.as_ref(), 26, false, None),
-      value if !right_operand => (value, 26, false, None),
+      Unary(UnaryOp::Not, value) if !right_operand => (value.as_ref(), Op::Test, false, None),
+      value if !right_operand => (value, Op::Test, false, None),
       _ => return None,
     };
     matches!(
@@ -252,10 +253,10 @@ impl<'a> Operand<'a> {
     })
   }
 
-  fn slot_at(&self, code: &[u32], setup: &Range<usize>) -> Option<usize> {
+  fn slot_at(&self, code: &[Word], setup: &Range<usize>) -> Option<usize> {
     let pc = setup.end;
     let (op, a, b, c, _) = fields(*code.get(pc)?);
-    if op != self.opcode || code.get(pc + 1)? & 63 != 22 {
+    if op != self.opcode || code.get(pc + 1)?.op != Op::Jmp {
       return None;
     }
     let dst = if let Some(other) = self.compare_with {

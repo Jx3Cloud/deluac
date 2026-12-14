@@ -1,7 +1,7 @@
 //! Keep call operands together when a closure in another scope reuses their slots.
 
 use super::CallFrameInput;
-use crate::bytecode::{Arity, Operand, Operation, RegisterValue, Test, Values};
+use crate::bytecode::{Arity, Op, Operand, Operation, RegisterValue, Test, Values};
 use crate::ir::{origins::OperandGroup, Expr, Lift};
 use crate::pass::Plan;
 use crate::registers::{range, Registers};
@@ -38,15 +38,15 @@ impl Plan<&CallFrameInput<'_, '_>> for PlanCapturedCallFrame {
     let concatenates_result = results == 1 && call_starts_concatenation(lift, continuation, callee);
     let feeds_field = results == 1
       && arguments == 0
-      && matches!(lift.ins(continuation), Some((6, into, table, key, _))
+      && matches!(lift.ins(continuation), Some((Op::GetTable, into, table, key, _))
         if into == callee + 1 && table == callee && key >= 256)
       && matches!(instruction.pc.checked_sub(1).and_then(|pc| lift.ins(pc)),
-        Some((4 | 5, into, ..)) if into == callee);
+        Some((Op::GetUpval | Op::GetGlobal, into, ..)) if into == callee);
     let returns_after_truth_test = results == 1
-      && matches!(lift.ins(continuation), Some((26, tested, ..)) if tested == callee)
-      && matches!(lift.ins(continuation + 2), Some((30, _, 1, ..)))
+      && matches!(lift.ins(continuation), Some((Op::Test, tested, ..)) if tested == callee)
+      && matches!(lift.ins(continuation + 2), Some((Op::Return, _, 1, ..)))
       && lift.plain_jump_target(continuation + 1).is_some_and(
-        |target| matches!(lift.ins(target), Some((4 | 5, into, ..)) if into == callee),
+        |target| matches!(lift.ins(target), Some((Op::GetUpval | Op::GetGlobal, into, ..)) if into == callee),
       );
     let reuses_closed_slot = results == 0 && future_capture == Registers::EMPTY;
     let require_argument_capture = if results == 1 {
@@ -116,7 +116,7 @@ impl Plan<&CallFrameInput<'_, '_>> for PlanCapturedCallFrame {
     let origin = input.origins.operand_at(start)?;
     if lift.has_external_entry(origin.instruction, continuation)
       || reuses_closed_slot
-        && !matches!(lift.ins(origin.instruction), Some((4 | 5, into, ..)) if into == callee)
+        && !matches!(lift.ins(origin.instruction), Some((Op::GetUpval | Op::GetGlobal, into, ..)) if into == callee)
     {
       return None;
     }
@@ -140,15 +140,15 @@ fn prepares_field_comparison_call(
     return false;
   };
   arguments >= 2
-    && matches!(lift.ins(start), Some((4 | 5, into, ..)) if into == callee)
-    && matches!(lift.ins(start + 1), Some((6, into, receiver, key, _))
+    && matches!(lift.ins(start), Some((Op::GetUpval | Op::GetGlobal, into, ..)) if into == callee)
+    && matches!(lift.ins(start + 1), Some((Op::GetTable, into, receiver, key, _))
       if into == callee && receiver == callee && key >= 256)
-    && matches!(lift.ins(start + 2), Some((0, into, source, ..))
+    && matches!(lift.ins(start + 2), Some((Op::Move, into, source, ..))
       if into == callee + 1 && source < callee)
     && (start + 3..call).enumerate().all(|(offset, pc)| {
       let argument = callee + 2 + offset;
-      matches!(lift.ins(pc), Some((1, into, ..)) if into == argument)
-        || matches!(lift.ins(pc), Some((0, into, source, ..))
+      matches!(lift.ins(pc), Some((Op::LoadK, into, ..)) if into == argument)
+        || matches!(lift.ins(pc), Some((Op::Move, into, source, ..))
           if into == argument && source < callee)
     })
 }
@@ -163,27 +163,27 @@ fn discarded_call_before_receiver_chain(
   let Some(start) = call.checked_sub(2 + arguments) else {
     return false;
   };
-  let new_receiver = matches!(lift.ins(next),Some((4 | 5, out,..)) if out==base)
-    && matches!(lift.ins(next+1),Some((11, out, receiver,..)) if out==base && receiver==base);
-  let exit = next + usize::from(matches!(lift.ins(next), Some((35, ..))));
-  let terminal = lift
-    .plain_jump_target(exit)
-    .is_some_and(|target| target > exit && matches!(lift.ins(target), Some((30, _, 1, ..))));
+  let new_receiver = matches!(lift.ins(next),Some((Op::GetUpval | Op::GetGlobal, out,..)) if out==base)
+    && matches!(lift.ins(next+1),Some((Op::Method, out, receiver,..)) if out==base && receiver==base);
+  let exit = next + usize::from(matches!(lift.ins(next), Some((Op::Close, ..))));
+  let terminal = lift.plain_jump_target(exit).is_some_and(|target| {
+    target > exit && matches!(lift.ins(target), Some((Op::Return, _, 1, ..)))
+  });
   (new_receiver || terminal)
-    && matches!(lift.ins(start),Some((4 | 5, out,..)) if out==base)
-    && matches!(lift.ins(start+1),Some((6, out, receiver, key,_)) if out==base && receiver==base && key>=256)
+    && matches!(lift.ins(start),Some((Op::GetUpval | Op::GetGlobal, out,..)) if out==base)
+    && matches!(lift.ins(start+1),Some((Op::GetTable, out, receiver, key,_)) if out==base && receiver==base && key>=256)
     && (start + 2..call).enumerate().all(|(offset, pc)| {
       let slot = base + 1 + offset;
-      matches!(lift.ins(pc),Some((1 | 4 | 5, out,..)) if out==slot)
-        || matches!(lift.ins(pc),Some((0,out,from,..)) if out==slot && from<base)
+      matches!(lift.ins(pc),Some((Op::LoadK | Op::GetUpval | Op::GetGlobal, out,..)) if out==slot)
+        || matches!(lift.ins(pc),Some((Op::Move,out,from,..)) if out==slot && from<base)
     })
 }
 
 fn call_starts_concatenation(lift: &Lift<'_>, next: usize, callee: usize) -> bool {
-  matches!(lift.ins(next), Some((4 | 5, into, ..)) if into == callee + 1)
-    && matches!(lift.ins(next + 1), Some((6, into, table, key, _))
+  matches!(lift.ins(next), Some((Op::GetUpval | Op::GetGlobal, into, ..)) if into == callee + 1)
+    && matches!(lift.ins(next + 1), Some((Op::GetTable, into, table, key, _))
       if into == callee + 1 && table == into && key >= 256)
-    && matches!(lift.ins(next + 2), Some((21, into, first, last, _))
+    && matches!(lift.ins(next + 2), Some((Op::Concat, into, first, last, _))
       if into == callee && first == callee && last == callee + 1)
 }
 
@@ -194,11 +194,12 @@ fn discarded_call_before_guard_or_exit(
   callee: usize,
   arguments: usize,
 ) -> bool {
-  let returns = matches!(lift.ins(next), Some((30, _, 1, ..)))
-    || lift
-      .plain_jump_target(next)
-      .is_some_and(|target| target > next && matches!(lift.ins(target), Some((30, _, 1, ..))));
-  let reloads_callee = matches!(lift.ins(next), Some((4 | 5, into, ..)) if into == callee);
+  let returns = matches!(lift.ins(next), Some((Op::Return, _, 1, ..)))
+    || lift.plain_jump_target(next).is_some_and(|target| {
+      target > next && matches!(lift.ins(target), Some((Op::Return, _, 1, ..)))
+    });
+  let reloads_callee =
+    matches!(lift.ins(next), Some((Op::GetUpval | Op::GetGlobal, into, ..)) if into == callee);
   if arguments == 0 {
     return returns
       || reloads_callee
@@ -210,16 +211,18 @@ fn discarded_call_before_guard_or_exit(
     return false;
   };
   // Arguments copied from lower bindings or constants have no nested frame.
-  matches!(lift.ins(start), Some((5, into, ..)) if into == callee)
+  matches!(lift.ins(start), Some((Op::GetGlobal, into, ..)) if into == callee)
     && (start + 1..call).enumerate().all(|(offset, pc)| {
       let argument = callee + 1 + offset;
-      matches!(lift.ins(pc), Some((0, into, from, ..)) if into == argument && from < callee)
-        || matches!(lift.ins(pc), Some((1, into, ..)) if into == argument)
+      matches!(lift.ins(pc), Some((Op::Move, into, from, ..)) if into == argument && from < callee)
+        || matches!(lift.ins(pc), Some((Op::LoadK, into, ..)) if into == argument)
     })
     && (returns
       || reloads_callee
-        && matches!(lift.ins(next + 1), Some((6, into, table, ..))
+        && matches!(lift.ins(next + 1), Some((Op::GetTable, into, table, ..))
           if into == callee && table == callee)
-        && matches!(lift.ins(next + 2), Some((23..=26, ..)))
+        && lift
+          .ins(next + 2)
+          .is_some_and(|(op, ..)| op.is_plain_test())
         && lift.plain_jump_target(next + 3).is_some())
 }

@@ -4,7 +4,7 @@ mod allocation;
 mod iteration_scopes;
 
 use super::{block, branch_arms, LayoutChoice, RegisterFrame};
-use crate::bytecode::fields;
+use crate::bytecode::{fields, Op, Word};
 use crate::ir::ReturnSite;
 use crate::ir::{Expr, LocalScopeEnd, Node, Stmt};
 use crate::pass::Plan;
@@ -949,7 +949,7 @@ fn iteration_body(stmt: &Stmt) -> Option<(&[Stmt], Registers)> {
 pub(super) fn while_assignment<'a>(
   stmt: &'a Stmt,
   register: usize,
-  code: &[u32],
+  code: &[Word],
 ) -> Option<(&'a Expr, &'a [Stmt])> {
   let Stmt::While(setup, condition, body, None) = stmt else {
     return None;
@@ -977,8 +977,8 @@ pub(super) fn while_assignment<'a>(
   // The call produces a result above the tested local, then assigns
   // back to it. A new iteration local would use the lower call base.
   let &[call, copy] = to.instructions(code)?.last_chunk()?;
-  (matches!(fields(call), (28, base, _, 2, _) if base == register + 1)
-    && matches!(fields(copy), (0, dst, src, ..) if dst == register && src == register + 1))
+  (matches!(fields(call), (Op::Call, base, _, 2, _) if base == register + 1)
+    && matches!(fields(copy), (Op::Move, dst, src, ..) if dst == register && src == register + 1))
   .then_some((condition, body))
 }
 

@@ -1,6 +1,6 @@
 //! Keep arithmetic operands whose slots were reserved by an earlier statement.
 
-use crate::bytecode::{Arity, BlockInstruction, Exit, Operand, Operation, RegisterValue};
+use crate::bytecode::{Arity, BlockInstruction, Exit, Op, Operand, Operation, RegisterValue};
 use crate::ir::frames::AnalyzeFrameFrontier;
 use crate::ir::Lift;
 use crate::pass::Analyze;
@@ -49,9 +49,9 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeArithmeticOperandBinding {
     // place. Inlining it into arithmetic would require a TESTSET.
     if operand > target
       && self.pc >= self.start + 3
-      && matches!(lift.ins(self.pc - 3), Some((26, reg, ..)) if reg == operand)
+      && matches!(lift.ins(self.pc - 3), Some((Op::Test, reg, ..)) if reg == operand)
       && lift.plain_jump_target(self.pc - 2) == Some(self.pc)
-      && matches!(lift.ins(self.pc - 1), Some((0, dst, src, ..)) if dst == operand && src > dst)
+      && matches!(lift.ins(self.pc - 1), Some((Op::Move, dst, src, ..)) if dst == operand && src > dst)
     {
       return true;
     }

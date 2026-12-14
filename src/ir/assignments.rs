@@ -10,7 +10,7 @@ pub(crate) use window::AssignmentWindowRecovery;
 
 use super::origins::{OperandGroup, StatementOrigins};
 use super::{regs, Expr, Lift, LocalScopeEnd, OptimizationLevel, Stmt};
-use crate::bytecode::{Operation, RegisterValue};
+use crate::bytecode::{Op, Operation, RegisterValue};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, slot, Registers};
 use std::ops::RangeInclusive;
@@ -278,7 +278,7 @@ impl Analyze<usize> for AnalyzeAssignmentFrame<'_, '_> {
           .assignment_reuse_base(following, end, true)
           .or_else(|| lift.prepared_assignment_base(following, end))
           .or_else(|| match lift.ins(following)? {
-            (36, base, ..) => Some(base),
+            (Op::Closure, base, ..) => Some(base),
             _ => None,
           })
       })
@@ -309,22 +309,22 @@ impl Lift<'_> {
   fn field_initializer_after_assignment(&self, start: usize, end: usize) -> Option<usize> {
     let (op, base, table, key, _) = self.ins(start)?;
     let next = match op {
-      6 if table < base && (key < base || key >= 256) => start + 1,
-      crate::bytecode::normalize::GETTABUP if key < base || key >= 256 => start + 1,
-      4 | 5 => {
-        let indexed_upvalue = op == 4
-          && matches!(self.ins(start + 1), Some((4, into, ..)) if into == base + 1)
-          && matches!(self.ins(start + 2), Some((6, into, receiver, key, _))
+      Op::GetTable if table < base && (key < base || key >= 256) => start + 1,
+      Op::GetTabUp if key < base || key >= 256 => start + 1,
+      Op::GetUpval | Op::GetGlobal => {
+        let indexed_upvalue = op == Op::GetUpval
+          && matches!(self.ins(start + 1), Some((Op::GetUpval, into, ..)) if into == base + 1)
+          && matches!(self.ins(start + 2), Some((Op::GetTable, into, receiver, key, _))
             if into == base + 1 && receiver == into && key >= 256);
-        let indexed_global = op == 5
-          && matches!(self.ins(start + 1), Some((6, into, receiver, key, _))
+        let indexed_global = op == Op::GetGlobal
+          && matches!(self.ins(start + 1), Some((Op::GetTable, into, receiver, key, _))
             if into == base && receiver == base && key >= 256)
-          && matches!(self.ins(start + 2), Some((6, into, receiver, key, _))
+          && matches!(self.ins(start + 2), Some((Op::GetTable, into, receiver, key, _))
             if into == base + 1 && receiver < base && key >= 256);
         // The receiver and its computed key occupy adjacent slots.
         // The lookup initializes the local in the first slot.
         if !(indexed_upvalue || indexed_global)
-          || !matches!(self.ins(start + 3), Some((6, into, receiver, key, _))
+          || !matches!(self.ins(start + 3), Some((Op::GetTable, into, receiver, key, _))
             if into == base && receiver == base && key == base + 1)
           || self.has_external_entry(start, start + 4)
         {
@@ -356,7 +356,7 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip || pc + 2 >= end {
       return None;
     }
-    let (0, dst, base, ..) = self.ins(pc)? else {
+    let (Op::Move, dst, base, ..) = self.ins(pc)? else {
       return None;
     };
     let start = pc.checked_sub(1)?;
@@ -365,9 +365,9 @@ impl Lift<'_> {
     // Its allocation can be just beyond the current region.
     let limit = self.f.code.len().min(following + 32);
     if dst + 2 >= base
-      || !matches!(self.ins(start), Some((20, result, input, ..)) if result == base && input < base)
-      || !matches!(self.ins(pc + 1), Some((1, local, ..)) if local == dst + 1)
-      || !matches!(self.ins(pc + 2), Some((1, local, ..)) if local == dst + 2)
+      || !matches!(self.ins(start), Some((Op::Len, result, input, ..)) if result == base && input < base)
+      || !matches!(self.ins(pc + 1), Some((Op::LoadK, local, ..)) if local == dst + 1)
+      || !matches!(self.ins(pc + 2), Some((Op::LoadK, local, ..)) if local == dst + 2)
       || self.assignment_reuse_base(following, limit, false) != Some(base)
       || (self.live_at(pc + 1) | self.captured_at(pc)).contains(base)
       || self.has_external_entry(start, pc + 1)
@@ -577,45 +577,48 @@ impl Lift<'_> {
     end: usize,
     include_field_receiver: bool,
   ) -> Option<usize> {
-    use crate::bytecode::normalize::{GETTABUP, SETTABUP};
     let (op, base, b, c, _) = self.ins(pc)?;
     match op {
       // A read-modify-write on a captured field uses the same temporary
       // for the lookup, arithmetic, and final store. Its key stays live.
-      GETTABUP
+      Op::GetTabUp
         if pc + 2 < end
           && matches!(self.graph.arithmetic(pc + 1), Some((dst, src, _)) if dst == base && src == base)
-          && matches!(self.ins(pc + 2), Some((SETTABUP, table, key, src, _))
+          && matches!(self.ins(pc + 2), Some((Op::SetTabUp, table, key, src, _))
           if table == b && key == c && src == base) =>
       {
         Some(base)
       }
-      10 | 11 => Some(base),
-      1..=3 if op != 2 || c == 0 => {
+      Op::NewTable | Op::Method => Some(base),
+      Op::LoadK | Op::LoadBool | Op::LoadNil if op != Op::LoadBool || c == 0 => {
         // A following return can consume a single literal from this slot.
-        matches!(self.ins(pc + 1), Some((30, returned, 2, ..)) if returned == base).then_some(base)
+        matches!(self.ins(pc + 1), Some((Op::Return, returned, 2, ..)) if returned == base)
+          .then_some(base)
       }
-      0 | 4..=6 => {
+      Op::Move | Op::GetUpval | Op::GetGlobal | Op::GetTable => {
         // A load can also assign to a local directly. Look for a consumer
         // that uses the loaded slot as the base of its operand frame.
         for at in pc + 1..end {
           match self.ins(at)? {
-            (28 | 29, callee, ..) if callee == base => return Some(base),
-            (30, returned, count, ..) if returned == base && count > 2 => return Some(base),
-            (9, receiver, ..) if receiver == base => {
+            (Op::Call | Op::TailCall, callee, ..) if callee == base => return Some(base),
+            (Op::Return, returned, count, ..) if returned == base && count > 2 => {
+              return Some(base)
+            }
+            (Op::SetTable, receiver, ..) if receiver == base => {
               // The receiver's slot is temporary if the expression after
               // this store starts its own operand frame at the same base.
               return (include_field_receiver
                 || self.prepared_value_base(at + 1, end) == Some(base))
               .then_some(base);
             }
-            (6 | 11, dst, receiver, ..) if dst == base && receiver == base => {}
-            (op, dst, ..)
+            (Op::GetTable | Op::Method, dst, receiver, ..) if dst == base && receiver == base => {}
+            (op, dst, _, skip, _)
               if dst > base
-                && (matches!(op, 0 | 1 | 3..=6 | 10 | 11 | 28)
-                  || crate::bytecode::is_operator(op)) => {}
-            (2, dst, _, 0, _) if dst > base => {}
-            (23..=27 | 37, ..) => {
+                && (op.is_plain_load()
+                  || op.is_operator()
+                  || matches!(op, Op::NewTable | Op::Call))
+                && (op != Op::LoadBool || skip == 0) => {}
+            (Op::Eq | Op::Lt | Op::Le | Op::Test | Op::TestSet | Op::Vararg, ..) => {
               return AnalyzeCallContinuation {
                 start: pc,
                 base,
@@ -623,7 +626,7 @@ impl Lift<'_> {
               }
               .analyze((self, at));
             }
-            (9, table, ..) | (34, table, _, 1.., _) if table > base => {}
+            (Op::SetTable, table, ..) | (Op::SetList, table, _, 1.., _) if table > base => {}
             _ => break,
           }
         }
@@ -641,12 +644,12 @@ impl Lift<'_> {
       return (join < end
         && join > pc + 2
         && test.copy.source < base
-        && matches!(self.ins(join), Some((9, table, key, value, _))
+        && matches!(self.ins(join), Some((Op::SetTable, table, key, value, _))
           if table < base && (key < base || key >= 256) && value == base))
       .then_some(base);
     }
     let (op, tested, left, right, _) = self.ins(pc)?;
-    if !matches!(op, 23..=26) || self.ins(pc + 1)?.0 != 22 {
+    if !op.is_plain_test() || self.ins(pc + 1)?.0 != Op::Jmp {
       return None;
     }
     let start = pc + 2;
@@ -661,7 +664,7 @@ impl Lift<'_> {
       .or_else(|| self.prepared_assignment_base(start, stop))
       .or_else(|| self.literal_choice_base(pc, start, stop))?;
     let existing = |operand| operand < base || operand >= 256;
-    (if op == 26 {
+    (if op == Op::Test {
       tested < base
     } else {
       existing(left) && existing(right)
@@ -671,7 +674,7 @@ impl Lift<'_> {
   pub(super) fn nil_store_reuses_top_slot(&self, pc: usize, end: usize, last: usize) -> bool {
     let following = pc + 2;
     if following >= end
-      || !matches!(self.ins(pc + 1), Some((7 | 8, source, ..)) if source == last)
+      || !matches!(self.ins(pc + 1), Some((Op::SetGlobal | Op::SetUpval, source, ..)) if source == last)
       || self.captured_at(pc).contains(last)
       || self.live_at(following).contains(last)
       || self.has_external_entry(pc, following + 1)
@@ -688,8 +691,11 @@ impl Lift<'_> {
       let Some((op, slot, rhs, skip, _)) = self.ins(next) else {
         break;
       };
-      let scalar = slot == last && (op == 1 || op == 2 && skip == 0 || op == 3 && rhs == last);
-      if !scalar || !matches!(self.ins(next + 1), Some((7 | 8, source, ..)) if source == last) {
+      let scalar = slot == last
+        && (op == Op::LoadK || op == Op::LoadBool && skip == 0 || op == Op::LoadNil && rhs == last);
+      if !scalar
+        || !matches!(self.ins(next + 1), Some((Op::SetGlobal | Op::SetUpval, source, ..)) if source == last)
+      {
         break;
       }
       next += 2;
@@ -701,9 +707,9 @@ impl Lift<'_> {
   }
   fn terminal_assignment_base(&self, pc: usize, next: usize, end: usize) -> Option<usize> {
     let base = match self.ins(pc)? {
-      (0, dst, source, ..) if dst < source => source,
-      (9 | crate::bytecode::normalize::SETTABUP, _, _, source, _) if source < 256 => source,
-      (7 | 8, source, ..) => source,
+      (Op::Move, dst, source, ..) if dst < source => source,
+      (Op::SetTable | Op::SetTabUp, _, _, source, _) if source < 256 => source,
+      (Op::SetGlobal | Op::SetUpval, source, ..) => source,
       _ => return None,
     };
     let existing = |operand| operand < base || operand >= 256;
@@ -711,22 +717,24 @@ impl Lift<'_> {
       return Some(base);
     }
     match self.ins(next)? {
-      (30, _, 1, ..) => Some(base),
-      (30, returned, 2, ..) if returned < base => Some(base),
+      (Op::Return, _, 1, ..) => Some(base),
+      (Op::Return, returned, 2, ..) if returned < base => Some(base),
       // An edge leaving a block may consume no temporary registers. The
       // staged source of the final store supplies a candidate in this case.
-      (22, ..) if self.target(next)? >= end => Some(base),
-      (23..=25, _, left, right, _) if existing(left) && existing(right) => Some(base),
-      (26, tested, ..) if tested < base => Some(base),
+      (Op::Jmp, ..) if self.target(next)? >= end => Some(base),
+      (Op::Eq | Op::Lt | Op::Le, _, left, right, _) if existing(left) && existing(right) => {
+        Some(base)
+      }
+      (Op::Test, tested, ..) if tested < base => Some(base),
       // A final field read can assign to an older local after two
       // staged arithmetic results are stored in reverse order.
-      (6, dst, receiver, key, _)
+      (Op::GetTable, dst, receiver, key, _)
         if dst < base
           && receiver < base
           && existing(key)
           && next + 1 == end
           && pc >= 2
-          && matches!(self.ins(pc - 1), Some((9, _, _, high, _)) if high == base + 1)
+          && matches!(self.ins(pc - 1), Some((Op::SetTable, _, _, high, _)) if high == base + 1)
           && self
             .graph
             .arithmetic(pc - 2)
@@ -734,8 +742,8 @@ impl Lift<'_> {
       {
         Some(base)
       }
-      (31 | 33 | 35, ..) => Some(base),
-      (1 | 3, dst, ..) if dst == base => Some(base),
+      (Op::ForLoop | Op::TForLoop | Op::Close, ..) => Some(base),
+      (Op::LoadK | Op::LoadNil, dst, ..) if dst == base => Some(base),
       _ => None,
     }
   }
@@ -774,7 +782,7 @@ impl Lift<'_> {
     let next = pc + 1;
     if next >= end
       || !matches!(self.ins(next),
-        Some((4..=6 | 10 | 11, allocation, ..)) if allocation <= *base
+        Some((Op::GetUpval | Op::GetGlobal | Op::GetTable | Op::NewTable | Op::Method, allocation, ..)) if allocation <= *base
       )
       || (self.live_at(next) | self.captured_at(pc)) & range(*base, last + 1) != Registers::EMPTY
     {
@@ -784,7 +792,13 @@ impl Lift<'_> {
     for (offset, producer) in body[previous..].iter().enumerate() {
       let register = *base + offset;
       let (op, a, b, c, _) = self.ins(first + offset)?;
-      if a != register || !(matches!(op, 0 | 1 | 4..=6) || op == 2 && c == 0 || op == 3 && a == b) {
+      if a != register
+        || !(matches!(
+          op,
+          Op::Move | Op::LoadK | Op::GetUpval | Op::GetGlobal | Op::GetTable
+        ) || op == Op::LoadBool && c == 0
+          || op == Op::LoadNil && a == b)
+      {
         return None;
       }
       let Stmt::Set(lhs, rhs) = producer else {
@@ -824,7 +838,7 @@ impl Lift<'_> {
     let frame = !Registers::below(*receiver);
     if *receiver + 1 != base
       || pc + 1 >= end
-      || !matches!(self.ins(pc.checked_sub(1)?), Some((28, call, _, 1, _)) if call == base + 1)
+      || !matches!(self.ins(pc.checked_sub(1)?), Some((Op::Call, call, _, 1, _)) if call == base + 1)
       || self.assignment_reuse_base(pc + 1, end, false) != Some(*receiver)
       || (self.live_at(pc + 1) | captured) & frame != Registers::EMPTY
     {
@@ -836,7 +850,7 @@ impl Lift<'_> {
     let start = table.checked_sub(1)?;
     let first = (pc.saturating_sub(32)..pc)
       .rev()
-      .find(|&at| matches!(self.ins(at), Some((10, dst, ..)) if dst == base))?
+      .find(|&at| matches!(self.ins(at), Some((Op::NewTable, dst, ..)) if dst == base))?
       .checked_sub(1)?;
     let [Stmt::Set(to, from), setup @ .., Stmt::Call {
       base: call,
@@ -850,7 +864,7 @@ impl Lift<'_> {
     };
     if dst != receiver
       || *call != base + 1
-      || !matches!(self.ins(first), Some((5, dst, _, _, bx)) if dst == *receiver && bx == *name)
+      || !matches!(self.ins(first), Some((Op::GetGlobal, dst, _, _, bx)) if dst == *receiver && bx == *name)
       || self.has_external_entry(first, pc + 1)
     {
       return None;

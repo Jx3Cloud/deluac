@@ -8,7 +8,7 @@ mod stores;
 
 use super::{lowering::RegionBounds, Lift};
 use crate::bytecode::{
-  Arity, BlockInstruction, Capture, Exit, Operand, Operation, RegisterValue, Store, Values,
+  Arity, BlockInstruction, Capture, Exit, Op, Operand, Operation, RegisterValue, Store, Values,
 };
 use crate::pass::Analyze;
 use crate::registers::{range, Registers};
@@ -203,11 +203,11 @@ fn nil_frame_before_iterator_limit(
 ) -> Option<usize> {
   let controls = base + 1;
   // A method computes a local limit before the numeric loop opens its controls.
-  (matches!(lift.ins(call), Some((28, into, 2, 2, _)) if into == base)
-    && matches!(lift.ins(call + 1), Some((1, into, ..)) if into == controls)
-    && matches!(lift.ins(call + 2), Some((0, into, value, ..))
+  (matches!(lift.ins(call), Some((Op::Call, into, 2, 2, _)) if into == base)
+    && matches!(lift.ins(call + 1), Some((Op::LoadK, into, ..)) if into == controls)
+    && matches!(lift.ins(call + 2), Some((Op::Move, into, value, ..))
       if into == controls + 1 && value == base)
-    && matches!(lift.ins(call + 3), Some((1, into, ..)) if into == controls + 2)
+    && matches!(lift.ins(call + 3), Some((Op::LoadK, into, ..)) if into == controls + 2)
     && (AnalyzeNumericIteratorFrame { end }).analyze((lift, call + 1)) == Some(controls))
   .then_some(call + 5)
 }
@@ -218,7 +218,7 @@ fn nil_frame_before_field_pair(
   first: usize,
   scratch: usize,
 ) -> Option<usize> {
-  let (6, into, table, key, _) = lift.ins(start)? else {
+  let (Op::GetTable, into, table, key, _) = lift.ins(start)? else {
     return None;
   };
   // The first lookup is saved above the declared locals while the
@@ -226,11 +226,11 @@ fn nil_frame_before_field_pair(
   (into == scratch
     && table < first
     && (key < first || key >= 256)
-    && matches!(lift.ins(start + 1), Some((6, target, receiver, key, _))
+    && matches!(lift.ins(start + 1), Some((Op::GetTable, target, receiver, key, _))
       if target == first + 1 && receiver == table && (key < first || key >= 256))
-    && matches!(lift.ins(start + 2), Some((0, target, source, ..))
+    && matches!(lift.ins(start + 2), Some((Op::Move, target, source, ..))
       if target == first && source == scratch)
-    && matches!(lift.ins(start + 3), Some((26, tested, ..)) if tested == first)
+    && matches!(lift.ins(start + 3), Some((Op::Test, tested, ..)) if tested == first)
     && lift.plain_jump_target(start + 4).is_some())
   .then_some(start + 5)
 }
@@ -573,7 +573,7 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeInitializerFrame {
           if arguments.count != Arity::Fixed(1)
             || results != Arity::Fixed(3)
             || !matches!(lift.ins(pc.checked_sub(1)?),
-              Some((0, dst, src, ..)) if dst == next + 1 && src == first)
+              Some((Op::Move, dst, src, ..)) if dst == next + 1 && src == first)
           {
             return None;
           }

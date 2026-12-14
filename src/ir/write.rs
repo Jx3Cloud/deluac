@@ -1,5 +1,6 @@
 //! Preserve the instruction range and operand slots of a write through substitution.
 use super::{Condition, Expr, Lift, Stmt};
+use crate::bytecode::Word;
 use crate::registers::{slot, Registers};
 use std::ops::{Deref, Range};
 
@@ -53,7 +54,7 @@ impl AssignmentTargets {
     Some(&self.origin.as_ref()?.instructions)
   }
 
-  pub fn instructions<'a>(&self, code: &'a [u32]) -> Option<&'a [u32]> {
+  pub fn instructions<'a>(&self, code: &'a [Word]) -> Option<&'a [Word]> {
     code.get(self.range()?.clone())
   }
 

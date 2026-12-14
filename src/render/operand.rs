@@ -1,8 +1,7 @@
 //! Recover local slots kept live across adjacent statements.
 
 use super::{comparison_opcode, register_or_constant, Materialization};
-use crate::bytecode::fields;
-use crate::bytecode::jump_target;
+use crate::bytecode::{fields, jump_target, Op, Word};
 use crate::ir::{Expr, Node, Stmt, UnaryOp};
 use crate::registers::Registers;
 
@@ -18,53 +17,55 @@ fn following_allocation(stmt: &Stmt) -> Option<usize> {
   }
 }
 
-fn field_read(word: u32, dst: usize, base: usize, key: &Expr) -> bool {
-  matches!(fields(word), (6, a, b, c, _) if a == dst && b == base
+fn field_read(word: Word, dst: usize, base: usize, key: &Expr) -> bool {
+  matches!(fields(word), (Op::GetTable, a, b, c, _) if a == dst && b == base
     && register_or_constant(key).is_none_or(|rk| rk == c))
 }
 
-fn receiver_write(word: u32, base: usize, receiver: &Expr) -> bool {
+fn receiver_write(word: Word, base: usize, receiver: &Expr) -> bool {
   let (op, a, b, c, bx) = fields(word);
   if a != base {
     return false;
   }
   match (op, receiver) {
-    (4, Expr::Up(up)) => b == *up,
-    (5, Expr::Global(global)) => bx == *global,
-    (6, Expr::Field(table, key)) => {
+    (Op::GetUpval, Expr::Up(up)) => b == *up,
+    (Op::GetGlobal, Expr::Global(global)) => bx == *global,
+    (Op::GetTable, Expr::Field(table, key)) => {
       register_or_constant(table).is_none_or(|rk| rk == b)
         && register_or_constant(key).is_none_or(|rk| rk == c)
     }
-    (28, Expr::Call(_, _, result) | Expr::Method(_, _, _, result)) => c == 2 && *result == base,
-    (10, Expr::Table { base: result, .. }) => *result == base,
+    (Op::Call, Expr::Call(_, _, result) | Expr::Method(_, _, _, result)) => {
+      c == 2 && *result == base
+    }
+    (Op::NewTable, Expr::Table { base: result, .. }) => *result == base,
     _ => false,
   }
 }
 
-pub(super) fn returned_array_base(code: &[u32], table: usize, count: usize) -> Option<usize> {
+pub(super) fn returned_array_base(code: &[Word], table: usize, count: usize) -> Option<usize> {
   let first = table.checked_sub(count)?;
   // A constructor that copies a contiguous block of older values into its
   // list slots was evaluated after those values were prepared.
   let [ctor, copies @ .., batch, ret] = code.get(code.len().checked_sub(count + 3)?..)? else {
     return None;
   };
-  if !matches!(fields(*ctor), (10, dst, _, 0, _) if dst == table)
-    || !matches!(fields(*batch), (34, dst, len, 1, _) if dst == table && len == count)
-    || !matches!(fields(*ret), (30, dst, 2, ..) if dst == table)
+  if !matches!(fields(*ctor), (Op::NewTable, dst, _, 0, _) if dst == table)
+    || !matches!(fields(*batch), (Op::SetList, dst, len, 1, _) if dst == table && len == count)
+    || !matches!(fields(*ret), (Op::Return, dst, 2, ..) if dst == table)
   {
     return None;
   }
   copies.iter().enumerate().all(|(index, &word)| {
-    matches!(fields(word), (0, dst, src, ..) if dst == table + 1 + index && src == first + index)
+    matches!(fields(word), (Op::Move, dst, src, ..) if dst == table + 1 + index && src == first + index)
   }).then_some(first)
 }
 
-fn stores_value(word: u32, target: &Expr, source: usize) -> bool {
+fn stores_value(word: Word, target: &Expr, source: usize) -> bool {
   match (fields(word), target) {
-    ((0, a, b, ..), Expr::Reg(dst) | Expr::RetainedLocal(dst)) => a == *dst && b == source,
-    ((7, a, _, _, bx), Expr::Global(dst)) => a == source && bx == *dst,
-    ((8, a, b, ..), Expr::Up(dst)) => a == source && b == *dst,
-    ((9, a, b, c, _), Expr::Field(receiver, key)) => {
+    ((Op::Move, a, b, ..), Expr::Reg(dst) | Expr::RetainedLocal(dst)) => a == *dst && b == source,
+    ((Op::SetGlobal, a, _, _, bx), Expr::Global(dst)) => a == source && bx == *dst,
+    ((Op::SetUpval, a, b, ..), Expr::Up(dst)) => a == source && b == *dst,
+    ((Op::SetTable, a, b, c, _), Expr::Field(receiver, key)) => {
       c == source
         && register_or_constant(receiver) == Some(a)
         && register_or_constant(key) == Some(b)
@@ -77,9 +78,9 @@ fn stores_value(word: u32, target: &Expr, source: usize) -> bool {
 // the allocation immediately following it can justify a retained slot.
 #[derive(Clone, Copy)]
 pub(super) struct WriteSite<'a> {
-  before: &'a [u32],
-  word: u32,
-  after: &'a [u32],
+  before: &'a [Word],
+  word: Word,
+  after: &'a [Word],
   reserved: Registers,
 }
 
@@ -99,32 +100,52 @@ impl<'a> WriteSite<'a> {
   fn keeps_slot(&self, slot: usize) -> bool {
     match self.after.first().copied().map(fields) {
       Some((op, a, ..))
-        if matches!(op, 0..=6 | 10 | 11 | 28 | 36 | 37) || crate::bytecode::is_operator(op) =>
+        if op.is_plain_load()
+          || op.is_operator()
+          || matches!(op, Op::NewTable | Op::Call | Op::Closure | Op::Vararg) =>
       {
         a == slot + 1
       }
-      Some((23..=26, ..)) => self.reserved.contains(slot),
+      Some((Op::Eq | Op::Lt | Op::Le | Op::Test, ..)) => self.reserved.contains(slot),
       _ => false,
     }
   }
 }
 
-pub(super) fn boolean_result(first: u32, second: u32) -> Option<usize> {
-  let (2, result, 0, 1, _) = fields(first) else {
+pub(super) fn boolean_result(first: Word, second: Word) -> Option<usize> {
+  let (Op::LoadBool, result, 0, 1, _) = fields(first) else {
     return None;
   };
-  matches!(fields(second), (2, dst, 1, 0, _) if dst == result).then_some(result)
+  matches!(fields(second), (Op::LoadBool, dst, 1, 0, _) if dst == result).then_some(result)
 }
 
-fn prepares_slot(code: &[u32], value: &Expr, slot: usize) -> bool {
+fn prepares_slot(code: &[Word], value: &Expr, slot: usize) -> bool {
   // The producer can precede stores into the new table or the evaluation of
   // a field's RHS. Stop at the most recent write into the operand's slot.
   code
     .iter()
     .rev()
     .copied()
-    .take_while(|word| !matches!(word & 63, 22..=27 | 29..=33 | 35..=37))
-    .find(|word| matches!(fields(*word), (op, dst, ..) if dst == slot && (matches!(op, 0..=6 | 10 | 11 | 28) || crate::bytecode::is_operator(op))))
+    .take_while(|word| {
+      !word.op.is_test()
+        && !matches!(
+          word.op,
+          Op::Jmp
+            | Op::TailCall
+            | Op::Return
+            | Op::ForLoop
+            | Op::ForPrep
+            | Op::TForLoop
+            | Op::Close
+            | Op::Closure
+            | Op::Vararg
+        )
+    })
+    .find(|word| {
+      let (op, dst, ..) = fields(*word);
+      dst == slot
+        && (op.is_plain_load() || op.is_operator() || matches!(op, Op::NewTable | Op::Call))
+    })
     .is_some_and(|word| receiver_write(word, slot, value))
 }
 
@@ -145,7 +166,7 @@ pub(super) fn stored_table_receiver<'a>(
   }
   // Both the receiver and the constructor can be distinct locals. The
   // first allocation after the store still starts above both slots.
-  (matches!(fields(site.word), (9, a, b, c, _) if a == base && b == 256 + index && c == *table)
+  (matches!(fields(site.word), (Op::SetTable, a, b, c, _) if a == base && b == 256 + index && c == *table)
     && site.keeps_slot(*table)
     && prepares_slot(site.before, receiver, base)
     && prepares_slot(site.before, value, *table))
@@ -177,7 +198,7 @@ pub(super) fn stored_value_slot(target: &Expr, value: &Expr, site: WriteSite<'_>
       && a == sense
       && left.is_none_or(|operand| operand == b)
       && right.is_none_or(|operand| operand == c)
-      && words[1] & 63 == 22
+      && words[1].op == Op::Jmp
       && jump_target(words, 1) == Some(3)
       && stores_value(site.word, target, result)
       && site.keeps_slot(result))
@@ -201,7 +222,8 @@ pub(super) fn retained_value<'a>(
   use Expr::{Binary, Call, Field, Global, Method, Reg, Table, Unary, Up};
   let next = following_allocation(following)?;
   let base = next.checked_sub(1).filter(|&base| target < base)?;
-  if !matches!(fields(*site.after.first()?), (0..=6 | 10 | 11, a, ..) if a == next) {
+  let (op, dst, ..) = fields(*site.after.first()?);
+  if dst != next || !(op.is_plain_load() || op == Op::NewTable) {
     return None;
   }
   let (initializer, result) = match value {
@@ -218,7 +240,7 @@ pub(super) fn retained_value<'a>(
       if matches!(
         operand.as_ref(),
         Binary("or" | "and", ..) | Field(..) | Call(..) | Method(..) | Table { .. }
-      ) && matches!(fields(site.word), (20, dst, src, ..) if dst == target && src == base) =>
+      ) && matches!(fields(site.word), (Op::Len, dst, src, ..) if dst == target && src == base) =>
     {
       (operand, Unary(UnaryOp::Length, Box::new(Reg(base))))
     }
@@ -236,7 +258,7 @@ pub(super) fn retained_value<'a>(
 // can belong to an existing local.
 pub(super) fn stored_field_slot(
   value: &Expr,
-  code: &[u32],
+  code: &[Word],
   setup: &std::ops::Range<usize>,
 ) -> Option<usize> {
   if setup.len() < 2 {
@@ -259,8 +281,8 @@ pub(super) fn stored_field_slot(
   (dst < base
     && receiver_write(words[0], base, receiver)
     && field_read(words[1], dst, base, key)
-    && (23..=25).contains(&predicate)
+    && predicate.is_comparison()
     && (dst == b || dst == c)
-    && words[3] & 63 == 22)
+    && words[3].op == Op::Jmp)
     .then_some(dst)
 }

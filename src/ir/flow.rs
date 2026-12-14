@@ -1,7 +1,7 @@
 //! Register capture, liveness, and allocation along normalized control-flow edges.
 mod test_reservations;
 use super::Lift;
-use crate::bytecode::{fields, Exit, InstructionFlow, Operation};
+use crate::bytecode::{fields, Exit, InstructionFlow, Op, Operation};
 use crate::pass::Analyze;
 use crate::registers::{range, slot, Registers};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +23,7 @@ impl Lift<'_> {
   pub(super) fn exit_targets(&self, exit: usize) -> Vec<usize> {
     let mut targets = vec![exit];
     let mut pc = exit;
-    while self.ins(pc).is_some_and(|i| i.0 == 22) {
+    while self.ins(pc).is_some_and(|i| i.0 == Op::Jmp) {
       let Some(next) = self.target(pc) else { break };
       if targets.contains(&next) || targets.len() >= 16 {
         break;
@@ -67,10 +67,10 @@ impl Lift<'_> {
       }
       let (op, _, _, c, _) = self.ins(pc)?;
       let next = match op {
-        2 if c != 0 => pc + 2,
-        22 => local_target(self.target(pc)?),
-        23..=27 => {
-          if self.ins(pc + 1)?.0 != 22 {
+        Op::LoadBool if c != 0 => pc + 2,
+        Op::Jmp => local_target(self.target(pc)?),
+        Op::Eq | Op::Lt | Op::Le | Op::Test | Op::TestSet => {
+          if self.ins(pc + 1)?.0 != Op::Jmp {
             return None;
           }
           let target = local_target(self.target(pc + 1)?);
@@ -82,8 +82,8 @@ impl Lift<'_> {
           }
           pc + 2
         }
-        29 | 30 => continue, // A returning path cannot reach the continuation.
-        31..=33 => return None,
+        Op::TailCall | Op::Return => continue, // A returning path cannot reach the continuation.
+        Op::ForLoop | Op::ForPrep | Op::TForLoop => return None,
         // Count straight-line runs as one step, skipping instruction
         // payloads. Stop at a pending path even in the middle of a run.
         _ => {
@@ -127,7 +127,7 @@ impl Lift<'_> {
         .graph
         .iter()
         .filter_map(|(pc, instruction)| {
-          if !matches!(self.f.code[pc] & 63, 22 | 31 | 32) {
+          if !matches!(self.f.code[pc].op, Op::Jmp | Op::ForLoop | Op::ForPrep) {
             return None;
           }
           let (head, _) = instruction.flow.successors[0]?;
@@ -187,11 +187,16 @@ impl Lift<'_> {
   }
 
   pub(super) fn unconditional_back_edge(&self, pc: usize) -> Option<usize> {
-    if self.ins(pc)?.0 != 22
+    if self.ins(pc)?.0 != Op::Jmp
       || pc
         .checked_sub(1)
         .and_then(|prev| self.ins(prev))
-        .is_some_and(|i| matches!(i.0, 23..=27 | 33))
+        .is_some_and(|i| {
+          matches!(
+            i.0,
+            Op::Eq | Op::Lt | Op::Le | Op::Test | Op::TestSet | Op::TForLoop
+          )
+        })
     {
       return None;
     }
@@ -208,7 +213,7 @@ impl Lift<'_> {
       let mut open = vec![Registers::EMPTY; self.f.code.len()];
       let mut work = Vec::new();
       for (pc, instruction) in self.graph.iter() {
-        if self.f.code[pc] & 63 == 36 {
+        if self.f.code[pc].op == Op::Closure {
           work.push((instruction.end, instruction.flow.reads));
         }
       }
@@ -225,7 +230,7 @@ impl Lift<'_> {
           continue;
         };
         let (op, a, ..) = fields(self.f.code[pc]);
-        let bits = if op == 35 {
+        let bits = if op == Op::Close {
           bits & Registers::below(a)
         } else {
           bits
@@ -277,7 +282,7 @@ impl Lift<'_> {
   // Lua can prepare operands above an active local, then patch the
   // expression's destination to that local when it emits the assignment.
   pub(super) fn write_inputs_above(&self, pc: usize, dest: usize) -> Registers {
-    if !matches!(self.ins(pc), Some((op, slot, ..)) if slot == dest && (matches!(op, 0 | 6) || crate::bytecode::is_operator(op)))
+    if !matches!(self.ins(pc), Some((op, slot, ..)) if slot == dest && (matches!(op, Op::Move | Op::GetTable) || op.is_operator()))
     {
       return Registers::EMPTY;
     }
@@ -309,21 +314,24 @@ impl Lift<'_> {
       }
       let next = pc
         + match instruction {
-          (34, _, _, 0, _) => 2,
-          (36, _, _, _, child) => 1 + usize::from(self.f.children[child].signature.upvalues),
+          (Op::SetList, _, _, 0, _) => 2,
+          (Op::Closure, _, _, _, child) => {
+            1 + usize::from(self.f.children[child].signature.upvalues)
+          }
           _ => 1,
         };
       // A lower write finishes work in the enclosing frame. A void call
       // uses its temporaries too. A copy out of the temporary frame
       // assigns to an existing lower local, so it can stay in the arm.
-      let assigns_existing = matches!(instruction, (0, dst, src, ..) if dst < base && src >= base);
+      let assigns_existing =
+        matches!(instruction, (Op::Move, dst, src, ..) if dst < base && src >= base);
       if !assigns_existing
         && (flow
           .successors
           .into_iter()
           .flatten()
           .any(|(_, writes)| writes & !frame != Registers::EMPTY)
-          || matches!(instruction, (28 | 35, slot, ..) if slot < base))
+          || matches!(instruction, (Op::Call | Op::Close, slot, ..) if slot < base))
       {
         first = next;
       }
@@ -343,7 +351,7 @@ impl Lift<'_> {
       // operands from it. Never put its first field inside a separate
       // constant arm, even if the next arm allocates at the same base.
       let starts_in_table = first > start
-        && matches!(self.ins(first - 1), Some((10, _, list, records, _)) if list != 0 || records != 0);
+        && matches!(self.ins(first - 1), Some((Op::NewTable, _, list, records, _)) if list != 0 || records != 0);
       first < exit
         && !starts_in_table
         && self.live_at(first) & frame == Registers::EMPTY
@@ -367,11 +375,11 @@ impl Lift<'_> {
     let follows_call = pc
       .checked_sub(1)
       .and_then(|prior| self.ins(prior))
-      .is_some_and(|(op, base, _, results, _)| op == 28 && results == 1 && base <= register);
+      .is_some_and(|(op, base, _, results, _)| op == Op::Call && results == 1 && base <= register);
     let needs_iterator = !first_at_entry && !follows_call;
     if needs_iterator
       && !pc.checked_sub(1).is_some_and(
-        |prior| matches!(self.ins(prior), Some((1, local, ..)) if local + 1 == register),
+        |prior| matches!(self.ins(prior), Some((Op::LoadK, local, ..)) if local + 1 == register),
       )
     {
       return false;
@@ -380,7 +388,7 @@ impl Lift<'_> {
     let Some((first, base, ..)) = self.ins(start) else {
       return false;
     };
-    if start >= end || base != register || !matches!(first, 0 | 4..=6 | 10 | 11) {
+    if start >= end || base != register || !(first.is_plain_lookup() || first == Op::NewTable) {
       return false;
     }
     let slot = slot(register);
@@ -389,7 +397,7 @@ impl Lift<'_> {
     {
       return false;
     }
-    if first == 10 {
+    if first == Op::NewTable {
       return !needs_iterator && !self.has_external_entry(pc, start + 1);
     }
     for at in start + 1..end.min(start + 32) {
@@ -401,16 +409,14 @@ impl Lift<'_> {
         return false;
       };
       if flow.reads & slot != Registers::EMPTY
-        && (writes & slot != Registers::EMPTY
-          || op == 28 && dest == register
-          || matches!(op, 23..=27))
+        && (writes & slot != Registers::EMPTY || op == Op::Call && dest == register || op.is_test())
       {
         // A call followed by its generic loop step reserves the three
         // iterator slots. The discarded literal occupied the first one.
-        let iterator = matches!(self.ins(at), Some((28, base, _, 4, _)) if base == register)
-          && self
-            .plain_jump_target(at + 1)
-            .is_some_and(|step| matches!(self.ins(step), Some((33, base, ..)) if base == register));
+        let iterator = matches!(self.ins(at), Some((Op::Call, base, _, 4, _)) if base == register)
+          && self.plain_jump_target(at + 1).is_some_and(
+            |step| matches!(self.ins(step), Some((Op::TForLoop, base, ..)) if base == register),
+          );
         return (!needs_iterator || iterator) && !self.has_external_entry(pc, at + 1);
       }
       if writes & slot != Registers::EMPTY || next != at + 1 || other.is_some() {
@@ -423,7 +429,8 @@ impl Lift<'_> {
   pub(super) fn guard_reserves_literal_slot(&self, pc: usize, end: usize, register: usize) -> bool {
     let start = pc + 1;
     let temporary = register + 1;
-    if !matches!(self.ins(start), Some((0 | 4..=6 | 11, base, ..)) if base == temporary) {
+    if !matches!(self.ins(start), Some((op, base, ..)) if op.is_plain_lookup() && base == temporary)
+    {
       return false;
     }
     let Some(test) = self.next_guard_test(start, end) else {
@@ -435,7 +442,8 @@ impl Lift<'_> {
     else {
       return false;
     };
-    if !matches!(self.ins(join), Some((0 | 4..=6 | 11, base, ..)) if base == temporary) {
+    if !matches!(self.ins(join), Some((op, base, ..)) if op.is_plain_lookup() && base == temporary)
+    {
       return false;
     }
     let reassigns_local = (join..end.min(join + 32))
@@ -456,8 +464,8 @@ impl Lift<'_> {
   pub(super) fn lower_guard_reserves_slot(&self, pc: usize, end: usize, register: usize) -> bool {
     let test = pc + 1;
     let fall = test + 2;
-    if !matches!(self.ins(test), Some((23..=26, ..)))
-      || !matches!(self.ins(test + 1), Some((22, ..)))
+    if !self.ins(test).is_some_and(|(op, ..)| op.is_plain_test())
+      || !matches!(self.ins(test + 1), Some((Op::Jmp, ..)))
       || (self.captured_at(pc) | self.live_at(test)).contains(register)
     {
       return false;
@@ -491,7 +499,7 @@ impl Lift<'_> {
     latch: usize,
     bindings: Registers,
   ) -> Option<Registers> {
-    let (3, first, last, ..) = self.ins(start)? else {
+    let (Op::LoadNil, first, last, ..) = self.ins(start)? else {
       return None;
     };
     let first_local = (0..256).rfind(|&register| bindings.contains(register))? + 1;
@@ -500,13 +508,20 @@ impl Lift<'_> {
     // slots. Nothing else in the iteration reads or reuses the slots.
     (first == first_local
       && reserved != Registers::EMPTY
-      && matches!(self.ins(start + 1), Some((0..=2 | 4..=6 | 10..=11, base, ..)) if base == last + 1)
+      && self.ins(start + 1).is_some_and(|(op, base, ..)| {
+        base == last + 1
+          && (op.is_plain_lookup() || matches!(op, Op::LoadK | Op::LoadBool | Op::NewTable))
+      })
       && self.captured_at(start) & reserved == Registers::EMPTY
       && self.live_at(latch) & reserved == Registers::EMPTY
       && (start + 1..latch).all(|pc| {
         self.instruction_flow(pc).is_some_and(|flow| {
           flow.reads & reserved == Registers::EMPTY
-            && flow.successors.iter().flatten().all(|(_, writes)| *writes & reserved == Registers::EMPTY)
+            && flow
+              .successors
+              .iter()
+              .flatten()
+              .all(|(_, writes)| *writes & reserved == Registers::EMPTY)
         })
       })
       && !self.has_external_entry(start, latch))
@@ -522,18 +537,18 @@ impl Lift<'_> {
   ) -> bool {
     let base = last + 1;
     let start = pc + 1;
-    if !matches!(self.ins(start), Some((0 | 4..=6 | 11, dst, ..)) if dst == base) {
+    if !matches!(self.ins(start), Some((op, dst, ..)) if op.is_plain_lookup() && dst == base) {
       return false;
     }
     for call in start..end {
-      if let Some((28, dest, _, result_count, _)) = self.ins(call) {
+      if let Some((Op::Call, dest, _, result_count, _)) = self.ins(call) {
         let count = result_count.saturating_sub(1);
         if dest == base && count > 0 && call + 1 + count <= end {
           // An assignment can also update older locals and can leave some
           // of the newly declared locals nil for later statements.
           let mut group_written = false;
           let copies = (0..count).all(|index| match self.ins(call + 1 + index) {
-            Some((0, dst, src, ..)) if dst < base && src == base + count - 1 - index => {
+            Some((Op::Move, dst, src, ..)) if dst < base && src == base + count - 1 - index => {
               group_written |= dst >= first;
               true
             }
@@ -567,7 +582,7 @@ impl Lift<'_> {
   ) -> bool {
     let base = last + 1;
     let next_closure = |pc, expected| match self.ins(pc)? {
-      (36, dst, _, _, child) if dst == expected => {
+      (Op::Closure, dst, _, _, child) if dst == expected => {
         Some(pc + 1 + usize::from(self.f.children.get(child)?.signature.upvalues))
       }
       _ => None,
@@ -577,11 +592,11 @@ impl Lift<'_> {
     // first slot in that frame before the closures.
     let guarded = pc + 5;
     let guarded_initializer = guarded < end
-      && matches!(self.ins(pc + 1), Some((4 | 5, dst, ..)) if dst == base)
-      && matches!(self.ins(pc + 2), Some((26, dst, _, 1, _)) if dst == base)
-      && matches!(self.ins(pc + 3), Some((22, ..)))
+      && matches!(self.ins(pc + 1), Some((Op::GetUpval | Op::GetGlobal, dst, ..)) if dst == base)
+      && matches!(self.ins(pc + 2), Some((Op::Test, dst, _, 1, _)) if dst == base)
+      && matches!(self.ins(pc + 3), Some((Op::Jmp, ..)))
       && self.target(pc + 3) == Some(guarded)
-      && matches!(self.ins(pc + 4), Some((4 | 5, dst, ..)) if dst == base);
+      && matches!(self.ins(pc + 4), Some((Op::GetUpval | Op::GetGlobal, dst, ..)) if dst == base);
     let (start, first_closure) = if guarded_initializer {
       (guarded, base + 1)
     } else {
@@ -644,7 +659,7 @@ impl Lift<'_> {
   pub(super) fn calls_reserve_literal_slot(&self, pc: usize, end: usize, register: usize) -> bool {
     let start = pc + 1;
     let base = register + 1;
-    if !matches!(self.ins(start), Some((0 | 4..=6 | 11, dst, ..)) if dst == base)
+    if !matches!(self.ins(start), Some((op, dst, ..)) if op.is_plain_lookup() && dst == base)
       || self.captured_at(pc).contains(register)
       || self.live_at(start).contains(register)
     {
@@ -655,13 +670,13 @@ impl Lift<'_> {
     let following = (start..end)
       .take_while(|&at| {
         self.graph.value_destination(at).is_some_and(|slot| slot >= base)
-          || matches!(self.ins(at), Some((28, dst, _, 1, _)) if dst == base)
+          || matches!(self.ins(at), Some((Op::Call, dst, _, 1, _)) if dst == base)
       })
-      .find(|&at| matches!(self.ins(at), Some((28, dst, _, 1 | 2, _)) if dst == base))
+      .find(|&at| matches!(self.ins(at), Some((Op::Call, dst, _, 1 | 2, _)) if dst == base))
       .and_then(|call| match self.ins(call)? {
-        (28, _, _, 1, _) => Some(call + 1),
-        (28, _, _, 2, _)
-          if matches!(self.ins(call + 1), Some((0, dst, src, ..)) if dst < register && src == base) =>
+        (Op::Call, _, _, 1, _) => Some(call + 1),
+        (Op::Call, _, _, 2, _)
+          if matches!(self.ins(call + 1), Some((Op::Move, dst, src, ..)) if dst < register && src == base) =>
         {
           Some(call + 2)
         }
@@ -682,8 +697,8 @@ impl Lift<'_> {
     // The call's result is copied back below the literal's register. The
     // literal is a separate local write, even if its value is never read.
     let base = register + 1;
-    matches!(self.ins(call), Some((28, callee, _, 2, _)) if callee == base)
-      && matches!(self.ins(call + 1), Some((0, dst, src, ..)) if src == base && dst < register)
+    matches!(self.ins(call), Some((Op::Call, callee, _, 2, _)) if callee == base)
+      && matches!(self.ins(call + 1), Some((Op::Move, dst, src, ..)) if src == base && dst < register)
       && !self.live_at(pc + 1).contains(register)
       && !self.captured_at(pc).contains(register)
       && !self.has_external_entry(call, pc + 1)
@@ -698,8 +713,8 @@ impl Lift<'_> {
     let base = register + 1;
     pc + 1 < end
       && matches!(self.ins(producer), Some((op, target, _, results, _))
-        if target == base && (crate::bytecode::is_operator(op) || op == 28 && results == 2))
-      && matches!(self.ins(pc + 1), Some((0, dst, src, ..)) if src == base && dst < register)
+        if target == base && (op.is_operator() || op == Op::Call && results == 2))
+      && matches!(self.ins(pc + 1), Some((Op::Move, dst, src, ..)) if src == base && dst < register)
       && !self.has_external_entry(producer, pc + 2)
   }
 
@@ -714,11 +729,11 @@ impl Lift<'_> {
     // The copy and scalar can reserve two slots below the field test
     // even when neither value is read on the test's outgoing edges.
     test + 1 < end
-      && matches!(self.ins(pc + 1), Some((0, dst, source, ..))
+      && matches!(self.ins(pc + 1), Some((Op::Move, dst, source, ..))
         if dst == register + 1 && source < register)
-      && matches!(self.ins(pc + 2), Some((6, dst, receiver, key, _))
+      && matches!(self.ins(pc + 2), Some((Op::GetTable, dst, receiver, key, _))
         if dst == base && receiver < register && key >= 256)
-      && matches!(self.ins(test), Some((23..=25, _, left, right, _))
+      && matches!(self.ins(test), Some((Op::Eq | Op::Lt | Op::Le, _, left, right, _))
         if left == base && right >= 256 || right == base && left >= 256)
       && self.plain_jump_target(test + 1).is_some()
       && self.dead_on_edges(test, range(register, base))
@@ -737,7 +752,8 @@ impl Lift<'_> {
     // back into an older binding. The second write can replace the
     // literal before anything reads its initial value.
     let update = |start: usize, limit: usize| {
-      if !matches!(self.ins(start), Some((0 | 4..=6, dst, ..)) if dst == base) {
+      if !matches!(self.ins(start), Some((Op::Move | Op::GetUpval | Op::GetGlobal | Op::GetTable, dst, ..)) if dst == base)
+      {
         return None;
       }
       let store = (start..end).find(|&at| {
@@ -766,9 +782,9 @@ impl Lift<'_> {
   ) -> bool {
     let operand = register + 1;
     let start = pc + 1;
-    if !matches!(self.ins(pc), Some((1, into, _, _, constant))
+    if !matches!(self.ins(pc), Some((Op::LoadK, into, _, _, constant))
       if into == register && constant < 256)
-      || !matches!(self.ins(start), Some((4..=6, into, ..)) if into == operand)
+      || !matches!(self.ins(start), Some((Op::GetUpval | Op::GetGlobal | Op::GetTable, into, ..)) if into == operand)
     {
       return false;
     }
@@ -779,10 +795,10 @@ impl Lift<'_> {
     // The update then reads the old binding together with that result.
     let update = test + 3;
     update < end
-      && matches!(self.ins(test - 1), Some((28, callee, _, 2, _)) if callee == operand)
-      && matches!(self.ins(test), Some((26, tested, _, 1, _)) if tested == operand)
+      && matches!(self.ins(test - 1), Some((Op::Call, callee, _, 2, _)) if callee == operand)
+      && matches!(self.ins(test), Some((Op::Test, tested, _, 1, _)) if tested == operand)
       && self.plain_jump_target(test + 1) == Some(update)
-      && matches!(self.ins(test + 2), Some((1, into, ..)) if into == operand)
+      && matches!(self.ins(test + 2), Some((Op::LoadK, into, ..)) if into == operand)
       && matches!(self.graph.arithmetic(update), Some((into, left, right))
         if into == register
           && ((left == register && right == operand) || (right == register && left == operand)))
@@ -798,7 +814,8 @@ impl Lift<'_> {
   ) -> bool {
     let start = pc + 1;
     let base = last + 1;
-    if !matches!(self.ins(start), Some((4..=6, dst, ..)) if dst == base) {
+    if !matches!(self.ins(start), Some((Op::GetUpval | Op::GetGlobal | Op::GetTable, dst, ..)) if dst == base)
+    {
       return false;
     }
     // The receiver is borrowed, so SETTABLE ends a statement even if the
@@ -817,12 +834,12 @@ impl Lift<'_> {
       // A closure can capture one of the existing nil locals while the
       // field assignment uses a separate frame above the declaration.
       if next <= at
-        || op != 36 && flow.reads & locals != Registers::EMPTY
+        || op != Op::Closure && flow.reads & locals != Registers::EMPTY
         || at == start && flow.reads.contains(base)
       {
         return false;
       }
-      if op == 9 && dst == base {
+      if op == Op::SetTable && dst == base {
         return next < end
           && self.f.initial_write_base(next) == Some(base)
           && self
@@ -831,9 +848,10 @@ impl Lift<'_> {
           && !self.has_external_entry(pc, next);
       }
       if dst < base
-        || at != start && writes.contains(base) && !(op == 6 && source == base)
+        || at != start && writes.contains(base) && !(op == Op::GetTable && source == base)
         || writes & Registers::below(base) != Registers::EMPTY
-        || !(self.graph.value_destination(at).is_some() || matches!(op, 9 | 34 | 36))
+        || !(self.graph.value_destination(at).is_some()
+          || matches!(op, Op::SetTable | Op::SetList | Op::Closure))
       {
         return false;
       }
@@ -851,9 +869,9 @@ impl Lift<'_> {
   fn instruction_flow(&self, pc: usize) -> Option<InstructionFlow> {
     let mut flow = self.graph.at(pc)?.flow;
     let (op, base, ..) = self.ins(pc)?;
-    if op == 35 {
+    if op == Op::Close {
       flow.reads |= self.captured_at(pc) & range(base, 256);
-    } else if op == 36 {
+    } else if op == Op::Closure {
       // A recursive function captures the location of its destination,
       // but the new closure replaces its previous value before use.
       flow.reads &= !slot(base);

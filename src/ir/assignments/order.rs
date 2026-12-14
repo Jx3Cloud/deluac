@@ -1,6 +1,6 @@
 //! Preserve staged values when inlining would change reference order.
 
-use crate::bytecode::{InstructionFlow, Operand, Operation, Store};
+use crate::bytecode::{InstructionFlow, Op, Operand, Operation, Store};
 use crate::ir::constructors::remaining_record_fields;
 use crate::ir::{Expr, Lift, Stmt};
 use crate::pass::Analyze;
@@ -154,7 +154,7 @@ impl AnalyzeStoredValueOrder {
     let call = self.store_pc.checked_sub(1)?;
     let refs = &lift.first_references().upvalues;
     if refs.get(index) != Some(&self.store_pc)
-      || !matches!(lift.ins(call), Some((28, base, _, 2, _)) if base == source)
+      || !matches!(lift.ins(call), Some((Op::Call, base, _, 2, _)) if base == source)
     {
       return None;
     }
@@ -200,7 +200,7 @@ impl AnalyzeStoredValueOrder {
     (self.start..last)
       .rev()
       .find(|&pc| lift.graph.value_destination(pc) == Some(base))
-      .is_some_and(|pc| pc < first && matches!(lift.ins(pc), Some((10, ..))))
+      .is_some_and(|pc| pc < first && matches!(lift.ins(pc), Some((Op::NewTable, ..))))
   }
 }
 
@@ -246,7 +246,7 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
       if table < value
         && key == value + 1
         && self.store_pc > self.start
-        && matches!(lift.ins(self.store_pc-1), Some((1, dest, _, _, index)) if dest == key && index >= 256)
+        && matches!(lift.ins(self.store_pc-1), Some((Op::LoadK, dest, _, _, index)) if dest == key && index >= 256)
       {
         return Some(value);
       }

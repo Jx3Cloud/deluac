@@ -1,7 +1,7 @@
 //! Find operand frames that keep locals allocated across a branch.
 
 use super::{AnalyzeOperandFramePaths, FramePathStep, Lift};
-use crate::bytecode::{Arity, BlockInstruction, Exit, Operation, RegisterValue};
+use crate::bytecode::{Arity, BlockInstruction, Exit, Op, Operation, RegisterValue};
 use crate::ir::guards::MAX_GUARD_SETUP;
 use crate::pass::Analyze;
 use crate::registers::{slot, Registers};
@@ -52,7 +52,7 @@ fn guard_after_field_choices(
       || test.copy.source >= slots.start
       || test.jump_on_truthy() != Some(false)
       || lift.plain_jump_target(at + 1) != Some(at + 3)
-      || !matches!(lift.ins(at + 2), Some((6, into, receiver, key, _))
+      || !matches!(lift.ins(at + 2), Some((Op::GetTable, into, receiver, key, _))
         if into == result && receiver == test.copy.source && (key < slots.start || key >= 256))
       || at + 3 >= end
     {

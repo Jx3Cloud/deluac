@@ -146,7 +146,7 @@ pub fn compare_ir(left: &Chunk, right: &Chunk, optimization: OptimizationLevel) 
         resolve_body(right, &right_ids);
         left == right
       }
-      (None, None) => a.f.signature == b.f.signature && constants && a.f.code == b.f.code,
+      (None, None) => a.f.signature == b.f.signature && constants && a.f.code[..] == b.f.code[..],
       _ => false,
     };
     let resolved = body_matches

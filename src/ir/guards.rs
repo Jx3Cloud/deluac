@@ -11,8 +11,9 @@ use super::frames::{
 };
 use super::lowering::{LowerOperandRegion, RegionInput};
 use super::{binary, negate, Condition, Constant, Expr, Lift, OptimizationLevel, Stmt};
-use crate::bytecode::normalize::GETTABUP;
-use crate::bytecode::{Arity, Comparison, Exit, Operand, Operation, RegisterValue, Store, Test};
+use crate::bytecode::{
+  Arity, Comparison, Exit, Op, Operand, Operation, RegisterValue, Store, Test,
+};
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
 use crate::structure::short_circuit::{GuardReducer, ShortCircuit, MAX_GUARD_TERMS};
@@ -43,7 +44,7 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeTestedAssignment {
         let Some(step) = lift.graph.at(earlier) else {
           break;
         };
-        if !matches!(lift.ins(earlier), Some((23..=26, ..)))
+        if !lift.ins(earlier).is_some_and(|(op, ..)| op.is_plain_test())
           || step.flow.reads & !Registers::below(first_tested) != Registers::EMPTY
           || lift.plain_jump_target(earlier + 1) != Some(join)
         {
@@ -85,7 +86,7 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeTestedAssignment {
           } if destination < key && key < table => pc.checked_sub(1).filter(|&lookup| {
             // The lookup writes straight into the tested local while
             // borrowing the next slot for its captured receiver.
-            matches!(lift.ins(lookup), Some((4, into, ..)) if into == table)
+            matches!(lift.ins(lookup), Some((Op::GetUpval, into, ..)) if into == table)
           }),
           RegisterValue::Arithmetic { .. }
             if lift.local_arithmetic_reassignment(pc) == Some(destination) =>
@@ -110,10 +111,10 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeTestedAssignment {
 
 fn field_loaded_before_nil(lift: &Lift<'_>, test: usize, tested: Registers) -> Option<usize> {
   let load = test.checked_sub(2)?;
-  let (6, field, receiver, key, _) = lift.ins(load)? else {
+  let (Op::GetTable, field, receiver, key, _) = lift.ins(load)? else {
     return None;
   };
-  let (3, first, last, ..) = lift.ins(load + 1)? else {
+  let (Op::LoadNil, first, last, ..) = lift.ins(load + 1)? else {
     return None;
   };
   // The clear opens a binding above the field. Keep the field local
@@ -163,6 +164,13 @@ fn call_producing_guard_result(lift: &Lift<'_>, copy: usize, base: usize) -> Opt
 }
 
 impl Lift<'_> {
+  fn comparison_operands(&self, pc: usize) -> Option<(usize, usize)> {
+    let Operation::Test(Test::Compare { left, right, .. }) = self.graph.at(pc)?.operation else {
+      return None;
+    };
+    Some((left.encoded(), right.encoded()))
+  }
+
   // An elseif ladder is a sequence of sibling arms. The compiler ends each
   // successful arm with a jump to one continuation. Lift them at a common
   // nesting depth, even for an event handler with hundreds of clauses.
@@ -175,7 +183,7 @@ impl Lift<'_> {
   ) -> Option<(usize, Stmt)> {
     let next_arm = |this: &Self, test| {
       let next = this.target(test + 1)?;
-      if next <= test + 2 || next >= end || this.ins(next - 1)?.0 != 22 {
+      if next <= test + 2 || next >= end || this.ins(next - 1)?.0 != Op::Jmp {
         return None;
       }
       Some((next, this.target(next - 1)?))
@@ -286,21 +294,19 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (23..=25, _, left, right, _) = self.ins(test)? else {
-      return None;
-    };
+    let (left, right) = self.comparison_operands(test)?;
     let base = left.min(right);
     let start = test.checked_sub(3)?;
     let jump = self.plain_jump_target(test + 1)?;
     (left.max(right) == base + 1
       && self.all_captures & range(base, base + 2) != Registers::EMPTY
-      && matches!(self.ins(start),Some((4 | 5,dst,..)) if dst == base)
-      && matches!(self.ins(start+1),Some((6,dst,src,key,_))
+      && matches!(self.ins(start),Some((Op::GetUpval | Op::GetGlobal,dst,..)) if dst == base)
+      && matches!(self.ins(start+1),Some((Op::GetTable,dst,src,key,_))
         if dst == base && src == base && key >= 256)
-      && matches!(self.ins(start+2),Some((4,dst,..)) if dst == base+1)
-      && [test + 2, jump]
-        .iter()
-        .all(|&pc| matches!(self.ins(pc),Some((4 | 5,dst,..)) if dst == base))
+      && matches!(self.ins(start+2),Some((Op::GetUpval,dst,..)) if dst == base+1)
+      && [test + 2, jump].iter().all(
+        |&pc| matches!(self.ins(pc),Some((Op::GetUpval | Op::GetGlobal,dst,..)) if dst == base),
+      )
       && self.dead_on_edges(test, range(base, base + 2)))
     .then_some((start, base))
   }
@@ -309,9 +315,7 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (23..=25, _, left, right, _) = self.ins(test)? else {
-      return None;
-    };
+    let (left, right) = self.comparison_operands(test)?;
     let result = left.max(right);
     let prior = test.checked_sub(1)?;
     let jump = self.plain_jump_target(test + 1)?;
@@ -319,8 +323,8 @@ impl Lift<'_> {
     if result >= 256
       || left == right
       || jump <= test + 2
-      || !matches!(self.ins(prior), Some((4, into, ..)) if into == result)
-      || !matches!(self.ins(test + 2), Some((6, into, table, ..))
+      || !matches!(self.ins(prior), Some((Op::GetUpval, into, ..)) if into == result)
+      || !matches!(self.ins(test + 2), Some((Op::GetTable, into, table, ..))
         if into == result && table < result)
       || !self.dead_on_edges(test, slot(result))
     {
@@ -337,16 +341,16 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (26, local, _, sense, _) = self.ins(test)? else {
+    let (Op::Test, local, _, sense, _) = self.ins(test)? else {
       return None;
     };
     let start = test.checked_sub(1)?;
     let join = self.plain_jump_target(test + 1)?;
     // A guard skips a whole update. Its first operand is a separate
     // negated local, tested before the fallback is assigned.
-    if matches!(self.ins(test + 2), Some((19, scratch, input, ..))
+    if matches!(self.ins(test + 2), Some((Op::Not, scratch, input, ..))
         if scratch == local + 1 && input < local)
-      && matches!(self.ins(test + 3), Some((26, slot, ..)) if slot == local + 1)
+      && matches!(self.ins(test + 3), Some((Op::Test, slot, ..)) if slot == local + 1)
       && (test + 5..join).contains(&self.plain_jump_target(test + 4)?)
       && self.graph.value_destination(start) == Some(local)
     {
@@ -355,10 +359,10 @@ impl Lift<'_> {
     if sense != 1 {
       return None;
     }
-    let literal = matches!(self.ins(start), Some((1, into, ..)) if into == local)
+    let literal = matches!(self.ins(start), Some((Op::LoadK, into, ..)) if into == local)
       && join == test + 3
-      && matches!(self.ins(test + 2), Some((1, into, ..)) if into == local);
-    let closure = matches!(self.ins(start), Some((0, into, from, ..))
+      && matches!(self.ins(test + 2), Some((Op::LoadK, into, ..)) if into == local);
+    let closure = matches!(self.ins(start), Some((Op::Move, into, from, ..))
       if into == local && from < local)
       && self.graph.lift(test + 2).is_ok_and(|fallback| {
         matches!(fallback.operation, Operation::Closure { target, .. } if target == local)
@@ -378,10 +382,10 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (26, dest, ..) = self.ins(test)? else {
+    let (Op::Test, dest, ..) = self.ins(test)? else {
       return None;
     };
-    if self.ins(test + 1)?.0 != 22 {
+    if self.ins(test + 1)?.0 != Op::Jmp {
       return None;
     }
     let start = test + 2;
@@ -454,15 +458,15 @@ impl Lift<'_> {
       if self.optimization == OptimizationLevel::Roundtrip
         && start < jump
         && matches!((self.ins(test), test.checked_sub(1).and_then(|pc| self.ins(pc)), self.ins(start)),
-          (Some((26, tested, ..)), Some((28, result, _, 2, _)), Some((23..=25, _, left, right, _)))
+          (Some((Op::Test, tested, ..)), Some((Op::Call, result, _, 2, _)), Some((Op::Eq | Op::Lt | Op::Le, _, left, right, _)))
             if tested == result && (left < tested || left >= 256) && (right < tested || right >= 256))
-        && matches!(self.ins(start + 1), Some((22, ..)))
+        && matches!(self.ins(start + 1), Some((Op::Jmp, ..)))
         && self.target(start + 1) == Some(jump)
       {
         test = start;
         continue;
       }
-      let returns_existing_value = matches!(self.ins(start), Some((30, _, count, ..))
+      let returns_existing_value = matches!(self.ins(start), Some((Op::Return, _, count, ..))
         if count == 1 || count > 1 && self.optimization == OptimizationLevel::Roundtrip);
       if jump != start + 1 || !returns_existing_value {
         return self
@@ -486,10 +490,10 @@ impl Lift<'_> {
       // A direct return can use values already in registers. Look for the
       // first new allocation on the continuing path.
       match self.ins(jump)? {
-        (3, base, ..) => return Some(base),
-        (23..=26, ..)
+        (Op::LoadNil, base, ..) => return Some(base),
+        (Op::Eq | Op::Lt | Op::Le | Op::Test, ..)
           if self.optimization == OptimizationLevel::Roundtrip
-            && matches!(self.ins(jump + 1), Some((22, ..))) =>
+            && matches!(self.ins(jump + 1), Some((Op::Jmp, ..))) =>
         {
           test = jump;
         }
@@ -513,13 +517,15 @@ impl Lift<'_> {
     // A separate allocation above a field local reveals the slots
     // occupied when entering the arm.
     match self.ins(start)? {
-      (6, base, receiver, key, _) if receiver < base && key >= 256 && start + 1 < end => {
+      (Op::GetTable, base, receiver, key, _)
+        if receiver < base && key >= 256 && start + 1 < end =>
+      {
         (self.prepared_value_base(start + 1, end) == Some(base + 1)).then_some(base)
       }
-      (4 | 5, base, ..) if start + 2 < end => {
-        (matches!(self.ins(start + 1), Some((6, dst, receiver, key, _))
+      (Op::GetUpval | Op::GetGlobal, base, ..) if start + 2 < end => {
+        (matches!(self.ins(start + 1), Some((Op::GetTable, dst, receiver, key, _))
           if dst == base && receiver == base && key >= 256)
-          && matches!(self.ins(start + 2), Some((10, table, ..)) if table == base + 1))
+          && matches!(self.ins(start + 2), Some((Op::NewTable, table, ..)) if table == base + 1))
         .then_some(base)
       }
       _ => None,
@@ -530,17 +536,17 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (4 | 5, base, ..) = self.ins(start)? else {
+    let (Op::GetUpval | Op::GetGlobal, base, ..) = self.ins(start)? else {
       return None;
     };
     // The continuing path loads a field before making a call prepared
     // above it. The field's slot identifies the active locals even when
     // the call reads a different local below the field.
-    (matches!(self.ins(start + 1), Some((6, dst, receiver, key, _))
+    (matches!(self.ins(start + 1), Some((Op::GetTable, dst, receiver, key, _))
       if dst == base && receiver == base && key >= 256)
-      && matches!(self.ins(start + 2), Some((4 | 5, dst, ..)) if dst == base + 1)
-      && matches!(self.ins(start + 3), Some((0, dst, arg, ..)) if dst == base + 2 && arg <= base)
-      && matches!(self.ins(start + 4), Some((28, dst, 2, 2, _)) if dst == base + 1))
+      && matches!(self.ins(start + 2), Some((Op::GetUpval | Op::GetGlobal, dst, ..)) if dst == base + 1)
+      && matches!(self.ins(start + 3), Some((Op::Move, dst, arg, ..)) if dst == base + 2 && arg <= base)
+      && matches!(self.ins(start + 4), Some((Op::Call, dst, 2, 2, _)) if dst == base + 1))
     .then_some(base)
   }
 
@@ -592,27 +598,27 @@ impl Lift<'_> {
     let jump = self.target(test + 1)?;
     let stores = AnalyzeStoreRun { end: jump }.analyze((self, first));
     let prepares_closure = self.optimization == OptimizationLevel::Roundtrip
-      && op == 28
+      && op == Op::Call
       && count == 2
       && stores.reads & !Registers::below(result) == Registers::EMPTY
-      && matches!(self.ins(stores.next), Some((36, dst, ..)) if dst == result);
+      && matches!(self.ins(stores.next), Some((Op::Closure, dst, ..)) if dst == result);
     let closure_store = self.optimization == OptimizationLevel::Roundtrip
-      && op == 6
+      && op == Op::GetTable
       && self.graph.lift(first).is_ok_and(|closure| {
         matches!(closure.operation, Operation::Closure { target, .. } if target == result)
           && closure.end + 1 == jump
-          && matches!(self.ins(closure.end), Some((9, table, key, value, _))
+          && matches!(self.ins(closure.end), Some((Op::SetTable, table, key, value, _))
             if table == input && key == count && value == result)
       });
     let reuses_slot = match self.ins(first)? {
-      (11, base, ..) => base == result,
-      (10, base, ..) => op == 6 && base == result,
-      (6, dst, receiver, ..) if op == 28 && dst == result && receiver < result => {
-        matches!(self.ins(first + 1), Some((23..=25, _, left, right, _)) if left == result || right == result)
-          && matches!(self.ins(jump), Some((4..=6, into, ..)) if into == result)
+      (Op::Method, base, ..) => base == result,
+      (Op::NewTable, base, ..) => op == Op::GetTable && base == result,
+      (Op::GetTable, dst, receiver, ..) if op == Op::Call && dst == result && receiver < result => {
+        matches!(self.ins(first + 1), Some((Op::Eq | Op::Lt | Op::Le, _, left, right, _)) if left == result || right == result)
+          && matches!(self.ins(jump), Some((Op::GetUpval | Op::GetGlobal | Op::GetTable, into, ..)) if into == result)
       }
-      (4..=6, dst, ..) if dst == result => {
-        matches!(self.ins(first + 1), Some((11, base, receiver, ..))
+      (Op::GetUpval | Op::GetGlobal | Op::GetTable, dst, ..) if dst == result => {
+        matches!(self.ins(first + 1), Some((Op::Method, base, receiver, ..))
           if base == result && receiver == result)
       }
       _ => prepares_closure || closure_store,
@@ -624,7 +630,7 @@ impl Lift<'_> {
     // call in the next arm. Reuse the same operand frame check as for
     // assignments, then prove the old value is dead on both edges.
     if !reuses_slot
-      && !(op == 6
+      && !(op == Op::GetTable
         && self.optimization == OptimizationLevel::Roundtrip
         && self
           .assignment_reuse_base(first, jump, false)
@@ -643,19 +649,19 @@ impl Lift<'_> {
       return None;
     }
     let (begin, receiver, statements) = match (op, value) {
-      (6, Expr::Field(..)) => (prev, Some(input), 1),
-      (28, Expr::Call(..)) if prepares_closure && input > 0 => {
+      (Op::GetTable, Expr::Field(..)) => (prev, Some(input), 1),
+      (Op::Call, Expr::Call(..)) if prepares_closure && input > 0 => {
         let begin = prev.checked_sub(input)?;
         let simple_setup = (begin..prev).enumerate().all(|(offset, pc)| {
-          matches!(self.ins(pc), Some((0 | 1 | 4..=6, dst, ..)) if dst == result + offset)
-            || matches!(self.ins(pc), Some((2, dst, _, 0, _)) if dst == result + offset)
+          matches!(self.ins(pc), Some((Op::Move | Op::LoadK | Op::GetUpval | Op::GetGlobal | Op::GetTable, dst, ..)) if dst == result + offset)
+            || matches!(self.ins(pc), Some((Op::LoadBool, dst, _, 0, _)) if dst == result + offset)
         });
         if !simple_setup {
           return None;
         }
         (begin, None, input + 1)
       }
-      (28, Expr::Method(..)) => {
+      (Op::Call, Expr::Method(..)) => {
         if self.enters_span_after_start(prev, test) || !self.dead_on_edges(test, slot(result)) {
           return None;
         }
@@ -676,9 +682,9 @@ impl Lift<'_> {
         body.pop();
         return Some(());
       }
-      (28, Expr::Call(..)) if input == 2 && count == 2 => {
+      (Op::Call, Expr::Call(..)) if input == 2 && count == 2 => {
         let method = prev.checked_sub(1)?;
-        let (11, base, object, ..) = self.ins(method)? else {
+        let (Op::Method, base, object, ..) = self.ins(method)? else {
           return None;
         };
         if base != result {
@@ -690,7 +696,7 @@ impl Lift<'_> {
     };
     let load = receiver == Some(result)
       && begin > start
-      && matches!(self.ins(begin - 1), Some((4 | 5 | GETTABUP, dst, ..)) if dst == result);
+      && matches!(self.ins(begin - 1), Some((Op::GetUpval | Op::GetGlobal | Op::GetTabUp, dst, ..)) if dst == result);
     let begin = begin - usize::from(load);
     let statements = statements + usize::from(load);
     if begin < start || body.len() < statements || self.enters_span_after_start(begin, test) {
@@ -703,7 +709,7 @@ impl Lift<'_> {
       && written == slot(result)
       && !self.captured_at(test).contains(result)
       && !self.live_at(first).contains(result)
-      && matches!(self.ins(jump), Some((36, target, ..)) if target == result)
+      && matches!(self.ins(jump), Some((Op::Closure, target, ..)) if target == result)
       // A self-capture refers to the closure written into the slot.
       && self.graph.captures_in(jump..jump + 1).contains(result);
     if !overwritten_at_recursive_join && !self.dead_on_edges(test, written) {
@@ -723,13 +729,11 @@ impl Lift<'_> {
     condition: &mut Expr,
   ) -> Option<()> {
     if self.optimization != OptimizationLevel::Roundtrip
-      || !matches!(self.ins(test + 2), Some((30, _, 1, ..)))
+      || !matches!(self.ins(test + 2), Some((Op::Return, _, 1, ..)))
     {
       return None;
     }
-    let (23..=25, _, left, right, _) = self.ins(test)? else {
-      return None;
-    };
+    let (left, right) = self.comparison_operands(test)?;
     let base = left.min(right);
     let begin = test.checked_sub(4)?;
     if left.max(right) != base + 1
@@ -740,8 +744,8 @@ impl Lift<'_> {
       || !(0..2).all(|offset| {
         let slot = base + offset;
         let pc = begin + offset * 2;
-        matches!(self.ins(pc), Some((4 | 5, into, ..)) if into == slot)
-          && matches!(self.ins(pc + 1), Some((6, into, table, key, _))
+        matches!(self.ins(pc), Some((Op::GetUpval | Op::GetGlobal, into, ..)) if into == slot)
+          && matches!(self.ins(pc + 1), Some((Op::GetTable, into, table, key, _))
             if into == slot && table == slot && key >= 256)
       })
     {
@@ -772,21 +776,21 @@ impl Lift<'_> {
     // The test can jump to either boolean load. The selected expression
     // skips both loads to reach the consumer of their common result slot.
     let fallback = match self.ins(jump)? {
-      (2, _, 1, 0, _) => jump.checked_sub(1)?,
+      (Op::LoadBool, _, 1, 0, _) => jump.checked_sub(1)?,
       _ => jump,
     };
-    if start >= fallback || self.ins(fallback - 1)?.0 != 22 {
+    if start >= fallback || self.ins(fallback - 1)?.0 != Op::Jmp {
       return None;
     }
     let join = self.target(fallback - 1)?;
     let result = match self.ins(join)? {
-      (30, result, 2, _, _) if matches!(op, 23..=25) && left.min(right) < result => result,
+      (Op::Return, result, 2, _, _) if op.is_comparison() && left.min(right) < result => result,
       // A short-circuit field write can test existing operands below its value slots.
-      (9, table, key, result, _)
+      (Op::SetTable, table, key, result, _)
         if table < result
           && (key < result || key >= 256)
-          && (op == 26 && tested < result
-            || matches!(op, 23..=25)
+          && (op == Op::Test && tested < result
+            || op.is_comparison()
               && (left < result || left >= 256)
               && (right < result || right >= 256)) =>
       {
@@ -798,24 +802,24 @@ impl Lift<'_> {
     // slot that supplies the final store.
     if join == fallback + 1
       && fallback == start + 3
-      && matches!(self.ins(start), Some((1, slot, ..)) if slot == result)
-      && matches!(self.ins(start + 1), Some((26, slot, _, 1, _)) if slot == result)
-      && matches!(self.ins(fallback), Some((1, slot, ..)) if slot == result)
+      && matches!(self.ins(start), Some((Op::LoadK, slot, ..)) if slot == result)
+      && matches!(self.ins(start + 1), Some((Op::Test, slot, _, 1, _)) if slot == result)
+      && matches!(self.ins(fallback), Some((Op::LoadK, slot, ..)) if slot == result)
     {
       return Some(result);
     }
     (join == fallback + 2
-      && matches!(self.ins(fallback), Some((2, dest, 0, 1, _)) if dest == result)
-      && matches!(self.ins(fallback + 1), Some((2, dest, 1, 0, _)) if dest == result)
+      && matches!(self.ins(fallback), Some((Op::LoadBool, dest, 0, 1, _)) if dest == result)
+      && matches!(self.ins(fallback + 1), Some((Op::LoadBool, dest, 1, 0, _)) if dest == result)
       && (start..fallback - 1).all(|pc| self.graph.value_destination(pc).is_some()))
     .then_some(result)
   }
 
   fn reassigned_guard_base(&self, test: usize, start: usize, join: usize) -> Option<usize> {
-    let (26, tested, ..) = self.ins(test)? else {
+    let (Op::Test, tested, ..) = self.ins(test)? else {
       return None;
     };
-    let (28, result, _, 2, _) = self.ins(test.checked_sub(1)?)? else {
+    let (Op::Call, result, _, 2, _) = self.ins(test.checked_sub(1)?)? else {
       return None;
     };
     if result != tested {
@@ -828,7 +832,7 @@ impl Lift<'_> {
       return None;
     }
     let then_end = else_start - 1;
-    if !matches!(self.ins(then_end), Some((22, ..))) || self.target(then_end)? != join {
+    if !matches!(self.ins(then_end), Some((Op::Jmp, ..))) || self.target(then_end)? != join {
       return None;
     }
     let base = tested + 1;
@@ -836,7 +840,7 @@ impl Lift<'_> {
       self.prepared_value_base(first, end) == Some(base)
         && (first + 1..end.min(first + 24)).any(|pc| {
           matches!((self.ins(pc - 1), self.ins(pc)),
-            (Some((28, call, _, 2, _)), Some((0, to, from, ..)))
+            (Some((Op::Call, call, _, 2, _)), Some((Op::Move, to, from, ..)))
               if to == tested && from == call && call >= base)
         })
     };
@@ -845,19 +849,17 @@ impl Lift<'_> {
   }
 
   fn disjunction_value_base(&self, test: usize, next_test: usize, arm: usize) -> Option<usize> {
-    let (23..=25, _, left, right, _) = self.ins(test)? else {
+    let (left, right) = self.comparison_operands(test)?;
+    let (Op::Call, result, _, 2, _) = self.ins(test.checked_sub(1)?)? else {
       return None;
     };
-    let (28, result, _, 2, _) = self.ins(test.checked_sub(1)?)? else {
-      return None;
-    };
-    let (26, other, ..) = self.ins(next_test)? else {
+    let (Op::Test, other, ..) = self.ins(next_test)? else {
       return None;
     };
     if (result != left && result != right)
       || other >= result
       || arm != next_test + 2
-      || !matches!(self.ins(next_test + 1), Some((22, ..)))
+      || !matches!(self.ins(next_test + 1), Some((Op::Jmp, ..)))
     {
       return None;
     }
@@ -872,20 +874,18 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip || join != start + 1 {
       return None;
     }
-    let (23..=25, _, left, right, _) = self.ins(test)? else {
+    let (left, right) = self.comparison_operands(test)?;
+    let (Op::Call, result, _, 2, _) = self.ins(test.checked_sub(2)?)? else {
       return None;
     };
-    let (28, result, _, 2, _) = self.ins(test.checked_sub(2)?)? else {
-      return None;
-    };
-    let (6, field, source, key, _) = self.ins(test - 1)? else {
+    let (Op::GetTable, field, source, key, _) = self.ins(test - 1)? else {
       return None;
     };
     if field != result + 1
       || source >= result
       || key < 256
       || !((left == result && right == field) || (left == field && right == result))
-      || !matches!(self.ins(start), Some((1, into, ..)) if into < result)
+      || !matches!(self.ins(start), Some((Op::LoadK, into, ..)) if into < result)
     {
       return None;
     }
@@ -896,7 +896,7 @@ impl Lift<'_> {
       .prepared_value_base(join, end)
       .or_else(|| {
         let next_test = self.next_guard_test(join, end)?;
-        (matches!(self.ins(join), Some((6, into, ..)) if into == field)
+        (matches!(self.ins(join), Some((Op::GetTable, into, ..)) if into == field)
           && self.graph.at(next_test)?.flow.reads.contains(field))
         .then_some(field)
       })
@@ -904,10 +904,8 @@ impl Lift<'_> {
   }
 
   fn comparison_base_after_update(&self, test: usize, start: usize, end: usize) -> Option<usize> {
-    let (23..=25, _, left, right, _) = self.ins(test)? else {
-      return None;
-    };
-    let (6, tested, table, key, _) = self.ins(test.checked_sub(1)?)? else {
+    let (left, right) = self.comparison_operands(test)?;
+    let (Op::GetTable, tested, table, key, _) = self.ins(test.checked_sub(1)?)? else {
       return None;
     };
     if table >= tested || key < 256 {
@@ -922,7 +920,7 @@ impl Lift<'_> {
     if dest >= tested {
       return None;
     }
-    if op == 0
+    if op == Op::Move
       && source < tested
       && other < tested
       && self.optimization == OptimizationLevel::Roundtrip
@@ -942,11 +940,11 @@ impl Lift<'_> {
       _ if self.graph.arithmetic(start).is_some() && source == dest && value >= 256 => {
         self.prepared_value_base(start + 1, end)
       }
-      1 | 2
+      Op::LoadK | Op::LoadBool
         if self.optimization == OptimizationLevel::Roundtrip
-          && (op == 1 || value == 0)
+          && (op == Op::LoadK || value == 0)
           && start + 2 == end
-          && self.ins(start + 1)?.0 == 22 =>
+          && self.ins(start + 1)?.0 == Op::Jmp =>
       {
         let join = self.target(start + 1)?;
         if end >= join {
@@ -965,9 +963,7 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip || start + 3 >= end {
       return None;
     }
-    let (23..=25, _, left, right, _) = self.ins(test)? else {
-      return None;
-    };
+    let (left, right) = self.comparison_operands(test)?;
     let choice = self.test_set_for_lift(start)?;
     let base = choice.copy.destination;
     if left.max(right) != base || left.min(right) + 1 != base || choice.copy.source >= base {
@@ -978,7 +974,7 @@ impl Lift<'_> {
     let join = start + 3;
     (choice.jump_on_truthy() == Some(true)
       && self.target(start + 1) == Some(join)
-      && matches!(self.ins(start + 2), Some((1, dst, ..)) if dst == base)
+      && matches!(self.ins(start + 2), Some((Op::LoadK, dst, ..)) if dst == base)
       && self.prepared_value_base(join, end) == Some(base + 1))
     .then_some(base)
   }
@@ -987,19 +983,15 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip || join <= test + 2 {
       return None;
     }
-    let (23..=25, _, left, right, _) = self.ins(test)? else {
-      return None;
-    };
+    let (left, right) = self.comparison_operands(test)?;
     let (result, ..) = self.graph.arithmetic(test.checked_sub(1)?)?;
     if left != result && right != result {
       return None;
     }
-    let (1, base, ..) = self.ins(join)? else {
+    let (Op::LoadK, base, ..) = self.ins(join)? else {
       return None;
     };
-    let (23..=25, _, left, right, _) = self.ins(join + 1)? else {
-      return None;
-    };
+    let (left, right) = self.comparison_operands(join + 1)?;
     // The join starts a new initializer. The next guard only reads
     // older operands and its first frame starts above that initializer.
     let lower = |operand| operand < base || operand >= 256;
@@ -1015,10 +1007,8 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (23..=25, _, left, right, _) = self.ins(test)? else {
-      return None;
-    };
-    let (2, flag, initial @ (0 | 1), 0, _) = self.ins(start)? else {
+    let (left, right) = self.comparison_operands(test)?;
+    let (Op::LoadBool, flag, initial @ (0 | 1), 0, _) = self.ins(start)? else {
       return None;
     };
     if flag != left.max(right) + 1 {
@@ -1027,13 +1017,13 @@ impl Lift<'_> {
     let lower = |operand| operand < flag || operand >= 256;
     let tests = start + 1;
     let update = (tests..end.min(tests + 16)).step_by(2).find(|&pc| {
-      !matches!(self.ins(pc), Some((23..=25, _, left, right, _)) if lower(left) && lower(right))
+      !matches!(self.ins(pc), Some((Op::Eq | Op::Lt | Op::Le, _, left, right, _)) if lower(left) && lower(right))
     })?;
     // The inner comparisons either change the flag or skip its update.
     // The later test and allocation confirm the flag's original slot.
     (update > tests
-      && matches!(self.ins(update), Some((2, dst, value, 0, _)) if dst == flag && value == 1 - initial)
-      && matches!(self.ins(update + 1), Some((26, tested, ..)) if tested == flag)
+      && matches!(self.ins(update), Some((Op::LoadBool, dst, value, 0, _)) if dst == flag && value == 1 - initial)
+      && matches!(self.ins(update + 1), Some((Op::Test, tested, ..)) if tested == flag)
       && self.plain_jump_target(update + 2) == Some(end)
       && (tests..update).step_by(2).all(|pc| {
         matches!(self.plain_jump_target(pc + 1), Some(target) if target == update || target == update + 1)
@@ -1051,22 +1041,20 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip || start + 1 != join {
       return None;
     }
-    let (23..=25, _, left, right, _) = self.ins(test)? else {
-      return None;
-    };
+    let (left, right) = self.comparison_operands(test)?;
     let tested = left.max(right);
-    if !matches!(self.ins(test.checked_sub(1)?), Some((1, slot, ..)) if slot == tested)
-      || !matches!(self.ins(test.checked_sub(3)?), Some((26, slot, ..)) if slot == tested)
+    if !matches!(self.ins(test.checked_sub(1)?), Some((Op::LoadK, slot, ..)) if slot == tested)
+      || !matches!(self.ins(test.checked_sub(3)?), Some((Op::Test, slot, ..)) if slot == tested)
       || self.plain_jump_target(test - 2) != Some(test)
     {
       return None;
     }
     let exit = self.plain_jump_target(start)?;
     let latch = exit.checked_sub(1)?;
-    if join >= latch || !matches!(self.ins(latch), Some((31, ..))) {
+    if join >= latch || !matches!(self.ins(latch), Some((Op::ForLoop, ..))) {
       return None;
     }
-    let (9, receiver, key, value, _) = self.ins(join)? else {
+    let (Op::SetTable, receiver, key, value, _) = self.ins(join)? else {
       return None;
     };
     let lower = |operand| operand < tested || operand >= 256;
@@ -1083,10 +1071,10 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (26, tested, ..) = self.ins(test)? else {
+    let (Op::Test, tested, ..) = self.ins(test)? else {
       return None;
     };
-    let (28, result, _, 2, _) = self.ins(test.checked_sub(1)?)? else {
+    let (Op::Call, result, _, 2, _) = self.ins(test.checked_sub(1)?)? else {
       return None;
     };
     if result != tested {
@@ -1096,7 +1084,9 @@ impl Lift<'_> {
     // A direct write below the call result can update an older local before
     // the branch needs expressions again. Look for their allocation base.
     let next = (start..end.min(start + 8)).find(|&pc| match self.ins(pc) {
-      Some((1, dest, ..) | (2, dest, _, 0, _) | (3, _, dest, ..)) => dest >= tested,
+      Some((Op::LoadK, dest, ..) | (Op::LoadBool, dest, _, 0, _) | (Op::LoadNil, _, dest, ..)) => {
+        dest >= tested
+      }
       _ => true,
     })?;
     if next == start {
@@ -1111,12 +1101,12 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (28, tested, _, 2, _) = self.ins(test.checked_sub(1)?)? else {
+    let (Op::Call, tested, _, 2, _) = self.ins(test.checked_sub(1)?)? else {
       return None;
     };
     let uses_result = match self.ins(test)? {
-      (26, input, ..) => input == tested,
-      (23..=25, _, left, right, _) => left == tested || right == tested,
+      (Op::Test, input, ..) => input == tested,
+      (Op::Eq | Op::Lt | Op::Le, _, left, right, _) => left == tested || right == tested,
       _ => false,
     };
     if !uses_result {
@@ -1128,8 +1118,8 @@ impl Lift<'_> {
     let ready = |operand| operand < tested || operand >= 256;
     let end = self.f.code.len();
     let next = (start..end.min(start + 8)).find(|&pc| match self.ins(pc) {
-      Some((7 | 8, source, ..)) => source >= tested,
-      Some((9, table, key, value, _)) => table >= tested || !ready(key) || !ready(value),
+      Some((Op::SetGlobal | Op::SetUpval, source, ..)) => source >= tested,
+      Some((Op::SetTable, table, key, value, _)) => table >= tested || !ready(key) || !ready(value),
       _ => true,
     })?;
     if next == start {
@@ -1144,13 +1134,11 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip || join != start + 1 {
       return None;
     }
-    let (23..=25, _, left, right, _) = self.ins(test)? else {
-      return None;
-    };
+    let (left, right) = self.comparison_operands(test)?;
     let (op, tested, _, skip, _) = self.ins(start)?;
-    if !(op == 1 || op == 2 && skip == 0)
+    if !(op == Op::LoadK || op == Op::LoadBool && skip == 0)
       || !((left == tested && right >= 256) || (right == tested && left >= 256))
-      || !matches!(self.ins(test.checked_sub(1)?), Some((6, slot, ..) | (28, slot, _, 2, _)) if slot == tested)
+      || !matches!(self.ins(test.checked_sub(1)?), Some((Op::GetTable, slot, ..) | (Op::Call, slot, _, 2, _)) if slot == tested)
     {
       return None;
     }
@@ -1171,13 +1159,15 @@ impl Lift<'_> {
       return None;
     }
     let result = match self.ins(test.checked_sub(1)?)? {
-      (28, result, _, 2, _) | (4..=6, result, ..) => result,
-      (1, result, ..) if self.field_choice_ends_before(test, result) => result,
+      (Op::Call, result, _, 2, _) | (Op::GetUpval | Op::GetGlobal | Op::GetTable, result, ..) => {
+        result
+      }
+      (Op::LoadK, result, ..) if self.field_choice_ends_before(test, result) => result,
       _ => return None,
     };
     let tests_result = match self.ins(test)? {
-      (26, tested, ..) => tested == result,
-      (23..=25, _, left, right, _) => left == result || right == result,
+      (Op::Test, tested, ..) => tested == result,
+      (Op::Eq | Op::Lt | Op::Le, _, left, right, _) => left == result || right == result,
       _ => false,
     };
     if !tests_result {
@@ -1186,10 +1176,12 @@ impl Lift<'_> {
     // These tests need no setup and leave the guard result untouched.
     let lower_operand = |operand| operand < result || operand >= 256;
     let direct_test = |pc| {
-      self.ins(pc + 1).is_some_and(|(op, ..)| op == 22)
+      self.ins(pc + 1).is_some_and(|(op, ..)| op == Op::Jmp)
         && match self.ins(pc) {
-          Some((26, input, ..)) => input < result,
-          Some((23..=25, _, left, right, _)) => lower_operand(left) && lower_operand(right),
+          Some((Op::Test, input, ..)) => input < result,
+          Some((Op::Eq | Op::Lt | Op::Le, _, left, right, _)) => {
+            lower_operand(left) && lower_operand(right)
+          }
           _ => false,
         }
     };
@@ -1219,7 +1211,7 @@ impl Lift<'_> {
         // The inner false edge can skip an outer else arm. Only use
         // allocations before the outer then arm's jump to that join.
         let exit = end.checked_sub(1)?;
-        if self.ins(exit)?.0 != 22 || self.target(exit)? != jump || exit <= start {
+        if self.ins(exit)?.0 != Op::Jmp || self.target(exit)? != jump || exit <= start {
           return None;
         }
         end = exit;
@@ -1240,7 +1232,7 @@ impl Lift<'_> {
     // A lower local and its field can both skip to a default load.
     // The comparison reads the same result slot on either path.
     matches!((self.ins(start), self.ins(start + 2), self.ins(start + 3)),
-      (Some((26, source, _, 0, _)), Some((6, field, receiver, ..)), Some((26, held, _, 1, _)))
+      (Some((Op::Test, source, _, 0, _)), Some((Op::GetTable, field, receiver, ..)), Some((Op::Test, held, _, 1, _)))
         if source < result && source == receiver && field == result && held == result)
       && self.plain_jump_target(start + 1) == Some(test - 1)
       && self.plain_jump_target(start + 4) == Some(test)
@@ -1265,7 +1257,7 @@ impl Lift<'_> {
         value: RegisterValue::Constant(index),
       } if index >= 256
         && step.end < end
-        && matches!(self.ins(step.end), Some((6 | GETTABUP, dst, _, key, _))
+        && matches!(self.ins(step.end), Some((Op::GetTable | Op::GetTabUp, dst, _, key, _))
             if dst == destination && key == destination)
         && !self.has_external_entry(start, step.end + 1) =>
       {
@@ -1276,10 +1268,9 @@ impl Lift<'_> {
     let (first, base, last, ..) = self.ins(start)?;
     self.graph.value_destination(start)?;
     let roundtrip = self.optimization == OptimizationLevel::Roundtrip;
-    let computes_value =
-      crate::bytecode::is_operator(first) && !self.graph.at(start)?.flow.reads.contains(base);
+    let computes_value = first.is_operator() && !self.graph.at(start)?.flow.reads.contains(base);
     let mut constructor_slots = Registers::EMPTY;
-    let mut prepared = if staged_stores && first == 3 {
+    let mut prepared = if staged_stores && first == Op::LoadNil {
       range(base, last + 1)
     } else {
       Registers::EMPTY
@@ -1290,25 +1281,32 @@ impl Lift<'_> {
         continue;
       }
       let (op, dest, count, other, _) = self.ins(pc)?;
-      let call = matches!(first, 0 | 4..=6 | 11 | GETTABUP) && matches!(op, 28 | 29);
-      let computed_return = op == 30 && count != 1;
-      let store = matches!(op, 7..=9);
+      let call = matches!(
+        first,
+        Op::Move | Op::GetUpval | Op::GetGlobal | Op::GetTable | Op::Method | Op::GetTabUp
+      ) && matches!(op, Op::Call | Op::TailCall);
+      let computed_return = op == Op::Return && count != 1;
+      let store = matches!(op, Op::SetGlobal | Op::SetUpval | Op::SetTable);
       // A comparison or indexed store can use two operands prepared after
       // the guard. Its first temporary still shows where the free slots start.
       let ready = |operand| operand < base || operand >= 256 || prepared.contains(operand);
       let uses_base = (count == base && ready(other)) || (other == base && ready(count));
-      let nested_comparison = roundtrip && matches!(op, 23..=25) && uses_base;
+      let nested_comparison = roundtrip && op.is_comparison() && uses_base;
       // A value loaded for a test, or arithmetic prepared for a comparison,
       // can start above the local used by an earlier guard.
-      let loaded_value = matches!(first, 5 | 6 | GETTABUP) || roundtrip && first == 4;
-      let tested = (loaded_value && op == 26 && dest == base
+      let loaded_value = matches!(first, Op::GetGlobal | Op::GetTable | Op::GetTabUp)
+        || roundtrip && first == Op::GetUpval;
+      let tested = (loaded_value && op == Op::Test && dest == base
         || nested_comparison && (loaded_value || computes_value))
-        && matches!(self.ins(pc + 1), Some((22, ..)));
-      let indexed_store = roundtrip && op == 9 && dest < base && uses_base;
+        && matches!(self.ins(pc + 1), Some((Op::Jmp, ..)));
+      let indexed_store = roundtrip && op == Op::SetTable && dest < base && uses_base;
       // TESTSET can pass the prepared operand directly to a lower local.
       let copied_choice = roundtrip
-        && matches!(first, 0 | 4..=6 | GETTABUP)
-        && op == 27
+        && matches!(
+          first,
+          Op::Move | Op::GetUpval | Op::GetGlobal | Op::GetTable | Op::GetTabUp
+        )
+        && op == Op::TestSet
         && count == base
         && dest < base
         && self.test_set_for_lift(pc).is_some()
@@ -1321,28 +1319,35 @@ impl Lift<'_> {
         return Some(base);
       }
       if staged_stores
-        && (op == 9 && dest < base && ready(count) && ready(other)
-          || matches!(op, 7 | 8) && prepared.contains(dest))
+        && (op == Op::SetTable && dest < base && ready(count) && ready(other)
+          || matches!(op, Op::SetGlobal | Op::SetUpval) && prepared.contains(dest))
       {
         // A parallel assignment may write another result first.
         // Its last store still consumes the value at the start of the frame.
         continue;
       }
-      if roundtrip && op == 28 && self.parallel_field_stores_use_base(pc, end, base, prepared) {
+      if roundtrip && op == Op::Call && self.parallel_field_stores_use_base(pc, end, base, prepared)
+      {
         return Some(base);
       }
-      if roundtrip && op == 36 && dest > base && self.graph.captures_in(pc..pc + 1).contains(base) {
+      if roundtrip
+        && op == Op::Closure
+        && dest > base
+        && self.graph.captures_in(pc..pc + 1).contains(base)
+      {
         // The prefix reserved a local below the closure's temporary slot.
         return Some(base);
       }
-      if roundtrip && op == 36 && self.field_closure_finishes_frame(start, pc, end, base) {
+      if roundtrip && op == Op::Closure && self.field_closure_finishes_frame(start, pc, end, base) {
         return Some(base);
       }
       // Stores into fresh table arguments are still part of the setup.
-      if constructor_slots.contains(dest) && (op == 9 || op == 34 && count != 0 && other != 0) {
+      if constructor_slots.contains(dest)
+        && (op == Op::SetTable || op == Op::SetList && count != 0 && other != 0)
+      {
         continue;
       }
-      if roundtrip && op == 36 && constructor_slots != Registers::EMPTY {
+      if roundtrip && op == Op::Closure && constructor_slots != Registers::EMPTY {
         let closure = self.graph.lift(pc).ok()?;
         let field = self.graph.lift(closure.end).ok()?;
         if matches!(field.operation, Operation::Store(Store::Field {
@@ -1357,17 +1362,17 @@ impl Lift<'_> {
       }
       // An operand can skip its default load when its current value or
       // a copied lower local is truthy. Both paths keep the frame base.
-      let defaults_operand = op == 26 && prepared.contains(dest)
-        || op == 27 && count < base && self.test_set_for_lift(pc).is_some();
+      let defaults_operand = op == Op::Test && prepared.contains(dest)
+        || op == Op::TestSet && count < base && self.test_set_for_lift(pc).is_some();
       if roundtrip
         && defaults_operand
         && other == 1
         && dest > base
         && pc + 2 < end
-        && matches!(self.ins(pc + 1), Some((22, ..)))
+        && matches!(self.ins(pc + 1), Some((Op::Jmp, ..)))
         && self.target(pc + 1) == Some(pc + 3)
         && matches!(self.ins(pc + 2),
-          Some((1 | 4 | 5, fallback, ..) | (2, fallback, _, 0, _)) if fallback == dest)
+          Some((Op::LoadK | Op::GetUpval | Op::GetGlobal, fallback, ..) | (Op::LoadBool, fallback, _, 0, _)) if fallback == dest)
       {
         next_instruction = pc + 2;
         continue;
@@ -1379,8 +1384,8 @@ impl Lift<'_> {
       {
         break;
       }
-      if (op != 28 || other == 2) && (op != 37 || count == 2) {
-        prepared |= if staged_stores && op == 3 {
+      if (op != Op::Call || other == 2) && (op != Op::Vararg || count == 2) {
+        prepared |= if staged_stores && op == Op::LoadNil {
           range(dest, count + 1)
         } else {
           slot(dest)
@@ -1388,7 +1393,7 @@ impl Lift<'_> {
       }
       // A lower destination can reuse the temporaries above it.
       constructor_slots &= Registers::below(dest);
-      if op == 10 && dest > base {
+      if op == Op::NewTable && dest > base {
         constructor_slots |= slot(dest);
       }
     }
@@ -1439,7 +1444,7 @@ impl Lift<'_> {
     base: usize,
     prepared: Registers,
   ) -> bool {
-    let Some((28, result, _, count @ 3.., _)) = self.ins(call) else {
+    let Some((Op::Call, result, _, count @ 3.., _)) = self.ins(call) else {
       return false;
     };
     let last_store = call + count - 1;
@@ -1447,9 +1452,9 @@ impl Lift<'_> {
     // store uses the receiver prepared in the first available slot.
     result > base
       && last_store < end
-      && matches!(self.ins(last_store), Some((9, dst, _, _, _)) if dst == base)
+      && matches!(self.ins(last_store), Some((Op::SetTable, dst, _, _, _)) if dst == base)
       && (call + 1..=last_store).all(|pc| {
-        matches!(self.ins(pc), Some((9, dst, key, value, _))
+        matches!(self.ins(pc), Some((Op::SetTable, dst, key, value, _))
           if dst < result && (dst == base || prepared.contains(dst))
             && key >= 256 && value == result + last_store - pc)
       })
@@ -1491,7 +1496,7 @@ impl Lift<'_> {
         // the field key even though GETTABLE executes first.
         let literal_first = matches!((left, right), (Operand::Constant(k), Operand::Register(r))
           if pc > 0 && self.first_constant_references().get(k) == Some(&pc)
-            && matches!(self.ins(pc - 1), Some((6, dst, _, key, _))
+            && matches!(self.ins(pc - 1), Some((Op::GetTable, dst, _, key, _))
               if dst == r && key > 256 + k
                 && self.first_constant_references().get(key - 256) == Some(&(pc - 1))));
         let (operator, left, right) = match operator {
@@ -1570,10 +1575,10 @@ impl Lift<'_> {
     // A key above the destination, or a preceding result copied down
     // across it, can identify a field written into an existing local.
     // Inlining the field would introduce a TESTSET from a higher slot.
-    if let Some((6, dst, table, key, _)) = self.ins(pc - 1) {
+    if let Some((Op::GetTable, dst, table, key, _)) = self.ins(pc - 1) {
       let high_key = key < 256 && key > register;
       let copied_result = pc.checked_sub(2).is_some_and(|prior| {
-        matches!(self.ins(prior), Some((0, dst, source, ..))
+        matches!(self.ins(prior), Some((Op::Move, dst, source, ..))
           if dst < register && source == register + 1)
       });
       if dst == register && table < register && (high_key || copied_result) {
@@ -1584,7 +1589,7 @@ impl Lift<'_> {
     // The previous short-circuit expression joins at this test.
     // Preserve the assignment between the two jumps.
     pc.checked_sub(3).is_some_and(|earlier| {
-      matches!(self.ins(earlier), Some((26, first, _, sense, _))
+      matches!(self.ins(earlier), Some((Op::Test, first, _, sense, _))
         if first == register && sense == usize::from(truthy))
         && self.plain_jump_target(earlier + 1) == Some(pc)
         && self.graph.value_destination(pc - 1) == Some(register)
@@ -1598,12 +1603,12 @@ impl Lift<'_> {
     self.optimization == OptimizationLevel::Roundtrip
       && pc.checked_sub(1).is_some_and(|prev| {
         match self.ins(prev) {
-          Some((0, dst, src, ..)) if dst == register && src < dst => {
+          Some((Op::Move, dst, src, ..)) if dst == register && src < dst => {
             // The guard's operand is a copy held in its own local.
-            self.ins(pc + 1).is_some_and(|i| i.0 == 22)
-              && self.ins(pc + 2).is_some_and(|i| i.0 == 30)
+            self.ins(pc + 1).is_some_and(|i| i.0 == Op::Jmp)
+              && self.ins(pc + 2).is_some_and(|i| i.0 == Op::Return)
           }
-          Some((1, dst, _, _, k)) if !jump_on_truthy => {
+          Some((Op::LoadK, dst, _, _, k)) if !jump_on_truthy => {
             dst == register
               && self
                 .f
@@ -1611,9 +1616,9 @@ impl Lift<'_> {
                 .get(k)
                 .is_some_and(Constant::is_truthy_literal)
           }
-          Some((2, dst, 1, 0, _)) if !jump_on_truthy && dst == register => {
+          Some((Op::LoadBool, dst, 1, 0, _)) if !jump_on_truthy && dst == register => {
             let materialized = matches!(prev.checked_sub(1).and_then(|i| self.ins(i)),
-              Some((2, other, 0, 1, _)) if other == register);
+              Some((Op::LoadBool, other, 0, 1, _)) if other == register);
             // If the test continues a compound guard, its
             // materialized value can still be a temporary.
             !materialized || !self.continues_guard(pc)
@@ -1708,7 +1713,7 @@ impl Lift<'_> {
         && target == jump
         && first_target != target
         && self.plain_jump_target(target) == Some(first_target)
-        && matches!(self.ins(test), Some((26, r, ..))
+        && matches!(self.ins(test), Some((Op::Test, r, ..))
           if self.graph.value_destination(jump - 1) == Some(r))
       {
         break;
@@ -1791,14 +1796,15 @@ impl Lift<'_> {
     local_target: impl Fn(usize) -> usize,
   ) -> Option<(usize, Vec<Stmt>)> {
     let jumps_to_exit = |lift: &Self, pc| {
-      matches!(lift.ins(pc), Some((22, ..))) && lift.target(pc).map(&local_target) == Some(exit)
+      matches!(lift.ins(pc), Some((Op::Jmp, ..)))
+        && lift.target(pc).map(&local_target) == Some(exit)
     };
     // A break at the start of an else arm absorbs pending false jumps.
     // The jump over that arm remains even when the else break is unreachable.
     // That jump can itself be forwarded by a jump in the enclosing arm.
     for then_end in start..end.saturating_sub(1) {
       let after = then_end + 2;
-      if !matches!(self.ins(then_end), Some((22, ..)))
+      if !matches!(self.ins(then_end), Some((Op::Jmp, ..)))
         || !jumps_to_exit(self, then_end + 1)
         || !self
           .target(then_end)
@@ -1806,8 +1812,9 @@ impl Lift<'_> {
         || self.cuts_loop(start, after)
         || self.has_external_entry(start, after)
         || self.has_edge(start..then_end, then_end + 1..after)
-        || (start..then_end)
-          .any(|pc| matches!(self.ins(pc), Some((23..=27, ..))) && jumps_to_exit(self, pc + 1))
+        || (start..then_end).any(|pc| {
+          self.ins(pc).is_some_and(|(op, ..)| op.is_test()) && jumps_to_exit(self, pc + 1)
+        })
       {
         continue;
       }
@@ -1832,7 +1839,7 @@ impl Lift<'_> {
   ) -> Option<Vec<Stmt>> {
     let last = end.checked_sub(1)?;
     if start >= last
-      || !matches!(self.ins(last), Some((22, ..)))
+      || !matches!(self.ins(last), Some((Op::Jmp, ..)))
       || self.target(last).map(local_target) != Some(exit)
       || self.has_external_entry(start, end)
     {
@@ -1849,8 +1856,8 @@ impl Lift<'_> {
   // A choice used as a table receiver, as in (a or b)[key], joins at
   // GETTABLE. The following test consumes the field in the same slot.
   pub(super) fn tests_choice_field(&self, join: usize, slot: usize) -> bool {
-    matches!(self.ins(join), Some((6, dst, table, ..)) if dst == slot && table == slot)
-      && matches!(self.ins(join + 1), Some((26, tested, ..)) if tested == slot)
+    matches!(self.ins(join), Some((Op::GetTable, dst, table, ..)) if dst == slot && table == slot)
+      && matches!(self.ins(join + 1), Some((Op::Test, tested, ..)) if tested == slot)
   }
 
   pub(super) fn next_guard_test(&self, start: usize, end: usize) -> Option<usize> {
@@ -1859,7 +1866,7 @@ impl Lift<'_> {
     let mut tables = Registers::EMPTY;
     while pc < stop {
       let (op, dst, _, _, prototype) = self.ins(pc)?;
-      if matches!(op, 23..=27) {
+      if op.is_test() {
         if let Some(call) = (operands::AnalyzeBooleanCallArgument { stop }).analyze((self, pc)) {
           pc = call;
           continue;
@@ -1867,22 +1874,22 @@ impl Lift<'_> {
         if let Some(consumer) = (operands::AnalyzeChoiceOperand { stop }).analyze((self, pc)) {
           return Some(consumer);
         }
-        return (op != 27 && self.ins(pc + 1)?.0 == 22).then_some(pc);
+        return (op != Op::TestSet && self.ins(pc + 1)?.0 == Op::Jmp).then_some(pc);
       }
-      if op == 36 {
+      if op == Op::Closure {
         // These instructions bind the closure's upvalues. They are part of
         // the operand's allocation, rather than instructions to evaluate.
         tables &= !slot(dst);
         pc += 1 + usize::from(self.f.children.get(prototype)?.signature.upvalues);
       } else if self.optimization == OptimizationLevel::Roundtrip
-        && matches!(op, 9 | 34)
+        && matches!(op, Op::SetTable | Op::SetList)
         && tables.contains(dst)
       {
         // Field writes and list batches can both complete a table argument.
         pc = self.graph.lift(pc).ok()?.end;
       } else if let Some(destination) = self.graph.value_destination(pc) {
         tables &= !slot(destination);
-        if op == 10 {
+        if op == Op::NewTable {
           tables |= slot(destination);
         }
         pc += 1;

@@ -14,6 +14,7 @@ mod sites;
 mod terminal;
 mod value;
 
+use crate::bytecode::Op;
 use crate::func::{Constant, Layout, LuaVersion};
 use crate::ir::{global_name, logical_terms, Capture, Condition, Expr, Node, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan};
@@ -195,17 +196,17 @@ fn branch_arms(stmt: &Stmt) -> (Vec<BranchArm<'_>>, &[Stmt]) {
   }
 }
 
-fn arithmetic_opcode(op: &str) -> Option<usize> {
+fn arithmetic_opcode(op: &str) -> Option<Op> {
   crate::bytecode::Arithmetic::opcode(op)
 }
 
-fn comparison_opcode(op: &str) -> Option<(usize, bool)> {
+fn comparison_opcode(op: &str) -> Option<(Op, bool)> {
   Some(match op {
-    "==" | "~=" => (23, false),
-    "<" => (24, false),
-    ">" => (24, true),
-    "<=" => (25, false),
-    ">=" => (25, true),
+    "==" | "~=" => (Op::Eq, false),
+    "<" => (Op::Lt, false),
+    ">" => (Op::Lt, true),
+    "<=" => (Op::Le, false),
+    ">=" => (Op::Le, true),
     _ => return None,
   })
 }
@@ -358,7 +359,7 @@ impl<'selection> Render<'selection> {
     let nested_closes = f
       .code
       .windows(2)
-      .filter(|pair| pair.iter().all(|word| word & 63 == 35))
+      .filter(|pair| pair.iter().all(|word| word.op == Op::Close))
       .fold(Registers::EMPTY, |closed, pair| {
         closed | slot(crate::bytecode::fields(pair[0]).1)
       });

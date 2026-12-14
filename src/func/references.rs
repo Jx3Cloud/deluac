@@ -1,13 +1,10 @@
 //! Compare executable references without changing registers or control flow.
 
-use super::{Chunk, Constant, Function, LuaVersion, UpvalueBinding};
+use super::{Chunk, Constant, Function, UpvalueBinding};
 use crate::bytecode::{
-  fields, BlockInstruction, Capture, ClosureBindings, Exit, InstructionGraph, Operand, Operation,
-  RegisterValue, Store, Test,
+  decode_words, fields, Argument, BlockInstruction, Capture, ClosureBindings, Exit,
+  InstructionGraph, NormalizedCode, Operation, Word,
 };
-
-const B_MASK: u32 = 511 << 23;
-const C_MASK: u32 = 511 << 14;
 
 impl Chunk {
   /// Check whether every instruction has the same operands after resolving
@@ -47,9 +44,10 @@ fn match_prototype(left: &Function, right: &Function, upvalues: &[usize]) -> Opt
   let mut child_maps = vec![None; left.children.len()];
   if left.version().has_bindings() {
     // Compare the original word positions, before expanding jumps and closures.
-    for (pc, (&a, &b)) in left.code.iter().zip(&right.code).enumerate() {
-      let loadkx = pc > 0 && left.code[pc - 1] & 63 == 2;
-      if !references.matches_prototype_word(left.version(), a, b, loadkx) {
+    let a = decode_words(left).ok()?;
+    let b = decode_words(right).ok()?;
+    for (&a, &b) in a.iter().zip(&b) {
+      if !references.matches_word(a, b) {
         return None;
       }
     }
@@ -95,10 +93,10 @@ fn match_lua51_code(
   child_maps: &mut [Option<Vec<usize>>],
 ) -> Option<()> {
   let len = left.code.len();
-  let left_lift = left.for_lift().ok()?;
-  let right_lift = right.for_lift().ok()?;
-  let left_graph = InstructionGraph::new(&left_lift);
-  let right_graph = InstructionGraph::new(&right_lift);
+  let left_code = NormalizedCode::lua51(left).ok()?;
+  let right_code = NormalizedCode::lua51(right).ok()?;
+  let left_graph = InstructionGraph::for_code(&left_code);
+  let right_graph = InstructionGraph::for_code(&right_code);
   for (a, b) in left_graph
     .lift_block(0..len)
     .zip(right_graph.lift_block(0..len))
@@ -107,11 +105,11 @@ fn match_lua51_code(
     if a.pc != b.pc || a.end != b.end || a.exit != b.exit || !valid_targets(a, &left_graph) {
       return None;
     }
-    if !references.matches_word(a.operation, left.code[a.pc], right.code[b.pc]) {
+    if !references.matches_word(left_code[a.pc], right_code[b.pc]) {
       return None;
     }
-    let left_payload = &left.code[a.pc + 1..a.end];
-    let right_payload = &right.code[b.pc + 1..b.end];
+    let left_payload = &left_code[a.pc + 1..a.end];
+    let right_payload = &right_code[b.pc + 1..b.end];
     if let (
       Operation::Closure {
         prototype,
@@ -155,10 +153,10 @@ fn valid_targets(instruction: BlockInstruction<'_>, graph: &InstructionGraph<'_>
 // other fields, even when the payload's position within the closure changes.
 fn capture_keys(
   bindings: ClosureBindings<'_>,
-  payload: &[u32],
+  payload: &[Word],
   upvalues: &[usize],
   stack: usize,
-) -> Option<Vec<(Capture, u32)>> {
+) -> Option<Vec<(Capture, usize, usize)>> {
   bindings
     .iter()
     .zip(payload)
@@ -168,7 +166,8 @@ fn capture_keys(
         Capture::Up(index) => Capture::Up(*upvalues.get(index)?),
         _ => return None,
       };
-      Some((capture, word & !B_MASK))
+      let (_, a, _, c, _) = fields(*word);
+      Some((capture, a, c))
     })
     .collect()
 }
@@ -210,92 +209,19 @@ struct References<'a> {
 }
 
 impl References<'_> {
-  fn matches_prototype_word(
-    &self,
-    version: LuaVersion,
-    left: u32,
-    right: u32,
-    loadkx: bool,
-  ) -> bool {
-    let (op, a, b, c, bx) = fields(left);
-    let (other_op, ra, rb, rc, rbx) = fields(right);
-    if op != other_op {
+  fn matches_word(&self, left: Word, right: Word) -> bool {
+    if left.op != right.op {
       return false;
     }
-    use crate::bytecode::normalize::{prototype_opcode, IDIV, SHR};
-    let Some(op) = prototype_opcode(version, op) else {
-      return false;
-    };
-    let same_b = || self.operand(Operand::decode(b), rb);
-    let same_c = || self.operand(Operand::decode(c), rc);
-    match op {
-      1 => a == ra && self.constant(bx, rbx),
-      5 | 9 => a == ra && self.upvalues.get(b) == Some(&rb) && c == rc,
-      6 => a == ra && self.upvalues.get(b) == Some(&rb) && same_c(),
-      7 | 12 => a == ra && b == rb && same_c(),
-      8 => self.upvalues.get(a) == Some(&ra) && same_b() && same_c(),
-      10 | 13..=18 | 24..=26 | IDIV..=SHR => a == ra && same_b() && same_c(),
-      39 if loadkx => self.constant((left >> 6) as usize, (right >> 6) as usize),
-      _ => left == right,
-    }
-  }
-
-  fn matches_word(&self, operation: Operation<'_>, left: u32, right: u32) -> bool {
-    let (_, _, b, c, bx) = fields(right);
-    let (mask, matches) = match operation {
-      Operation::Load {
-        value: RegisterValue::Constant(index) | RegisterValue::Global(index),
-        ..
-      }
-      | Operation::Store(Store::Global { name: index, .. }) => {
-        (B_MASK | C_MASK, self.constant(index, bx))
-      }
-      Operation::Load {
-        value: RegisterValue::Upvalue(index),
-        ..
-      }
-      | Operation::Store(Store::Upvalue { index, .. }) => {
-        (B_MASK, self.upvalues.get(index) == Some(&b))
-      }
-      Operation::Load {
-        value: RegisterValue::Field { key, .. },
-        ..
-      }
-      | Operation::Method { key, .. } => (C_MASK, self.operand(key, c)),
-      Operation::Store(Store::Field {
-        key: first,
-        value: second,
-        ..
+    left
+      .arguments()
+      .into_iter()
+      .zip(right.arguments())
+      .all(|(a, b)| match (a, b) {
+        (Argument::Constant(i), Argument::Constant(j)) => self.constant(i, j),
+        (Argument::Upvalue(i), Argument::Upvalue(j)) => self.upvalues.get(i) == Some(&j),
+        _ => a == b,
       })
-      | Operation::Load {
-        value:
-          RegisterValue::Arithmetic {
-            left: first,
-            right: second,
-            ..
-          },
-        ..
-      }
-      | Operation::Test(Test::Compare {
-        left: first,
-        right: second,
-        ..
-      }) => (
-        B_MASK | C_MASK,
-        self.operand(first, b) && self.operand(second, c),
-      ),
-      _ => (0, true),
-    };
-    matches && left & !mask == right & !mask
-  }
-
-  fn operand(&self, left: Operand, right: usize) -> bool {
-    match left {
-      Operand::Register(register) => register == right,
-      Operand::Constant(index) => right
-        .checked_sub(256)
-        .is_some_and(|right| self.constant(index, right)),
-    }
   }
 
   fn constant(&self, left: usize, right: usize) -> bool {

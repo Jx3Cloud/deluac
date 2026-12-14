@@ -9,7 +9,7 @@ use super::value_group::{
 use super::{
   binary, has_free_break, negate, retained_repeat_test_base, Condition, Expr, Lift, Stmt, UnaryOp,
 };
-use crate::bytecode::{BlockInstruction, Comparison, Operation, RegisterCopy, Test, TestSet};
+use crate::bytecode::{BlockInstruction, Comparison, Op, Operation, RegisterCopy, Test, TestSet};
 use crate::func::{Constant, LuaVersion};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::source::OptimizationLevel;
@@ -258,7 +258,8 @@ impl Lift<'_> {
       }
     };
     let after = self.skipped_arm_end(pc, end, arm_target).filter(|&after| {
-      (after == end || !self.ins(after).is_some_and(|i| i.0 == 33)) && !self.cuts_loop(pc, after)
+      (after == end || !self.ins(after).is_some_and(|i| i.0 == Op::TForLoop))
+        && !self.cuts_loop(pc, after)
     })?;
     // Lua can thread a constant arm's skip through the enclosing join.
     let budget = self.graph_budget;
@@ -306,9 +307,14 @@ impl Lift<'_> {
     let literal_prefix = taken_start < pc
       && (owns_prefix
         || (start..pc).all(|at| {
-          self
-            .ins(at)
-            .is_some_and(|i| matches!(i.0, 0..=11 | 28) || crate::bytecode::is_operator(i.0))
+          self.ins(at).is_some_and(|(op, ..)| {
+            op.is_plain_load()
+              || op.is_operator()
+              || matches!(
+                op,
+                Op::SetGlobal | Op::SetUpval | Op::SetTable | Op::NewTable | Op::Call
+              )
+          })
         }) && !self.cuts_loop(start, pc));
     let prefix_condition = literal_prefix
       .then(|| self.folded_string_condition(taken_start..pc))
@@ -426,7 +432,7 @@ impl Lift<'_> {
       ..
     } = *bounds;
     let local_target = |target| bounds.target(target);
-    if first + 1 >= end || self.ins(first + 1)?.0 != 22 {
+    if first + 1 >= end || self.ins(first + 1)?.0 != Op::Jmp {
       return None;
     }
     if let Some((join, value)) = self.literal_boolean_value(first, first, end, None) {
@@ -453,7 +459,7 @@ impl Lift<'_> {
       .plain_jump_target(first + 1)
       .filter(|&target| {
         target < end
-          && matches!(self.ins(first), Some((26, register, _, 0, _))
+          && matches!(self.ins(first), Some((Op::Test, register, _, 0, _))
           if self.materialized_fallback_binding(target, end) == Some(register))
       })
       .unwrap_or(end);
@@ -515,7 +521,7 @@ impl Lift<'_> {
       && loop_exit == Some(fall + 2)
       && fall + 1 <= end
       && self.unconditional_back_edge(fall + 1) == Some(raw_jump)
-      && matches!(self.ins(fall), Some((22, ..)))
+      && matches!(self.ins(fall), Some((Op::Jmp, ..)))
       && self.target(fall) == loop_exit
     {
       return Some(BranchStep::plain(
@@ -528,7 +534,7 @@ impl Lift<'_> {
     let closing_break = jump == end
       && Some(end) == loop_exit
       && self.f.version().closes_on_jump()
-      && matches!((self.ins(last + 1), self.ins(end)), (Some((22, level, ..)), Some((35, base, ..))) if level == base + 1);
+      && matches!((self.ins(last + 1), self.ins(end)), (Some((Op::Jmp, level, ..)), Some((Op::Close, base, ..))) if level == base + 1);
     if jump > end || closing_break {
       return self.lift_conditional_break(test, bounds);
     }
@@ -656,7 +662,7 @@ impl Lift<'_> {
     }
     let then_end = test.jump - 1;
     let join = bounds.target(self.plain_jump_target(then_end)?);
-    if !matches!(self.ins(then_end.checked_sub(1)?), Some((30, ..)))
+    if !matches!(self.ins(then_end.checked_sub(1)?), Some((Op::Return, ..)))
       || !(test.jump + 1..=bounds.end).contains(&join)
       || self.cuts_loop(body_start, join)
       || self.has_external_entry(test.jump, join)
@@ -856,7 +862,7 @@ impl Lift<'_> {
       bounds.depth + 1,
       bounds.loop_exit,
     );
-    let arm_jump = if dest > fall && self.ins(dest - 1)?.0 == 22 {
+    let arm_jump = if dest > fall && self.ins(dest - 1)?.0 == Op::Jmp {
       Some(bounds.target(self.target(dest - 1)?))
     } else {
       None
@@ -1116,7 +1122,13 @@ fn empty_else_jump_start(lift: &Lift<'_>, region: &BranchRegion) -> Option<usize
     .rev()
     .take_while(|&pc| {
       lift.plain_jump_target(pc) == Some(join)
-        && !matches!(lift.ins(pc.saturating_sub(1)), Some((23..=27 | 33, ..)))
+        && !matches!(
+          lift.ins(pc.saturating_sub(1)),
+          Some((
+            Op::Eq | Op::Lt | Op::Le | Op::Test | Op::TestSet | Op::TForLoop,
+            ..
+          ))
+        )
     })
     .last()?;
   ((first == region.then_arm.start || !lift.cuts_loop(region.then_arm.start, first))

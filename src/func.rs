@@ -74,8 +74,8 @@ impl Function {
       && self.children.len() == other.children.len()
       && (self.code == other.code
         || self.version() == LuaVersion::Lua51
-          && self.for_lift().is_ok_and(|f| {
-            crate::bytecode::InstructionGraph::new(&f).stays_in_prefix(
+          && crate::bytecode::NormalizedCode::lua51(self).is_ok_and(|code| {
+            crate::bytecode::InstructionGraph::for_code(&code).stays_in_prefix(
               self
                 .code
                 .iter()

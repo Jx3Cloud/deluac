@@ -1,9 +1,8 @@
 //! Emit the register-based Lua fallback from lifted bytecode blocks.
 use super::{identifier, lua_literal, LiteralEncoding};
-use crate::bytecode::NormalizedPrototype;
 use crate::bytecode::{
-  Arithmetic, Arity, BlockInstruction, Capture, Exit, InstructionGraph, ListBatch, Operand,
-  Operation, RegisterValue, Store, Test, Unary, Values,
+  Arithmetic, Arity, BlockInstruction, Capture, Exit, InstructionGraph, ListBatch,
+  NormalizedPrototype, Operand, Operation, RegisterValue, Store, Test, Unary, Values,
 };
 use crate::func::{Constant, Layout, LuaVersion};
 use crate::listing::quoted;

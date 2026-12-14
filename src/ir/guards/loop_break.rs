@@ -2,6 +2,7 @@
 
 use super::super::lowering::RegionBounds;
 use super::{Lift, Stmt};
+use crate::bytecode::Op;
 use crate::pass::{Analyze, Plan};
 use crate::registers::Registers;
 
@@ -84,7 +85,7 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
       if exits_early
         && (skips_break || threaded_head.is_some())
         && continuation <= bounds.end
-        && matches!(lift.ins(break_jump), Some((22, ..)))
+        && matches!(lift.ins(break_jump), Some((Op::Jmp, ..)))
         && bounds.target(lift.target(break_jump)?) == exit
         && !lift.has_external_entry(first, if has_else { bounds.end } else { continuation })
       {

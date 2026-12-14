@@ -1,6 +1,6 @@
 //! Distinguish nil expression operands from lexical register reservations.
 
-use crate::bytecode::{Arity, BlockInstruction, Exit, Operation, Test, Values};
+use crate::bytecode::{Arity, BlockInstruction, Exit, Op, Operation, Test, Values};
 use crate::ir::{Capture, Lift};
 use crate::pass::Analyze;
 use crate::registers::{range, Registers};
@@ -96,8 +96,8 @@ fn fixed_return_nils(lift: &Lift<'_>, clear: usize, end: usize, first: usize, la
     && (start..end).enumerate().all(|(offset, pc)| {
       let expected = last + 1 + offset;
       match lift.ins(pc) {
-        Some((0, dst, src, ..)) => dst == expected && src < base,
-        Some((1, dst, ..) | (2, dst, 0..=1, 0, _)) => dst == expected,
+        Some((Op::Move, dst, src, ..)) => dst == expected && src < base,
+        Some((Op::LoadK, dst, ..) | (Op::LoadBool, dst, 0..=1, 0, _)) => dst == expected,
         _ => false,
       }
     })
@@ -150,7 +150,7 @@ fn call_consumer<'code>(
       },
       results: Arity::Open,
     } if callee == last + 1
-      && matches!(lift.ins(start), Some((0 | 4 | 5 | 6 | 11, dst, ..)) if dst == callee) =>
+      && matches!(lift.ins(start), Some((op, dst, ..)) if op.is_plain_lookup() && dst == callee) =>
     {
       let outer = lift.graph.lift(call.end).ok()?;
       matches!(outer.operation, Operation::Call { callee, arguments, .. }
@@ -166,8 +166,8 @@ fn parallel_assignment_nil(lift: &Lift<'_>, pc: usize, first: usize) -> bool {
   // The nil stays in a temporary until the second lookup is assigned.
   matches!(
     (lift.ins(pc + 1), lift.ins(pc + 2), lift.ins(pc + 3)),
-    (Some((6, scratch, table, key, _)), Some((6, lookup, base, index, _)),
-      Some((0, clear, source, ..)))
+    (Some((Op::GetTable, scratch, table, key, _)), Some((Op::GetTable, lookup, base, index, _)),
+      Some((Op::Move, clear, source, ..)))
       if scratch == first + 1 && base == scratch && source == first
         && clear < first && lookup < first && clear != lookup
         && table != first && key != first && index != first

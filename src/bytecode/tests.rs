@@ -1,4 +1,4 @@
-use super::{fields, Arity, Capture, Exit, InstructionGraph, Operation, Values};
+use super::{fields, Arity, Capture, Exit, InstructionGraph, Op, Operation, Values};
 use crate::func::{Chunk, Constant, Function, Layout, LuaVersion, UpvalueBinding};
 use anyhow::Result;
 use mlua::Lua;
@@ -91,7 +91,7 @@ fn payload_words_belong_to_their_instruction() -> Result<()> {
   assert!(graph.at(closure + 1).is_none());
   assert_eq!(graph.at(closure).unwrap().end, closure + 2);
   assert!(graph.captures_in(closure..closure + 1).contains(*captured));
-  let (_, destination, ..) = fields(chunk.main.code[closure]);
+  let (_, destination, ..) = fields(main.code[closure]);
   assert_eq!(
     graph.linear_writes(closure..closure + 2),
     Some(crate::registers::slot(destination))
@@ -149,7 +149,11 @@ fn records_conditional_writes_and_open_call_windows() -> Result<()> {
   let main = chunk.main.for_lift()?;
   let choice = &main.children[0];
   let graph = InstructionGraph::new(choice);
-  let test = choice.code.iter().position(|word| word & 63 == 27).unwrap();
+  let test = choice
+    .code
+    .iter()
+    .position(|word| word.op == Op::TestSet)
+    .unwrap();
   let (_, result, ..) = fields(choice.code[test]);
   let [Some((taken, writes)), Some((skipped, skipped_writes))] =
     graph.at(test).unwrap().flow.successors
@@ -164,7 +168,11 @@ fn records_conditional_writes_and_open_call_windows() -> Result<()> {
 
   let calls = &main.children[1];
   let graph = InstructionGraph::new(calls);
-  let tail = calls.code.iter().position(|word| word & 63 == 29).unwrap();
+  let tail = calls
+    .code
+    .iter()
+    .position(|word| word.op == Op::TailCall)
+    .unwrap();
   assert_eq!(graph.open_result(tail - 1), Some(3));
   assert_eq!(graph.open_input(tail), Some(2));
   let call = graph.lift(tail - 1).unwrap();
@@ -411,6 +419,42 @@ fn vararg_declaration_and_implicit_argument_slots_are_independent() -> Result<()
     assert_eq!(proto.argument_slots(), 1 + reserved);
     assert_eq!(proto.incoming_registers(), 1 + initialized);
     assert_eq!(f.signature[2], flag);
+  }
+  Ok(())
+}
+
+#[test]
+fn data_words_are_decoded_in_their_producers_context() -> Result<()> {
+  use super::{decode_words, Argument};
+  let mut f = compile(b"return")?.main;
+  f.code = vec![34, u32::MAX, 30];
+  let words = decode_words(&f)?;
+  assert_eq!(words[1].op, Op::Block);
+  assert_eq!(words[1].extra(), Some(u32::MAX as usize));
+  for (version, setlist, extra) in [(LuaVersion::Lua52, 36, 39), (LuaVersion::Lua53, 43, 46)] {
+    f.version = version;
+    f.signature = [0, 0, 0, 2];
+    f.bindings = Some(vec![]);
+    let payload = extra | (262_145 << 6);
+    f.code = vec![2, payload, setlist, payload];
+    let main = f.for_lift()?;
+    assert_eq!(main.code[1].op.mnemonic(), "EXTRAARG");
+    assert_eq!(main.code[3].op.mnemonic(), "EXTRAARG");
+    let references: Vec<_> = main
+      .code
+      .arguments()
+      .filter_map(|(pc, arg)| match arg {
+        Argument::Constant(k) => Some((pc, k)),
+        _ => None,
+      })
+      .collect();
+    assert_eq!(references, [(0, 262_145)]);
+    let graph = InstructionGraph::new(&main);
+    assert_eq!(graph.iter().map(|(pc, _)| pc).collect::<Vec<_>>(), [0, 2]);
+    for bad in [vec![2], vec![setlist, 1], vec![extra], vec![63]] {
+      f.code = bad;
+      assert!(decode_words(&f).is_err());
+    }
   }
   Ok(())
 }

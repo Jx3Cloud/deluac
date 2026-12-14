@@ -1,7 +1,7 @@
 //! Select source layouts for return values.
 
 use super::{fallback, guard, operand, LayoutChoice, Materialization, RegisterFrame};
-use crate::bytecode::fields;
+use crate::bytecode::{fields, Op, Word};
 use crate::func::{Constant, Layout};
 use crate::ir::{Expr, Node, Stmt};
 use crate::pass::Plan;
@@ -74,7 +74,7 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> bool> Plan<Choose> for PlanReturn<'st
 fn returned_array<'a>(
   value: &'a Expr,
   target: usize,
-  code: &[u32],
+  code: &[Word],
   n: &Node,
   locals: Registers,
 ) -> Option<(usize, &'a [(Option<Expr>, Expr)])> {
@@ -141,11 +141,11 @@ pub(super) fn assigned_boolean<'stmt>(
   })
 }
 
-fn return_local_write(code: &[u32], dst: usize, value: &Expr) -> bool {
+fn return_local_write(code: &[Word], dst: usize, value: &Expr) -> bool {
   if matches!(value, Expr::Binary(..)) && value.is_boolean() {
     return code.last_chunk::<3>().is_some_and(|words| {
       operand::boolean_result(words[0], words[1]) == Some(dst)
-        && matches!(fields(words[2]), (30, slot, 2, ..) if slot == dst)
+        && matches!(fields(words[2]), (Op::Return, slot, 2, ..) if slot == dst)
     });
   }
   if !matches!(
@@ -160,16 +160,16 @@ fn return_local_write(code: &[u32], dst: usize, value: &Expr) -> bool {
     return false;
   }
   code.last_chunk::<2>().is_some_and(|words| {
-    if !matches!(fields(words[1]), (30, slot, 2, _, _) if slot == dst) {
+    if !matches!(fields(words[1]), (Op::Return, slot, 2, _, _) if slot == dst) {
       return false;
     }
     match (fields(words[0]), value) {
-      ((0, to, from, _, _), Expr::Reg(r) | Expr::RetainedLocal(r)) => {
+      ((Op::Move, to, from, _, _), Expr::Reg(r) | Expr::RetainedLocal(r)) => {
         to == dst && from == *r && to != from
       }
-      ((1, to, _, _, k), Expr::K(index)) => to == dst && k == *index,
-      ((2, to, bit, 0, _), Expr::Bool(value)) => to == dst && bit == usize::from(*value),
-      ((3, to, end, _, _), Expr::Nil | Expr::PaddedNil) => to == dst && end == dst,
+      ((Op::LoadK, to, _, _, k), Expr::K(index)) => to == dst && k == *index,
+      ((Op::LoadBool, to, bit, 0, _), Expr::Bool(value)) => to == dst && bit == usize::from(*value),
+      ((Op::LoadNil, to, end, _, _), Expr::Nil | Expr::PaddedNil) => to == dst && end == dst,
       _ => false,
     }
   })

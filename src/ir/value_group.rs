@@ -6,7 +6,9 @@ use super::frames::{AnalyzeAdjacentValueFrames, AnalyzeStagedResult, AnalyzeStor
 use super::{
   binary, invert_guard, negate, retain_local_operand, Expr, Lift, OptimizationLevel, Stmt,
 };
-use crate::bytecode::{Arity, BlockInstruction, Operand, Operation, RegisterValue, Store, Values};
+use crate::bytecode::{
+  Arity, BlockInstruction, Op, Operand, Operation, RegisterValue, Store, Values,
+};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{slot, Registers};
 use crate::structure::{AnalyzeValueRegion, ValueRegion, ValueTerm, ValueTest};
@@ -149,19 +151,19 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
     let first = region.terms.first()?.setup.start;
     let dst = region.result;
     let join = region.continuation;
-    let stored_test = matches!(lift.ins(join), Some((26, test, ..)) if test == dst);
+    let stored_test = matches!(lift.ins(join), Some((Op::Test, test, ..)) if test == dst);
     let operand = join == end && operand_results.contains(dst)
       || join + 1 == end && lift.tests_choice_field(join, dst)
       // A comparison can consume the result before the loop body
       // starts. Keep the short circuit in the loop condition.
       || join + 1 < end
-        && matches!(lift.ins(join), Some((23..=25, _, left, right, _)) if left == dst || right == dst)
+        && matches!(lift.ins(join), Some((Op::Eq | Op::Lt | Op::Le, _, left, right, _)) if left == dst || right == dst)
         && lift.dead_on_edges(join, slot(dst))
       || AnalyzeValueRegion::new(&lift.graph, lift.blocks.as_ref())
         .is_fixed_argument(join, end, dst)
       || join < end
         && lift.optimization == OptimizationLevel::Roundtrip
-        && matches!(lift.ins(join), Some((6, into, table, key, _))
+        && matches!(lift.ins(join), Some((Op::GetTable, into, table, key, _))
           if into < dst && table < dst && key == dst)
         && !(lift.live_at(join + 1) | lift.captured_at(join)).contains(dst);
 
@@ -184,7 +186,7 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
         && lift
           .plain_jump_target(join)
           .is_some_and(|after| after > join + 1 || after <= first)
-        || matches!(lift.ins(join), Some((35, close, ..)) if close > dst)
+        || matches!(lift.ins(join), Some((Op::Close, close, ..)) if close > dst)
           && lift.f.version().closes_on_jump()
           && lift.plain_jump_target(first + 1) == Some(join));
     let staged_store = single_test_in_place
@@ -202,11 +204,11 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
       && join < end
       && (!lift.live_at(join).contains(dst) && lift.fallback_reserves_slot(join, end, dst)
         || lift.all_captures.contains(dst)
-          && matches!(lift.ins(join), Some((36, base, ..)) if base == dst + 1));
+          && matches!(lift.ins(join), Some((Op::Closure, base, ..)) if base == dst + 1));
     if dst >= lift.f.signature.stack as usize
       || lift.crosses_loop_header(first, join)
       || lift.materialized_fallback_binding(first, end).is_some()
-      || (single_test_in_place || matches!(lift.ins(first + 2), Some((19, ..))))
+      || (single_test_in_place || matches!(lift.ins(first + 2), Some((Op::Not, ..))))
         && lift.guard_updates_initialized_local(first) == Some(dst)
       || (!operand && lift.discarded_guard_result(&region, end))
       || (!region.has_boolean_tail
@@ -489,7 +491,7 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (26, local, _, 1, _) = self.ins(test)? else {
+    let (Op::Test, local, _, 1, _) = self.ins(test)? else {
       return None;
     };
     let join = self.plain_jump_target(test + 1)?;
@@ -501,7 +503,7 @@ impl Lift<'_> {
       || copy.copy.source != local + 1
       || copy.jump_on_truthy() != Some(true)
       || self.plain_jump_target(join - 2) != Some(join)
-      || !matches!(self.ins(join - 1), Some((1, into, ..)) if into == local)
+      || !matches!(self.ins(join - 1), Some((Op::LoadK, into, ..)) if into == local)
       || self.graph.value_destination(test.checked_sub(1)?) != Some(local)
     {
       return None;
@@ -510,7 +512,7 @@ impl Lift<'_> {
     // result down into the slot that the test already reads.
     (test.saturating_sub(16)..test - 1)
       .any(|earlier| {
-        matches!(self.ins(earlier), Some((26, tested, _, 0, _)) if tested == local)
+        matches!(self.ins(earlier), Some((Op::Test, tested, _, 0, _)) if tested == local)
           && self.plain_jump_target(earlier + 1) == Some(test)
       })
       .then_some(local)
@@ -628,22 +630,24 @@ impl Lift<'_> {
     }
     // A numeric for also reserves its three hidden registers immediately
     // above the locals. Its control values can require operand setup.
-    matches!(self.ins(start), Some((op, first, ..)) if first == base && (matches!(op, 0..=2 | 4..=6 | 11) || crate::bytecode::is_operator(op)))
-      && (start + 1..end.min(start + 32))
-        .find(|&pc| {
-          self
-            .graph
-            .value_destination(pc)
-            .is_none_or(|slot| slot < base)
-        })
-        .is_some_and(|prep| {
-          matches!(self.ins(prep), Some((32, first, ..)) if first == base)
-            && self.target(prep).is_some_and(|latch| {
-              (prep + 1..end).contains(&latch)
-                && matches!(self.ins(latch), Some((31, first, ..)) if first == base)
-                && self.target(latch) == Some(prep + 1)
-            })
-        })
+    self.ins(start).is_some_and(|(op, first, ..)| {
+      first == base
+        && (op.is_plain_lookup() || matches!(op, Op::LoadK | Op::LoadBool) || op.is_operator())
+    }) && (start + 1..end.min(start + 32))
+      .find(|&pc| {
+        self
+          .graph
+          .value_destination(pc)
+          .is_none_or(|slot| slot < base)
+      })
+      .is_some_and(|prep| {
+        matches!(self.ins(prep), Some((Op::ForPrep, first, ..)) if first == base)
+          && self.target(prep).is_some_and(|latch| {
+            (prep + 1..end).contains(&latch)
+              && matches!(self.ins(latch), Some((Op::ForLoop, first, ..)) if first == base)
+              && self.target(latch) == Some(prep + 1)
+          })
+      })
   }
 }
 

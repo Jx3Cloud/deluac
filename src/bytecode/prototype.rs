@@ -2,9 +2,9 @@
 //! Constants, names and capture descriptors borrow the decoded chunk.
 //! Expanded instructions and local lifetimes use the same new word offsets.
 use super::normalize::normalize;
+use super::{decode_words, Argument, Op, Word};
 use crate::func::{Constant, Function, LuaVersion, UpvalueBinding};
-use anyhow::{bail, Result};
-use std::borrow::Cow;
+use anyhow::{bail, ensure, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Signature {
@@ -67,11 +67,56 @@ impl Varargs {
   }
 }
 
+/// The graph needs only this function's normalized words and the capture
+/// counts for its closure instructions. Reference comparisons can therefore
+/// visit a Lua 5.1 tree once without lifting a subtree for every child.
+pub(crate) struct NormalizedCode<'a> {
+  words: Vec<Word>,
+  children: &'a [Function],
+}
+
+impl<'a> NormalizedCode<'a> {
+  pub fn lua51(f: &'a Function) -> Result<Self> {
+    ensure!(
+      f.version() == LuaVersion::Lua51,
+      "expected inline Lua 5.1 captures"
+    );
+    Ok(Self {
+      words: decode_words(f)?,
+      children: &f.children,
+    })
+  }
+
+  pub(super) fn capture_count(&self, child: usize) -> Option<usize> {
+    Some(usize::from(self.children.get(child)?.signature[0]))
+  }
+
+  pub fn arguments(&self) -> impl Iterator<Item = (usize, Argument)> + '_ {
+    self.words.iter().enumerate().flat_map(|(pc, word)| {
+      // LOADKX owns the reference even though its index follows it.
+      let site = if word.op == Op::ExtraConstant {
+        pc - 1
+      } else {
+        pc
+      };
+      word.arguments().into_iter().map(move |arg| (site, arg))
+    })
+  }
+}
+
+impl std::ops::Deref for NormalizedCode<'_> {
+  type Target = [Word];
+
+  fn deref(&self) -> &[Word] {
+    &self.words
+  }
+}
+
 pub(crate) struct NormalizedPrototype<'a> {
   version: LuaVersion,
   pub environment: Option<usize>,
   pub signature: Signature,
-  pub code: Cow<'a, [u32]>,
+  pub code: NormalizedCode<'a>,
   pub constants: &'a [Constant],
   pub children: Vec<Self>,
   pub bindings: Option<&'a [UpvalueBinding]>,
@@ -90,10 +135,16 @@ impl<'a> NormalizedPrototype<'a> {
   fn build(f: &'a Function, environment: Option<usize>) -> Result<Self> {
     let signature = Signature::decode(f)?;
     let (code, starts) = match f.version() {
-      LuaVersion::Lua51 => (Cow::Borrowed(f.code.as_slice()), Vec::new()),
+      LuaVersion::Lua51 => (NormalizedCode::lua51(f)?, Vec::new()),
       LuaVersion::Lua52 | LuaVersion::Lua53 => {
-        let (code, starts) = normalize(f, environment)?;
-        (Cow::Owned(code), starts)
+        let (words, starts) = normalize(f, environment)?;
+        (
+          NormalizedCode {
+            words,
+            children: &f.children,
+          },
+          starts,
+        )
       }
     };
     let remap = |offset: u64| {
@@ -152,7 +203,7 @@ impl<'a> NormalizedPrototype<'a> {
     let (op, a, ..) = super::fields(*self.code.get(pc)?);
     // Earlier slots can hold locals initialized to nil by the VM on entry.
     (!self.signature.varargs.creates_arg()
-      && (matches!(op, 0..=6 | 10 | 11 | 37) || super::is_operator(op)))
+      && (op.is_plain_load() || op.is_operator() || matches!(op, Op::NewTable | Op::Vararg)))
     .then_some(a)
   }
 }

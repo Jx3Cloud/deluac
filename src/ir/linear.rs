@@ -6,7 +6,7 @@ use super::local_layout::{
 };
 use super::lowering::RegionBounds;
 use super::{binary, retain_local_operand, Expr, Lift, Stmt, UnaryOp};
-use crate::bytecode::{Arithmetic, Operand, RegisterValue, Store, Unary};
+use crate::bytecode::{Arithmetic, Op, Operand, RegisterValue, Store, Unary};
 use crate::func::Constant;
 use crate::pass::Analyze;
 use crate::registers::{range, Registers};
@@ -69,16 +69,16 @@ impl Lift<'_> {
           && destination < source
           && pc + 1 == bounds.end
           && pc >= bounds.start + 4
-          && matches!(self.ins(pc - 4), Some((6, into, ..)) if into == source)
-          && matches!(self.ins(pc - 3), Some((26, tested, _, 1, _)) if tested == source)
+          && matches!(self.ins(pc - 4), Some((Op::GetTable, into, ..)) if into == source)
+          && matches!(self.ins(pc - 3), Some((Op::Test, tested, _, 1, _)) if tested == source)
           && self.plain_jump_target(pc - 2) == Some(pc)
-          && matches!(self.ins(pc - 1), Some((1, into, ..)) if into == source)
+          && matches!(self.ins(pc - 1), Some((Op::LoadK, into, ..)) if into == source)
           && !self.has_external_entry(pc - 4, pc + 1);
         let staged_negation = self.optimization == OptimizationLevel::Roundtrip
           && destination < source
           && matches!(pc.checked_sub(1).and_then(|at| self.ins(at)),
-            Some((19, into, from, ..)) if into == source && from == destination)
-          && matches!(self.ins(pc + 1), Some((31, controls, ..)) if controls > source)
+            Some((Op::Not, into, from, ..)) if into == source && from == destination)
+          && matches!(self.ins(pc + 1), Some((Op::ForLoop, controls, ..)) if controls > source)
           && !self.has_external_entry(pc.saturating_sub(1), pc + 1);
         let staged_closure = self.optimization == OptimizationLevel::Roundtrip
           && destination < source
@@ -155,7 +155,7 @@ impl Lift<'_> {
 
   fn reads_guard_result(&self, pc: usize, register: usize) -> bool {
     pc.checked_sub(3).is_some_and(|test| {
-      matches!(self.ins(test), Some((26, slot, _, 1, _)) if slot == register)
+      matches!(self.ins(test), Some((Op::Test, slot, _, 1, _)) if slot == register)
         && self.plain_jump_target(test + 1) == Some(pc)
         && self.graph.value_destination(pc - 1) == Some(register)
     })
@@ -167,10 +167,10 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip
       || pc != bounds.start
       || pc + 1 != bounds.end
-      || !matches!(self.ins(pc), Some((2, _, _, 0, _)))
+      || !matches!(self.ins(pc), Some((Op::LoadBool, _, _, 0, _)))
       || matches!(
         pc.checked_sub(1).and_then(|prev| self.ins(prev)),
-        Some((2, _, _, 1, _))
+        Some((Op::LoadBool, _, _, 1, _))
       )
     {
       return false;
@@ -181,8 +181,13 @@ impl Lift<'_> {
       .plain_jump_target(pc + 1)
       .is_some_and(|end| end > pc + 2)
       || pc.checked_sub(2).is_some_and(|previous| {
-        !matches!(self.ins(previous), Some((23..=27 | 33, ..)))
-          && self.plain_jump_target(pc - 1) == Some(pc + 1)
+        !matches!(
+          self.ins(previous),
+          Some((
+            Op::Eq | Op::Lt | Op::Le | Op::Test | Op::TestSet | Op::TForLoop,
+            ..
+          ))
+        ) && self.plain_jump_target(pc - 1) == Some(pc + 1)
       })
   }
 
@@ -278,18 +283,18 @@ impl Lift<'_> {
           && pc
             .checked_sub(1)
             .and_then(|prev| self.ins(prev))
-            .is_some_and(|(op, dest, _, _, _)| op == 6 && dest == a)
-          && matches!(self.ins(pc + 1), Some((11, base, receiver, _, _)) if base == a + 1 && receiver < a);
+            .is_some_and(|(op, dest, _, _, _)| op == Op::GetTable && dest == a)
+          && matches!(self.ins(pc + 1), Some((Op::Method, base, receiver, _, _)) if base == a + 1 && receiver < a);
         // The guard's branch still allocates above the field receiver.
         let before_guard = self.optimization == OptimizationLevel::Roundtrip
           && b >= 256
           && c == a + 1
           && pc >= 3
-          && matches!(self.ins(pc - 3), Some((28, base, _, 2, _)) if base == a)
-          && matches!(self.ins(pc - 2), Some((4 | 5, base, ..)) if base == c)
-          && matches!(self.ins(pc - 1), Some((28, base, 1, 2, _)) if base == c)
-          && matches!(self.ins(pc + 1), Some((23..=26, ..)))
-          && matches!(self.ins(pc + 2), Some((22, ..)))
+          && matches!(self.ins(pc - 3), Some((Op::Call, base, _, 2, _)) if base == a)
+          && matches!(self.ins(pc - 2), Some((Op::GetUpval | Op::GetGlobal, base, ..)) if base == c)
+          && matches!(self.ins(pc - 1), Some((Op::Call, base, 1, 2, _)) if base == c)
+          && self.ins(pc + 1).is_some_and(|(op, ..)| op.is_plain_test())
+          && matches!(self.ins(pc + 2), Some((Op::Jmp, ..)))
           && self.branch_value_base(pc + 1) == Some(a + 1);
         let receiver = if before_method
           || before_guard
@@ -309,9 +314,9 @@ impl Lift<'_> {
           && c == b + 1
           && c < 256
           && pc >= start + 3
-          && matches!(self.ins(pc - 1), Some((0, key, from, ..)) if key == b && from == b + 2)
-          && matches!(self.ins(pc - 2), Some((0, value, from, ..)) if value == c && from == c + 2)
-          && matches!(self.ins(pc - 3), Some((28, base, _, 2, _)) if base == c + 2);
+          && matches!(self.ins(pc - 1), Some((Op::Move, key, from, ..)) if key == b && from == b + 2)
+          && matches!(self.ins(pc - 2), Some((Op::Move, value, from, ..)) if value == c && from == c + 2)
+          && matches!(self.ins(pc - 3), Some((Op::Call, base, _, 2, _)) if base == c + 2);
         let key = if copied_pair
           || stored_binding == Some(b)
           || assigned_call == Some(b)
@@ -329,10 +334,10 @@ impl Lift<'_> {
           && c < 256
           && b >= 256
           && pc >= 2
-          && matches!(self.ins(pc - 2), Some((35, closed, ..)) if closed == c)
-          && matches!(self.ins(pc - 1), Some((10, dst, 0, 0, _)) if dst == c)
-          && matches!(self.ins(pc + 1), Some((23..=26, ..)))
-          && matches!(self.ins(pc + 2), Some((22, ..)))
+          && matches!(self.ins(pc - 2), Some((Op::Close, closed, ..)) if closed == c)
+          && matches!(self.ins(pc - 1), Some((Op::NewTable, dst, 0, 0, _)) if dst == c)
+          && self.ins(pc + 1).is_some_and(|(op, ..)| op.is_plain_test())
+          && matches!(self.ins(pc + 2), Some((Op::Jmp, ..)))
           && self.branch_value_base(pc + 1) == Some(c + 1);
         // A constructor can move into a local before the field store.
         // The store can finish the arm or leave the next expression
@@ -340,7 +345,7 @@ impl Lift<'_> {
         let assigned_record = self.optimization == OptimizationLevel::Roundtrip
           && a < c
           && matches!(pc.checked_sub(1).and_then(|at| self.ins(at)),
-            Some((0, into, from, ..)) if into == c && from == c + 1)
+            Some((Op::Move, into, from, ..)) if into == c && from == c + 1)
           && body.split_last().is_some_and(|(_, prefix)| {
             super::constructors::remaining_record_fields(prefix, c + 1).is_some()
           })
@@ -394,19 +399,19 @@ impl Lift<'_> {
     {
       return Some(());
     }
-    let (9, table, key, value, _) = self.ins(pc)? else {
+    let (Op::SetTable, table, key, value, _) = self.ins(pc)? else {
       return None;
     };
     let start = pc.checked_sub(3)?;
     if self.optimization != OptimizationLevel::Roundtrip
       || value != table + 1
       || key < 256
-      || !matches!(self.ins(start), Some((4, into, ..)) if into == table)
-      || !matches!(self.ins(start + 1), Some((5, into, ..)) if into == value)
-      || !matches!(self.ins(start + 2), Some((6, into, receiver, key, _))
+      || !matches!(self.ins(start), Some((Op::GetUpval, into, ..)) if into == table)
+      || !matches!(self.ins(start + 1), Some((Op::GetGlobal, into, ..)) if into == value)
+      || !matches!(self.ins(start + 2), Some((Op::GetTable, into, receiver, key, _))
         if into == value && receiver == value && key >= 256)
-      || !matches!(self.ins(next), Some((4 | 5, into, ..)) if into == table)
-      || !matches!(self.ins(next + 1), Some((28, callee, 1, 1, _)) if callee == table)
+      || !matches!(self.ins(next), Some((Op::GetUpval | Op::GetGlobal, into, ..)) if into == table)
+      || !matches!(self.ins(next + 1), Some((Op::Call, callee, 1, 1, _)) if callee == table)
       || (self.live_at(next) | self.captured_at(start)) & range(table, value + 1)
         != Registers::EMPTY
       || self.has_external_entry(start, next)
@@ -466,20 +471,20 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (9, table, key, value, _) = self.ins(pc)? else {
+    let (Op::SetTable, table, key, value, _) = self.ins(pc)? else {
       return None;
     };
     let start = pc.checked_sub(4)?;
-    let (5, target, _, _, global) = self.ins(start)? else {
+    let (Op::GetGlobal, target, _, _, global) = self.ins(start)? else {
       return None;
     };
     if target != table
       || key < 256
       || value != table + 1
-      || !matches!(self.ins(start+1),Some((5,dst,_,_,same)) if dst==value && same==global)
-      || !matches!(self.ins(start+2),Some((6,dst,receiver,member,_)) if dst==value && receiver==value && member==key)
-      || !matches!(self.ins(start+3),Some((19,dst,from,..)) if dst==value && from==value)
-      || !matches!(self.ins(next),Some((5,dst,..)) if dst==table)
+      || !matches!(self.ins(start+1),Some((Op::GetGlobal,dst,_,_,same)) if dst==value && same==global)
+      || !matches!(self.ins(start+2),Some((Op::GetTable,dst,receiver,member,_)) if dst==value && receiver==value && member==key)
+      || !matches!(self.ins(start+3),Some((Op::Not,dst,from,..)) if dst==value && from==value)
+      || !matches!(self.ins(next),Some((Op::GetGlobal,dst,..)) if dst==table)
       || (self.live_at(next) | self.captured_at(start)) & range(table, value + 1)
         != Registers::EMPTY
       || self.has_external_entry(start, next)
@@ -530,7 +535,7 @@ impl Lift<'_> {
     let initializes_result = self.optimization == OptimizationLevel::Roundtrip
       && pc > start
       && ((b == a && c >= 256) || (c == a && b >= 256))
-      && matches!(self.ins(pc - 1), Some((1, dst, _, _, constant))
+      && matches!(self.ins(pc - 1), Some((Op::LoadK, dst, _, _, constant))
         if dst == a && constant < 256
           && self.f.constants.get(constant).is_some_and(Constant::is_number))
       && !self.enters_span_after_start(pc - 1, pc);
@@ -546,23 +551,23 @@ impl Lift<'_> {
       && pc > start
       && b == a
       && c < a
-      && matches!(self.ins(pc - 1), Some((0, into, from, ..)) if into == a && from < a)
+      && matches!(self.ins(pc - 1), Some((Op::Move, into, from, ..)) if into == a && from < a)
       && self.graph.value_destination(pc + 1) == Some(a + 1)
       && !self.has_external_entry(pc - 1, pc + 1);
     let guard_result = a + 1;
     let initialized_before_guard = self.optimization == OptimizationLevel::Roundtrip
       && ((b == a && c == guard_result) || (c == a && b == guard_result))
       && matches!(pc.checked_sub(3).and_then(|at| self.ins(at)),
-        Some((26, tested, _, 1, _)) if tested == guard_result)
+        Some((Op::Test, tested, _, 1, _)) if tested == guard_result)
       && (pc.saturating_sub(super::guards::MAX_GUARD_SETUP)..pc)
         .rev()
-        .find(|&at| matches!(self.ins(at), Some((1, into, ..)) if into == a))
+        .find(|&at| matches!(self.ins(at), Some((Op::LoadK, into, ..)) if into == a))
         .is_some_and(|at| self.guarded_arithmetic_reads_initializer(at, pc + 1, a));
     // The next literal is live and its guard allocates above it.
     // The preceding result therefore still occupies its own slot.
     let held_guard_result = initialized_before_guard
-      && matches!(self.ins(pc + 1), Some((1, into, ..)) if into == guard_result + 1)
-      && matches!(self.ins(pc + 2), Some((4..=6, into, ..)) if into == guard_result + 2)
+      && matches!(self.ins(pc + 1), Some((Op::LoadK, into, ..)) if into == guard_result + 1)
+      && matches!(self.ins(pc + 2), Some((Op::GetUpval | Op::GetGlobal | Op::GetTable, into, ..)) if into == guard_result + 2)
       && self.live_at(pc + 2).contains(guard_result + 1)
       && !self.has_external_entry(pc, pc + 3);
     // A computation in a higher temporary can assign back to a local
@@ -594,7 +599,7 @@ impl Lift<'_> {
     // A copy into a lower destination followed by immediate reuse
     // or a jump needs a temporary that ends with this assignment.
     let copied = self.optimization == OptimizationLevel::Roundtrip
-      && matches!(self.ins(pc + 1), Some((0, target, result, ..)) if result == a && target < a)
+      && matches!(self.ins(pc + 1), Some((Op::Move, target, result, ..)) if result == a && target < a)
       && (self.graph.value_destination(pc + 2) == Some(a)
         || self.plain_jump_target(pc + 2).is_some())
       && !self.live_at(pc + 2).contains(a)
@@ -613,16 +618,16 @@ impl Lift<'_> {
     if setup < start || pc + 1 >= end || left != base || right <= base || right >= 256 {
       return None;
     }
-    let (6, loaded, receiver, key, _) = self.ins(setup)? else {
+    let (Op::GetTable, loaded, receiver, key, _) = self.ins(setup)? else {
       return None;
     };
     if loaded != base
       || receiver >= base
       || key < 256
-      || !matches!(self.ins(setup + 1), Some((4 | 5, dst, ..)) if dst == right)
-      || !matches!(self.ins(setup + 2), Some((6, dst, table, member, _))
+      || !matches!(self.ins(setup + 1), Some((Op::GetUpval | Op::GetGlobal, dst, ..)) if dst == right)
+      || !matches!(self.ins(setup + 2), Some((Op::GetTable, dst, table, member, _))
         if dst == right && table == right && member >= 256)
-      || !matches!(self.ins(pc + 1), Some((9, table, member, value, _))
+      || !matches!(self.ins(pc + 1), Some((Op::SetTable, table, member, value, _))
         if table == receiver && member == key && value == base)
     {
       return None;
@@ -635,10 +640,10 @@ impl Lift<'_> {
     let count = right - base;
     let call = setup.checked_sub(count + 1)?;
     (call >= start
-      && matches!(self.ins(call), Some((28, result, _, results, _))
+      && matches!(self.ins(call), Some((Op::Call, result, _, results, _))
         if result == base && results == count + 1)
       && (call + 1..setup).rev().zip(base..right).all(|(pc, slot)| {
-        matches!(self.ins(pc), Some((9, table, member, value, _))
+        matches!(self.ins(pc), Some((Op::SetTable, table, member, value, _))
           if table < base && member >= 256 && value == slot)
       }))
     .then_some(FieldArithmetic::ResultLocal)

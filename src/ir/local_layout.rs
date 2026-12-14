@@ -12,7 +12,7 @@ use super::origins::StatementOrigins;
 use super::results::AnalyzeRegisterResult;
 use super::{CloseKind, Expr, Lift, LocalScopeEnd, Stmt, UnaryOp};
 use crate::bytecode::{
-  Arity, BlockInstruction, Exit, Operand, Operation, RegisterValue, Store, Test,
+  Arity, BlockInstruction, Exit, Op, Operand, Operation, RegisterValue, Store, Test,
 };
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
@@ -41,10 +41,10 @@ impl Lift<'_> {
     // the end of an arm would otherwise write to it directly. CONCAT
     // also identifies its first operand, which must be the copied slot.
     let copied = match self.ins(pc - 1) {
-      Some((6, into, table, key, _)) => {
+      Some((Op::GetTable, into, table, key, _)) => {
         pc == bounds.start + 1 && into == source && table < source && key >= 256
       }
-      Some((21, into, first, ..)) => into == source && first == source,
+      Some((Op::Concat, into, first, ..)) => into == source && first == source,
       _ => false,
     };
     if copied && pc + 1 == bounds.end && !self.has_external_entry(pc - 1, pc + 1) {
@@ -65,7 +65,7 @@ impl Lift<'_> {
       return !self.has_external_entry(pc - 1, pc + 1);
     }
     pc >= bounds.start + 4
-      && matches!(self.ins(pc - 4), Some((23..=25, ..)))
+      && self.ins(pc - 4).is_some_and(|(op, ..)| op.is_comparison())
       && self.plain_jump_target(pc - 3) == Some(pc - 1)
       && self
         .graph
@@ -257,7 +257,7 @@ impl AnalyzeStoredBinding {
 
   fn initializes_record_above_receiver(&self, lift: &Lift<'_>, receiver: usize) -> bool {
     let record = receiver + 1;
-    if !matches!(lift.ins(self.pc), Some((9, table, _, value, _)) if table == receiver && value == record)
+    if !matches!(lift.ins(self.pc), Some((Op::SetTable, table, _, value, _)) if table == receiver && value == record)
     {
       return false;
     }
@@ -265,13 +265,13 @@ impl AnalyzeStoredBinding {
     // assignment that consumes the finished constructor.
     let first_field = (self.pc.saturating_sub(super::guards::MAX_GUARD_SETUP)..self.pc)
       .rev()
-      .take_while(|&at| matches!(lift.ins(at), Some((9, table, ..)) if table == record))
+      .take_while(|&at| matches!(lift.ins(at), Some((Op::SetTable, table, ..)) if table == record))
       .last();
     let Some(start) = first_field.and_then(|at| at.checked_sub(2)) else {
       return false;
     };
-    matches!(lift.ins(start), Some((6, destination, ..)) if destination == receiver)
-      && matches!(lift.ins(start + 1), Some((10, table, ..)) if table == record)
+    matches!(lift.ins(start), Some((Op::GetTable, destination, ..)) if destination == receiver)
+      && matches!(lift.ins(start + 1), Some((Op::NewTable, table, ..)) if table == record)
       && !lift.has_external_entry(start, self.pc + 1)
   }
 }
@@ -406,7 +406,8 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeFieldReceiver {
           .rev()
           .find(|&pc| lift.graph.value_destination(pc) == Some(receiver))
           .is_some_and(|pc| {
-            matches!(lift.ins(pc), Some((10, ..))) && !lift.has_external_entry(pc, self.pc)
+            matches!(lift.ins(pc), Some((Op::NewTable, ..)))
+              && !lift.has_external_entry(pc, self.pc)
           })
       }
       _ => false,
@@ -595,7 +596,7 @@ impl Lift<'_> {
     self.optimization == OptimizationLevel::Roundtrip
       && pc + 1 < end
       && pc.checked_sub(1).is_some_and(|previous| {
-        matches!(self.ins(previous), Some((28, callee, _, 2, _)) if callee == key)
+        matches!(self.ins(previous), Some((Op::Call, callee, _, 2, _)) if callee == key)
           && !self.has_external_entry(previous, pc + 1)
       })
       && (AnalyzeFrameFrontier { reserved: key, end }).analyze((self, &[pc + 1])) == Some(key + 1)
@@ -720,10 +721,10 @@ impl Lift<'_> {
         .graph
         .arithmetic(producer)
         .is_some_and(|(dst, ..)| dst == result)
-      && matches!(self.ins(pc + 1), Some((23..=25, _, left, right, _))
+      && matches!(self.ins(pc + 1), Some((Op::Eq | Op::Lt | Op::Le, _, left, right, _))
         if (left == result && right < result) || (right == result && left < result))
       && self.plain_jump_target(pc + 2) == Some(join)
-      && matches!(self.ins(pc + 3), Some((0, dst, source, ..))
+      && matches!(self.ins(pc + 3), Some((Op::Move, dst, source, ..))
         if dst < result && source == result)
       && !self.has_external_entry(producer, join)
   }
@@ -737,9 +738,9 @@ impl Lift<'_> {
     let scratch = base + 1;
     if join <= first
       || join > end
-      || !matches!(self.ins(head), Some((26, tested, _, 0, _)) if tested + 1 == base)
+      || !matches!(self.ins(head), Some((Op::Test, tested, _, 0, _)) if tested + 1 == base)
       || self.unconditional_back_edge(join - 1) != Some(head)
-      || !matches!(self.ins(first), Some((11, callee, receiver, ..))
+      || !matches!(self.ins(first), Some((Op::Method, callee, receiver, ..))
         if callee == scratch && receiver + 1 == base)
     {
       return false;
@@ -753,8 +754,8 @@ impl Lift<'_> {
     // The loop updates the nil binding from a method result evaluated
     // above it. Keep the declaration outside the loop's test and body.
     call.is_some_and(|call| {
-      matches!(self.ins(call), Some((28, callee, _, 2, _)) if callee == scratch)
-        && matches!(self.ins(call + 1), Some((0, dst, value, ..))
+      matches!(self.ins(call), Some((Op::Call, callee, _, 2, _)) if callee == scratch)
+        && matches!(self.ins(call + 1), Some((Op::Move, dst, value, ..))
           if dst == base && value == scratch)
         && !self.has_external_entry(head, call + 2)
     })
@@ -797,21 +798,21 @@ impl Lift<'_> {
     last: usize,
   ) -> bool {
     let direct_field = |at| {
-      matches!(self.ins(at), Some((6, into, table, key, _))
+      matches!(self.ins(at), Some((Op::GetTable, into, table, key, _))
         if into == base && table < base && (key < base || key >= 256))
     };
     // A lower local can be updated while the nil group is already open.
     // The guard's arms initialize those slots directly or from a fallback.
-    matches!(self.ins(update), Some((6, into, table, key, _))
+    matches!(self.ins(update), Some((Op::GetTable, into, table, key, _))
       if into < base && table < base && (key < base || key >= 256))
-      && matches!(self.ins(update + 1), Some((26, tested, ..)) if tested < base)
+      && matches!(self.ins(update + 1), Some((Op::Test, tested, ..)) if tested < base)
       && direct_field(update + 3)
       && self.plain_jump_target(update + 2).is_some_and(|other| {
         other < end
           && other > update + 3
           && (direct_field(other)
-            || (matches!(self.ins(other), Some((26, tested, _, 0, _)) if tested < base)
-              && matches!(self.ins(other + 2), Some((6, into, table, key, _))
+            || (matches!(self.ins(other), Some((Op::Test, tested, _, 0, _)) if tested < base)
+              && matches!(self.ins(other + 2), Some((Op::GetTable, into, table, key, _))
                 if into == last + 1 && table < base && (key < base || key >= 256))
               && self.test_set_for_lift(other + 3).is_some_and(|test| {
                 test.copy.destination == last
@@ -830,11 +831,11 @@ impl Lift<'_> {
   ) -> bool {
     let scratch = last + 1;
     let field_chain = |start, destination, limit| {
-      if !matches!(self.ins(start), Some((4, into, ..)) if into == scratch) {
+      if !matches!(self.ins(start), Some((Op::GetUpval, into, ..)) if into == scratch) {
         return None;
       }
       let reads_field = |pc, out| {
-        matches!(self.ins(pc), Some((6, into, table, key, _))
+        matches!(self.ins(pc), Some((Op::GetTable, into, table, key, _))
           if into == out && table == scratch && (key < base || key >= 256))
       };
       let finish = (start + 1..limit).find(|&pc| !reads_field(pc, scratch))?;
@@ -851,7 +852,7 @@ impl Lift<'_> {
         return false;
       };
       if skip > end
-        || !matches!(self.ins(at), Some((23..=25, _, left, right, _))
+        || !matches!(self.ins(at), Some((Op::Eq | Op::Lt | Op::Le, _, left, right, _))
           if (left < base && right >= 256) || (right < base && left >= 256))
         || field_chain(at + 2, destination, skip) != Some(skip)
         || self.has_external_entry(at + 2, skip)
@@ -876,13 +877,13 @@ impl Lift<'_> {
       return None;
     }
     let mut kind = CloseKind::Scope(Registers::EMPTY);
-    if let Some((30, returned, results, ..)) = self.ins(next) {
+    if let Some((Op::Return, returned, results, ..)) = self.ins(next) {
       // A final lexical block can end just before the implicit return
       // or before returning a local from the enclosing scope.
       let returns_outer = results == 2
         && returned < base
         && next + 2 == end
-        && matches!(self.ins(next + 1), Some((30, _, 1, ..)));
+        && matches!(self.ins(next + 1), Some((Op::Return, _, 1, ..)));
       // A single captured binding can own the last block when CLOSE
       // starts at that exact slot, including after reuse of an earlier one.
       let closes_one = closes == slot(base);
@@ -894,7 +895,7 @@ impl Lift<'_> {
         && super::prototype::nested_close_base(self).is_none()
         && (self.captured_at(pc) & closes != Registers::EMPTY
           || pc > 0
-            && matches!(self.ins(pc - 1), Some((35, inner, ..)) if inner == base)
+            && matches!(self.ins(pc - 1), Some((Op::Close, inner, ..)) if inner == base)
             && self.captured_at(pc - 1) & closes != Registers::EMPTY);
       if self.optimization != OptimizationLevel::Roundtrip || next != end && !closes_final_block {
         return None;

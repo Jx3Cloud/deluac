@@ -4,7 +4,7 @@ use super::{
   arithmetic_opcode, fallback, guard, logical_terms, register_or_constant, LayoutChoice,
   Materialization, RegisterFrame,
 };
-use crate::bytecode::fields;
+use crate::bytecode::{fields, Op, Word};
 use crate::ir::{binary, invert_guard, Expr, Node, Stmt, UnaryOp};
 use crate::pass::Plan as PlanPass;
 use crate::registers::Registers;
@@ -122,7 +122,7 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> Option<usize>> PlanPass<Choose>
 fn arithmetic<'a>(
   targets: &'a [Expr],
   value: &'a Expr,
-  code: &[u32],
+  code: &[Word],
   captured: Registers,
   frame: &RegisterFrame,
   local: bool,
@@ -144,7 +144,7 @@ fn arithmetic<'a>(
     // Both inputs are available before snapshotting the left operand.
     if !captured.contains(*dst)
       && code.last_chunk::<2>().is_some_and(|pair| {
-        matches!(fields(pair[0]), (0, a, b, ..) if a == *dst && b == input)
+        matches!(fields(pair[0]), (Op::Move, a, b, ..) if a == *dst && b == input)
           && matches!(fields(pair[1]), (op, a, b, c, _) if op == opcode && a == *dst && b == *dst && c == other)
       })
       && choose(LayoutChoice::StageArithmeticLocal).is_some()
@@ -194,7 +194,7 @@ fn arithmetic<'a>(
           && temporary > *target
           && temporary < frame.register_count
           && !frame.locals.contains(temporary)
-          && matches!(fields(words[1]), (0, dst, src, ..) if dst == *target && src == temporary))
+          && matches!(fields(words[1]), (Op::Move, dst, src, ..) if dst == *target && src == temporary))
         .then_some(temporary)
       }) {
         if choose(LayoutChoice::StagedArithmetic).is_some() {
@@ -224,8 +224,8 @@ fn arithmetic<'a>(
 }
 
 fn field_result(
-  code: &[u32],
-  opcode: usize,
+  code: &[Word],
+  opcode: Op,
   private: Registers,
   receiver: usize,
   key: usize,
@@ -237,14 +237,14 @@ fn field_result(
     && private.contains(dst)
     && dst != receiver
     && dst != key
-    && matches!(fields(store), (9, a, b, c, _) if a == receiver && b == key && c == dst)
+    && matches!(fields(store), (Op::SetTable, a, b, c, _) if a == receiver && b == key && c == dst)
     && choose(LayoutChoice::FieldResult(dst)).is_some())
   .then_some(dst)
 }
 
 fn prefix_result(
-  code: &[u32],
-  (prefix, opcode): (usize, usize),
+  code: &[Word],
+  (prefix, opcode): (Op, Op),
   target: usize,
   right: &Expr,
   private: Registers,
@@ -265,7 +265,7 @@ fn prefix_result(
     .rev()
     .copied()
     .map(fields)
-    .take_while(|(op, ..)| crate::bytecode::Arithmetic::decode(*op).is_some())
+    .take_while(|(op, ..)| matches!(op, Op::Arithmetic(_)))
     .find(|(_, a, ..)| *a == intermediate)?;
   (op == prefix && choose(LayoutChoice::ArithmeticPrefix(intermediate)).is_some())
     .then_some(intermediate)
@@ -274,7 +274,7 @@ fn prefix_result(
 fn logical<'a>(
   target: usize,
   value: &'a Expr,
-  code: &[u32],
+  code: &[Word],
   captured: Registers,
   frame: &RegisterFrame,
   local: bool,
@@ -333,7 +333,7 @@ fn guarded_negation<'a>(
   target: usize,
   operator: &'static str,
   terms: &[&'a Expr],
-  code: &[u32],
+  code: &[Word],
   frame: &RegisterFrame,
   choose: &mut impl FnMut(LayoutChoice) -> Option<usize>,
 ) -> Option<Plan<'a>> {
@@ -370,7 +370,7 @@ fn combine(operator: &'static str, first: Expr, tail: &[&Expr]) -> Expr {
 pub(super) fn logical_branch(
   target: usize,
   value: &Expr,
-  code: &[u32],
+  code: &[Word],
   cells: Registers,
   mut choose: impl FnMut(LayoutChoice) -> Option<usize>,
 ) -> Option<ValueBranch> {
@@ -403,34 +403,34 @@ pub(super) fn logical_branch(
   selected
 }
 
-fn has_logical_initializer_boundary(code: &[u32], dst: usize, op: &str) -> bool {
+fn has_logical_initializer_boundary(code: &[Word], dst: usize, op: &str) -> bool {
   use crate::bytecode::fields;
   use crate::bytecode::jump_target;
   // The first test's jump stops at another test of the same register.
   // An initialized local can hold the first value across that boundary.
-  let test = |word| matches!(fields(word), (26, slot, _, sense, _) if slot == dst && (sense != 0) == (op == "or"));
+  let test = |word| matches!(fields(word), (Op::Test, slot, _, sense, _) if slot == dst && (sense != 0) == (op == "or"));
   code.windows(2).enumerate().any(|(pc, pair)| {
     test(pair[0])
-      && pair[1] & 63 == 22
+      && pair[1].op == Op::Jmp
       && jump_target(code, pc + 1).is_some_and(|next| {
         next > pc + 2
           && code.get(next).copied().is_some_and(test)
-          && code.get(next + 1).is_some_and(|word| word & 63 == 22)
+          && code.get(next + 1).is_some_and(|word| word.op == Op::Jmp)
       })
   })
 }
 
-fn has_field_assignment_boundary(code: &[u32], dst: usize, op: &str) -> bool {
+fn has_field_assignment_boundary(code: &[Word], dst: usize, op: &str) -> bool {
   use crate::bytecode::fields;
   // The lookup already writes the destination before Lua tests it.
   code.windows(3).any(|words| {
-    matches!(fields(words[0]), (6, slot, ..) if slot == dst)
-      && matches!(fields(words[1]), (26, slot, _, sense, _) if slot == dst && (sense != 0) == (op == "or"))
-      && words[2] & 63 == 22
+    matches!(fields(words[0]), (Op::GetTable, slot, ..) if slot == dst)
+      && matches!(fields(words[1]), (Op::Test, slot, _, sense, _) if slot == dst && (sense != 0) == (op == "or"))
+      && words[2].op == Op::Jmp
   })
 }
 
-fn logical_value_branches(value: &Expr, code: &[u32], dst: usize) -> Vec<(Expr, Expr, Expr)> {
+fn logical_value_branches(value: &Expr, code: &[Word], dst: usize) -> Vec<(Expr, Expr, Expr)> {
   use crate::bytecode::fields;
   use Expr::{Binary, Bool, Closure, Table};
   let Binary(op @ ("and" | "or"), left, right, _) = value else {
@@ -442,8 +442,8 @@ fn logical_value_branches(value: &Expr, code: &[u32], dst: usize) -> Vec<(Expr, 
       // cannot run after evaluating it.
       let copied = || {
         code.windows(2).any(|words| {
-          matches!(fields(words[0]), (0, to, from, ..) if to == dst && from > dst)
-            && words[1] & 63 == 22
+          matches!(fields(words[0]), (Op::Move, to, from, ..) if to == dst && from > dst)
+            && words[1].op == Op::Jmp
         })
       };
       let stored = match yes.as_ref() {
@@ -456,10 +456,10 @@ fn logical_value_branches(value: &Expr, code: &[u32], dst: usize) -> Vec<(Expr, 
           // CLOSURE can write the destination directly. Its upvalue
           // binding words precede the jump over the fallback.
           code.iter().enumerate().any(|(pc, &word)| {
-            matches!(fields(word), (36, slot, _, _, child) if slot == dst && child == *prototype)
+            matches!(fields(word), (Op::Closure, slot, _, _, child) if slot == dst && child == *prototype)
               && code
                 .get(pc + 1 + captures.len())
-                .is_some_and(|word| word & 63 == 22)
+                .is_some_and(|word| word.op == Op::Jmp)
           }) || copied()
         }
         _ => false,
@@ -475,7 +475,7 @@ fn logical_value_branches(value: &Expr, code: &[u32], dst: usize) -> Vec<(Expr, 
   }
   let truth = *op == "or";
   if !code.iter().any(|&word| {
-    matches!(fields(word), (2, slot, literal, 0, _) if slot == dst && literal == usize::from(truth))
+    matches!(fields(word), (Op::LoadBool, slot, literal, 0, _) if slot == dst && literal == usize::from(truth))
   }) {
     return Vec::new();
   }

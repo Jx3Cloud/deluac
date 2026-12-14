@@ -105,8 +105,8 @@ fn early_exits_are_distinct_from_the_branch_continuation() -> Result<()> {
   let mut conditions = tests(&graph);
   let while_test = conditions.next().context("missing while test")?;
   let break_test = conditions.next().context("missing break test")?;
-  let exit =
-    crate::bytecode::jump_target(&chunk.main.code, while_test + 1).context("missing loop exit")?;
+  let exit = crate::bytecode::jump_target(&chunk.main.for_lift()?.code, while_test + 1)
+    .context("missing loop exit")?;
   let plan = analyze_branch(&graph, break_test..=break_test, exit - 1, Some(exit), false)
     .context("missing break branch")?;
   assert!(matches!(plan.else_arm, Some(BranchElse::Lexical(_))));

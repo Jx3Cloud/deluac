@@ -1,49 +1,31 @@
 //! Register instructions and control-flow edges before source reconstruction.
-use crate::func::LuaVersion;
 use crate::registers::Registers;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
 mod block;
 mod effects;
-pub(crate) mod normalize;
+mod normalize;
+mod opcode;
 mod prototype;
 pub(crate) use block::{
-  Arithmetic, Arity, BlockInstruction, Capture, ClosureBindings, Comparison, Exit, ListBatch,
-  Operand, Operation, RegisterCopy, RegisterValue, Store, Test, TestSet, Unary, Values,
+  Arity, BlockInstruction, Capture, ClosureBindings, Comparison, Exit, ListBatch, Operation,
+  RegisterCopy, RegisterValue, Store, Test, TestSet, Unary, Values,
 };
-pub(crate) use prototype::{NormalizedPrototype, Varargs};
+pub(crate) use opcode::{
+  decode_words, fields, jump_target, Argument, Arithmetic, Fields, Op, Operand, Word,
+};
+pub(crate) use prototype::{NormalizedCode, NormalizedPrototype, Varargs};
 
 pub(crate) const FIELDS_PER_SETLIST: usize = 50;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn fields(word: u32) -> (usize, usize, usize, usize, usize) {
-  (
-    (word & 63) as usize,
-    ((word >> 6) & 255) as usize,
-    (word >> 23) as usize,
-    ((word >> 14) & 511) as usize,
-    (word >> 14) as usize,
-  )
-}
-
-/// A scalar operator that writes A, including unary operations and concatenation.
-/// These are normalized opcodes, independent of the original file dialect.
-pub(crate) fn is_operator(op: usize) -> bool {
-  matches!(op, 18..=21 | normalize::BNOT) || Arithmetic::decode(op).is_some()
-}
-
-pub(crate) fn jump_target(code: &[u32], pc: usize) -> Option<usize> {
-  let (_, _, _, _, bx) = fields(*code.get(pc)?);
-  (pc + 1).checked_add_signed(bx as isize - 131_071)
-}
-
-/// Instruction starts are keyed by their original word offsets. Extra words
+/// Instruction starts are keyed by their normalized word offsets. Extra words
 /// belonging to CLOSURE or SETLIST never become graph vertices.
 pub(crate) struct InstructionGraph<'a> {
-  code: &'a [u32],
+  code: &'a [Word],
   instructions: Vec<Option<Instruction<'a>>>,
 }
 
@@ -83,21 +65,19 @@ impl Instruction<'_> {
 
 impl<'a> InstructionGraph<'a> {
   pub fn new(function: &'a NormalizedPrototype<'a>) -> Self {
-    let code = &function.code;
+    Self::for_code(&function.code)
+  }
+
+  pub fn for_code(code: &'a NormalizedCode<'a>) -> Self {
     let mut instructions: Vec<Option<Instruction<'a>>> =
       std::iter::repeat_with(|| None).take(code.len()).collect();
     let mut pc = 0;
     while pc < code.len() {
-      let operands @ (op, _, _, c, bx) = fields(code[pc]);
-      if op > 37 && function.version() == LuaVersion::Lua51 {
-        pc += 1;
-        continue;
-      }
+      let operands @ (op, _, _, _, bx) = fields(code[pc]);
       let extra = match op {
-        normalize::LOADKX => 1,
-        34 if c == 0 => 1,
-        36 => match function.children.get(bx) {
-          Some(child) => usize::from(child.signature.upvalues),
+        _ if code[pc].has_extra() => 1,
+        Op::Closure => match code.capture_count(bx) {
+          Some(count) => count,
           None => {
             pc += 1;
             continue;

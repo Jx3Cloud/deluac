@@ -1,5 +1,5 @@
 use super::*;
-use crate::bytecode::Operation;
+use crate::bytecode::{Op, Operation};
 use crate::func::Chunk;
 use crate::ir::Node;
 use crate::source::OptimizationLevel;
@@ -54,7 +54,7 @@ fn set(dst: usize, input: usize, range: Range<usize>) -> Stmt {
 
 #[test]
 fn only_adjacent_operands_extend_the_instruction_range() {
-  let words = [0, 1, 2, 3, 4, 5];
+  let words = [0, 1, 2, 3, 4, 5].map(|r| Word::abc(Op::Move, r, 0, 0));
   let mut write = set(0, 2, 4..5);
   write.absorb_write(&set(2, 3, 3..4));
   write.absorb_write(&set(3, 4, 1..2));
@@ -86,7 +86,7 @@ fn exits_only_absorb_their_own_producers() {
     exit.absorb_write(&set(2, 0, 1..3));
   }
   assert_eq!(first, second);
-  let code = [0, 1, 2, 3, 4, 5, 6, 7];
+  let code = [0, 1, 2, 3, 4, 5, 6, 7].map(|r| Word::abc(Op::Move, r, 0, 0));
   let range = |exit: &Stmt| match exit {
     Stmt::Return {
       site: Some(site), ..
@@ -130,9 +130,21 @@ fn two_return_sites_keep_their_own_call_and_fallback() -> Result<()> {
       .instructions(&node.f.code)
       .unwrap()
       .iter()
-      .map(|word| word & 63)
+      .map(|word| word.op)
       .collect();
-    assert_eq!(ops, [0, 28, 26, 22, 0, 28, 12, 30]);
+    assert_eq!(
+      ops,
+      [
+        Op::Move,
+        Op::Call,
+        Op::Test,
+        Op::Jmp,
+        Op::Move,
+        Op::Call,
+        Op::Arithmetic(crate::bytecode::Arithmetic::Add),
+        Op::Return
+      ]
+    );
   }
   Ok(())
 }
@@ -185,8 +197,11 @@ fn repeated_stores_preserve_independent_frames_through_folding() -> Result<()> {
   assert_eq!((a, b), (4, 3));
   assert!(before.end <= after.start);
   for span in [before, after] {
-    let opcodes: Vec<_> = node.f.code[span].iter().map(|word| word & 63).collect();
-    assert_eq!(opcodes, [6, 26, 22, 0, 9]); // GETTABLE, TEST, JMP, MOVE, SETTABLE
+    let opcodes: Vec<_> = node.f.code[span].iter().map(|word| word.op).collect();
+    assert_eq!(
+      opcodes,
+      [Op::GetTable, Op::Test, Op::Jmp, Op::Move, Op::SetTable]
+    );
   }
   Ok(())
 }

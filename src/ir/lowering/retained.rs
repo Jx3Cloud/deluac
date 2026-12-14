@@ -2,6 +2,7 @@
 
 use super::super::{CloseKind, Lift, Stmt};
 use super::{LowerRegion, RegionInput, RegionOutput};
+use crate::bytecode::Op;
 use crate::pass::Transform;
 use crate::registers::Registers;
 use crate::source::OptimizationLevel;
@@ -30,7 +31,11 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
     {
       let threaded = lift.threaded_arm_join(end, loop_exit);
       let mut statements_end = end;
-      while statements_end > next && lift.ins(statements_end - 1).is_some_and(|ins| ins.0 == 35) {
+      while statements_end > next
+        && lift
+          .ins(statements_end - 1)
+          .is_some_and(|ins| ins.0 == Op::Close)
+      {
         // The enclosing block will emit its own closes. A close skipped
         // by a forward arm belongs to that arm and must be lifted with it.
         let close = statements_end - 1;
@@ -142,7 +147,7 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
     if lift.optimization != OptimizationLevel::Roundtrip
       || next >= implicit_return
       || !matches!(body.last(), Some(Stmt::Return { .. }))
-      || !matches!(lift.ins(implicit_return), Some((30, 0, 1, 0, _)))
+      || !matches!(lift.ins(implicit_return), Some((Op::Return, 0, 1, 0, _)))
       || !lift.graph.stays_in_prefix(next)
     {
       return Some(FunctionOutput {
@@ -155,7 +160,7 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
     // captures come from the returning block, since execution never
     // reaches this instruction.
     if next + 1 == implicit_return {
-      if let Some((35, base, ..)) = lift.ins(next) {
+      if let Some((Op::Close, base, ..)) = lift.ins(next) {
         let slots = crate::simplify::captures(&body) & !Registers::below(base);
         if slots != Registers::EMPTY {
           body.push(Stmt::Close {
