@@ -10,7 +10,7 @@ impl Lift<'_> {
     let scope = self.conditional_scope(&mut body, range.start, range.end, exit)?;
     // A literal test needs no register. Captured bindings remain in
     // scope through the test, including the highest slot in the frame.
-    let limit = usize::from(self.f.signature[3]);
+    let limit = usize::from(self.f.signature.stack);
     Some(Stmt::Repeat(
       body,
       Condition::synthetic(Expr::Bool(true)),

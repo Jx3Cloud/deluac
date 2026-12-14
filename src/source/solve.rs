@@ -155,7 +155,7 @@ fn render_selection(
 
 struct Search<'a, Compile> {
   original: &'a Chunk,
-  main: &'a Function,
+  main: &'a crate::bytecode::NormalizedPrototype<'a>,
   encoding: LiteralEncoding,
   compile: Compile,
   result: SolvedSource,
@@ -480,7 +480,8 @@ mod tests {
     chunk.main.code[list] &= !(511 << 14);
     // SETLIST takes this word as an offset. Its low bits also encode CLOSE.
     chunk.main.code.insert(list + 1, 35);
-    let root = Node::lift(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let root = Node::lift(&main, OptimizationLevel::Roundtrip);
     assert!(!has_capture_scope(
       &root,
       "0",
@@ -503,7 +504,8 @@ mod tests {
       .into_function()?
       .dump(true);
     let chunk = Chunk::decode(&bytes)?;
-    let root = Node::lift(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let root = Node::lift(&main, OptimizationLevel::Roundtrip);
     assert!(has_capture_scope(
       &root,
       "0",
@@ -545,8 +547,9 @@ mod tests {
       .into_function()?
       .dump(true);
     let chunk = Chunk::decode(&bytes)?;
-    let first = Node::lift(&chunk.main, OptimizationLevel::Roundtrip);
-    let second = Node::lift(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let first = Node::lift(&main, OptimizationLevel::Roundtrip);
+    let second = Node::lift(&main, OptimizationLevel::Roundtrip);
     let encoding = LiteralEncoding::new(&chunk.main, EncodingOptions::default());
     let defaults = render(chunk.layout, &first, &[], encoding)?;
     assert_eq!(
@@ -587,9 +590,10 @@ mod tests {
     let original = Chunk::decode(&bytes)?;
     let compiled = Chunk::decode(&bytes)?;
     let calls = Cell::new(0);
+    let main = original.main.for_lift()?;
     let mut search = Search {
       original: &original,
-      main: &original.main,
+      main: &main,
       encoding: LiteralEncoding::new(&original.main, EncodingOptions::default()),
       compile: |_: &[u8]| {
         calls.set(calls.get() + 1);
@@ -602,7 +606,7 @@ mod tests {
         solved: false,
       },
       differences: HashSet::from(["0".to_owned()]),
-      root: Node::lift(&original.main, OptimizationLevel::Roundtrip),
+      root: Node::lift(&main, OptimizationLevel::Roundtrip),
       lift_options: LiftAlternatives::new(),
       selected: Vec::new(),
       lifted_sources: HashSet::new(),

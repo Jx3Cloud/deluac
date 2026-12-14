@@ -5,7 +5,8 @@ use super::{
   closed_slots, global_name, names, AssignmentWindowRecovery, Expr, Lift, LocalScopeEnd, Node, Stmt,
 };
 use crate::bytecode::{fields, Arity, InstructionGraph, Operation, RegisterValue, Store, Values};
-use crate::func::{Function, LuaVersion};
+use crate::bytecode::{NormalizedPrototype, Varargs};
+use crate::func::LuaVersion;
 use crate::ir::ReturnSite;
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
@@ -28,12 +29,12 @@ pub(crate) struct LiftOptions {
 }
 
 impl<'a> Node<'a> {
-  pub fn lift(f: &'a Function, optimization: OptimizationLevel) -> Self {
+  pub fn lift(f: &'a NormalizedPrototype<'a>, optimization: OptimizationLevel) -> Self {
     Self::lift_with_alternatives(f, optimization, None)
   }
 
   pub(crate) fn lift_with_alternatives(
-    f: &'a Function,
+    f: &'a NormalizedPrototype<'a>,
     optimization: OptimizationLevel,
     choices: Option<(&LiftAlternatives, &str)>,
   ) -> Self {
@@ -130,7 +131,7 @@ impl<'a> Node<'a> {
       );
     }
     if let Some(body) = &mut node.body {
-      if f.signature[3] > 100 && !fits_wide_frame(f, body, cells, node.entry_locals) {
+      if f.signature.stack > 100 && !fits_wide_frame(f, body, cells, node.entry_locals) {
         node.body = None;
         node.cells = Registers::EMPTY;
         node.entry_locals = Registers::EMPTY;
@@ -162,9 +163,9 @@ impl<'a> Node<'a> {
     // Lua 5.1 reserves a compatibility slot both with the legacy arg
     // table (7) and when using ... disables that table (3). When unused,
     // the compiler supplies the slot before any implicit nil locals.
-    let parameters = self.f.signature[1] as usize;
+    let parameters = self.f.signature.parameters as usize;
     let unused_compat_arg = optimization == OptimizationLevel::Roundtrip
-      && matches!(self.f.signature[2], 3 | 7)
+      && self.f.signature.varargs.reserves_arg()
       && !self.captured.contains(parameters)
       && body
         .iter()
@@ -175,7 +176,7 @@ impl<'a> Node<'a> {
       .or_else(|| self.f.initial_write_base(0))
       .or(closure_base)
       .or_else(|| {
-        if unused_compat_arg && self.f.signature[2] == 7 {
+        if unused_compat_arg && self.f.signature.varargs.creates_arg() {
           lift.graph.value_destination(0)
         } else {
           None
@@ -230,9 +231,9 @@ impl<'a> Node<'a> {
     // Lua 5.1 leaves entry nil declarations implicit in vararg functions
     // too, including the main chunk. The compatibility slot is separate.
     let preserve_prefix = optimization == OptimizationLevel::Roundtrip
-      && match self.f.signature[2] {
-        0 => true,
-        2 => self.f.version() == LuaVersion::Lua51 || closure_base.is_some(),
+      && match self.f.signature.varargs {
+        Varargs::Fixed => true,
+        Varargs::Variadic => self.f.version() == LuaVersion::Lua51 || closure_base.is_some(),
         _ => unused_compat_arg,
       };
     if bare == candidates || preserve_prefix && (bare != Registers::EMPTY || first_write.is_some())
@@ -249,7 +250,8 @@ fn entry_closure_base(lift: &Lift<'_>) -> Option<usize> {
   // nil declarations that the compiler leaves to the VM at entry.
   match lift.ins(0) {
     Some((36, base, ..))
-      if lift.optimization == OptimizationLevel::Roundtrip && lift.f.signature[2] & 4 == 0 =>
+      if lift.optimization == OptimizationLevel::Roundtrip
+        && !lift.f.signature.varargs.creates_arg() =>
     {
       // A closure assigned to an earlier local may capture a higher
       // one. All slots through that capture have already been declared,
@@ -263,9 +265,9 @@ fn entry_closure_base(lift: &Lift<'_>) -> Option<usize> {
 
 fn recover_function_body(lift: &mut Lift<'_>) -> Option<FunctionOutput> {
   let f = lift.f;
-  if f.signature[1] > f.signature[3]
-    || (f.signature[2] & 4 != 0 && (f.signature[2] & 7 != 7 || f.signature[1] >= f.signature[3]))
-    || f.signature[1] > 200
+  if f.signature.parameters > f.signature.stack
+    || (f.signature.varargs.creates_arg() && f.signature.parameters >= f.signature.stack)
+    || f.signature.parameters > 200
   {
     return None;
   }
@@ -320,11 +322,11 @@ impl PrototypeLayout {
     has_explicit_close: bool,
   ) -> Registers {
     let f = lift.f;
-    if f.signature[2] & 4 != 0 {
+    if f.signature.varargs.creates_arg() {
       body.insert(
         0,
         Stmt::assign(
-          vec![Reg(usize::from(f.signature[1]))],
+          vec![Reg(usize::from(f.signature.parameters))],
           vec![Expr::LegacyArgs],
         ),
       );
@@ -335,7 +337,7 @@ impl PrototypeLayout {
       if let Some(base) = nested_close_base(lift) {
         ScopeTerminalCaptures {
           incoming: parameters,
-          constants: &f.constants,
+          constants: f.constants,
           optimization: self.optimization,
           revisit_nested: false,
           closing_base: Some(base),
@@ -354,7 +356,7 @@ impl PrototypeLayout {
         } else {
           Registers::EMPTY
         },
-        constants: &f.constants,
+        constants: f.constants,
         optimization: self.optimization,
         try_capture_scopes: self.capture_scopes,
       }
@@ -367,7 +369,7 @@ impl PrototypeLayout {
         _ => (shadows, cells | closed_slots(stmt)),
       });
     // Keep room beneath Lua's local limit for hidden controls and the prelude.
-    if shadows + usize::from(f.signature[3]) > 145 {
+    if shadows + usize::from(f.signature.stack) > 145 {
       cells |= body
         .iter()
         .fold(Registers::EMPTY, |cells, stmt| cells | closed_slots(stmt));
@@ -404,7 +406,7 @@ impl PrototypeLayout {
       let mut setup = body.drain(..length).collect();
       crate::simplify::block(
         &mut setup,
-        &f.constants,
+        f.constants,
         cells,
         Registers::below(incoming),
         optimization,
@@ -418,7 +420,7 @@ impl PrototypeLayout {
     let unscoped_captures = crate::simplify::captures(body);
     let mut branch_captures = ScopeTerminalCaptures {
       incoming: Registers::below(incoming),
-      constants: &f.constants,
+      constants: f.constants,
       optimization,
       revisit_nested: false,
       closing_base: None,
@@ -428,9 +430,9 @@ impl PrototypeLayout {
     let initial = body.drain(..count).collect::<Vec<_>>();
     crate::simplify::block(
       body,
-      &f.constants,
+      f.constants,
       cells,
-      Registers::below(f.signature[1] as usize) | returned_local,
+      Registers::below(f.signature.parameters as usize) | returned_local,
       optimization,
       self.terminal_assignments,
       self.register_lifetimes,
@@ -458,7 +460,7 @@ impl PrototypeLayout {
       }
     }
     PropagateInitialNil {
-      fresh: range(incoming, f.signature[3] as usize) & !(lift.all_captures | entry),
+      fresh: range(incoming, f.signature.stack as usize) & !(lift.all_captures | entry),
     }
     .apply(body);
     if optimization == OptimizationLevel::Roundtrip
@@ -468,7 +470,7 @@ impl PrototypeLayout {
       // initializers for a capture that could not be placed earlier.
       branch_captures |= ScopeTerminalCaptures {
         incoming: Registers::below(incoming),
-        constants: &f.constants,
+        constants: f.constants,
         optimization,
         revisit_nested: true,
         closing_base: None,
@@ -514,8 +516,12 @@ pub(super) fn nested_close_base(lift: &Lift<'_>) -> Option<usize> {
   }
 }
 
-fn scope_locals_before_tail_call(f: &Function, body: &mut Vec<Stmt>, entry: &mut Registers) {
-  let incoming = Registers::below(usize::from(f.signature[1]));
+fn scope_locals_before_tail_call(
+  f: &NormalizedPrototype<'_>,
+  body: &mut Vec<Stmt>,
+  entry: &mut Registers,
+) {
+  let incoming = Registers::below(usize::from(f.signature.parameters));
   let Some((
     Stmt::Return {
       site: Some(ReturnSite { base, .. }),
@@ -529,8 +535,8 @@ fn scope_locals_before_tail_call(f: &Function, body: &mut Vec<Stmt>, entry: &mut
   let [Expr::Spread(call)] = values.as_slice() else {
     return;
   };
-  if f.signature[2] != 0
-    || *base != usize::from(f.signature[1])
+  if f.signature.varargs.is_variadic()
+    || *base != usize::from(f.signature.parameters)
     || !matches!(call.as_ref(), Expr::Call(..) | Expr::Method(..))
     || call.reads() & !incoming != Registers::EMPTY
   {
@@ -561,7 +567,7 @@ fn scope_locals_before_tail_call(f: &Function, body: &mut Vec<Stmt>, entry: &mut
 
 // A first guard can compare parameters before either arm writes an existing
 // local. The two arms' first temporaries show how many slots were reserved.
-fn guarded_entry_write_base(f: &Function, body: &[Stmt]) -> Option<usize> {
+fn guarded_entry_write_base(f: &NormalizedPrototype<'_>, body: &[Stmt]) -> Option<usize> {
   let [Stmt::If(_, yes, no), ..] = body else {
     return None;
   };
@@ -571,11 +577,11 @@ fn guarded_entry_write_base(f: &Function, body: &[Stmt]) -> Option<usize> {
   let ([Reg(dest)], [Reg(other)]) = (yes.as_slice(), no.as_slice()) else {
     return None;
   };
-  let parameters = f.signature[1] as usize;
-  if f.signature[2] != 0 || dest != other || *dest < parameters {
+  let parameters = f.signature.parameters as usize;
+  if f.signature.varargs.is_variadic() || dest != other || *dest < parameters {
     return None;
   }
-  let [test, jump, ..] = f.code.as_slice() else {
+  let [test, jump, ..] = f.code.as_ref() else {
     return None;
   };
   let parameter_or_constant = |operand| operand < parameters || operand >= 256;
@@ -593,18 +599,21 @@ fn guarded_entry_write_base(f: &Function, body: &[Stmt]) -> Option<usize> {
   (target > 2 && *dest < first && f.initial_write_base(target) == Some(first)).then_some(first)
 }
 
-pub(super) fn entry_local_slots(f: &Function, optimization: OptimizationLevel) -> Registers {
-  if optimization != OptimizationLevel::Roundtrip || f.signature[2] != 0 {
+pub(super) fn entry_local_slots(
+  f: &NormalizedPrototype<'_>,
+  optimization: OptimizationLevel,
+) -> Registers {
+  if optimization != OptimizationLevel::Roundtrip || f.signature.varargs.is_variadic() {
     return Registers::EMPTY;
   }
-  let params = usize::from(f.signature[1]);
+  let params = usize::from(f.signature.parameters);
   range(params, f.initial_write_base(0).unwrap_or(params))
 }
 
 // Return operands marked by the lifter can refer to locals initialized at
 // entry even when the assignments and returns occur inside loops or branches.
 fn returned_entry_locals(
-  f: &Function,
+  f: &NormalizedPrototype<'_>,
   body: &[Stmt],
   optimization: OptimizationLevel,
 ) -> Registers {
@@ -639,7 +648,11 @@ fn returned_entry_locals(
   returned(body, entry_local_slots(f, optimization))
 }
 
-fn trim_implicit_return(f: &Function, body: &mut Vec<Stmt>, optimization: OptimizationLevel) {
+fn trim_implicit_return(
+  f: &NormalizedPrototype<'_>,
+  body: &mut Vec<Stmt>,
+  optimization: OptimizationLevel,
+) {
   let Some((Stmt::Return { values, .. }, preceding)) = body.split_last() else {
     return;
   };
@@ -663,7 +676,7 @@ fn trim_implicit_return(f: &Function, body: &mut Vec<Stmt>, optimization: Optimi
   };
   // Lua appends an implicit return even after an explicit bare return.
   let explicit = optimization == OptimizationLevel::Roundtrip
-    && matches!(f.code.as_slice(), [.., a, b] if is_bare_return(*a) && is_bare_return(*b))
+    && matches!(f.code.as_ref(), [.., a, b] if is_bare_return(*a) && is_bare_return(*b))
     && {
       let implicit = f.code.len() - 1;
       let graph = InstructionGraph::new(f);
@@ -685,8 +698,8 @@ fn trim_implicit_return(f: &Function, body: &mut Vec<Stmt>, optimization: Optimi
   }
 }
 
-pub(super) fn entry_method_setup(f: &Function, incoming: usize) -> Option<usize> {
-  if f.signature[2] & 4 != 0 {
+pub(super) fn entry_method_setup(f: &NormalizedPrototype<'_>, incoming: usize) -> Option<usize> {
+  if f.signature.varargs.creates_arg() {
     return None;
   }
   let (op, dest, ..) = fields(*f.code.first()?);
@@ -712,15 +725,15 @@ pub(super) fn entry_method_setup(f: &Function, incoming: usize) -> Option<usize>
 // Consecutive entry assignments can reserve low local slots even when the
 // initial values are never read.
 fn unused_entry_locals(
-  f: &Function,
+  f: &NormalizedPrototype<'_>,
   body: &[Stmt],
   incoming: usize,
   optimization: OptimizationLevel,
 ) -> usize {
-  let parameters = f.signature[1] as usize;
+  let parameters = f.signature.parameters as usize;
   let roundtrip = optimization == OptimizationLevel::Roundtrip;
   let mut preserve = 0;
-  for (pc, (stmt, word)) in body.iter().zip(&f.code).enumerate() {
+  for (pc, (stmt, word)) in body.iter().zip(f.code.iter()).enumerate() {
     let register = incoming + pc;
     let (op, dest, b, c, _) = fields(*word);
     let inert = (op == 0 && b < register)
@@ -802,7 +815,12 @@ fn unused_entry_locals(
 
 // The VM can reuse stack slots that become distinct locals or temporary
 // argument lists in source. Check wide frames after eliminating temporaries.
-fn fits_wide_frame(f: &Function, body: &[Stmt], cells: Registers, entry_locals: Registers) -> bool {
+fn fits_wide_frame(
+  f: &NormalizedPrototype<'_>,
+  body: &[Stmt],
+  cells: Registers,
+  entry_locals: Registers,
+) -> bool {
   fn scoped_locals(body: &[Stmt], cells: Registers) -> usize {
     let mut shadows = 0;
     let mut peak = 0;
@@ -828,7 +846,7 @@ fn fits_wide_frame(f: &Function, body: &[Stmt], cells: Registers, entry_locals: 
     }
     peak
   }
-  let params = Registers::below(f.signature[1] as usize);
+  let params = Registers::below(f.signature.parameters as usize);
   let declared = body.iter().fold(params | cells | entry_locals, |set, s| {
     set | s.free_registers()
   });

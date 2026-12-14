@@ -203,7 +203,7 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
       && (!lift.live_at(join).contains(dst) && lift.fallback_reserves_slot(join, end, dst)
         || lift.all_captures.contains(dst)
           && matches!(lift.ins(join), Some((36, base, ..)) if base == dst + 1));
-    if dst >= lift.f.signature[3] as usize
+    if dst >= lift.f.signature.stack as usize
       || lift.crosses_loop_header(first, join)
       || lift.materialized_fallback_binding(first, end).is_some()
       || (single_test_in_place || matches!(lift.ins(first + 2), Some((19, ..))))
@@ -573,7 +573,7 @@ impl Lift<'_> {
         jump_on_truthy,
       } => {
         let assigned = on_jump_copy.map_or(source, |copy| copy.destination);
-        let slots = usize::from(self.f.signature[3]);
+        let slots = usize::from(self.f.signature.stack);
         if literal.is_some_and(|value| on_jump_copy.is_some() || value == jump_on_truthy)
           || term.taken == join && assigned != dst
           || source >= slots
@@ -778,7 +778,8 @@ mod tests {
     let group = lift_test_group(function)?.context("expected the original short-circuit group")?;
     assert_eq!(group.instructions.start, 0);
     let join = group.instructions.end;
-    let lift = Lift::new(function, OptimizationLevel::Roundtrip);
+    let normalized = function.for_lift()?;
+    let lift = Lift::new(&normalized, OptimizationLevel::Roundtrip);
     let Operation::Return(returned) = lift.graph.lift(join).map_err(anyhow::Error::msg)?.operation
     else {
       anyhow::bail!("the group should end at its return");
@@ -791,14 +792,16 @@ mod tests {
     // Also return the earlier call's argument slot, making an otherwise
     // hidden write observable on the path from primary() to the join.
     function.code[join] += 1 << 23;
-    let lift = Lift::new(function, OptimizationLevel::Roundtrip);
+    let normalized = function.for_lift()?;
+    let lift = Lift::new(&normalized, OptimizationLevel::Roundtrip);
     assert!(lift.live_at(join).contains(argument));
     assert!(lift_test_group(function)?.is_none());
     Ok(())
   }
 
   fn lift_test_group(function: &crate::func::Function) -> Result<Option<LiftedValueGroup>> {
-    let mut lift = Lift::new(function, OptimizationLevel::Roundtrip);
+    let normalized = function.for_lift()?;
+    let mut lift = Lift::new(&normalized, OptimizationLevel::Roundtrip);
     lift.blocks = ControlFlowGraph::for_regions(&lift.graph);
     let end = function.code.len();
     let region = AnalyzeValueRegion::new(&lift.graph, lift.blocks.as_ref())

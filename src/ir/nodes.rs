@@ -2,8 +2,8 @@
 
 use super::write::AssignmentTargets;
 use super::Condition;
+use crate::bytecode::NormalizedPrototype;
 use crate::bytecode::{Capture, Operand};
-use crate::func::Function;
 use crate::registers::{range, slot, Registers};
 use std::collections::HashSet;
 
@@ -317,7 +317,7 @@ pub(super) fn retained_repeat_test_base(test: &Expr) -> Option<usize> {
 }
 
 pub(crate) struct Node<'a> {
-  pub f: &'a Function,
+  pub f: &'a NormalizedPrototype<'a>,
   pub body: Option<Vec<Stmt>>,
   pub children: Vec<Node<'a>>,
   pub cells: Registers,

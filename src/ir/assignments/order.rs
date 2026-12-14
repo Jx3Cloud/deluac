@@ -261,7 +261,7 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
       Store::Field { table, .. } => match remaining_record_fields(body, table) {
         Some(0) => true,
         Some(_) => return None,
-        None => table < usize::from(lift.f.signature[1]) || reads_bound_table(body, table),
+        None => table < usize::from(lift.f.signature.parameters) || reads_bound_table(body, table),
       },
       _ => true,
     };

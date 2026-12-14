@@ -1,5 +1,5 @@
 //! Register instructions and control-flow edges before source reconstruction.
-use crate::func::{Function, LuaVersion};
+use crate::func::LuaVersion;
 use crate::registers::Registers;
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -7,10 +7,12 @@ use std::ops::Range;
 mod block;
 mod effects;
 pub(crate) mod normalize;
+mod prototype;
 pub(crate) use block::{
   Arithmetic, Arity, BlockInstruction, Capture, ClosureBindings, Comparison, Exit, ListBatch,
   Operand, Operation, RegisterCopy, RegisterValue, Store, Test, TestSet, Unary, Values,
 };
+pub(crate) use prototype::{NormalizedPrototype, Varargs};
 
 pub(crate) const FIELDS_PER_SETLIST: usize = 50;
 
@@ -80,7 +82,7 @@ impl Instruction<'_> {
 }
 
 impl<'a> InstructionGraph<'a> {
-  pub fn new(function: &'a Function) -> Self {
+  pub fn new(function: &'a NormalizedPrototype<'a>) -> Self {
     let code = &function.code;
     let mut instructions: Vec<Option<Instruction<'a>>> =
       std::iter::repeat_with(|| None).take(code.len()).collect();
@@ -95,7 +97,7 @@ impl<'a> InstructionGraph<'a> {
         normalize::LOADKX => 1,
         34 if c == 0 => 1,
         36 => match function.children.get(bx) {
-          Some(child) => usize::from(child.signature[0]),
+          Some(child) => usize::from(child.signature.upvalues),
           None => {
             pc += 1;
             continue;

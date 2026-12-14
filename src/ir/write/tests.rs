@@ -12,7 +12,8 @@ fn store_inputs(body: &str) -> Result<Registers> {
     .into_function()?
     .dump(true);
   let chunk = Chunk::decode(&bytes)?;
-  let lift = Lift::new(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+  let main = chunk.main.for_lift()?;
+  let lift = Lift::new(&main.children[0], OptimizationLevel::Roundtrip);
   let (pc, instruction) = lift
     .graph
     .iter()
@@ -109,7 +110,8 @@ fn two_return_sites_keep_their_own_call_and_fallback() -> Result<()> {
     .into_function()?
     .dump(true);
   let chunk = Chunk::decode(&bytes)?;
-  let node = Node::lift(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+  let main = chunk.main.for_lift()?;
+  let node = Node::lift(&main.children[0], OptimizationLevel::Roundtrip);
   let Some([Stmt::If(_, yes, _), second]) = node.body.as_deref() else {
     anyhow::bail!("expected two exits, got {:?}", node.body);
   };
@@ -162,7 +164,8 @@ fn repeated_stores_preserve_independent_frames_through_folding() -> Result<()> {
     .into_function()?
     .dump(true);
   let chunk = Chunk::decode(&bytes)?;
-  let node = Node::lift(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+  let main = chunk.main.for_lift()?;
+  let node = Node::lift(&main.children[0], OptimizationLevel::Roundtrip);
   let Some([Stmt::Locals(_, inner, _), outer]) = node.body.as_deref() else {
     anyhow::bail!("expected the first assignment inside a recovered scope");
   };

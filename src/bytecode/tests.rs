@@ -1,5 +1,5 @@
 use super::{fields, Arity, Capture, Exit, InstructionGraph, Operation, Values};
-use crate::func::{Chunk, Function};
+use crate::func::{Chunk, Constant, Function, Layout, LuaVersion, UpvalueBinding};
 use anyhow::Result;
 use mlua::Lua;
 
@@ -9,7 +9,7 @@ fn compile(source: &[u8]) -> Result<Chunk> {
   Chunk::decode(&bytes)
 }
 
-fn check_graph(function: &Function) {
+fn check_graph(function: &super::NormalizedPrototype<'_>) {
   let graph = InstructionGraph::new(function);
   let boundaries = graph.block_boundaries();
   let mut first_uncovered_word = 0;
@@ -46,7 +46,11 @@ fn check_graph(function: &Function) {
 
 #[test]
 fn builds_instruction_graphs_for_the_runtime_and_roundtrip_fixtures() -> Result<()> {
-  check_graph(&compile(include_bytes!("../source_runtime.lua"))?.main);
+  check_graph(
+    &compile(include_bytes!("../source_runtime.lua"))?
+      .main
+      .for_lift()?,
+  );
 
   // The crate ships the runtime. A checkout also has the fixture suite.
   let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -58,7 +62,7 @@ fn builds_instruction_graphs_for_the_runtime_and_roundtrip_fixtures() -> Result<
     let entry = entry?;
     if entry.path().extension().is_some_and(|ext| ext == "lua") {
       let chunk = compile(&std::fs::read(entry.path())?)?;
-      check_graph(&chunk.main);
+      check_graph(&chunk.main.for_lift()?);
       checked += 1;
     }
   }
@@ -69,7 +73,8 @@ fn builds_instruction_graphs_for_the_runtime_and_roundtrip_fixtures() -> Result<
 #[test]
 fn payload_words_belong_to_their_instruction() -> Result<()> {
   let chunk = compile(b"local value = 1; return function() return value end")?;
-  let graph = InstructionGraph::new(&chunk.main);
+  let main = chunk.main.for_lift()?;
+  let graph = InstructionGraph::new(&main);
   let closure = chunk
     .main
     .code
@@ -104,7 +109,8 @@ fn payload_words_belong_to_their_instruction() -> Result<()> {
   chunk.main.code[list] &= !(511 << 14);
   // A large list block number can have the same low bits as CLOSURE.
   chunk.main.code.insert(list + 1, 36);
-  let graph = InstructionGraph::new(&chunk.main);
+  let main = chunk.main.for_lift()?;
+  let graph = InstructionGraph::new(&main);
   assert_eq!(graph.at(list).unwrap().end, list + 2);
   assert!(graph.at(list + 1).is_none());
   assert!(graph.lift(list + 1).is_err());
@@ -116,7 +122,7 @@ fn payload_words_belong_to_their_instruction() -> Result<()> {
   assert!(batch.reads_fixed_operand(batch.table + 1));
   assert!(batch.reads_fixed_operand(batch.table + 2));
   assert!(!batch.reads_fixed_operand(batch.table + 3));
-  check_graph(&chunk.main);
+  check_graph(&main);
   Ok(())
 }
 
@@ -140,7 +146,8 @@ fn records_conditional_writes_and_open_call_windows() -> Result<()> {
   let chunk = compile(
     b"return function(value) return value or 1 end, function(read, emit) return emit(read()) end",
   )?;
-  let choice = &chunk.main.children[0];
+  let main = chunk.main.for_lift()?;
+  let choice = &main.children[0];
   let graph = InstructionGraph::new(choice);
   let test = choice.code.iter().position(|word| word & 63 == 27).unwrap();
   let (_, result, ..) = fields(choice.code[test]);
@@ -155,7 +162,7 @@ fn records_conditional_writes_and_open_call_windows() -> Result<()> {
   assert_eq!(graph.linear_writes(test..test + 1), None);
   assert_eq!(graph.possible_writes(test..test + 1), Some(writes));
 
-  let calls = &chunk.main.children[1];
+  let calls = &main.children[1];
   let graph = InstructionGraph::new(calls);
   let tail = calls.code.iter().position(|word| word & 63 == 29).unwrap();
   assert_eq!(graph.open_result(tail - 1), Some(3));
@@ -192,7 +199,8 @@ fn records_conditional_writes_and_open_call_windows() -> Result<()> {
 #[test]
 fn generic_iterator_writes_results_on_both_edges() -> Result<()> {
   let chunk = compile(b"for key, value in Iterator() do Save(key, value) end")?;
-  let graph = InstructionGraph::new(&chunk.main);
+  let main = chunk.main.for_lift()?;
+  let graph = InstructionGraph::new(&main);
   let (pc, base) = graph
     .iter()
     .find_map(|(pc, instruction)| match instruction.operation {
@@ -258,7 +266,8 @@ fn structured_and_fallback_sources_execute_the_same_block_operations() -> Result
     return "wrong"
   "#;
   let chunk = compile(sample)?;
-  let mut root = Node::lift(&chunk.main, OptimizationLevel::Roundtrip);
+  let main = chunk.main.for_lift()?;
+  let mut root = Node::lift(&main, OptimizationLevel::Roundtrip);
   assert!(root.body.is_some());
   let encoding = crate::source::LiteralEncoding::new(&chunk.main, Default::default());
   let mut structured = Vec::new();
@@ -295,6 +304,113 @@ fn structured_and_fallback_sources_execute_the_same_block_operations() -> Result
       "{}",
       String::from_utf8_lossy(source)
     );
+  }
+  Ok(())
+}
+
+#[test]
+fn normalization_keeps_the_original_pc_space_and_capture_descriptors() -> Result<()> {
+  // Lua 5.3: local n = ...; local function f() return print(n) end; return f
+  let mut main = Function {
+    version: LuaVersion::Lua53,
+    source: vec![],
+    first_line: 0,
+    last_line: 0,
+    signature: [1, 0, 1, 2],
+    code: vec![
+      45 | 2 << 23,
+      44 | 1 << 6,
+      38 | 1 << 6 | 2 << 23,
+      38 | 1 << 23,
+    ],
+    constants: vec![],
+    children: vec![],
+    lines: vec![1; 4],
+    locals: vec![(b"n\0".to_vec(), 1, 4), (b"f\0".to_vec(), 2, 4)],
+    upvalues: vec![b"_ENV\0".to_vec()],
+    bindings: Some(vec![UpvalueBinding::Stack(0)]),
+  };
+  main.children.push(Function {
+    version: LuaVersion::Lua53,
+    source: vec![],
+    first_line: 1,
+    last_line: 1,
+    signature: [2, 0, 0, 2],
+    code: vec![
+      6 | 256 << 14,
+      5 | 1 << 6 | 1 << 23,
+      37 | 2 << 23,
+      38,
+      38 | 1 << 23,
+    ],
+    constants: vec![Constant::String(b"print\0".to_vec())],
+    children: vec![],
+    lines: vec![1; 5],
+    locals: vec![],
+    upvalues: vec![b"_ENV\0".to_vec(), b"n\0".to_vec()],
+    bindings: Some(vec![UpvalueBinding::Outer(0), UpvalueBinding::Stack(0)]),
+  });
+  let layout = Layout {
+    little_endian: true,
+    int: 4,
+    size_t: 8,
+    instruction: 4,
+    number: 8,
+    integral: false,
+    integer: Some(8),
+  };
+  let chunk = Chunk { main, layout };
+  let bytes = chunk.encode(layout)?;
+  let main = chunk.main.for_lift()?;
+  assert_eq!(main.locals, [(b"n\0".as_slice(), 1, 6), (b"f\0", 4, 6)]);
+  let graph = InstructionGraph::new(&main);
+  let step = graph.lift(1).unwrap();
+  assert_eq!(step.end, 4);
+  let Operation::Closure { bindings, .. } = step.operation else {
+    panic!("expected a closure");
+  };
+  assert_eq!(
+    bindings.iter().collect::<Result<Vec<_>, _>>().unwrap(),
+    [Capture::Up(0), Capture::Local(0)]
+  );
+  let child = &main.children[0];
+  assert_eq!(child.environment, Some(0));
+  assert!(std::ptr::eq(
+    child.constants,
+    chunk.main.children[0].constants.as_slice()
+  ));
+  assert!(matches!(
+    InstructionGraph::new(child).lift(0).unwrap().operation,
+    Operation::Load {
+      value: super::RegisterValue::Global(0),
+      ..
+    }
+  ));
+  assert_eq!(chunk.encode(layout)?, bytes);
+  Ok(())
+}
+
+#[test]
+fn vararg_declaration_and_implicit_argument_slots_are_independent() -> Result<()> {
+  let mut chunk = compile(b"return ...")?;
+  for (version, flag, reserved, initialized) in [
+    (LuaVersion::Lua51, 2, 0, 0),
+    (LuaVersion::Lua51, 3, 1, 0),
+    (LuaVersion::Lua51, 7, 1, 1),
+    (LuaVersion::Lua52, 1, 0, 0),
+    (LuaVersion::Lua53, 1, 0, 0),
+    (LuaVersion::Lua53, 2, 0, 0),
+  ] {
+    let f = &mut chunk.main;
+    f.version = version;
+    f.code.clear();
+    f.bindings = version.has_bindings().then(Vec::new);
+    f.signature = [0, 1, flag, 2];
+    let proto = f.for_lift()?;
+    assert!(proto.signature.varargs.is_variadic());
+    assert_eq!(proto.argument_slots(), 1 + reserved);
+    assert_eq!(proto.incoming_registers(), 1 + initialized);
+    assert_eq!(f.signature[2], flag);
   }
   Ok(())
 }

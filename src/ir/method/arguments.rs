@@ -32,7 +32,7 @@ impl Analyze<&Lift<'_>> for AnalyzeBranchedMethod {
   type Facts = Option<MethodFrame>;
 
   fn analyze(&self, lift: &Lift<'_>) -> Self::Facts {
-    let stack = usize::from(lift.f.signature[3]);
+    let stack = usize::from(lift.f.signature.stack);
     let first = self.base + 2;
     if first >= stack {
       return None;
@@ -229,7 +229,7 @@ fn inline_argument(
     let ([Expr::Reg(slot)], [value]) = (to.as_slice(), from.as_slice()) else {
       return None;
     };
-    let inert = numeric_expression(value, numeric, &lift.f.constants);
+    let inert = numeric_expression(value, numeric, lift.f.constants);
     if !crate::simplify::substitute_operand(
       &mut consumer,
       *slot,

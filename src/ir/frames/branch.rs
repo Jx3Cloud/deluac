@@ -168,7 +168,7 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeTestedLocalFrame {
     if jump < fall {
       return None;
     }
-    let minimum = self.base.max(usize::from(lift.f.signature[1]));
+    let minimum = self.base.max(usize::from(lift.f.signature.parameters));
     let tested = lift.graph.at(test)?.flow.reads & !Registers::below(minimum);
     tested.iter().find_map(|dst| {
       if !prepared_operand(lift, test, dst) {
@@ -300,5 +300,5 @@ fn reserved_on_paths(lift: &Lift<'_>, entries: &[usize], dst: usize, boundary: u
   }));
   // Require positive evidence on at least one path. An exit alone
   // cannot distinguish a temporary from a local.
-  bases == Some(slot(dst + 1)) && dst + 1 < usize::from(lift.f.signature[3])
+  bases == Some(slot(dst + 1)) && dst + 1 < usize::from(lift.f.signature.stack)
 }

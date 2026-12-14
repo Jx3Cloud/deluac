@@ -109,11 +109,11 @@ impl Lift<'_> {
   ) -> Option<(usize, [Stmt; 2])> {
     let count = last.checked_sub(first)? + 1;
     let receiver = last + 1;
-    let limit = usize::from(self.f.signature[3]);
+    let limit = usize::from(self.f.signature.stack);
     let load = pc + usize::from(matches!(self.ins(pc), Some((3, ..))));
     let (op, loaded, index, _, constant) = self.ins(load)?;
     let mut source = match op {
-      4 if index < usize::from(self.f.signature[0]) => Expr::Up(index),
+      4 if index < usize::from(self.f.signature.upvalues) => Expr::Up(index),
       5 if constant < self.f.constants.len() => Expr::Global(constant),
       _ => return None,
     };
@@ -206,7 +206,7 @@ impl Lift<'_> {
       return None;
     }
     let (op, reg, value, skip, _) = self.ins(pc)?;
-    if op != 2 || reg >= self.f.signature[3] as usize {
+    if op != 2 || reg >= self.f.signature.stack as usize {
       return None;
     }
     let join = forward(pc + 1 + usize::from(skip != 0))?;
@@ -318,7 +318,9 @@ impl Lift<'_> {
     grouped: Option<&Expr>,
   ) -> Option<(usize, Stmt)> {
     let (result, join) = literal_boolean_tail(&self.f.code, test)?;
-    if join > end || result >= self.f.signature[3] as usize || self.has_external_entry(first, join)
+    if join > end
+      || result >= self.f.signature.stack as usize
+      || self.has_external_entry(first, join)
     {
       return None;
     }
@@ -326,7 +328,7 @@ impl Lift<'_> {
       grouped.clone()
     } else {
       match self.ins(test)? {
-        (26, input, 0, sense @ 0..=1, _) if input < self.f.signature[3] as usize => {
+        (26, input, 0, sense @ 0..=1, _) if input < self.f.signature.stack as usize => {
           let input = retain_local_operand(input, result);
           if sense == 0 {
             input
@@ -367,7 +369,7 @@ impl Lift<'_> {
     };
     // An assignment such as `x = not test() or x` jumps over both boolean
     // loads when it keeps x. The other edge selects one load in the pair.
-    if reg >= usize::from(self.f.signature[3])
+    if reg >= usize::from(self.f.signature.stack)
       || !matches!(self.ins(fall + 2), Some((2, dst, 1, 0, _)) if dst == reg)
       || self.ins(fall)?.0 != 22
       || self.target(fall)? != join
@@ -408,7 +410,7 @@ impl Lift<'_> {
     // In `x = condition and true or x`, the fallback can keep x without
     // emitting a MOVE. The earlier compiler leaves both literal jumps.
     let result = self.graph.lift(join - 2).ok()?.boolean_load(false, true)?;
-    if result >= usize::from(self.f.signature[3])
+    if result >= usize::from(self.f.signature.stack)
       || self.graph.lift(join - 1).ok()?.boolean_load(true, false) != Some(result)
     {
       return None;
@@ -438,7 +440,7 @@ impl Lift<'_> {
     let test_set = self.test_set_for_lift(join - 2)?;
     let (dst, src) = (test_set.copy.destination, test_set.copy.source);
     let jump_on_true = test_set.jump_on_truthy()?;
-    let registers = usize::from(self.f.signature[3]);
+    let registers = usize::from(self.f.signature.stack);
     if dst >= registers
       || src >= registers
       || self.ins(join - 1)?.0 != 22
@@ -497,9 +499,9 @@ impl Lift<'_> {
 
   pub(super) fn choice_arm(&self, start: usize, join: usize) -> PlanChoiceArm<'_> {
     PlanChoiceArm {
-      constants: &self.f.constants,
+      constants: self.f.constants,
       captured: self.captured_at(start),
-      parameters: Registers::below(self.f.signature[1] as usize),
+      parameters: Registers::below(self.f.signature.parameters as usize),
       live: self.live_at(join),
       optimization: self.optimization,
     }
@@ -537,7 +539,7 @@ impl Lift<'_> {
       _ => return None,
     };
     let join = self.target(default - 1)?;
-    let registers = self.f.signature[3] as usize;
+    let registers = self.f.signature.stack as usize;
     if join <= default
       || join > end
       || dst >= registers

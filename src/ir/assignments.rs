@@ -62,7 +62,7 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
     if self.lift.f.version() != crate::func::LuaVersion::Lua51
       && self.lift.optimization == OptimizationLevel::Roundtrip
       && self.pc == 0
-      && first == usize::from(self.lift.f.signature[1])
+      && first == usize::from(self.lift.f.signature.parameters)
       && !self.lift.loop_headers().contains_key(&0)
       && self.lift.graph.lift(1).is_ok_and(|next| {
         next.value_destination() == Some(last + 1)
@@ -456,7 +456,7 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
       at_entry,
       |count| tail.analyze((lift, body, count)),
       || (lift.live_at(next), lift.captured_at(pc)),
-      &lift.f.constants,
+      lift.f.constants,
     )?;
     let start = assignment.start;
     let base = assignment.first_temporary;
@@ -496,7 +496,7 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
             &body[..start],
             targets,
             values,
-            &lift.f.constants,
+            lift.f.constants,
             |index| references.get(index).is_some_and(|&pc| pc < first),
           )
       }
@@ -871,7 +871,7 @@ impl Lift<'_> {
     ]));
     crate::simplify::block(
       &mut setup,
-      &self.f.constants,
+      self.f.constants,
       captured,
       Registers::below(base),
       self.optimization,
@@ -894,7 +894,7 @@ impl Lift<'_> {
       &body[..start],
       std::slice::from_ref(&target),
       values,
-      &self.f.constants,
+      self.f.constants,
       |index| references.get(index).is_some_and(|&pc| pc < first),
     )
     .then(|| (start, target, std::mem::take(values)))

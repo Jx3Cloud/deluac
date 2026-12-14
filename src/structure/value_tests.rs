@@ -7,7 +7,8 @@ use anyhow::{Context, Result};
 #[test]
 fn value_region_records_the_selected_register_and_the_lazy_fallback() -> Result<()> {
   let chunk = compile(b"local input = ...; return input or Load()")?;
-  let graph = InstructionGraph::new(&chunk.main);
+  let main = chunk.main.for_lift()?;
+  let graph = InstructionGraph::new(&main);
   let blocks = blocks(&chunk)?;
   let test = graph
     .iter()
@@ -32,7 +33,8 @@ fn value_region_records_the_selected_register_and_the_lazy_fallback() -> Result<
 #[test]
 fn value_setup_owns_a_closures_binding_words() -> Result<()> {
   let chunk = compile(b"local input = ...; return input and function() return input end")?;
-  let graph = InstructionGraph::new(&chunk.main);
+  let main = chunk.main.for_lift()?;
+  let graph = InstructionGraph::new(&main);
   let blocks = blocks(&chunk)?;
   let test = graph
     .iter()
@@ -56,7 +58,8 @@ fn value_setup_owns_a_closures_binding_words() -> Result<()> {
 #[test]
 fn value_region_identifies_a_boolean_load_alongside_register_values() -> Result<()> {
   let chunk = compile(b"local left, right, fallback = ...; return left and right < 5 or fallback")?;
-  let graph = InstructionGraph::new(&chunk.main);
+  let main = chunk.main.for_lift()?;
+  let graph = InstructionGraph::new(&main);
   let blocks = blocks(&chunk)?;
   let first = graph
     .iter()
@@ -85,7 +88,8 @@ fn value_region_identifies_a_boolean_load_alongside_register_values() -> Result<
 #[test]
 fn value_region_declines_an_entry_that_skips_the_test_set_copy() -> Result<()> {
   let mut chunk = compile(b"local input = ...; return input or Load()")?;
-  let graph = InstructionGraph::new(&chunk.main);
+  let main = chunk.main.for_lift()?;
+  let graph = InstructionGraph::new(&main);
   let test = graph
     .iter()
     .find_map(|(pc, _)| graph.test_set(pc).map(|_| pc))
@@ -95,7 +99,8 @@ fn value_region_declines_an_entry_that_skips_the_test_set_copy() -> Result<()> {
     .main
     .code
     .splice(0..0, [26, 22 | ((131_071 + paired - 2) << 14)]);
-  let graph = InstructionGraph::new(&chunk.main);
+  let main = chunk.main.for_lift()?;
+  let graph = InstructionGraph::new(&main);
   let blocks = blocks(&chunk)?;
   assert!(AnalyzeValueRegion::new(&graph, Some(&blocks))
     .analyze(test + 2..chunk.main.code.len())

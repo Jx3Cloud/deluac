@@ -144,7 +144,7 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
         body,
         index,
         needed,
-        register_count: usize::from(n.f.signature[3]),
+        register_count: usize::from(n.f.signature.stack),
       }
       .plan((&mut pending, |_| false))
     });
@@ -164,7 +164,7 @@ fn select_exits<'a>(
   let mut split = Vec::new();
   let mut last_end = 0;
   let mut bound = outer;
-  let stack = Registers::below(usize::from(n.f.signature[3]));
+  let stack = Registers::below(usize::from(n.f.signature.stack));
   for end in 0..steps.len() {
     if let Some(anchor) = steps[end].statement {
       let available = bound & !outer & stack;
@@ -588,7 +588,7 @@ pub(super) struct Step<'a> {
 
 fn entry_return_locals(body: &[Stmt], n: &Node, declared: Registers) -> Option<Registers> {
   let first_free = declared.count();
-  if n.f.signature[2] != 0
+  if n.f.signature.varargs.is_variadic()
     || n.cells != Registers::EMPTY
     || declared != Registers::below(first_free)
     || !matches!(body.first(), Some(Stmt::If(..)))

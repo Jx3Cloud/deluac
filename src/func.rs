@@ -55,19 +55,6 @@ impl Function {
     }
   }
 
-  // Fixed arguments and the legacy Lua 5.1 arg table arrive initialized.
-  // A reserved but uninitialized compatibility slot starts out nil.
-  pub(crate) fn incoming_registers(&self) -> usize {
-    usize::from(self.signature[1]) + usize::from(self.signature[2] & 4 != 0)
-  }
-
-  // The Lua 5.1 compiler reserves the legacy arg slot even when using
-  // ... clears the flag that would create the table. The normalized
-  // Lua 5.2 and 5.3 vararg flags never set the compatibility bit.
-  pub(crate) fn argument_slots(&self) -> usize {
-    usize::from(self.signature[1]) + usize::from(self.signature[2] & 1)
-  }
-
   pub(crate) fn same_prototype_code(&self, other: &Self) -> bool {
     self.version == other.version
       && self.signature == other.signature
@@ -75,15 +62,6 @@ impl Function {
       && self.code == other.code
       && self.constants == other.constants
       && self.children.len() == other.children.len()
-  }
-
-  pub(super) fn initial_write_base(&self, pc: usize) -> Option<usize> {
-    let (op, a, ..) = crate::bytecode::fields(*self.code.get(pc)?);
-    // An eligible entry instruction writes at A or above. Earlier slots
-    // can hold locals initialized to nil by the VM on function entry.
-    (self.signature[2] & 4 == 0
-      && (matches!(op, 0..=6 | 10 | 11 | 37) || crate::bytecode::is_operator(op)))
-    .then_some(a)
   }
 
   /// Compare executable instructions while allowing a differing suffix that
@@ -96,14 +74,16 @@ impl Function {
       && self.children.len() == other.children.len()
       && (self.code == other.code
         || self.version() == LuaVersion::Lua51
-          && crate::bytecode::InstructionGraph::new(self).stays_in_prefix(
-            self
-              .code
-              .iter()
-              .zip(&other.code)
-              .take_while(|(a, b)| a == b)
-              .count(),
-          ))
+          && self.for_lift().is_ok_and(|f| {
+            crate::bytecode::InstructionGraph::new(&f).stays_in_prefix(
+              self
+                .code
+                .iter()
+                .zip(&other.code)
+                .take_while(|(a, b)| a == b)
+                .count(),
+            )
+          }))
       && self
         .children
         .iter()

@@ -304,7 +304,7 @@ impl<'selection> Render<'selection> {
       infer_names(node, body, callees, &mut inferred);
     }
     let mut generated_names = Registers::EMPTY;
-    let regs: Vec<_> = (0..f.signature[3] as usize)
+    let regs: Vec<_> = (0..f.signature.stack as usize)
       .map(|r| {
         let base = names
           .get(&r)
@@ -312,7 +312,7 @@ impl<'selection> Render<'selection> {
           .and_then(|v| v.iter().next())
           .map(|s| s.to_string())
           .or_else(|| {
-            if r < usize::from(f.signature[1]) {
+            if r < usize::from(f.signature.parameters) {
               node
                 .parameter_names
                 .get(r)
@@ -328,7 +328,7 @@ impl<'selection> Render<'selection> {
               && (f.version() == LuaVersion::Lua51 || !matches!(name.as_str(), "goto" | "_ENV"))
           })
           .unwrap_or_else(|| {
-            if r < (f.signature[1] as usize) {
+            if r < (f.signature.parameters as usize) {
               format!("arg{}", r + 1)
             } else {
               generated_names |= slot(r);
@@ -368,7 +368,7 @@ impl<'selection> Render<'selection> {
       unread_names,
       cells,
       up,
-      locals: Registers::below(f.signature[1] as usize),
+      locals: Registers::below(f.signature.parameters as usize),
       planned_initializers: Vec::new(),
       nested_closes,
       // Only the 5.1 compiler needs a workaround for interning both
@@ -648,7 +648,7 @@ impl<'selection> Render<'selection> {
     }
     for (i, name) in s.regs.iter().enumerate() {
       if let Some(cell) = s.cells.get(&i) {
-        let initial = if i < n.f.signature[1] as usize {
+        let initial = if i < n.f.signature.parameters as usize {
           name.as_str()
         } else {
           ""
@@ -1999,7 +1999,7 @@ impl<'selection> Render<'selection> {
       )?;
       self.out.push_str(std::str::from_utf8(&bytes)?);
     } else if parent_uses_blocks {
-      let up = (0..n.f.signature[0])
+      let up = (0..n.f.signature.upvalues)
         .map(|i| Binding::Value(format!("__lua_up[{i}][1][__lua_up[{i}][2]]")))
         .collect();
       let scope = self.scope(n, up, compatibility_arg(n));
@@ -2018,7 +2018,7 @@ impl<'selection> Render<'selection> {
 // Lua 5.1 may introduce an implicit `arg` in a variadic function. Its
 // lexical children inherit the same shadow of the global, unlike a script.
 fn compatibility_arg(n: &Node) -> bool {
-  n.f.version() == LuaVersion::Lua51 && n.f.signature[2] & 2 != 0
+  n.f.version() == LuaVersion::Lua51 && n.f.signature.varargs.is_variadic()
 }
 
 const RESERVED: &[&str] = &[
@@ -2040,8 +2040,8 @@ fn reserved_names(n: &Node) -> HashSet<String> {
     .collect()
 }
 fn params(n: &Node, s: &Scope) -> String {
-  let mut params = s.regs[..n.f.signature[1] as usize].to_vec();
-  if n.f.signature[2] & 2 != 0 {
+  let mut params = s.regs[..n.f.signature.parameters as usize].to_vec();
+  if n.f.signature.varargs.is_variadic() {
     params.push("...".into())
   }
   params.join(", ")
@@ -2312,10 +2312,10 @@ pub(super) fn write_node(
   r.factories(root, "0", false)?;
   let factories = std::mem::take(&mut r.out);
   let uses_env = root.f.version().uses_environment_upvalue();
-  let environment = root.f.environment_slot();
+  let environment = root.f.environment;
   if root.body.is_some() {
     let mut taken = reserved_names(root);
-    let up = (0..root.f.signature[0])
+    let up = (0..root.f.signature.upvalues)
       .map(|i| {
         if Some(usize::from(i)) == environment {
           "_ENV".to_owned()
@@ -2324,7 +2324,7 @@ pub(super) fn write_node(
         }
       })
       .collect::<Vec<_>>();
-    let wrapper = r.helpers || root.f.signature[1] > 0;
+    let wrapper = r.helpers || root.f.signature.parameters > 0;
     let scope = r.scope(
       root,
       up.iter().cloned().map(Binding::Value).collect(),
@@ -2349,7 +2349,7 @@ pub(super) fn write_node(
     }
   } else {
     r.env = true;
-    let cells = (0..root.f.signature[0])
+    let cells = (0..root.f.signature.upvalues)
       .map(|i| {
         if Some(usize::from(i)) == environment {
           "[0] = H.reference(function() return _ENV end, function(v) _ENV = v end)".to_owned()

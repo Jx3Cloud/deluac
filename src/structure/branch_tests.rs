@@ -165,8 +165,8 @@ fn routed_copy(sense: u32) -> Result<Chunk> {
 fn branch_plan_keeps_the_copy_on_the_taken_edge() -> Result<()> {
   let mut chunk = routed_copy(1)?;
   let route = &mut chunk.main.children[0];
-  let graph =
-    ControlFlowGraph::build(&InstructionGraph::new(route)).context("missing block graph")?;
+  let graph = ControlFlowGraph::build(&InstructionGraph::new(&route.for_lift()?))
+    .context("missing block graph")?;
   let plan = analyze_branch(&graph, 0..=0, route.code.len(), None, false)
     .context("missing branch with a copy")?;
   assert_eq!(plan.then_arm, 2..5);
@@ -183,8 +183,8 @@ fn branch_plan_keeps_the_copy_on_the_taken_edge() -> Result<()> {
   // A branch can reach the paired JMP directly without executing TESTSET.
   // In that shape the copy does not belong to every entry into the JMP.
   route.code.splice(0..0, [26, 22 | ((131_071 + 1) << 14)]);
-  let graph =
-    ControlFlowGraph::build(&InstructionGraph::new(route)).context("missing block graph")?;
+  let graph = ControlFlowGraph::build(&InstructionGraph::new(&route.for_lift()?))
+    .context("missing block graph")?;
   assert!(analyze_branch(&graph, 2..=2, route.code.len(), None, false).is_none());
   Ok(())
 }
@@ -236,7 +236,8 @@ fn edge_copy_runs_before_the_taken_arm_and_keeps_exact_lua_values() -> Result<()
       let actual: String = execute.call(reconstructed)?;
       assert_eq!(actual, expected, "sense {sense}: {source}");
     }
-    let mut fallback = Node::lift(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let mut fallback = Node::lift(&main, OptimizationLevel::Roundtrip);
     fallback.body = None;
     fallback.children[0].body = None;
     let mut output = Vec::new();

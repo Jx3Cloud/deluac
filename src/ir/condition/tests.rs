@@ -13,7 +13,8 @@ fn final_test(body: &str) -> Result<Condition> {
     .into_function()?
     .dump(true);
   let chunk = Chunk::decode(&bytes)?;
-  let mut lift = Lift::new(&chunk.main, OptimizationLevel::Roundtrip);
+  let main = chunk.main.for_lift()?;
+  let mut lift = Lift::new(&main, OptimizationLevel::Roundtrip);
   lift.blocks = ControlFlowGraph::for_regions(&lift.graph);
   let (pc, register) = lift
     .graph
@@ -84,7 +85,8 @@ fn later_terms_supply_the_frame_for_a_comparison_of_locals() -> Result<()> {
     .into_function()?
     .dump(true);
   let chunk = Chunk::decode(&bytes)?;
-  let node = Node::lift(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+  let main = chunk.main.for_lift()?;
+  let node = Node::lift(&main.children[0], OptimizationLevel::Roundtrip);
   let Some([Stmt::If(condition, ..)]) = node.body.as_deref() else {
     anyhow::bail!("expected a single compound condition");
   };
@@ -116,7 +118,8 @@ fn while_and_until_keep_their_own_test_operands() -> Result<()> {
     .into_function()?
     .dump(true);
   let chunk = Chunk::decode(&bytes)?;
-  let node = Node::lift(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+  let main = chunk.main.for_lift()?;
+  let node = Node::lift(&main.children[0], OptimizationLevel::Roundtrip);
   let Some([Stmt::While(setup, header, ..), Stmt::Repeat(_, latch, ..)]) = node.body.as_deref()
   else {
     anyhow::bail!("expected separate pre-test and post-test loops");

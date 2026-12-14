@@ -1,15 +1,15 @@
-use super::{global_name, Expr, Function, Stmt};
+use super::{global_name, Expr, NormalizedPrototype, Stmt};
 use crate::registers::{range, slot, Registers};
 
 // A field store can identify the incoming argument only while its slot still
 // denotes that argument. Reject reassigned and captured slots conservatively.
 pub(super) fn parameter_names<'a>(
-  f: &'a Function,
+  f: &'a NormalizedPrototype<'a>,
   body: &[Stmt],
   captured: Registers,
 ) -> Vec<Option<&'a str>> {
   fn collect<'a>(
-    f: &'a Function,
+    f: &'a NormalizedPrototype<'a>,
     body: &[Stmt],
     names: &mut [Option<&'a str>],
     rejected: &mut Registers,
@@ -67,7 +67,7 @@ pub(super) fn parameter_names<'a>(
       }
     }
   }
-  let count = usize::from(f.signature[1]);
+  let count = usize::from(f.signature.parameters);
   if (Registers::below(count) & !captured) == Registers::EMPTY {
     return Vec::new();
   }

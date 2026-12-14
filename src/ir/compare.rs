@@ -141,7 +141,7 @@ pub fn compare_ir(left: &Chunk, right: &Chunk, optimization: OptimizationLevel) 
     let indexed_body = a.body == b.body;
     let body_matches = match (&mut a.body, &mut b.body) {
       (Some(left), Some(right)) => {
-        let (left_ids, right_ids) = constant_ids(&a.f.constants, &b.f.constants);
+        let (left_ids, right_ids) = constant_ids(a.f.constants, b.f.constants);
         resolve_body(left, &left_ids);
         resolve_body(right, &right_ids);
         left == right
@@ -151,7 +151,7 @@ pub fn compare_ir(left: &Chunk, right: &Chunk, optimization: OptimizationLevel) 
     };
     let resolved = body_matches
       && a.f.bindings == b.f.bindings
-      && a.f.signature[..3] == b.f.signature[..3]
+      && a.f.signature.same_parameters_and_captures(b.f.signature)
       && a.cells == b.cells
       && a.captured == b.captured
       && a.entry_locals == b.entry_locals

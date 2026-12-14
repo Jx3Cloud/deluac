@@ -1,19 +1,19 @@
 //! Discover names published by Lua modules that copy a table into _G.
 //! Names are lookup candidates. Executing the module in the target VM
 //! supplies the values, including computed constants and metatables.
-use crate::func::Function;
+use crate::bytecode::NormalizedPrototype;
 use crate::ir::{global_name, Expr, Node, Stmt};
 use crate::source::OptimizationLevel;
 use std::collections::{BTreeSet, HashMap};
 
-fn literal_key<'a>(f: &'a Function, expr: &Expr) -> Option<&'a str> {
+fn literal_key<'a>(f: &'a NormalizedPrototype<'a>, expr: &Expr) -> Option<&'a str> {
   match expr {
     Expr::K(k) => global_name(f, *k),
     _ => None,
   }
 }
 
-fn pairs_table<'a>(f: &Function, iter: &'a [Expr]) -> Option<&'a Expr> {
+fn pairs_table<'a>(f: &NormalizedPrototype<'_>, iter: &'a [Expr]) -> Option<&'a Expr> {
   let [Expr::Spread(call)] = iter else {
     return None;
   };
@@ -26,7 +26,7 @@ fn pairs_table<'a>(f: &Function, iter: &'a [Expr]) -> Option<&'a Expr> {
   matches!(func.as_ref(), Expr::Global(k) if global_name(f, *k) == Some("pairs")).then_some(table)
 }
 
-fn writes_global_key(f: &Function, body: &[Stmt], key: usize) -> bool {
+fn writes_global_key(f: &NormalizedPrototype<'_>, body: &[Stmt], key: usize) -> bool {
   body.iter().any(|stmt| match stmt {
     Stmt::Set(to, _) => to.iter().any(|v| {
       matches!(v, Expr::Field(t, k)
@@ -46,7 +46,7 @@ struct Record {
 }
 
 impl Record {
-  fn from_table(f: &Function, fields: &[(Option<Expr>, Expr)]) -> Self {
+  fn from_table(f: &NormalizedPrototype<'_>, fields: &[(Option<Expr>, Expr)]) -> Self {
     let mut record = Self::default();
     for (key, value) in fields {
       let Some(key) = key.as_ref().and_then(|k| literal_key(f, k)) else {
@@ -67,7 +67,12 @@ impl Record {
 
 // Match writes of the form record["PREFIX_" .. key] in a loop over
 // record.subtable. The prefix and the subtable's fields come from the chunk.
-fn alias_prefix<'a>(f: &'a Function, dst: &Expr, record: usize, key: usize) -> Option<&'a str> {
+fn alias_prefix<'a>(
+  f: &'a NormalizedPrototype<'a>,
+  dst: &Expr,
+  record: usize,
+  key: usize,
+) -> Option<&'a str> {
   let Expr::Field(table, subscript) = dst else {
     return None;
   };
@@ -85,7 +90,7 @@ fn alias_prefix<'a>(f: &'a Function, dst: &Expr, record: usize, key: usize) -> O
 
 /// Identify record keys and module globals copied to _G by top-level pairs
 /// loops. Private nested constants and callback assignments stay private.
-pub fn published_names(f: &Function, module: &str) -> BTreeSet<String> {
+pub fn published_names(f: &crate::func::Function, module: &str) -> BTreeSet<String> {
   let mut public = BTreeSet::new();
   let Ok(main) = f.for_lift() else {
     return public;
@@ -93,6 +98,7 @@ pub fn published_names(f: &Function, module: &str) -> BTreeSet<String> {
   let Some(body) = Node::lift(&main, OptimizationLevel::Roundtrip).body else {
     return public;
   };
+  let f = &main;
   let mut records = HashMap::new();
   let mut globals = BTreeSet::new();
   for stmt in &body {

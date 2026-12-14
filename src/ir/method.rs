@@ -118,7 +118,7 @@ impl PlanMethodCall {
     // Leave entry setup available for scope recovery around explicit CLOSE.
     if start < 2
       && lift.all_captures.contains(base + 1)
-      && entry_method_setup(lift.f, usize::from(lift.f.signature[1])).is_some()
+      && entry_method_setup(lift.f, usize::from(lift.f.signature.parameters)).is_some()
     {
       return None;
     }
@@ -142,7 +142,7 @@ impl PlanMethodCall {
     else {
       return None;
     };
-    let limit = usize::from(lift.f.signature[3]);
+    let limit = usize::from(lift.f.signature.stack);
     let call_slots = range(base, base + (arguments + 1).max(results));
     if callee != base
       || base + arguments + 1 > limit

@@ -320,7 +320,7 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeEntryBranchFrame {
   type Facts = Option<usize>;
 
   fn analyze(&self, (lift, guard): (&Lift<'_>, usize)) -> Self::Facts {
-    let register = usize::from(lift.f.signature[1]);
+    let register = usize::from(lift.f.signature.parameters);
     let parameters = Registers::below(register);
     let test = lift.graph.lift(guard).ok()?;
     if !matches!(test.operation, Operation::Test(_))
@@ -440,9 +440,9 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeEntryGuardFrame {
   type Facts = Option<usize>;
 
   fn analyze(&self, (lift, guard): (&Lift<'_>, usize)) -> Self::Facts {
-    let parameters = usize::from(lift.f.signature[1]);
-    let stack = usize::from(lift.f.signature[3]);
-    if lift.f.signature[2] != 0
+    let parameters = usize::from(lift.f.signature.parameters);
+    let stack = usize::from(lift.f.signature.stack);
+    if lift.f.signature.varargs.is_variadic()
       || !matches!(lift.graph.lift(guard).ok()?.operation, Operation::Test(_))
     {
       return None;

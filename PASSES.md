@@ -29,7 +29,9 @@ The [test reservation analysis](src/ir/flow/test_reservations.rs) follows forwar
 
 The [header reader](src/func/layout.rs) keeps each dialect and its numeric configuration separate from the widths used for counts and offsets. Lua 5.3 records both integer and floating-point sizes. Its two numeric tags and two string tags survive decoding, comparison and serialization. Compact and extended string lengths include a terminator that Lua 5.3 omits from the byte stream.
 
-[`Function::for_lift`](src/bytecode/normalize.rs) borrows a Lua 5.1 prototype or prepares a separate instruction stream for Lua 5.2 or 5.3. It expands closure captures and jumps that close locals, translates generic loops and extended operands, and remaps jump destinations and debug ranges. Listings, serialization and exact comparisons use the original words and upvalue descriptors. Lua 5.3.2 and 5.3.3 use a separate flag for a function that declares varargs and never reads them. Normalization preserves the declaration for both encodings.
+[`Function::for_lift`](src/bytecode/prototype.rs) builds a `NormalizedPrototype` tree for the instruction graph and the lifter. Each node borrows constants, local names and upvalue descriptors from the original `Function`. [Normalization](src/bytecode/normalize.rs) expands closure captures and closing jumps, translates generic loops and extended operands, and remaps jump destinations and local lifetimes. Listings, serialization and exact comparisons keep the original words and offsets.
+
+The normalized signature distinguishes a fixed parameter list, ordinary varargs, the Lua 5.1 compatibility slot and the Lua 5.1 `arg` table. Lua 5.3.2 and 5.3.3 use a separate flag for a function that declares varargs and never reads them. Both encodings produce the same variadic parameter list while their binary flags stay intact.
 
 When Lua 5.2 or 5.3 closes captured locals on several false edges of a compound `until`, the translation routes those edges through one restart close. Sharing requires the same header and close level. The successful exit keeps its own close.
 

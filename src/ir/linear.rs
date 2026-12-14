@@ -446,7 +446,7 @@ impl Lift<'_> {
       &body[..before],
       std::slice::from_ref(&target),
       std::slice::from_ref(&operand),
-      &self.f.constants,
+      self.f.constants,
       |index| references.get(index).is_some_and(|&pc| pc < start),
     ) {
       return None;

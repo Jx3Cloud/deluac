@@ -41,7 +41,7 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeArithmeticOperandBinding {
   fn analyze(&self, (lift, target, operand): (&Lift<'_>, usize, usize)) -> bool {
     if lift.optimization != OptimizationLevel::Roundtrip
       || operand < target
-      || operand >= usize::from(lift.f.signature[3])
+      || operand >= usize::from(lift.f.signature.stack)
     {
       return false;
     }

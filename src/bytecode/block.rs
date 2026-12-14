@@ -1,6 +1,6 @@
 //! Ordered operations and exits that can be read without recovering Lua regions.
+use super::NormalizedPrototype;
 use super::{fields, jump_target, InstructionGraph, FIELDS_PER_SETLIST};
-use crate::func::Function;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -430,10 +430,10 @@ pub(crate) struct BlockInstruction<'a> {
 }
 
 impl BlockInstruction<'_> {
-  pub fn has_structured_operands(&self, function: &Function) -> bool {
-    let register = |slot| slot < usize::from(function.signature[3]);
+  pub fn has_structured_operands(&self, function: &NormalizedPrototype<'_>) -> bool {
+    let register = |slot| slot < usize::from(function.signature.stack);
     let constant = |index| index < function.constants.len();
-    let upvalue = |index| index < usize::from(function.signature[0]);
+    let upvalue = |index| index < usize::from(function.signature.upvalues);
     let operand = |operand| match operand {
       Operand::Register(slot) => register(slot),
       Operand::Constant(index) => constant(index),

@@ -310,7 +310,7 @@ impl Lift<'_> {
       let next = pc
         + match instruction {
           (34, _, _, 0, _) => 2,
-          (36, _, _, _, child) => 1 + usize::from(self.f.children[child].signature[0]),
+          (36, _, _, _, child) => 1 + usize::from(self.f.children[child].signature.upvalues),
           _ => 1,
         };
       // A lower write finishes work in the enclosing frame. A void call
@@ -568,7 +568,7 @@ impl Lift<'_> {
     let base = last + 1;
     let next_closure = |pc, expected| match self.ins(pc)? {
       (36, dst, _, _, child) if dst == expected => {
-        Some(pc + 1 + usize::from(self.f.children.get(child)?.signature[0]))
+        Some(pc + 1 + usize::from(self.f.children.get(child)?.signature.upvalues))
       }
       _ => None,
     };

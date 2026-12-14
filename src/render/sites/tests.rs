@@ -21,7 +21,8 @@ fn compile(body: &str) -> Result<Chunk> {
 
 fn choices(body: &str) -> Result<Vec<LayoutChoice>> {
   let chunk = compile(body)?;
-  let node = Node::lift(&chunk.main, OptimizationLevel::Roundtrip);
+  let main = chunk.main.for_lift()?;
+  let node = Node::lift(&main, OptimizationLevel::Roundtrip);
   node_choices(&chunk, &node)
 }
 
@@ -83,7 +84,8 @@ fn guard_choices_are_local_to_their_own_operands() -> Result<()> {
 #[test]
 fn guard_fallback_follows_the_owning_tests_edges() -> Result<()> {
   let chunk = compile("local r=emit(); if r or p then emit(t) end")?;
-  let mut node = Node::lift(&chunk.main, OptimizationLevel::Roundtrip);
+  let main = chunk.main.for_lift()?;
+  let mut node = Node::lift(&main, OptimizationLevel::Roundtrip);
   let statements = node.children[0].body.as_mut().unwrap();
   let setup = statements.remove(0);
   let Stmt::Set(_, values) = &setup else {
@@ -109,7 +111,8 @@ fn guard_fallback_follows_the_owning_tests_edges() -> Result<()> {
 fn only_the_call_assigned_to_the_loop_local_supports_reuse() -> Result<()> {
   let chunk =
     compile("local x=emit(k); if x==p then k=k+1 end; while k>0 do x=emit(k); emit(x); k=k-1 end")?;
-  let mut node = Node::lift(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+  let main = chunk.main.for_lift()?;
+  let mut node = Node::lift(&main.children[0], OptimizationLevel::Roundtrip);
   let Some([_, _, stmt]) = node.body.as_deref_mut() else {
     anyhow::bail!("expected an initializer, a guard, and a loop");
   };
@@ -138,7 +141,8 @@ fn only_the_call_assigned_to_the_loop_local_supports_reuse() -> Result<()> {
 #[test]
 fn a_guard_that_exits_over_a_break_arm_retains_its_layout() -> Result<()> {
   let chunk = compile("while p do if k then emit(t) else break end end")?;
-  let mut node = Node::lift(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+  let main = chunk.main.for_lift()?;
+  let mut node = Node::lift(&main.children[0], OptimizationLevel::Roundtrip);
   let Some([Stmt::While(_, _, body, _)]) = node.body.as_deref_mut() else {
     anyhow::bail!("expected one loop");
   };

@@ -144,7 +144,7 @@ impl Plan<ListBatchInput<'_, '_>> for PlanListBatch {
       Some(list),
       lift.live_at(continuation),
       lift.captured_at(origin.instruction) | lift.captured_at(instruction.pc),
-      &lift.f.constants,
+      lift.f.constants,
     )?;
     Some(ConstructorStep {
       statement,

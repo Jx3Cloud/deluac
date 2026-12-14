@@ -1,10 +1,11 @@
 //! Emit the register-based Lua fallback from lifted bytecode blocks.
 use super::{identifier, lua_literal, LiteralEncoding};
+use crate::bytecode::NormalizedPrototype;
 use crate::bytecode::{
   Arithmetic, Arity, BlockInstruction, Capture, Exit, InstructionGraph, ListBatch, Operand,
   Operation, RegisterValue, Store, Test, Unary, Values,
 };
-use crate::func::{Constant, Function, Layout, LuaVersion};
+use crate::func::{Constant, Layout, LuaVersion};
 use crate::listing::quoted;
 use anyhow::{bail, ensure, Context, Result};
 use std::io::Write;
@@ -35,7 +36,7 @@ fn call_arguments(values: Values) -> String {
 }
 
 struct BlockRenderer<'a> {
-  function: &'a Function,
+  function: &'a NormalizedPrototype<'a>,
   id: &'a str,
   constants: Vec<String>,
 }
@@ -357,7 +358,7 @@ impl BlockRenderer<'_> {
 }
 
 pub(crate) fn prototype(
-  f: &Function,
+  f: &NormalizedPrototype<'_>,
   id: &str,
   label: &str,
   layout: Layout,
@@ -372,8 +373,8 @@ pub(crate) fn prototype(
   writeln!(
     out,
     "functions[\"{id}\"] = function()\n  local code = {{params={}, legacy_arg={}}}",
-    f.signature[1],
-    f.signature[2] & 4 != 0
+    f.signature.parameters,
+    f.signature.varargs.creates_arg()
   )?;
   let renderer = BlockRenderer {
     function: f,

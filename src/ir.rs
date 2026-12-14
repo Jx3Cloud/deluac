@@ -39,8 +39,9 @@ pub(crate) use nodes::{
 use prototype::entry_method_setup;
 pub(crate) use prototype::{LiftAlternatives, LiftOptions};
 
+use crate::bytecode::NormalizedPrototype;
 use crate::bytecode::{fields, jump_target, Exit, InstructionGraph, Operand, Store};
-use crate::func::{Constant, Function};
+use crate::func::Constant;
 use crate::pass::Transform;
 use crate::registers::Registers;
 use crate::source::OptimizationLevel;
@@ -217,7 +218,7 @@ struct FirstReferences {
 }
 
 struct Lift<'a> {
-  f: &'a Function,
+  f: &'a NormalizedPrototype<'a>,
   graph: InstructionGraph<'a>,
   blocks: Option<ControlFlowGraph>,
   optimization: OptimizationLevel,
@@ -240,12 +241,15 @@ struct Lift<'a> {
   lowering: std::cell::OnceCell<std::rc::Rc<LoweringSchedule<'a>>>,
 }
 impl<'a> Lift<'a> {
-  fn new(f: &'a Function, optimization: OptimizationLevel) -> Self {
+  fn new(f: &'a NormalizedPrototype<'a>, optimization: OptimizationLevel) -> Self {
     let graph = InstructionGraph::new(f);
     Self {
       f,
       possible_cells: Registers::EMPTY,
-      hidden_slots: crate::registers::range(usize::from(f.signature[1]), f.argument_slots()),
+      hidden_slots: crate::registers::range(
+        usize::from(f.signature.parameters),
+        f.argument_slots(),
+      ),
       all_captures: graph.captures_in(0..f.code.len()),
       graph,
       blocks: None,
@@ -285,7 +289,7 @@ impl<'a> Lift<'a> {
   fn first_references(&self) -> &FirstReferences {
     self.first_references.get_or_init(|| {
       let mut constants = vec![usize::MAX; self.f.constants.len()];
-      let mut upvalues = vec![usize::MAX; usize::from(self.f.signature[0])];
+      let mut upvalues = vec![usize::MAX; usize::from(self.f.signature.upvalues)];
       let mut code = self.f.code.iter().copied().enumerate();
       while let Some((pc, word)) = code.next() {
         let (op, a, b, c, bx) = fields(word);
@@ -655,7 +659,7 @@ impl<'a> Lift<'a> {
     self
       .first_constant_references()
       .windows(2)
-      .zip(&self.f.constants)
+      .zip(self.f.constants)
       .filter_map(|(pcs, constant)| {
         (pcs[0] == usize::MAX && constant.as_string().is_some() && arm.contains(&pcs[1]))
           .then_some(pcs[1])
@@ -746,7 +750,7 @@ impl<'a> Lift<'a> {
   }
 }
 
-pub(crate) fn global_name(f: &Function, k: usize) -> Option<&str> {
+pub(crate) fn global_name<'a>(f: &NormalizedPrototype<'a>, k: usize) -> Option<&'a str> {
   let s = f.constants.get(k)?.as_string()?;
   crate::source::identifier(s)
 }

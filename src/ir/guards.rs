@@ -1464,7 +1464,7 @@ impl Lift<'_> {
     .flatten();
     let register = |register| {
       if Some(register) == assigned
-        || (usize::from(self.f.signature[1])..branch_base).contains(&register)
+        || (usize::from(self.f.signature.parameters)..branch_base).contains(&register)
       {
         Expr::RetainedLocal(register)
       } else {
@@ -1510,7 +1510,7 @@ impl Lift<'_> {
       }
       Operation::TestSet(_) => {
         let test = self.test_set_for_lift(pc)?;
-        if test.copy.source >= usize::from(self.f.signature[3]) {
+        if test.copy.source >= usize::from(self.f.signature.stack) {
           return None;
         }
         let Some(truthy) = test.jump_on_truthy() else {
@@ -1873,7 +1873,7 @@ impl Lift<'_> {
         // These instructions bind the closure's upvalues. They are part of
         // the operand's allocation, rather than instructions to evaluate.
         tables &= !slot(dst);
-        pc += 1 + usize::from(self.f.children.get(prototype)?.signature[0]);
+        pc += 1 + usize::from(self.f.children.get(prototype)?.signature.upvalues);
       } else if self.optimization == OptimizationLevel::Roundtrip
         && matches!(op, 9 | 34)
         && tables.contains(dst)
@@ -1998,7 +1998,7 @@ impl Lift<'_> {
         crate::simplify::simplify_expr(
           &mut values[0],
           captured,
-          &self.f.constants,
+          self.f.constants,
           self.optimization,
         );
       }

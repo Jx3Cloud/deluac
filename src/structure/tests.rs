@@ -56,7 +56,8 @@ pub(super) fn compile(source: &[u8]) -> Result<Chunk> {
 }
 
 pub(super) fn blocks(chunk: &Chunk) -> Result<ControlFlowGraph> {
-  ControlFlowGraph::build(&InstructionGraph::new(&chunk.main)).context("missing block graph")
+  ControlFlowGraph::build(&InstructionGraph::new(&chunk.main.for_lift()?))
+    .context("missing block graph")
 }
 
 fn repeat_regions(chunk: &Chunk) -> Result<Vec<RepeatRegion>> {

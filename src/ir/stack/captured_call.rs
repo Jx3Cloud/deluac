@@ -109,7 +109,7 @@ impl Plan<&CallFrameInput<'_, '_>> for PlanCapturedCallFrame {
       open: lift.captured_at(instruction.pc),
       live_after: lift.live_at(continuation) & !range(callee, callee + results),
       cells: Registers::EMPTY,
-      constants: &lift.f.constants,
+      constants: lift.f.constants,
       optimization: lift.optimization,
       require_argument_capture,
     })?;

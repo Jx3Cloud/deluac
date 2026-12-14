@@ -95,7 +95,8 @@ mod tests {
       .into_function()?
       .dump(true);
     let chunk = Chunk::decode(&bytes)?;
-    let lift = Lift::new(&chunk.main.children[0], OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let lift = Lift::new(&main.children[0], OptimizationLevel::Roundtrip);
     let (pc, _) = lift
       .graph
       .iter()

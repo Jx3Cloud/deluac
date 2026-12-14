@@ -436,7 +436,7 @@ impl Lift<'_> {
       IteratorKind::Numeric => 1,
       IteratorKind::Generic { count } => count,
     };
-    if first + count > usize::from(self.f.signature[3]) {
+    if first + count > usize::from(self.f.signature.stack) {
       return None;
     }
     let bindings = range(first, first + count);
@@ -882,7 +882,8 @@ mod tests {
       .into_function()?
       .dump(true);
     let chunk = Chunk::decode(&bytes)?;
-    let mut lift = Lift::new(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let mut lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let plan = AnalyzeLoopRegions
       .analyze(&ControlFlowGraph::build(&lift.graph).unwrap())
       .remove(&0)
@@ -901,7 +902,8 @@ mod tests {
       .into_function()?
       .dump(true);
     let chunk = Chunk::decode(&bytes)?;
-    let mut lift = Lift::new(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let mut lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let plan = AnalyzeLoopRegions
       .analyze(&ControlFlowGraph::build(&lift.graph).unwrap())
       .remove(&0)
@@ -923,7 +925,8 @@ mod tests {
       .into_function()?
       .dump(true);
     let chunk = Chunk::decode(&bytes)?;
-    let mut lift = Lift::new(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let mut lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let plan = AnalyzeLoopRegions
       .analyze(&ControlFlowGraph::build(&lift.graph).unwrap())
       .remove(&0)

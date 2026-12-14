@@ -199,7 +199,8 @@ mod tests {
     );
     let bytes = Lua::new().load(source).into_function()?.dump(true);
     let chunk = Chunk::decode(&bytes)?;
-    let lift = Lift::new(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let schedule = AnalyzeLoweringSchedule.analyze(&lift);
     let fields = lift
       .graph
@@ -218,7 +219,8 @@ mod tests {
       .into_function()?
       .dump(true);
     let chunk = Chunk::decode(&bytes)?;
-    let mut lift = Lift::new(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let mut lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let first = LowerRegion
       .apply(RegionInput {
         lift: &mut lift,
@@ -260,7 +262,8 @@ mod tests {
       .into_function()?
       .dump(true);
     let chunk = Chunk::decode(&bytes)?;
-    let mut lift = Lift::new(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let mut lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let cfg = ControlFlowGraph::build(&lift.graph).context("missing block graph")?;
     lift.loop_regions = AnalyzeLoopRegions.analyze(&cfg);
     let schedule = AnalyzeLoweringSchedule.analyze(&lift);
@@ -302,7 +305,8 @@ mod tests {
       .context("missing list write")?;
     chunk.main.code[list] &= !(511 << 14);
     chunk.main.code.insert(list + 1, 22);
-    let lift = Lift::new(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let schedule = AnalyzeLoweringSchedule.analyze(&lift);
     let (Group::Linear(run), offset, _) = schedule.group_at(list).context("missing list write")?
     else {

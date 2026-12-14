@@ -30,10 +30,10 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
   type Facts = Option<usize>;
 
   fn analyze(&self, lift: &Lift<'_>) -> Self::Facts {
-    if lift.optimization != OptimizationLevel::Roundtrip || lift.f.signature[2] != 0 {
+    if lift.optimization != OptimizationLevel::Roundtrip || lift.f.signature.varargs.is_variadic() {
       return None;
     }
-    let parameters = usize::from(lift.f.signature[1]);
+    let parameters = usize::from(lift.f.signature.parameters);
     let prefix = comparison_prefix(lift);
     if prefix == 0 {
       return entry_nil_after_parameter_copies(lift, parameters)
@@ -65,7 +65,7 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
         let live = lift.live_at(0).iter().last().map(|slot| slot + 1);
         first
           .max(live)
-          .filter(|&base| base > parameters && base <= usize::from(lift.f.signature[3]))
+          .filter(|&base| base > parameters && base <= usize::from(lift.f.signature.stack))
       })
   }
 }
@@ -100,7 +100,7 @@ fn entry_nil_before_clear(lift: &Lift<'_>, parameters: usize, prefix: usize) -> 
     Operand::Register(register) => register < parameters,
     Operand::Constant(index) => index < lift.f.constants.len(),
   };
-  let stack = usize::from(lift.f.signature[3]);
+  let stack = usize::from(lift.f.signature.stack);
   let clear = lift.graph.lift(prefix).ok()?;
   let Operation::Clear { first, last } = clear.operation else {
     return None;
@@ -153,7 +153,7 @@ fn entry_nil_after_parameter_setup(lift: &Lift<'_>, parameters: usize) -> Option
       // In-place operations on the parameters leave the initial nil
       // slots untouched until the first write above the input frame.
       let base = lift.f.initial_write_base(pc)?;
-      let stack = usize::from(lift.f.signature[3]);
+      let stack = usize::from(lift.f.signature.stack);
       return (pc != 0 && (parameters + 1..stack).contains(&base)).then_some(base);
     }
     pc = next;
@@ -539,7 +539,8 @@ mod tests {
     chunk.main.code[list] &= !(511 << 14);
     // The block number has the same bits as LOADNIL for registers 1 and 2.
     chunk.main.code.insert(list + 1, 3 | (1 << 6) | (2 << 23));
-    let lift = Lift::new(&chunk.main, OptimizationLevel::Roundtrip);
+    let main = chunk.main.for_lift()?;
+    let lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let nil = AnalyzeNilReservations {
       lift: &lift,
       incoming: 0,

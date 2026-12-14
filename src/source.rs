@@ -126,7 +126,10 @@ pub(super) fn identifier(s: &[u8]) -> Option<&str> {
   valid_identifier(name).then_some(name)
 }
 
-pub(crate) fn field_identifier<'a>(f: &crate::func::Function, s: &'a [u8]) -> Option<&'a str> {
+pub(crate) fn field_identifier<'a>(
+  f: &crate::bytecode::NormalizedPrototype<'_>,
+  s: &'a [u8],
+) -> Option<&'a str> {
   identifier(s).filter(|name| *name != "goto" || f.version() == LuaVersion::Lua51)
 }
 

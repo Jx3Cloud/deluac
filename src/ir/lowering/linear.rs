@@ -235,10 +235,10 @@ fn lower_statement<'code>(
       let captures = bindings
         .iter()
         .map(|binding| match binding.ok()? {
-          Capture::Local(index) if index < usize::from(lift.f.signature[3]) => {
+          Capture::Local(index) if index < usize::from(lift.f.signature.stack) => {
             Some(Capture::Local(index))
           }
-          Capture::Up(index) if index < usize::from(lift.f.signature[0]) => {
+          Capture::Up(index) if index < usize::from(lift.f.signature.upvalues) => {
             Some(Capture::Up(index))
           }
           _ => None,

@@ -95,8 +95,10 @@ fn match_lua51_code(
   child_maps: &mut [Option<Vec<usize>>],
 ) -> Option<()> {
   let len = left.code.len();
-  let left_graph = InstructionGraph::new(left);
-  let right_graph = InstructionGraph::new(right);
+  let left_lift = left.for_lift().ok()?;
+  let right_lift = right.for_lift().ok()?;
+  let left_graph = InstructionGraph::new(&left_lift);
+  let right_graph = InstructionGraph::new(&right_lift);
   for (a, b) in left_graph
     .lift_block(0..len)
     .zip(right_graph.lift_block(0..len))

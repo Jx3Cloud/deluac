@@ -54,7 +54,7 @@ impl Plan<CallFrameInput<'_, '_>> for PlanOpenCallFrame {
         crate::simplify::simplify_expr(
           &mut values[0],
           captured,
-          &lift.f.constants,
+          lift.f.constants,
           lift.optimization,
         );
       }

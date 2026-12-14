@@ -4,7 +4,6 @@
 use super::{fields, jump_target};
 use crate::func::{Function, LuaVersion, UpvalueBinding};
 use anyhow::{bail, ensure, Context, Result};
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 // The shared instruction stream uses Lua 5.1 numbering for common operations.
@@ -31,18 +30,6 @@ pub(crate) fn prototype_opcode(version: LuaVersion, op: usize) -> Option<usize> 
     (LuaVersion::Lua53, 26) => Some(BNOT),
     (LuaVersion::Lua53, 27..=46) => Some(op - 7), // NOT through EXTRAARG
     _ => None,
-  }
-}
-
-impl Function {
-  pub(crate) fn for_lift(&self) -> Result<Cow<'_, Self>> {
-    if self.version() == LuaVersion::Lua51 {
-      return Ok(Cow::Borrowed(self));
-    }
-    let mut main = self.clone();
-    let environment = main.environment_slot();
-    normalize(&mut main, environment)?;
-    Ok(Cow::Owned(main))
   }
 }
 
@@ -463,8 +450,11 @@ fn emit_close(
   Ok((paired || (target != pc + 1 && !threaded)).then_some(target))
 }
 
-fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
-  let mut words = std::mem::take(&mut f.code);
+pub(super) fn normalize(
+  f: &Function,
+  environment: Option<usize>,
+) -> Result<(Vec<u32>, Vec<Option<usize>>)> {
+  let mut words = f.code.clone();
   for (pc, word) in words.iter_mut().enumerate() {
     let op = (*word & 63) as usize;
     let mapped = prototype_opcode(f.version(), op)
@@ -474,14 +464,6 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
   let loops = loop_closes(f, &words);
   let arms = arm_closes(f, &words, &loops);
   let mut repeats = repeat_restarts(&words);
-  // Lua 5.3.2 and 5.3.3 distinguish a declared but unused vararg (2)
-  // from one read by the function (1). Both need '...' in source.
-  // Map them to the Lua 5.1 convention only on the analysis copy.
-  f.signature[2] = match (f.version(), f.signature[2]) {
-    (_, 0) => 0,
-    (_, 1) | (LuaVersion::Lua53, 2) => 2,
-    (version, flag) => bail!("invalid Lua {version} vararg flag {flag}"),
-  };
   let mut starts = vec![None; words.len() + 1];
   let mut jumps = Vec::new();
   let mut code = Vec::with_capacity(words.len());
@@ -644,39 +626,5 @@ fn normalize(f: &mut Function, environment: Option<usize>) -> Result<()> {
       .context("jump outside code or into payload")?;
     patch_jump(&mut code, at, target)?;
   }
-  // Local lifetimes and line numbers must refer to the expanded code too.
-  for (_, start, end) in &mut f.locals {
-    for pos in [start, end] {
-      if let Some(Some(mapped)) = starts.get(*pos as usize) {
-        *pos = *mapped as u64;
-      }
-    }
-  }
-  if !f.lines.is_empty() {
-    let mut lines = vec![0; code.len()];
-    for (pc, start) in starts.iter().take(words.len()).enumerate() {
-      if let Some(start) = *start {
-        let end = starts[pc + 1..]
-          .iter()
-          .flatten()
-          .next()
-          .copied()
-          .unwrap_or(code.len());
-        lines[start..end].fill(f.lines.get(pc).copied().unwrap_or_default());
-      }
-    }
-    f.lines = lines;
-  }
-  f.code = code;
-  for child in &mut f.children {
-    let env = environment.and_then(|slot| {
-      child
-        .bindings
-        .as_ref()?
-        .iter()
-        .position(|binding| *binding == UpvalueBinding::Outer(slot as u8))
-    });
-    normalize(child, env)?;
-  }
-  Ok(())
+  Ok((code, starts))
 }
