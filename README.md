@@ -1,15 +1,13 @@
 # deluac
 
-`deluac` disassembles Lua 5.1, 5.2 and 5.3 bytecode and reconstructs Lua source. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
-
-Lua 5.3 support is available in this checkout. Install from the repository root to try it.
+`deluac` disassembles Lua 5.1, 5.2 and 5.3 bytecode and reconstructs Lua source. Install the CLI from crates.io with Cargo. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
 
 ```sh
-cargo install --path . --locked
+cargo install deluac --locked
 deluac --source script.luac > recovered.lua
 ```
 
-Use `cargo run -- --source script.luac` to run directly. The published 0.2.1 release supports Lua 5.1 and 5.2 and can be installed with `cargo install deluac --locked`.
+From a source checkout, use `cargo install --path . --locked` to install or `cargo run -- --source script.luac` to run directly.
 
 Omit `--source` for the instruction listing. The reader takes endianness, integer widths, instruction width and number format from each chunk header. The decompiler lifts functions into an intermediate representation, follows register uses and renders structured Lua. A function with unrecognized control flow uses explicit basic blocks. Its neighbors can still use ordinary Lua syntax.
 
@@ -97,11 +95,17 @@ cargo run --release -- --roundtrip --roundtrip-details \
 
 The export preserves each original chunk's serialized layout and copies accompanying files byte for byte. If the compiler uses a different Lua number model or a chunk cannot fit its original layout, the export reports the error and removes the partial tree.
 
+## What's new in 0.3.0
+
+Version 0.3.0 adds Lua 5.3 disassembly, source reconstruction and round-trip verification. It preserves integer and floating-point constants, long strings, integer division and bitwise operations. You can process Lua 5.1, 5.2 and 5.3 chunks in one directory. To verify Lua 5.3.6 output, install `luac5.3` and use `--lua-version 5.3.6`, or supply a matching compiler with `--luac`.
+
+The decompiler translates each dialect's instructions into a shared representation. The [dialect guide](PASSES.md#lua-dialects) explains which differences affect decoding, compiler behavior and source syntax.
+
 ## Upgrading from 0.2.1
 
 `Chunk::decode` fills in the dialect and number model from the binary header. Callers constructing Rust values directly need to update struct literals and exhaustive matches.
 
-- Set `Function.version` to the same `LuaVersion` on the root and its children. Both `Lua52` and `Lua53` store `Some(bindings)`, even for functions without upvalues.
+- Handle `LuaVersion::Lua53` in exhaustive matches. Set `Function.version` to the same `LuaVersion` on the root and its children. Both `Lua52` and `Lua53` store `Some(bindings)`, even for functions without upvalues.
 - Set `Layout.integer` to `None` for Lua 5.1 and 5.2. Lua 5.3 uses `Some(4)` or `Some(8)` for the integer width, with `integral` set to `false`. The independent float width stays in `number`.
 - Handle `Constant::Integer(i64)` and `Constant::LongString(Vec<u8>)` alongside the existing variants. `Constant::as_string()` returns the bytes including the terminating zero for both string tags.
 
@@ -133,7 +137,7 @@ bun tests/corpus/run.ts all
 - `fixtures` runs the Rust round-trip integration tests with the bundled compiler, including runtime and solver checks for the 1,139 operand and replay cases. [Fixture sources](tests/corpus/fixtures)
 - `all` runs the three checked-in suites and checks each suite against its own expectations.
 
-This checkout reproduces the executable bytecode of all 10,378 LuaRocks chunks and all 9,474 fixed generated chunks on each of Lua 5.1.2, 5.1.5, 5.2.4 and 5.3.6. These suites use syntax shared by all four compilers. The [Lua 5.3 tests](tests/lua53.rs) also exercise the new operators, numeric types, long strings and metamethods.
+With the default settings, deluac 0.3.0 reproduces the executable bytecode of all 10,378 LuaRocks chunks and all 9,474 fixed generated chunks on each of Lua 5.1.2, 5.1.5, 5.2.4 and 5.3.6. These suites use syntax shared by all four compilers. The [Lua 5.3 tests](tests/lua53.rs) also exercise the new operators, numeric types, long strings and metamethods.
 
 The LuaRocks and generated suites default to Lua 5.1.5 and write `target/corpus/luarocks.jsonl` and `target/corpus/generated.jsonl`. Each chunk is checked for bytecode decoding, serialization, and source recompilation. A newly differing prototype or an increase in any difference count fails the check.
 
