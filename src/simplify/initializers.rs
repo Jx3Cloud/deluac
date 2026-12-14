@@ -14,10 +14,10 @@ use captures::PlanDeferredCapture;
 use Expr::*;
 
 #[derive(Clone, Copy)]
-pub(crate) struct ScopeReservations {
+pub(crate) struct ScopeReservations<'a> {
   pub entry: Live,
   pub nil: Live,
-  pub copied_results: Live,
+  pub copied_results: &'a [usize],
   pub captured: Live,
   pub keep_nil_declarations: bool,
 }
@@ -193,7 +193,7 @@ fn mark_recursive_local(statement: &mut Stmt, slot: usize) {
 pub(crate) fn scope_initializers(
   body: &mut Vec<Stmt>,
   mut earlier: Live,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) {
   // An explicit inner declaration hides any capture of its register
   // from earlier bindings at this level.
@@ -325,7 +325,7 @@ fn scope_statement(
   statement: &mut Stmt,
   earlier: Live,
   after: SuffixFacts,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) {
   let live = earlier | after.live;
   match statement {
@@ -468,7 +468,7 @@ fn scope_iterator(
   outside: Live,
   later_nil: Live,
   reusable_captures: Live,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) {
   let outside = outside & !reusable_captures;
   let reusable = later_nil & !(outside | reservations.entry | reservations.captured);
@@ -484,7 +484,7 @@ fn scope_suffix(
   body: &mut Vec<Stmt>,
   outside: Live,
   kind: ScopeKind,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) {
   scope_initializers(body, outside, reservations);
   apply_declarations(body, plan_declarations(body, outside, kind, reservations));
@@ -501,7 +501,7 @@ fn plan_declarations(
   body: &[Stmt],
   outside: Live,
   kind: ScopeKind,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) -> Vec<(usize, Live)> {
   let reserved = match kind {
     ScopeKind::Iterator => Live::EMPTY,
@@ -523,7 +523,9 @@ fn plan_declarations(
           && (index == 0
             || slots.count() == 1
             || kind == ScopeKind::Arm
-            || *slots & reservations.copied_results == Live::EMPTY)
+            || !matches!(statement, Stmt::Set(targets, _)
+              if targets.range().is_some_and(|span|
+                reservations.copied_results.binary_search(&span.end).is_ok())))
       });
       seen |= statement.free_registers();
       local.map(|slots| (index, slots))
@@ -581,7 +583,7 @@ fn can_reuse_reserved_slots(
   statement: &Stmt,
   following: Option<&Stmt>,
   kind: ScopeKind,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) -> bool {
   let Stmt::Set(targets, values) = statement else {
     return false;
@@ -665,7 +667,7 @@ fn scope_if_arms(
   no: &mut Vec<Stmt>,
   outside: Live,
   after: SuffixFacts,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) {
   let yes_inputs = before(yes, Live::EMPTY, Live::EMPTY);
   let no_inputs = before(no, Live::EMPTY, Live::EMPTY);
@@ -706,7 +708,7 @@ fn scope_if_arms(
 fn private_call_bindings(
   body: &[Stmt],
   independent: Live,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) -> Live {
   if !reservations.keep_nil_declarations || independent & reservations.captured == Live::EMPTY {
     return Live::EMPTY;
@@ -741,7 +743,7 @@ fn scope_ladder(
   arms: &mut [(Condition, Vec<Stmt>)],
   tail: &mut Vec<Stmt>,
   mut earlier: Live,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) {
   let mut later = before(tail, Live::EMPTY, Live::EMPTY);
   let mut siblings = Vec::with_capacity(arms.len());
@@ -765,7 +767,7 @@ fn scope_arm(
   outside: Live,
   sibling_nil: Live,
   reusable: Live,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) {
   let sibling_only = sibling_nil & !nil_initializers(body);
   let reservations = ScopeReservations {
@@ -781,7 +783,7 @@ fn scope_while(
   body: &mut Vec<Stmt>,
   earlier: Live,
   after: SuffixFacts,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) {
   let inputs = setup.iter().fold(test.reads(), |inputs, statement| {
     inputs | statement.free_registers()
@@ -829,7 +831,7 @@ fn scope_repeat(
   test: &Expr,
   base: &mut Option<usize>,
   outside: Live,
-  reservations: ScopeReservations,
+  reservations: ScopeReservations<'_>,
 ) {
   // A local declared in a repeat body stays visible in the until
   // expression, which can compare it with a value from outside.

@@ -51,6 +51,29 @@ fn check_executable_roundtrip(sample: &str) -> Result<()> {
   Ok(())
 }
 
+#[test]
+fn captured_compatibility_table_uses_the_native_vararg_binding() -> Result<()> {
+  check_without_search(
+    r#"function save(label,...)
+  return function() return label .. arg.n .. arg[2] end
+end"#,
+    r#"return save("value", 5, 7)()"#,
+  )
+}
+
+#[test]
+fn entry_nil_before_a_short_circuit_local() -> Result<()> {
+  check_executable_roundtrip(
+    r#"local function get(input, fallback)
+  local data
+  local other = input or fallback
+  if other then data = other[1] end
+  return data
+end
+print(get(nil,{5}))"#,
+  )
+}
+
 fn check_solved_roundtrip(sample: &str, exercise: &str) -> Result<()> {
   check_solver_result(sample, exercise, true)
 }

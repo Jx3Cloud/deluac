@@ -894,8 +894,80 @@ pub(crate) struct ParallelAssignment {
   pub omitted_target: bool,
 }
 
+// Lua 5.4+ reads an upvalue receiver after its computed key. The
+// key occupies the next higher slot even though its instruction came
+// first. Recover the address frame in source order, including the case
+// of a local key that needed no preparation. Lua 5.2 and 5.3 store
+// through the upvalue directly, reserving only the key.
+fn upvalue_addresses(
+  setup: &[Stmt],
+  targets: &[&Expr],
+  base: usize,
+  occupied: Live,
+  computed_upvalue_keys: bool,
+) -> Option<(usize, usize, Vec<Expr>)> {
+  let mut next = base;
+  let mut at = setup.len();
+  let mut result = Vec::with_capacity(targets.len());
+  for target in targets.iter().rev() {
+    let Field(receiver, key) = target else {
+      return None;
+    };
+    let (Reg(index) | RetainedLocal(index)) = key.as_ref() else {
+      return None;
+    };
+    if !computed_upvalue_keys {
+      let TableUpvalue(up) = receiver.as_ref() else {
+        return None;
+      };
+      at = at.checked_sub(1)?;
+      let (Reg(dst), value @ Up(_)) = single_store(&setup[at])? else {
+        return None;
+      };
+      if *index + 1 != next || dst != index {
+        return None;
+      }
+      result.push(Field(Box::new(TableUpvalue(*up)), Box::new(value.clone())));
+      next = *index;
+      continue;
+    }
+    let Reg(table) = receiver.as_ref() else {
+      return None;
+    };
+    at = at.checked_sub(1)?;
+    let (Reg(slot), Up(up) | TableUpvalue(up)) = single_store(&setup[at])? else {
+      return None;
+    };
+    if slot != table {
+      return None;
+    }
+    let key = if *index == *table + 1 && next == *index + 1 {
+      at = at.checked_sub(1)?;
+      let (Reg(dst), value @ Up(_)) = single_store(&setup[at])? else {
+        return None;
+      };
+      if dst != index {
+        return None;
+      }
+      value.clone()
+    } else if *table + 1 == next && index < table {
+      RetainedLocal(*index)
+    } else {
+      return None;
+    };
+    result.push(Field(Box::new(TableUpvalue(*up)), Box::new(key)));
+    next = *table;
+  }
+  if (occupied | reads(&result)) & range(next, base) != Live::EMPTY {
+    return None;
+  }
+  result.reverse();
+  Some((at, next, result))
+}
+
 pub(crate) fn parallel_assignment(
   body: &[Stmt],
+  computed_upvalue_keys: bool,
   first_temporary: usize,
   at_entry: bool,
   unchanged_target: impl FnOnce(usize) -> Option<crate::ir::UnchangedTarget>,
@@ -1099,6 +1171,22 @@ pub(crate) fn parallel_assignment(
   let (live, captured) = *registers_at_end;
   if (live | captured) & scratch != Live::EMPTY {
     return None;
+  }
+  if !omitted_target {
+    if let Some((start, first_temporary, targets)) = upvalue_addresses(
+      &body[..producer],
+      &targets,
+      base,
+      live | captured | reads(&values),
+      computed_upvalue_keys,
+    ) {
+      return Some(ParallelAssignment {
+        start,
+        first_temporary,
+        statement: Stmt::assign(targets, values),
+        omitted_target,
+      });
+    }
   }
   let setup_start = if first_temporary == base {
     producer

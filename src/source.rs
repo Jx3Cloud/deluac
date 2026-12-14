@@ -132,10 +132,10 @@ pub(super) fn lua_literal(k: &Constant, layout: Layout, encoding: LiteralEncodin
   let value = literal(k, layout);
   if matches!(k, Constant::Number(_)) {
     return match value.as_str() {
-      "inf" if layout.integer.is_some() => "1e999".into(),
-      "-inf" if layout.integer.is_some() => "-1e999".into(),
-      "inf" => "(1/0)".into(),
-      "-inf" => "(-1/0)".into(),
+      // A decimal exponent can overflow directly to infinity on every
+      // supported float build. Division by zero emits a DIV instruction.
+      "inf" => "1e999".into(),
+      "-inf" => "-1e999".into(),
       "NaN" => "(0/0)".into(),
       "-0" => "(-1/(1/0))".into(),
       _ => value,

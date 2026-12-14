@@ -209,44 +209,7 @@ impl Lift<'_> {
     if self.all_captures == Registers::EMPTY {
       return Registers::EMPTY;
     }
-    let open = self.open_at.get_or_init(|| {
-      let mut open = vec![Registers::EMPTY; self.f.code.len()];
-      let mut work = Vec::new();
-      for (pc, instruction) in self.graph.iter() {
-        if matches!(self.f.code[pc].op, Op::Closure | Op::Tbc) {
-          work.push((instruction.end, instruction.flow.reads));
-        }
-      }
-      while let Some((pc, bits)) = work.pop() {
-        let Some(seen) = open.get_mut(pc) else {
-          continue;
-        };
-        let bits = bits & !*seen;
-        if bits == Registers::EMPTY {
-          continue;
-        }
-        *seen |= bits;
-        let Some(instruction) = self.graph.at(pc) else {
-          continue;
-        };
-        let (op, a, ..) = fields(self.f.code[pc]);
-        let bits = if op == Op::Close {
-          bits & Registers::below(a)
-        } else {
-          bits
-        };
-        work.extend(
-          instruction
-            .flow
-            .successors
-            .into_iter()
-            .flatten()
-            .map(|(next, _)| (next, bits)),
-        );
-      }
-      open
-    });
-    open[pc]
+    self.open_at.get_or_init(|| self.graph.open_captures())[pc]
   }
 
   // Prove each scratch slot is overwritten or the function returns before a

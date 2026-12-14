@@ -157,6 +157,46 @@ impl<'a> InstructionGraph<'a> {
     starts
   }
 
+  // Propagate captures until a CLOSE or return. A loop back edge
+  // can carry an open capture to an earlier instruction.
+  pub fn open_captures(&self) -> Vec<Registers> {
+    let mut open = vec![Registers::EMPTY; self.code.len()];
+    let mut work = Vec::new();
+    for (pc, instruction) in self.iter() {
+      if matches!(self.code[pc].op, Op::Closure | Op::Tbc) {
+        work.push((instruction.end, instruction.flow.reads));
+      }
+    }
+    while let Some((pc, bits)) = work.pop() {
+      let Some(seen) = open.get_mut(pc) else {
+        continue;
+      };
+      let bits = bits & !*seen;
+      if bits == Registers::EMPTY {
+        continue;
+      }
+      *seen |= bits;
+      let Some(instruction) = self.at(pc) else {
+        continue;
+      };
+      let (op, a, ..) = fields(self.code[pc]);
+      let bits = if op == Op::Close {
+        bits & Registers::below(a)
+      } else {
+        bits
+      };
+      work.extend(
+        instruction
+          .flow
+          .successors
+          .into_iter()
+          .flatten()
+          .map(|(next, _)| (next, bits)),
+      );
+    }
+    open
+  }
+
   pub fn captures_in(&self, pcs: Range<usize>) -> Registers {
     pcs.fold(Registers::EMPTY, |slots, pc| match self.at(pc) {
       Some(instruction)

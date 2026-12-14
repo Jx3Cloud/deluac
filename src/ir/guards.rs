@@ -27,6 +27,15 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeTestedAssignment {
 
   fn analyze(&self, (lift, test): (&Lift<'_>, usize)) -> Self::Facts {
     let tested = lift.graph.at(test)?.flow.reads;
+    if let Some((Op::Test, source, ..)) = lift.ins(test) {
+      if lift
+        .blocks
+        .as_ref()
+        .is_some_and(|graph| graph.receives_test_copy(test, source))
+      {
+        return Some(source);
+      }
+    }
     if let Some(field) = field_loaded_before_nil(lift, test, tested) {
       return Some(field);
     }
@@ -63,6 +72,15 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeTestedAssignment {
       }
       if tested.contains(destination) {
         let producer = match value {
+          // A copy into a fresh slot followed by TEST uses a local.
+          // Folding that copy into a choice would emit TESTSET instead.
+          RegisterValue::Copy(source)
+            if destination > source
+              && pc + 1 == test
+              && matches!(lift.ins(test), Some((Op::Test, slot, ..)) if slot == destination) =>
+          {
+            Some(pc)
+          }
           RegisterValue::Copy(source) if destination < source => {
             call_producing_guard_result(lift, pc, source)
           }
@@ -1538,7 +1556,7 @@ impl Lift<'_> {
               && matches!(right, Operand::Constant(k)
               if self.first_constant_references().get(k) == Some(&pc)
                 && self.first_constant_references().get(k + 1).is_some_and(|&at| at < pc)
-                && self.f.constants[k].as_string().is_some()) =>
+                && !matches!(self.f.constants[k],Constant::Number(_) | Constant::Integer(_))) =>
           {
             ("==", right, left)
           }

@@ -36,6 +36,19 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
     let parameters = usize::from(lift.f.signature.parameters);
     let prefix = comparison_prefix(lift);
     if prefix == 0 {
+      // Lua 5.1 can omit all leading nil loads before a choice.
+      // TESTSET and its fallback both write the first non-nil slot.
+      if lift.f.compiler.entry_nils == EntryNils::Implicit {
+        if let Some(test) = lift.test_set_for_lift(0) {
+          let first = test.copy.destination;
+          if first > parameters
+            && test.copy.source < parameters
+            && lift.graph.value_destination(2) == Some(first)
+          {
+            return Some(first);
+          }
+        }
+      }
       return entry_nil_after_parameter_copies(lift, parameters)
         .or_else(|| entry_nil_after_parameter_setup(lift, parameters));
     }
@@ -378,6 +391,7 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
     } = *self;
     let roundtrip = lift.optimization == OptimizationLevel::Roundtrip;
     let reserved = nil.implicit | nil.explicit;
+    let copied_results = copied_result_sites(lift, reserved);
     let reservations = ScopeReservations {
       entry: nil.implicit,
       // Only an implicit entry local occupies its slot throughout the
@@ -385,7 +399,7 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       // just one branch. In round-trip mode we retain those writes and
       // determine their scope from the surrounding statements.
       nil: if roundtrip { nil.implicit } else { reserved },
-      copied_results: copied_result_windows(lift, reserved),
+      copied_results: &copied_results,
       captured: lift.all_captures,
       keep_nil_declarations: roundtrip,
     };
@@ -483,8 +497,10 @@ fn nil_passed_to_consumer(lift: &Lift<'_>, pc: usize, first: usize, last: usize)
   }
 }
 
-fn copied_result_windows(lift: &Lift<'_>, reserved: Registers) -> Registers {
-  let mut slots = Registers::EMPTY;
+// Record the end of each producer in instruction order. The same
+// register window can later receive an independent local declaration.
+fn copied_result_sites(lift: &Lift<'_>, reserved: Registers) -> Vec<usize> {
+  let mut sites = Vec::new();
   for (pc, _) in lift.graph.iter() {
     let Ok(instruction) = lift.graph.lift(pc) else {
       continue;
@@ -512,10 +528,10 @@ fn copied_result_windows(lift: &Lift<'_>, reserved: Registers) -> Registers {
       ))
     });
     if copied {
-      slots |= range(base, base + results);
+      sites.push(instruction.end);
     }
   }
-  slots
+  sites
 }
 
 #[cfg(test)]

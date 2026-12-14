@@ -371,26 +371,53 @@ impl Analyze<(&Lift<'_>, &[Stmt], Store)> for AnalyzeStoredFieldKey {
   type Facts = bool;
 
   fn analyze(&self, (lift, prefix, store): (&Lift<'_>, &[Stmt], Store)) -> bool {
-    let Store::Field {
-      table,
-      key: Operand::Register(key),
-      value: Operand::Register(source),
-    } = store
-    else {
+    if lift.optimization != OptimizationLevel::Roundtrip || self.pc + 1 >= self.end {
       return false;
+    }
+    let key = match store {
+      Store::Field {
+        table,
+        key: Operand::Register(key),
+        value: Operand::Register(source),
+      } if table < key
+        && source == key + 1
+        && matches!(prefix.last(), Some(Stmt::Set(to, from))
+          if matches!((to.as_slice(), from.as_slice()),
+            ([Expr::Reg(dest)], [Expr::Closure { base, .. }]) if *dest == source && *base == source)) =>
+      {
+        key
+      }
+      // A call can compute an upvalue table's key inline, or initialize
+      // a local used by the store. A later frame above the result proves
+      // the binding, even when evaluating the RHS takes several steps.
+      Store::UpvalueField {
+        key: Operand::Register(key),
+        ..
+      }
+      | Store::Field {
+        key: Operand::Register(key),
+        ..
+      } if prefix
+        .iter()
+        .rev()
+        .take(128)
+        .find(|stmt| stmt.free_registers().contains(key))
+        .and_then(|stmt| AnalyzeRegisterResult.analyze(stmt))
+        .is_some_and(|(dst, value)| {
+          dst == key
+            && matches!(value, Expr::Call(.., base) | Expr::Method(.., base) if *base == key)
+        }) =>
+      {
+        key
+      }
+      _ => return false,
     };
-    lift.optimization == OptimizationLevel::Roundtrip
-      && table < key
-      && source == key + 1
-      && matches!(prefix.last(), Some(Stmt::Set(to, from))
-        if matches!((to.as_slice(), from.as_slice()),
-          ([Expr::Reg(dest)], [Expr::Closure { base, .. }]) if *dest == source && *base == source))
-      && (AnalyzeFrameFrontier {
-        reserved: key,
-        end: self.end,
-      })
-      .analyze((lift, &[self.pc + 1]))
-        == Some(key + 1)
+    (AnalyzeFrameFrontier {
+      reserved: key,
+      end: self.end,
+    })
+    .analyze((lift, &[self.pc + 1]))
+      == Some(key + 1)
   }
 }
 

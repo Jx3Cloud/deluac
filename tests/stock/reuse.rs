@@ -159,4 +159,63 @@ read({limit=3}, function() return {key="x", value=5} end)"#,
   // An outer record key can first be read in a deeply nested value.
   r#"local function use(t) print(t.a.b.y.c.x) end
 use({a={b={y={c={x="one"}}, z={b={x="one"}}, other={b={x="one"}}}}})"#,
+  // An upvalue key can precede its table in a parallel assignment.
+  r#"local a,b,key = {},{},"part"
+local function clear()
+  a[key], b[key] = nil, nil
+end
+clear()
+print(a[key],b[key])"#,
+  // The call producing a key precedes the call producing the stored value.
+  r#"local state = {}
+local function save(input, value)
+  local key = input()
+  state[key] = value()
+  print(type(state))
+end
+save(function() return "k" end,function() return 5 end)
+print(state.k)"#,
+  // The nil operand precedes the call in constant order.
+  r#"local function empty(t)
+  return nil == next(t)
+end
+print(empty({}),empty({1}))"#,
+  // A copied local and its parameter have different lifetimes.
+  r#"local function check(value)
+  local other = value
+  if not other then other = 7 end
+  print(other)
+end
+check(false)"#,
+  // The second choice tests the completed result of the first.
+  r#"local function choose(ok, obj, f, t)
+  local value = ok and obj.x == 0 and f(obj)
+  t = value or t
+  return t
+end
+print(choose(true,{x=0},type,"empty"))"#,
+  // Overflowing literals load both infinities directly.
+  r#"print(1e999, -1e999)"#,
+  // An earlier assignment and a later loop declaration reuse a result frame.
+  r#"local function process(read)
+  local a,b,status
+  repeat
+    a,b = read(3,4)
+  until a
+  print(a,b)
+  while true do
+    status = read(1)
+    print(status)
+    local id, count = read(4,6)
+    if id then return count end
+  end
+end
+print(process(function(...) return ... end))"#,
+  // The implicit return still records both locals after two explicit exits.
+  r#"local function less(x, y, f)
+  local a = f(x)
+  local b = f(y)
+  if a < b then return x else return y end
+end
+print(less("a","bc",string.len))"#,
 ];

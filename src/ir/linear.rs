@@ -13,6 +13,10 @@ use crate::registers::{range, Registers};
 use crate::source::OptimizationLevel;
 use Expr::{Reg, K};
 
+// Bound both the forward search for an indexed store and the reverse
+// lookup of its saved receiver during lowering.
+const STORE_WINDOW: usize = 128;
+
 pub(super) fn field(t: Expr, k: Expr) -> Expr {
   Expr::Field(Box::new(t), Box::new(k))
 }
@@ -239,7 +243,7 @@ impl Lift<'_> {
     }
     let mut at = pc + 1;
     let mut furthest = at;
-    let limit = end.min(pc + 128);
+    let limit = end.min(pc + STORE_WINDOW);
     while at < limit {
       let Some(step) = self.graph.at(at) else {
         return false;
@@ -250,12 +254,18 @@ impl Lift<'_> {
         value,
       }) = step.operation
       {
-        return at >= furthest
-          && object == table
-          && key == prepared
-          && value != Operand::Register(table)
-          && !(self.live_at(step.end) | self.captured_at(pc)).contains(table)
-          && !self.has_external_entry(pc - 1, step.end);
+        if object == table {
+          return at >= furthest
+            && key == prepared
+            && value != Operand::Register(table)
+            && !(self.live_at(step.end) | self.captured_at(pc)).contains(table)
+            && !self.has_external_entry(pc - 1, step.end);
+        }
+        // Inner constructors and later parallel targets finish their
+        // own stores above the saved address before this one.
+        if object <= table.max(prepared) || step.flow.reads.contains(prepared) {
+          return false;
+        }
       }
       if (step.flow.reads | step.possible_writes()).contains(table)
         || step.possible_writes().contains(prepared)
@@ -284,11 +294,14 @@ impl Lift<'_> {
       pc,
       end: bounds.end,
     };
-    let key_receiver = a == b + 1
-      && pc > bounds.start
-      && self.graph.value_destination(pc - 1) == Some(b)
-      && self.indexed_store_base(pc, bounds.end) == Some(b);
-    let table = if key_receiver {
+    // A computed key can read either operand out of the slot
+    // reserved for the upvalue receiver loaded immediately afterwards.
+    let key_input = a.checked_sub(1).filter(|&r| {
+      pc > bounds.start
+        && self.graph.value_destination(pc - 1) == Some(r)
+        && self.indexed_store_base(pc, bounds.end) == Some(r)
+    });
+    let table = if key_input == Some(b) {
       Reg(b)
     } else if receiver.analyze((self, a, b)) {
       Expr::RetainedLocal(b)
@@ -296,6 +309,7 @@ impl Lift<'_> {
       retain_local_operand(b, a)
     };
     let key = match key {
+      Operand::Register(slot) if key_input == Some(slot) => Reg(slot),
       Operand::Register(slot)
         if a < slot && b < slot && self.call_key_reserves_slot(pc, bounds.end, slot) =>
       {
@@ -324,10 +338,11 @@ impl Lift<'_> {
       value_start,
     }
     .analyze((self, store, body));
+    let retain_key = (AnalyzeStoredFieldKey { pc, end }).analyze((self, body, store));
     let statement = match store {
       Store::UpvalueField { index, key, value } => {
         let key = match key {
-          Operand::Register(r) if stored_binding == Some(r) => Expr::RetainedLocal(r),
+          Operand::Register(r) if stored_binding == Some(r) || retain_key => Expr::RetainedLocal(r),
           _ => super::rk(key.encoded()),
         };
         let value = match value {
@@ -410,18 +425,25 @@ impl Lift<'_> {
           && matches!(self.ins(pc - 1), Some((Op::Move, key, from, ..)) if key == b && from == b + 2)
           && matches!(self.ins(pc - 2), Some((Op::Move, value, from, ..)) if value == c && from == c + 2)
           && matches!(self.ins(pc - 3), Some((Op::Call, base, _, 2, _)) if base == c + 2);
-        let key = if b + 1 == a
+        let key = if retain_key {
+          Expr::RetainedLocal(b)
+        } else if b + 1 == a
           && pc >= start + 2
-          && matches!(self.ins(pc-1),Some((Op::GetUpval,table,..)) if table==a)
-          && self.delayed_table_read(pc - 1, start, end, a)
+          && self.f.compiler.computed_upvalue_keys
           && !(self.live_at(pc + 1) | self.captured_at(pc)).contains(b)
+          // delayed_table_read marks an upvalue receiver only after
+          // following the RHS to its store. The RHS can still have
+          // instructions of its own between that load and this write.
+          && body.iter().rev().take(STORE_WINDOW).find(|stmt| stmt.free_registers().contains(a))
+            .is_some_and(|stmt| matches!(stmt, Stmt::Set(targets, values)
+              if matches!((targets.as_slice(), values.as_slice()),
+                ([Reg(table)], [Expr::TableUpvalue(_)]) if *table == a)))
         {
           Reg(b)
         } else if copied_pair
           || stored_binding == Some(b)
           || assigned_call == Some(b)
           || self.retains_key_before_next_store(pc, a, b, c)
-          || (AnalyzeStoredFieldKey { pc, end }).analyze((self, body, store))
         {
           Expr::RetainedLocal(b)
         } else {

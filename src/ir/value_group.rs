@@ -24,12 +24,19 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeTestSetBinding {
   type Facts = Option<usize>;
 
   fn analyze(&self, (lift, test, join): (&Lift<'_>, usize, usize)) -> Self::Facts {
-    if lift.optimization != OptimizationLevel::Roundtrip || join <= test + 2 {
+    if lift.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
     let copy = lift.test_set_for_lift(test)?.copy;
     let (dst, source) = (copy.destination, copy.source);
-    if source >= dst {
+    if lift
+      .blocks
+      .as_ref()
+      .is_some_and(|graph| graph.receives_test_copy(test, source))
+    {
+      return Some(source);
+    }
+    if source >= dst || join <= test + 2 {
       return None;
     }
     // The compiler uses TEST when the tested value is already in the
@@ -55,11 +62,16 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeTestSetBinding {
       Operation::Store(
         Store::Global { source: input, .. } | Store::Upvalue { source: input, .. },
       ) => input == dst,
-      Operation::Store(Store::Field {
-        table,
-        value: Operand::Register(input),
+      Operation::Store(Store::Field { table, key, value }) => {
+        table < source && (key == Operand::Register(dst) || value == Operand::Register(dst))
+      }
+      Operation::Store(Store::UpvalueField { key, value, .. }) => {
+        key == Operand::Register(dst) || value == Operand::Register(dst)
+      }
+      Operation::Load {
+        value: RegisterValue::Unary { register, .. },
         ..
-      }) => table < source && input == dst,
+      } => register == dst,
       // An argument can select an earlier local. Inlining its producer
       // here would move it above the callee and lose the TESTSET copy.
       Operation::Call {
@@ -296,6 +308,13 @@ fn tested_store_binding(lift: &Lift<'_>, region: &ValueRegion) -> Option<usize> 
   if !term.setup.is_empty() || term.taken == region.continuation || source == region.result {
     return None;
   }
+  if lift
+    .blocks
+    .as_ref()
+    .is_some_and(|graph| graph.receives_test_copy(term.setup.end, source))
+  {
+    return Some(source);
+  }
   // A comparison just materialized as a pair of LOADBOOL instructions
   // has a binding of its own. A parallel assignment may prepare another
   // operand between that binding and its test.
@@ -312,6 +331,13 @@ fn tested_store_binding(lift: &Lift<'_>, region: &ValueRegion) -> Option<usize> 
     return Some(source);
   }
   let store = lift.graph.lift(region.continuation).ok()?;
+  if (lift.f.argument_slots()..region.result).contains(&source)
+    && matches!(store.operation, Operation::Return(Values {
+    first, count: Arity::Fixed(1),
+  }) if first == region.result)
+  {
+    return Some(source);
+  }
   // A truth test can read a local while both values of a later choice
   // use the temporary that the store consumes above that local.
   (source < region.result

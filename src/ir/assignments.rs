@@ -453,6 +453,7 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
     };
     let assignment = crate::simplify::parallel_assignment(
       body,
+      lift.f.compiler.computed_upvalue_keys,
       frame.base,
       at_entry,
       |count| tail.analyze((lift, body, count)),
@@ -489,6 +490,7 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
             .possible_writes(first..pc)
             .is_some_and(|writes| !writes.contains(base));
         (frame.reused
+          || base < frame.base
           || assignment.omitted_target
           || initial_nil
           || targets.len() > values.len()

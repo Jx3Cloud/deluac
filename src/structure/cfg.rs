@@ -136,6 +136,27 @@ impl ControlFlowGraph {
     Some(self.blocks[id].words.start..pc)
   }
 
+  // A TESTSET writes its selected operand only on the edge through
+  // its paired jump. A second test at the join reads that completed
+  // value, even if the fallthrough is a separate calculation.
+  pub(crate) fn receives_test_copy(&self, pc: usize, register: usize) -> bool {
+    let Some(join) = self.block_at(pc) else {
+      return false;
+    };
+    self.blocks[join].predecessors.iter().any(|&jump| {
+      let [test] = self.blocks[jump].predecessors.as_slice() else {
+        return false;
+      };
+      *test < join
+        && self.blocks[*test]
+          .on_jump_copy
+          .is_some_and(|copy| copy.destination == register)
+        && self
+          .paired_jump(*test)
+          .is_some_and(|(paired, _, target)| paired == jump && target == join)
+    })
+  }
+
   pub(crate) fn has_private_test_set_jump(&self, pc: usize) -> bool {
     self
       .paired_test_block_at(pc)

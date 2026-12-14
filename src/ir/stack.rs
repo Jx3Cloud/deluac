@@ -255,6 +255,11 @@ impl<'code> Lift<'code> {
       && self.optimization == OptimizationLevel::Roundtrip
     {
       site.reserved = crate::registers::Registers::below(base) & !self.hidden_slots;
+    } else if let Some(level) = final_frame {
+      // A preceding explicit return can make the implicit one unreachable.
+      // Its result still lives inside the outer block, even when the
+      // returned register is below the last declared local.
+      site.reserved = crate::registers::Registers::below(level) & !self.hidden_slots;
     }
     Some(Stmt::Return {
       site: Some(site),

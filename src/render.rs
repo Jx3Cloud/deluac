@@ -305,9 +305,16 @@ impl<'selection> Render<'selection> {
       let callees = names::AnalyzeCalleeReads.analyze(body);
       infer_names(node, body, callees, &mut inferred);
     }
+    // Flag 7 means the Lua 5.1 compiler supplied the compatibility
+    // table. Using ... in the body would disable that binding and
+    // force the decompiler to build a replacement table at runtime.
+    let native_arg = native_arg_binding(node, self.optimization);
     let mut generated_names = Registers::EMPTY;
     let regs: Vec<_> = (0..f.signature.stack as usize)
       .map(|r| {
+        if native_arg && r == usize::from(f.signature.parameters) {
+          return String::from("arg");
+        }
         let base = names
           .get(&r)
           .filter(|v| v.len() == 1)
@@ -368,7 +375,8 @@ impl<'selection> Render<'selection> {
       cells,
       up,
       locals: Registers::below(
-        usize::from(f.signature.parameters) + usize::from(f.signature.varargs.has_vararg_slot()),
+        usize::from(f.signature.parameters)
+          + usize::from(f.signature.varargs.has_vararg_slot() || native_arg),
       ),
       planned_initializers: Vec::new(),
       nested_closes,
@@ -658,7 +666,7 @@ impl<'selection> Render<'selection> {
     }
     for (i, name) in s.regs.iter().enumerate() {
       if let Some(cell) = s.cells.get(&i) {
-        let initial = if i < n.f.signature.parameters as usize {
+        let initial = if s.locals.contains(i) {
           name.as_str()
         } else {
           ""
@@ -2172,6 +2180,10 @@ fn compatibility_arg(n: &Node) -> bool {
   n.f.language.implicit_arg && n.f.signature.varargs.is_variadic()
 }
 
+fn native_arg_binding(n: &Node, optimization: OptimizationLevel) -> bool {
+  optimization == OptimizationLevel::Roundtrip && n.f.signature.varargs.creates_arg()
+}
+
 const RESERVED: &[&str] = &[
   "H",
   "functions",
@@ -2477,7 +2489,8 @@ pub(super) fn write_node(
         }
       })
       .collect::<Vec<_>>();
-    let wrapper = r.helpers || root.f.signature.parameters > 0;
+    let wrapper =
+      r.helpers || root.f.signature.parameters > 0 || native_arg_binding(root, optimization);
     let scope = r.scope(
       root,
       up.iter().cloned().map(Binding::Value).collect(),

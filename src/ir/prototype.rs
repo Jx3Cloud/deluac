@@ -261,7 +261,9 @@ impl<'a> Node<'a> {
         end = end.min(*base);
       }
     }
-    let mut declared = Registers::below(parameters + usize::from(unused_compat_arg));
+    let native_arg =
+      optimization == OptimizationLevel::Roundtrip && self.f.signature.varargs.creates_arg();
+    let mut declared = Registers::below(parameters + usize::from(unused_compat_arg || native_arg));
     // A recovered entry scope already declares its part of the nil prefix.
     if let Some(Stmt::Locals(slots, scope, end)) = body.first() {
       if *end == LocalScopeEnd::Shared
@@ -408,7 +410,7 @@ impl PrototypeLayout {
     has_explicit_close: bool,
   ) -> Registers {
     let f = lift.f;
-    if f.signature.varargs.creates_arg() {
+    if f.signature.varargs.creates_arg() && self.optimization != OptimizationLevel::Roundtrip {
       body.insert(
         0,
         Stmt::assign(

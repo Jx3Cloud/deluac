@@ -14,6 +14,9 @@ pub(super) fn fold_temporary_slots(
   starts: &mut [Option<usize>],
   incoming: usize,
 ) -> Result<()> {
+  // GETTABUP can use a relocatable key without a separate receiver
+  // load. It needs the second pass even if no instruction can be removed.
+  let mut has_key = false;
   let candidates = code
     .windows(2)
     .enumerate()
@@ -28,19 +31,25 @@ pub(super) fn fold_temporary_slots(
           Some((pc, table))
         }
         Op::GetTabUp if key == first && key == dst + 1 && key < 256 && op.starts_value() => {
-          Some((pc, key))
+          has_key = true;
+          None
         }
         _ => None,
       }
     })
     .collect::<Vec<_>>();
-  if candidates.is_empty() {
+  if !has_key && candidates.is_empty() {
     return Ok(());
   }
   let graph = InstructionGraph::for_code(code);
-  let protected = Registers::below(incoming) | graph.captures_in(0..code.len());
+  let parameters = Registers::below(incoming);
+  let open = graph.open_captures();
+  let mut load = vec![false; code.len()];
   let mut entered = vec![false; code.len() + 1];
-  for (_, step) in graph.iter() {
+  for (pc, step) in graph.iter() {
+    load[pc] = step.end == pc + 1
+      && step.exit == Exit::Next
+      && matches!(step.operation, Operation::Load { .. });
     for (target, _) in step.flow.successors.into_iter().flatten() {
       if target != step.end {
         if let Some(entry) = entered.get_mut(target) {
@@ -50,94 +59,64 @@ pub(super) fn fold_temporary_slots(
     }
   }
   let live = graph.live_registers(|pc| graph.at(pc).map(|s| s.flow));
-  struct Rewrite {
-    pc: usize,
-    key_setup: Option<Word>,
-    first: Option<Word>,
-    second: Word,
-  }
-  let mut rewrites = Vec::new();
+  let mut remove = vec![false; code.len()];
   for (pc, scratch) in candidates {
+    let (_, _, b, c, _) = fields(code[pc]);
+    let (next, dst, _, key, _) = fields(code[pc + 1]);
     if entered[pc + 1]
-      || protected.contains(scratch)
+      || !load[pc]
+      || !load[pc + 1]
+      || (parameters | open[pc]).contains(scratch)
       || live.get(pc + 2).is_none_or(|slots| slots.contains(scratch))
     {
       continue;
     }
-    let Some(first) = graph.at(pc) else { continue };
-    if first.end != pc + 1
-      || first.exit != Exit::Next
-      || !matches!(first.operation, Operation::Load { .. })
+    // CONCAT overwrites its first operand on Lua 5.4 and 5.5.
+    // The copy out of that dead frame is its real destination.
+    code.words[pc + 1] = if next == Op::Move {
+      Word::abc(Op::Concat, dst, b, c)
+    } else {
+      Word::abc(Op::GetTabUp, dst, b, key)
+    };
+    remove[pc] = true;
+  }
+
+  // Work back from the outer lookup. A key can itself be a lookup
+  // whose result now belongs in the same slot as its own key. Never
+  // move a write across an incoming edge, or into an open capture.
+  // Liveness describes the original words. After redirecting the
+  // producer, its old destination is no longer read by this lookup.
+  let mut redirected = None;
+  for pc in (1..code.len()).rev() {
+    let (Op::GetTabUp, dst, upvalue, key, _) = fields(code[pc]) else {
+      continue;
+    };
+    if key >= 256 || entered[pc] || !load[pc] || remove[pc] {
+      continue;
+    }
+    let (start, slot) = if remove[pc - 1] {
+      (pc - 1, fields(code[pc - 1]).1)
+    } else {
+      (pc, dst)
+    };
+    if slot + 1 != key
+      || dst > slot
+      || start == 0
+      || entered[start]
+      || (parameters | open[start]).contains(key)
+      || open[start].contains(slot)
+      || redirected != Some((pc, key)) && live.get(pc + 1).is_none_or(|slots| slots.contains(key))
     {
       continue;
     }
-    let (op, _, b, c, _) = fields(code[pc]);
-    let (next, dst, table, key, _) = fields(code[pc + 1]);
-    if next == Op::Move {
-      // CONCAT overwrites its first operand in Lua 5.4 and later.
-      // A copy out of the dead operand frame is the destination of
-      // that same expression, even at the end of a logical choice.
-      rewrites.push(Rewrite {
-        pc,
-        key_setup: None,
-        first: None,
-        second: Word::abc(Op::Concat, dst, b, c),
-      });
-    } else if next == Op::GetTable {
-      // With a relocatable key the compiler can leave a slot for
-      // GETUPVAL between the receiver and the key. The lookup reads
-      // the key before writing dst, so its dead receiver slot can
-      // take the result without introducing a second local.
-      let compact = dst < table
-        && key == table + 1
-        && pc > 0
-        && !entered[pc]
-        && !protected.contains(key)
-        && !live[pc + 2].contains(key)
-        && graph.at(pc - 1).is_some_and(|step| step.end == pc)
-        && matches!(fields(code[pc-1]), (Op::GetTable, into, from, ..) if into == key && from == table);
-      let key_setup =
-        compact.then(|| Word::abc(Op::GetTable, table, table, fields(code[pc - 1]).3));
-      rewrites.push(Rewrite {
-        pc,
-        key_setup,
-        first: None,
-        second: Word::abc(Op::GetTabUp, dst, b, if compact { table } else { key }),
-      });
-    } else {
-      rewrites.push(Rewrite {
-        pc,
-        key_setup: None,
-        first: Some(Word::abc(op, dst, b, c)),
-        second: Word::abc(Op::GetTabUp, dst, table, dst),
-      });
-    }
-  }
-  if rewrites.is_empty() {
-    return Ok(());
-  }
-  let mut remove = vec![false; code.len()];
-  let mut last = None;
-  for Rewrite {
-    pc,
-    key_setup,
-    first,
-    second,
-  } in rewrites
-  {
-    if last.is_some_and(|last| last + usize::from(key_setup.is_some()) >= pc) {
+    let producer = start - 1;
+    let (op, result, b, c, _) = fields(code[producer]);
+    if !load[producer] || result != key || remove[producer] {
       continue;
     }
-    if let Some(word) = key_setup {
-      code.words[pc - 1] = word;
-    }
-    if let Some(word) = first {
-      code.words[pc] = word;
-    } else {
-      remove[pc] = true;
-    }
-    code.words[pc + 1] = second;
-    last = Some(pc + 1);
+    code.words[producer] = Word::abc(op, slot, b, c);
+    code.words[pc] = Word::abc(Op::GetTabUp, dst, upvalue, slot);
+    redirected = Some((producer, result));
   }
   if !remove.contains(&true) {
     return Ok(());
