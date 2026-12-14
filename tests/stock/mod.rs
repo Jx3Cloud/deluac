@@ -1056,8 +1056,34 @@ print(score({{1,2,3},{skip=true},{2,-1,3}}))"#,
       true,
     ),
   ];
+  // A forward goto can skip its block's close before the iterator label.
+  // Only use this lexical boundary when the compiler confirms the result.
+  let checked_scope = r#"local function collect(items,check)
+  local found={}
+  for _,item in ipairs(items) do
+    if item.skip then goto done end
+    if item.kind=="a" or item.kind=="b" or item.kind=="c" then
+      local skip
+      check(item,function() skip=true end)
+      if skip then goto done end
+    end
+    if item.kind=="d" or item.kind=="e" then goto done end
+    local name=string.upper(item.name)
+    if name then found[name]=true end
+    ::done::
+  end
+  return found
+end
+local t=collect({{kind="a"},{kind="d"},{name="y"}},function(item,f) f() end)
+print(t.Y)"#;
   let reuse = reuse::CASES.iter().map(|&program| (program, true));
-  for (code, exact) in cases.into_iter().chain(reuse).chain(extra.iter().copied()) {
+  let programs = cases
+    .into_iter()
+    .chain(reuse)
+    .chain(extra.iter().copied())
+    .map(|(code, exact)| (code, exact, false))
+    .chain([(checked_scope, true, true)]);
+  for (code, exact, needs_solver) in programs {
     fs::write(&source, code)?;
     for stripped in [false, true] {
       let mut compile = Command::new(&compiler);
@@ -1080,14 +1106,17 @@ print(score({{1,2,3},{skip=true},{2,-1,3}}))"#,
       let row: serde_json::Value = serde_json::from_slice(&result)?;
       assert_eq!(row["binary_identical"], true);
       assert_eq!(row["lua_version"], version);
-      for opt in ["-O0", "-O3"] {
-        let bytes = checked(
-          command()
-            .args(["--source", opt, "--luac"])
-            .arg(&compiler)
-            .arg(&input),
-        )?;
-        if exact && opt == "-O0" {
+      for (opt, solve) in [("-O0", false), ("-O3", false)]
+        .into_iter()
+        .chain(needs_solver.then_some(("-O0", true)))
+      {
+        let mut render = command();
+        render.args(["--source", opt, "--luac"]).arg(&compiler);
+        if solve {
+          render.arg("--solve");
+        }
+        let bytes = checked(render.arg(&input))?;
+        if exact && opt == "-O0" && solve == needs_solver {
           let text = String::from_utf8_lossy(&bytes);
           assert!(text.contains("-- Executable bytecode: identical"), "{text}");
         }

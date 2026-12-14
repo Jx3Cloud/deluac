@@ -16,14 +16,22 @@ use Expr::*;
 pub(super) fn keeps_nil_group(slots: &[Expr], next: &Stmt) -> bool {
   // A single LOADNIL can introduce several locals or prepare nil operands.
   // Preserve the whole frame when the next operation doesn't consume them.
+  // An allocation above the entire clear still reserves the slot
+  // of an overwritten binding. A spread retains the call's frame.
+  let frame = operand_frame_base(next).or_else(|| match next {
+    Stmt::Set(_, values) => match values.as_slice() {
+      [Spread(value)] => value.frame_base(),
+      _ => None,
+    },
+    _ => None,
+  });
+  if matches!(slots.last(), Some(Reg(last)) if frame == Some(*last + 1)) {
+    return true;
+  }
   let inputs = match next {
     Stmt::If(test, ..) => test.reads(),
     Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => test.reads(),
     Stmt::ElseIf(arms, _) => arms.first().map_or(Live::EMPTY, |(test, _)| test.reads()),
-    // Loop controls start immediately above the enclosing bindings.
-    Stmt::For(.., frame) | Stmt::Each(.., frame) if matches!(slots.last(), Some(Reg(last)) if frame.base == *last + 1) => {
-      return true
-    }
     _ => live_in(next, Live::EMPTY, Live::EMPTY),
   };
   slots
@@ -69,6 +77,15 @@ pub(super) fn keeps_consumed_binding(
         && dst <= r
         && matches!(consumer, Binary(..))
         && consumer.reads().contains(*r)
+      {
+        return true;
+      }
+      // An in-place short circuit followed by an alternative into a
+      // lower slot reads the updated local before testing the fallback.
+      if dst < r
+        && matches!(value, Binary("and" | "or", ..))
+        && value.reads().contains(*r)
+        && matches!(consumer, Binary("and" | "or", left, ..) if matches!(left.as_ref(), Reg(slot) if slot == r))
       {
         return true;
       }
@@ -259,11 +276,12 @@ fn keeps_expression_setup(
       _ => matches!(single_store(next), Some((_, expr @ Binary("..", _, _, Some(base))))
         if *base == *r + 1 && expr.reads().contains(*r)),
     };
-  // A table allocated one slot above this copy can read a
-  // separate local that records the original value.
+  // A constructor one slot above a copy, call or earlier table
+  // must read that value from a local. Inlining would allocate
+  // the consumer before the producer.
   let before_constructor = keep_unused_initializers
-    && matches!(value, RetainedLocal(source) if *source < *r)
-    && matches!(next, Stmt::Set(_, values)
+    && (value.frame_base() == Some(*r) || matches!(value, RetainedLocal(source) if *source < *r))
+    && matches!(next, Stmt::Set(_, values) | Stmt::Return { values, .. }
       if matches!(values.as_slice(), [table @ Table { base, .. }]
         if *base == *r + 1 && table.reads().contains(*r)));
   // The choice is written one slot above its controlling operand.
@@ -345,7 +363,7 @@ fn keeps_branch_slot(r: &usize, value: &Expr, next: &Stmt, settings: &Simplifica
     Call(..) | Method(..) | Unary(UnaryOp::Length, _) | Binary("and" | "or", ..)
   ) || value.is_boolean();
   let before_branch_slot = keep_unused_initializers
-    && guard_local
+    && (guard_local || value.arithmetic_operands().is_some())
     && matches!(next, Stmt::If(test, yes, no) if test.reads().contains(*r)
     && [yes, no].into_iter().any(|arm| arm.first().is_some_and(|stmt| {
       matches!(stmt, Stmt::Set(to, _) if matches!(to.as_slice(), [Reg(dst)] if *dst == *r + 1))
@@ -463,7 +481,15 @@ fn keeps_slot_for_following_use(
               Stmt::Return { site: Some(ReturnSite { base, .. }), values }
                 if *base == *r + 1 && values.len() > 1)
             });
+        // The following clear starts above the guard's result, even
+        // when the branch updates that result for the last time.
+        let before_declaration = value.arithmetic_operands().is_some()
+          && matches!(stmt, Stmt::Set(to, from) if matches!(to.first(),Some(Reg(first)) if *first == *r + 1)
+          && matches!(from.as_slice(),[Nil | RetainedInitializer(_)]))
+          && choice_tests_register(test, *r)
+          && uses_only_lower_registers(next, *r + 1, cells);
         updates_outer_local
+          || before_declaration
           || before_later_return
           || matches!(value, Call(..) | Method(..))
             && (adjacent_table
@@ -490,6 +516,7 @@ fn keeps_slot_for_following_use(
           && matches!(from.as_slice(), [Call(.., base) | Method(.., base)] if *base == *r + 1)
           && following_stmt.is_some_and(|(stmt, _)| stmt.local_initializer().is_some());
         let table_still_allocated = (matches!(value, Table { base, .. } if base == r)
+          || matches!(value, Nil | Bool(_) | K(_) | RetainedInitializer(_))
           || stored_call)
           && following_stmt.is_some_and(|(stmt, _)| {
             uses_next_slot(stmt, *r)

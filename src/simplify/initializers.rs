@@ -327,6 +327,29 @@ fn scope_statement(
   after: SuffixFacts,
   reservations: ScopeReservations<'_>,
 ) {
+  // A call producing several results at its callee slot creates fresh
+  // bindings. An assignment into existing locals would copy down from
+  // a higher frame. Later captures need not occupy this iteration's slots.
+  let fresh = if reservations.keep_nil_declarations {
+    let first = match &*statement {
+      Stmt::While(setup, _, body, _) => setup.first().or_else(|| body.first()),
+      Stmt::Repeat(body, ..) => body.first(),
+      _ => None,
+    };
+    first
+      .and_then(Stmt::call_initializer)
+      .filter(|slots| {
+        slots.count() > 1 && *slots & (reservations.entry | after.live) == Live::EMPTY
+      })
+      .unwrap_or_default()
+  } else {
+    Live::EMPTY
+  };
+  let earlier = earlier & !fresh;
+  let reservations = ScopeReservations {
+    captured: reservations.captured & !fresh,
+    ..reservations
+  };
   let live = earlier | after.live;
   match statement {
     Stmt::For(first, bounds, body, captures) => scope_iterator(
@@ -672,8 +695,12 @@ fn scope_if_arms(
   let yes_inputs = before(yes, Live::EMPTY, Live::EMPTY);
   let no_inputs = before(no, Live::EMPTY, Live::EMPTY);
   let independent = !(after.live | yes_inputs | no_inputs);
-  let yes_captured_calls = private_call_bindings(yes, independent, reservations);
-  let no_captured_calls = private_call_bindings(no, independent, reservations);
+  // A following nil declaration can reuse the locals in either
+  // arm, including slots that are captured only after the join.
+  let yes_captured_calls =
+    private_call_bindings(yes, independent, after.next_nil_group, reservations);
+  let no_captured_calls =
+    private_call_bindings(no, independent, after.next_nil_group, reservations);
   let yes_nil = nil_initializers(yes);
   let no_nil = nil_initializers(no);
   // The following nil declaration can reuse a temporary for an unused read.
@@ -708,9 +735,12 @@ fn scope_if_arms(
 fn private_call_bindings(
   body: &[Stmt],
   independent: Live,
+  cleared: Live,
   reservations: ScopeReservations<'_>,
 ) -> Live {
-  if !reservations.keep_nil_declarations || independent & reservations.captured == Live::EMPTY {
+  if !reservations.keep_nil_declarations
+    || independent & (reservations.captured | cleared) == Live::EMPTY
+  {
     return Live::EMPTY;
   }
   let mut unused = independent;
@@ -718,7 +748,7 @@ fn private_call_bindings(
   let private = |stmt: &Stmt, available: Live| {
     stmt
       .call_initializer()
-      .filter(|&frame| frame & available == frame && frame & captured != Live::EMPTY)
+      .filter(|&frame| frame & available == frame && frame & (captured | cleared) != Live::EMPTY)
       .unwrap_or_default()
   };
   let mut released = Live::EMPTY;
@@ -794,12 +824,15 @@ fn scope_while(
     ScopeKind::ConditionalLoop,
     reservations,
   );
-  // A multi-result call may supply the break test and also declare
-  // locals for this iteration. The entire result window must be private.
+  // The call can supply the break test and declare one or more locals
+  // for the iteration. The entire result window must be private.
   let released = match setup.as_slice() {
     [statement] if reservations.keep_nil_declarations => statement
       .call_initializer()
-      .filter(|frame| frame.count() > 1 && *frame & test.reads() != Live::EMPTY)
+      .filter(|frame| {
+        *frame & test.reads() != Live::EMPTY
+          && (frame.count() > 1 || *frame & before(body, Live::EMPTY, Live::EMPTY) != Live::EMPTY)
+      })
       .filter(|frame| *frame & (earlier | after.live | reservations.captured) == Live::EMPTY)
       .unwrap_or_default(),
     _ => Live::EMPTY,

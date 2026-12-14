@@ -73,20 +73,6 @@
     ]
   },
   {
-    "prototypes": ["main.2"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "cord.nvim/lua/cord/internal/activity/builder.lua",
-      "java-tools.nvim/lua/java-tools/tools/logging/check/field.lua",
-      "lor/resty/cookie.lua",
-      "luastream/streaming.lua",
-      "markview.nvim/lua/markview/parsers/markdown.lua",
-      "org.nvim/lua/org/agenda/view/bulk.lua",
-      "org.nvim/lua/org/export/ascii/fill.lua",
-      "telescope.nvim/lua/telescope/previewers/buffer_previewer.lua"
-    ]
-  },
-  {
     "prototypes": ["main.3.0"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -114,8 +100,7 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "djot/djot/filter.lua",
-      "grug-far.nvim/lua/grug-far/actions/close.lua",
-      "loopparsing/lua/loop/compiler/Arguments.lua"
+      "grug-far.nvim/lua/grug-far/actions/close.lua"
     ]
   },
   {
@@ -138,22 +123,7 @@
     "samples": [
       "functional/functional.lua",
       "http/http/stream_common.lua",
-      "luasystem/system/init.lua",
       "mini.nvim/lua/mini/cmdline.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.1","main.2","main.7"],
-    "counts": {"signature":0,"instructions":3,"constants":0,"child_count":0},
-    "samples": [
-      "fzfx.nvim/lua/fzfx/detail/popup/layout_helpers.lua"
-    ]
-  },
-  {
-    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4"],
-    "counts": {"signature":5,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "graphql/graphql/introspection.lua"
     ]
   },
   {
@@ -185,13 +155,6 @@
     "samples": [
       "http/http/websocket.lua",
       "org.nvim/lua/org/export/latex/table.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.1"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "hydra.nvim/lua/hydra/lib/meta-accessor.lua"
     ]
   },
   {
@@ -227,18 +190,6 @@
     ]
   },
   {
-    "prototypes": ["main.9"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "java-tools.nvim/lua/java-tools/tools/database/sources/compose.lua",
-      "lua-language-server/script/core/rename.lua",
-      "nvim-ufo/lua/ufo/utils.lua",
-      "org.nvim/lua/org/extensions/merge/init.lua",
-      "org.nvim/lua/org/special.lua",
-      "taskwarrior.nvim/lua/taskwarrior/notify.lua"
-    ]
-  },
-  {
     "prototypes": ["main.5"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "solved": {
@@ -247,6 +198,19 @@
     },
     "samples": [
       "java-tools.nvim/lua/java-tools/tools/jdk/impl.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.2"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "java-tools.nvim/lua/java-tools/tools/logging/check/field.lua",
+      "lor/resty/cookie.lua",
+      "luastream/streaming.lua",
+      "markview.nvim/lua/markview/parsers/markdown.lua",
+      "org.nvim/lua/org/agenda/view/bulk.lua",
+      "org.nvim/lua/org/export/ascii/fill.lua",
+      "telescope.nvim/lua/telescope/previewers/buffer_previewer.lua"
     ]
   },
   {
@@ -303,32 +267,6 @@
     ]
   },
   {
-    "prototypes": ["main"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "jsonschema/lib/jsonschema.lua",
-      "lift/lift/files/init.lua",
-      "luajson/lua/json/decode/util.lua",
-      "lunitx/lua/lunitx/atexit.lua",
-      "mobdebug/src/mobdebug.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.7.3"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "kong/kong/clustering/control_plane.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.5.4"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "kong/kong/clustering/data_plane.lua",
-      "org.nvim/lua/org/fold/global.lua"
-    ]
-  },
-  {
     "prototypes": ["main.2.0"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -348,7 +286,6 @@
     "samples": [
       "kong/kong/runloop/balancer/round_robin.lua",
       "luacheck/filter.lua",
-      "markview.nvim/lua/markview/links.lua",
       "org.nvim/lua/org/extensions/lsp/targets.lua",
       "pgmoon/pgmoon/arrays.lua"
     ]
@@ -390,10 +327,13 @@
     ]
   },
   {
-    "prototypes": ["main.5"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "prototypes": ["main"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "lean.nvim/lsp/leanls.lua"
+      "lift/lift/files/init.lua",
+      "luajson/lua/json/decode/util.lua",
+      "lunitx/lua/lunitx/atexit.lua",
+      "mobdebug/src/mobdebug.lua"
     ]
   },
   {
@@ -401,6 +341,16 @@
     "counts": {"signature":1,"instructions":4,"constants":0,"child_count":0},
     "samples": [
       "lua-language-server/script/core/completion/completion.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.9"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "lua-language-server/script/core/rename.lua",
+      "nvim-ufo/lua/ufo/utils.lua",
+      "org.nvim/lua/org/extensions/merge/init.lua",
+      "taskwarrior.nvim/lua/taskwarrior/notify.lua"
     ]
   },
   {
@@ -447,24 +397,10 @@
     ]
   },
   {
-    "prototypes": ["main.1.3.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "lua-websockets/src/websocket/server_ev.lua"
-    ]
-  },
-  {
     "prototypes": ["main.2.22"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "lunajson/src/lunajson/sax.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.37"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "luncheon/luncheon/http_message.lua"
     ]
   },
   {
@@ -537,13 +473,6 @@
     ]
   },
   {
-    "prototypes": ["main.26"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/agenda/search.lua"
-    ]
-  },
-  {
     "prototypes": ["main.20"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -597,13 +526,6 @@
     ]
   },
   {
-    "prototypes": ["main.30","main.66"],
-    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/date.lua"
-    ]
-  },
-  {
     "prototypes": ["main.19"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -614,8 +536,7 @@
     "prototypes": ["main.15"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "org.nvim/lua/org/export/ox/links.lua",
-      "org.nvim/lua/org/extensions/ql/query.lua"
+      "org.nvim/lua/org/export/ox/links.lua"
     ]
   },
   {
@@ -636,8 +557,7 @@
     "prototypes": ["main.8"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "org.nvim/lua/org/extensions/roam/buffer.lua",
-      "terminal/src/terminal/ui/panel/tab_strip.lua"
+      "org.nvim/lua/org/extensions/roam/buffer.lua"
     ]
   },
   {
@@ -645,6 +565,13 @@
     "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
     "samples": [
       "org.nvim/lua/org/extensions/transclusion/source.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.5.4"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "org.nvim/lua/org/fold/global.lua"
     ]
   },
   {
@@ -719,17 +646,6 @@
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "sqlite.lua/lua/sqlite/tbl.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.0"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "tcheck/tcheck.lua"
     ]
   },
   {

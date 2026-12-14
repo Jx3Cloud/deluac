@@ -260,6 +260,7 @@ impl Lift<'_> {
         }
       }
     }
+    self.fold_nested_exit_test(&mut body, exit);
     let scope = self.conditional_scope(&mut body, head, latch, exit);
     let preserve_jumps = self.optimization == OptimizationLevel::Roundtrip
       || scope.as_ref().is_some_and(|scope| scope.closes_after_test);
@@ -276,6 +277,42 @@ impl Lift<'_> {
         })
     };
     Some(while_loop(body, scope, entry_break))
+  }
+
+  // A disjunctive while header can contain a short-circuit value in
+  // the second term. Join the tests once every intervening instruction
+  // has been accounted for as an operand of the inner break.
+  fn fold_nested_exit_test(&self, body: &mut [Stmt], exit: usize) -> Option<()> {
+    let index = body.iter().position(|s| !matches!(s, Stmt::Set(..)))?;
+    let (guard, rest) = body[index..].split_first_mut()?;
+    let Stmt::If(first, yes, no) = guard else {
+      return None;
+    };
+    let [setup @ .., Stmt::If(last, stop, otherwise)] = yes.as_slice() else {
+      return None;
+    };
+    if setup.is_empty()
+      || !no.is_empty()
+      || !otherwise.is_empty()
+      || !matches!(stop.as_slice(), [Stmt::Break])
+    {
+      return None;
+    }
+    let start = first.last_test()? + 2;
+    let after = last.last_test()? + 2;
+    if self.target(start - 1) != Some(after) || self.target(after - 1) != Some(exit) {
+      return None;
+    }
+    let plan = self.choice_arm(start, exit);
+    let test = plan.fold_guard_setup(
+      setup,
+      last,
+      self.live_at(after) | plan.live,
+      crate::simplify::captures(rest),
+    )?;
+    *first = first.clone().and(test);
+    *yes = vec![Stmt::Break];
+    Some(())
   }
 
   fn lift_repeat_latch(&mut self, head: usize, latch: usize, depth: usize) -> Option<Stmt> {
@@ -583,6 +620,53 @@ impl Lift<'_> {
     })
   }
 
+  // The first test of a disjunction can jump directly to a terminal
+  // label while the second skips a separate goto. Keep the remaining
+  // statements outside the test so their locals extend to the label.
+  fn fold_iteration_guard(&self, body: &mut Vec<Stmt>, label: usize) -> Option<()> {
+    let index = body
+      .iter()
+      .rposition(|s| !matches!(s, Stmt::Close { .. }))?;
+    let Stmt::If(first, yes, no) = &mut body[index] else {
+      return None;
+    };
+    if !no.is_empty() || self.target(first.last_test()? + 1) != Some(label) {
+      return None;
+    }
+    let next = yes.iter().position(|s| !matches!(s, Stmt::Set(..)))?;
+    let Stmt::If(second, stop, otherwise) = &yes[next] else {
+      return None;
+    };
+    if !matches!(stop.as_slice(), [Stmt::Goto { label: at, .. }] if *at == label)
+      || !otherwise.is_empty()
+      || next + 1 == yes.len()
+    {
+      return None;
+    }
+    let start = first.last_test()? + 2;
+    let after = second.last_test()? + 3;
+    if self.plain_jump_target(after - 2) != Some(after)
+      || self.plain_jump_target(after - 1) != Some(label)
+    {
+      return None;
+    }
+    let plan = self.choice_arm(start, label);
+    let test = plan.fold_guard_setup(
+      &yes[..next],
+      second,
+      self.live_at(after) | plan.live,
+      crate::simplify::captures(&yes[next + 1..]),
+    )?;
+    *first = first.clone().map_expr(guards::invert_guard).or(test);
+    let tail = yes.split_off(next + 1);
+    let Some(Stmt::If(_, stop, _)) = yes.pop() else {
+      unreachable!()
+    };
+    *yes = stop;
+    body.splice(index + 1..index + 1, tail);
+    Some(())
+  }
+
   fn raise_iterator(&mut self, region: IteratorRegion, depth: usize) -> Option<Stmt> {
     let layout = self.f.compiler.loops;
     let (offset, input_count, count) = match region.kind {
@@ -683,6 +767,9 @@ impl Lift<'_> {
           | self.graph.captures_in(region.body));
     }
     captures.label = label;
+    if let Some(label) = label {
+      self.fold_iteration_guard(&mut body, label);
+    }
     // A jump from before a declaration can reach the same close
     // without creating a capture. Its apparent live-in use on the
     // next iteration cannot extend a body local across that close.

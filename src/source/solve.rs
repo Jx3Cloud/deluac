@@ -114,6 +114,7 @@ pub fn solve_roundtrip_with_encoding(
   search.run(initial.sites)?;
   search.try_assignment_windows(AssignmentWindowRecovery::StagedResults)?;
   search.try_assignment_windows(AssignmentWindowRecovery::Disabled)?;
+  search.try_lexical_goto_closes()?;
   Ok(search.result)
 }
 
@@ -208,7 +209,34 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
     self.result.attempts < COMPILATION_BUDGET
   }
 
+  // A goto can skip the CLOSE that marks a source scope. The actual
+  // open upvalue may outlive this boundary. Only keep this interpretation
+  // when the compiler reproduces every instruction and binding.
+  fn try_lexical_goto_closes(&mut self) -> Result<()> {
+    if self.can_compile()
+      && self.main.language.closing_variables
+      && !self.differences.is_empty()
+      && has_capture_scope(&self.root, "0", &self.differences)
+    {
+      let options = self.alternative_lift(|settings| settings.lexical_goto_closes = true);
+      let alternate = self.lift(&options);
+      let Rendered { source, .. } = render(self.original.layout, &alternate, &[], self.encoding)?;
+      self.try_source_if(source, HashSet::is_empty);
+    }
+    Ok(())
+  }
+
   fn try_source(&mut self, source: Vec<u8>, required: Option<&str>) -> bool {
+    self.try_source_if(source, |next| {
+      required.is_none_or(|prototype| !next.contains(prototype))
+    })
+  }
+
+  fn try_source_if(
+    &mut self,
+    source: Vec<u8>,
+    accept: impl FnOnce(&HashSet<String>) -> bool,
+  ) -> bool {
     if !self.can_compile() || source == self.result.source {
       return false;
     }
@@ -222,9 +250,7 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
       return false;
     }
     let next = differing_functions(&self.original.main, &compiled.main);
-    if next.len() >= self.differences.len()
-      || !next.is_subset(&self.differences)
-      || required.is_some_and(|prototype| next.contains(prototype))
+    if next.len() >= self.differences.len() || !next.is_subset(&self.differences) || !accept(&next)
     {
       return false;
     }

@@ -506,4 +506,201 @@ bind({2,3}, function(f) print(f()) end)"#,
   end
 end
 print(scan({2,3,4},function(a) return a%2==1 end))"#,
+  // Until sees the call's results before their slots become captured locals.
+  r#"local function lines(next_line,read,save)
+  repeat
+    local text,err,rest=next_line()
+    if text then print(text)
+    elseif err~="again" then print(err) return
+    else print(rest) return end
+  until text==""
+  print("done")
+  local text=read()
+  local a,b=read(text)
+  save(function() return a,b end)
+end
+lines(function() return "" end,function() return 3,4 end,function(f) print(f()) end)"#,
+  // Both arms introduce a call result before a group of captured declarations.
+  r#"local function build(x,find)
+  local a,b
+  if x then
+    local value=find(x)
+    if value then a=value end
+    b=x
+  else
+    local value=find(x)
+    if value then b=value end
+    a=x
+  end
+  local left,right
+  local function use() return left,right end
+  left,right=a,b
+  return use
+end
+print(build(1,tostring)())"#,
+  // A later call reuses the middle of a result group after two scalar declarations.
+  r#"local function unpack_values(read, obj)
+  do
+    local a,b,c,d=read()
+    if a then print(b,c,d) end
+  end
+  local flag=false
+  local name=obj.name
+  local x,y,z=read()
+  print(flag,name,x,y,z)
+end
+unpack_values(function() return 1,2,3,4 end,{name="n"})"#,
+  // A loop call reuses the upper slots of an earlier declaration.
+  r#"local function parse(s)
+  do
+    local a,b,c,d=s:find("(%a+)(%d)")
+    if a then print(b,c,d) end
+  end
+  local x,y
+  local i=1
+  while true do
+    local a,b,c,d=s:find("(%a+)(%d)",i)
+    if not a then break end
+    x,y=c,d
+    i=b+1
+  end
+  return x,y
+end
+print(parse("t3"))"#,
+  // A closure returned above a nil group preserves the unused slots too.
+  r#"local function build()
+  local m=1
+  print(m)
+  local a,b,c,d,e
+  return function(x) a=x b=a+1 d=b+1 e=d+1 return e end
+end
+print(build()(2))"#,
+  // A nil declaration above a comparison keeps the arithmetic operand bound.
+  r#"local function adjust(x,read)
+  local r=x+1
+  local n=x-1
+  if n<0 then n=0 end
+  local next_value
+  local v=read()
+  if v then next_value=v else return 0 end
+  return r+next_value
+end
+print(adjust(4,function()return 2 end))"#,
+  // The later closure keeps the guard's local below its own frame.
+  r#"local function show(s, save)
+  local i=1
+  while i<=#s do
+    local flag=s:match("^@",i)
+    i=i+(flag and 1 or 0)
+    local c=s:sub(i,i)
+    save(function() return c end)
+    i=i+1
+  end
+end
+show("@xy",function(f) print(f()) end)"#,
+  // A default operand belongs to the second term of a loop guard.
+  r#"local function drain(t, read)
+  while t.open or (t.index or 0)<#t do
+    local ok,err=read(t)
+    if not ok then return nil,err end
+  end
+  return 1
+end
+print(drain({4,6},function(t) t.index=(t.index or 0)+1 return true end))"#,
+  // Consecutive loops can each bind a single result in the same slot.
+  r#"local function repeat_steps(start, left, right)
+  local current=start
+  while true do
+    local x=left(current)
+    if not x then break end
+    current=x
+  end
+  while true do
+    local x=right(current)
+    if not x then break end
+    current=x
+  end
+  return current
+end
+print(repeat_steps(5,function(x) if x>2 then return x-1 end end,
+  function(x) if x<6 then return x+1 end end))"#,
+  // The intermediate result must occupy the same slot as the returned local.
+  r#"local function scale(n, factor)
+  local result
+  if n > 0 then
+    result = n + 1
+    result = factor * result
+  else
+    result = n * factor + 1
+  end
+  return result
+end
+print(scale(3, 5), scale(-2, 7))"#,
+  // A short-circuit assignment updates a local before a different fallback.
+  r#"local function read(records, key)
+  local map = records.aliases
+  map = map and map[key]
+  key = map or key
+  return records[key]
+end
+print(read({aliases={a="b"}, b=9}, "a"), read({a=7}, "a"))"#,
+  // The return frame starts one slot above the computed guard operand.
+  r#"local limit = 5
+local function latency(get, previous)
+  while true do
+    local n, kind, issue = get()
+    if n then return n end
+    if kind == "retry" then
+      if issue then return nil, issue end
+      local elapsed = get() - previous
+      if elapsed > limit then return nil, "over " .. limit end
+    else
+      break
+    end
+  end
+end
+local i = 0
+print(latency(function() i=i+1 if i==1 then return nil, "retry" end return 9 end, 2))"#,
+  // An inverted continuation after a multi-result read is a direct break test.
+  r#"local function consume(read)
+  local total, token, done = 0
+  while true do
+    token, done = read()
+    if done then break end
+    total = total + token
+  end
+  return total
+end
+local n = 3
+print(consume(function() n=n-1 return n, n==0 end))"#,
+  // An earlier record and a later closure both have coincident test exits.
+  r#"local function pair(get, set)
+  return {
+    read = not get and nil or function(k) return get(k) end,
+    write = not set and nil or function(k,v) return set(k,v) end,
+  }
+end
+local p = pair(tostring, function(k,v) return k+v end)
+print(p.read(3), p.write(4, 5))"#,
+  // Reusing a constant in a later field need not start a new statement.
+  r#"local function make(a,b)
+  if b == "" and not a then a = "" end
+  return { first = a or b, last = b == "" and nil or b }
+end
+print(make(nil,"").last == "", make(1,2).last)"#,
+  // A table created before a constructor retains its own allocation slot.
+  r#"local function assemble(...)
+  local items = { ... }
+  local box = { items = items or {} }
+  return box
+end
+print(assemble(4,5).items[2])"#,
+  // A receiver can be nil and still reserve its slot after the field store.
+  r#"local function declare()
+  local receiver
+  function receiver.test() end
+  local after = {}
+  return after
+end
+print((pcall(declare)))"#,
 ];

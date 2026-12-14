@@ -27,6 +27,7 @@ pub(crate) struct LiftOptions {
   pub terminal_assignments: bool,
   pub prefer_labels: bool,
   pub capture_scopes: bool,
+  pub lexical_goto_closes: bool,
   pub register_lifetimes: bool,
   pub assignment_windows: AssignmentWindowRecovery,
 }
@@ -137,6 +138,13 @@ impl<'a> Node<'a> {
     // generated cell introduces an earlier table read. If one is needed,
     // repeat lowering with those substitutions disabled.
     let recover = |lift: &mut Lift<'_>| {
+      if options.lexical_goto_closes && f.language.closing_variables && has_explicit_close {
+        lift.open_at.get_or_init(|| {
+          lift
+            .graph
+            .open_captures_with_jump_closes(|pc| lift.skipped_iteration_close(pc))
+        });
+      }
       let mut body = recover_function_body(lift, options.prefer_labels)?;
       let cells = layout.prepare_captures(lift, &mut body.statements, has_explicit_close);
       Some((body, cells))

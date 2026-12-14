@@ -203,6 +203,25 @@ impl Lift<'_> {
     self.target(pc).filter(|&head| head <= pc)
   }
 
+  // A forward goto can skip its own block's CLOSE and target a higher
+  // CLOSE at an iterator's terminal label. The open VM upvalue can then
+  // reach the next iteration. Try the lexical boundary only during a
+  // compiler-checked scope search, leaving the normal dataflow intact.
+  pub(super) fn skipped_iteration_close(&self, pc: usize) -> Option<usize> {
+    let label = self.plain_jump_target(pc)?;
+    if label <= pc + 1 || self.plain_jump_target(pc.checked_sub(1)?) != Some(pc + 1) {
+      return None;
+    }
+    let (Op::Close, inner, ..) = self.ins(pc + 1)? else {
+      return None;
+    };
+    let (Op::Close, outer, ..) = self.ins(label)? else {
+      return None;
+    };
+    (inner < outer && matches!(self.ins(label + 1), Some((Op::ForLoop | Op::TForLoop, ..))))
+      .then_some(inner)
+  }
+
   // Propagate each local capture from its CLOSURE until CLOSE or return.
   // A capture created later can already be open here on a loop back edge.
   pub(super) fn captured_at(&self, pc: usize) -> Registers {

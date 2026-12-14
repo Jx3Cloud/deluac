@@ -338,6 +338,7 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
 impl Lift<'_> {
   pub(in crate::ir) fn target_precedes_test(
     &self,
+    prefix: &[Stmt],
     setup: &Range<usize>,
     store: Store,
     pc: usize,
@@ -363,6 +364,14 @@ impl Lift<'_> {
       let table = receiver?;
       if (changed | self.captured_at(pc)).contains(table) {
         return None;
+      }
+      // A previous field's value may itself have branched. In this
+      // case NEWTABLE precedes the linear setup of the current test.
+      if matches!(prefix.last(), Some(Stmt::Set(to, _)) if matches!(to.as_slice(),
+        [Expr::Field(receiver, _)] if matches!(receiver.as_ref(), Expr::Reg(slot) if *slot == table)))
+        && remaining_record_fields(prefix, table).is_some_and(|count| count > 0)
+      {
+        return Some(());
       }
       let producer = setup.clone().rev().find(|&at| {
         self

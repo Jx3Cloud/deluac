@@ -2128,6 +2128,9 @@ impl<'selection> Render<'selection> {
               level + 1,
             )?
           }
+          loops::ExitTest::ContinueWhen(Expr::Unary(UnaryOp::Not, stop)) => {
+            self.condition(stop, n, s, id, level + 1)?
+          }
           loops::ExitTest::ContinueWhen(condition) => {
             let condition = self.condition(condition, n, s, id, level + 1)?;
             format!("not ({condition})")

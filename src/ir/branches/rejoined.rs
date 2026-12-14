@@ -97,7 +97,7 @@ impl Plan<&Lift<'_>> for PlanRejoinedWrite<'_> {
         & !(lift.live_at(first.end) | lift.captured_at(start));
       let consumer = if address != Registers::EMPTY
         || lift
-          .target_precedes_test(&tested, store, start, changed)
+          .target_precedes_test(prefix, &tested, store, start, changed)
           .is_some()
       {
         first.end
@@ -115,7 +115,7 @@ impl Plan<&Lift<'_>> for PlanRejoinedWrite<'_> {
       };
       (Value::Direct(store), first.end, consumer)
     } else {
-      let mut operand = StagedOperand::begin(lift, setup.end, prepared, first, end)?;
+      let mut operand = StagedOperand::begin(lift, prefix, setup.end, prepared, first, end)?;
       let consumer = operand.follow(lift, end, &tested)?;
       (Value::Staged(operand.result), operand.end, consumer)
     };
@@ -128,7 +128,8 @@ impl Plan<&Lift<'_>> for PlanRejoinedWrite<'_> {
 
 // Track the result independently of the other operands in the frame.
 // A constructor can keep writing fields without replacing its register.
-struct StagedOperand {
+struct StagedOperand<'a> {
+  prefix: &'a [Stmt],
   result: usize,
   end: usize,
   constructor: bool,
@@ -136,9 +137,10 @@ struct StagedOperand {
   changed: Registers,
 }
 
-impl StagedOperand {
+impl<'a> StagedOperand<'a> {
   fn begin(
     lift: &Lift<'_>,
+    prefix: &'a [Stmt],
     test: usize,
     prepared: Registers,
     first: BlockInstruction<'_>,
@@ -155,6 +157,7 @@ impl StagedOperand {
       _ => (first.value_destination()?, first.end),
     };
     Some(Self {
+      prefix,
       result,
       end: continuation,
       constructor: matches!(first.operation, Operation::NewTable { .. }),
@@ -196,7 +199,7 @@ impl StagedOperand {
         let step = step.ok()?;
         if let Operation::Store(store) = step.operation {
           if lift
-            .target_precedes_test(tested, store, step.pc, changed)
+            .target_precedes_test(self.prefix, tested, store, step.pc, changed)
             .is_some()
           {
             return Some(stores.end);
@@ -316,7 +319,7 @@ impl StagedOperand {
     }
     let first = match step.operation {
       Operation::Store(store) if staged_store(step.operation)?.source == result => {
-        return lift.target_precedes_test(tested, store, step.pc, self.changed);
+        return lift.target_precedes_test(self.prefix, tested, store, step.pc, self.changed);
       }
       Operation::Return(values) => values.first,
       Operation::Call { callee, .. } | Operation::TailCall { callee, .. } => callee,

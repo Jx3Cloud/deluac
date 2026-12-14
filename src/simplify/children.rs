@@ -41,6 +41,39 @@ pub(super) fn simplify_children(
       continue;
     }
     let across = through(s, live, on_break);
+    // A nil declaration before a branch can be assigned several times
+    // in one arm. Combining those writes would put its intermediate
+    // result above the locals instead of in the declared slot.
+    let declared_outputs = if keep_unused_initializers && matches!(s, Stmt::If(..)) {
+      // Lua 5.1 can omit a leading LOADNIL. Both arms must be
+      // present here, since a one-sided test can be the short-circuit
+      // evaluation of the return operand itself.
+      let returned = match (&*s, rest.first()) {
+        (Stmt::If(test, yes, no), Some(Stmt::Return { values, .. }))
+          if !yes.is_empty() && !no.is_empty() && test.setup().is_some_and(|r| r.start == 0) =>
+        {
+          match values.as_slice() {
+            [RetainedLocal(slot)] => bit(*slot),
+            _ => Live::EMPTY,
+          }
+        }
+        _ => Live::EMPTY,
+      };
+      preceding
+        .iter()
+        .rev()
+        .take_while(|stmt| matches!(stmt, Stmt::Set(..)))
+        .filter_map(|stmt| match stmt {
+          Stmt::Set(_, values) if matches!(values.as_slice(), [Nil | RetainedInitializer(_)]) => {
+            stmt.local_initializer()
+          }
+          _ => None,
+        })
+        .fold(returned, |a, b| a | b)
+        & live
+    } else {
+      Live::EMPTY
+    };
     let preceding = match s {
       Stmt::If(..) => preceding.last(),
       _ => None,
@@ -85,7 +118,7 @@ pub(super) fn simplify_children(
         branch_inputs,
         ..*settings
       };
-      simplify(arm, live, on_break, pins, &inner);
+      simplify(arm, live, on_break, pins | declared_outputs, &inner);
     };
     match s {
       Stmt::If(test, a, b) => {
@@ -119,11 +152,21 @@ pub(super) fn simplify_children(
       Stmt::Locals(_, _, LocalScopeEnd::BeforeReuse) => {}
       Stmt::Locals(slots, b, ..) => {
         let captured = captures(b);
+        // A call already identified as a declaration must keep its slot
+        // when a following choice is inlined into a larger expression.
+        let declared = if keep_unused_initializers {
+          b.first()
+            .and_then(Stmt::call_initializer)
+            .unwrap_or(Live::EMPTY)
+            & *slots
+        } else {
+          Live::EMPTY
+        };
         simplify_capture_scope(
           b,
           live & !*slots,
           on_break,
-          pins | captured,
+          pins | captured | declared,
           captured & *slots & !pins,
           *slots,
           settings,

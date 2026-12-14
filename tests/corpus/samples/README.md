@@ -19,12 +19,12 @@ The common set compares the same inputs across all six compilers.
 
 | Compiler | All accepted sources | Common set | Baseline |
 | --- | ---: | ---: | --- |
-| Lua 5.1.2 | `10216(+13)/10325` | `10114(+13)/10221` | [5.1.2](known-differences-5.1.2.json) |
-| Lua 5.1.5 | `10220(+13)/10325` | `10117(+13)/10221` | [5.1.5](known-differences.json) |
-| Lua 5.2.4 | `10398(+12)/10525` | `10125(+9)/10221` | [5.2.4](known-differences-5.2.4.json) |
-| Lua 5.3.6 | `10447(+12)/10576` | `10127(+9)/10221` | [5.3.6](known-differences-5.3.6.json) |
-| Lua 5.4.9 | `10458(+5)/10592` | `10128(+5)/10221` | [5.4.9](known-differences-5.4.9.json) |
-| Lua 5.5.1 | `10341(+11)/10484` | `10108(+7)/10221` | [5.5.1](known-differences-5.5.1.json) |
+| Lua 5.1.2 | `10238(+12)/10325` | `10136(+12)/10221` | [5.1.2](known-differences-5.1.2.json) |
+| Lua 5.1.5 | `10242(+12)/10325` | `10139(+12)/10221` | [5.1.5](known-differences.json) |
+| Lua 5.2.4 | `10425(+11)/10525` | `10150(+8)/10221` | [5.2.4](known-differences-5.2.4.json) |
+| Lua 5.3.6 | `10475(+11)/10576` | `10152(+8)/10221` | [5.3.6](known-differences-5.3.6.json) |
+| Lua 5.4.9 | `10480(+5)/10592` | `10147(+4)/10221` | [5.4.9](known-differences-5.4.9.json) |
+| Lua 5.5.1 | `10361(+10)/10484` | `10126(+6)/10221` | [5.5.1](known-differences-5.5.1.json) |
 
 Exact matches require identical function signatures, instructions, constants, child prototypes
 and upvalue bindings from Lua 5.2 onward. Lua 5.4 and 5.5 also store capture kinds. The comparison

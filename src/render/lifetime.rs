@@ -183,9 +183,15 @@ fn select_exits<'a>(
       let available = bound & !outer & stack;
       let next = steps.get(end + 1).and_then(|step| step.statement);
       let Allocation {
-        candidates,
-        confirmed,
+        mut candidates,
+        mut confirmed,
       } = Allocation::at(anchor, next, n, available, choose.is_some());
+      if confirmed.is_none() && available != Registers::EMPTY {
+        if let Some(base) = replaced_result_group(&steps[last_end..end], &steps[end..], available) {
+          confirmed = Some(base);
+          candidates |= slot(base);
+        }
+      }
       for base in candidates.iter() {
         let released = bound & !Registers::below(base);
         if released & outer != Registers::EMPTY {
@@ -1048,6 +1054,58 @@ fn plan_rebindings(
     released &= !used;
   }
   Some(placements)
+}
+
+// A call declares all its results together. If a sequence of new
+// locals is followed by a call allocating in the middle of an old
+// result group, the entire old group must have left scope first.
+fn replaced_result_group(
+  prior: &[Step<'_>],
+  following: &[Step<'_>],
+  available: Registers,
+) -> Option<usize> {
+  let first = following
+    .first()?
+    .statement?
+    .local_initializer()?
+    .iter()
+    .next()?;
+  if !available.contains(first) || !available.contains(first + 1) {
+    return None;
+  }
+  let mut base = first;
+  for step in following {
+    let s = step.statement?;
+    if base > first {
+      let initial = match s {
+        Stmt::While(setup, _, body, _) if setup.is_empty() => match body.first()? {
+          Stmt::Locals(_, inner, _) => inner.first()?,
+          stmt => stmt,
+        },
+        _ => s,
+      };
+      if let Some(next) = initial.call_initializer() {
+        if next.iter().next() != Some(base) {
+          return None;
+        }
+        let group = prior.iter().rev().find(|s| s.bindings.contains(first))?;
+        let results = group.statement?.call_initializer()?;
+        return (results.iter().next() == Some(first)
+          && results.contains(base)
+          && group.bindings == results)
+          .then_some(first);
+      }
+    }
+    let slots = s.local_initializer()?;
+    if slots != range(base, base + slots.count()) {
+      return None;
+    }
+    base += slots.count();
+    if !available.contains(base) {
+      break;
+    }
+  }
+  None
 }
 
 fn scope_start(body: &[Step<'_>], released: Registers) -> Option<usize> {
