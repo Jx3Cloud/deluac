@@ -191,7 +191,7 @@ impl<'a> NormalizedPrototype<'a> {
     if compiler.computed_upvalue_keys {
       let incoming =
         usize::from(signature.parameters) + usize::from(signature.varargs.has_vararg_slot());
-      super::indexing::fold_indexed_upvalues(&mut code, &mut starts, incoming)?;
+      super::temporaries::fold_temporary_slots(&mut code, &mut starts, incoming)?;
     }
     let remap = |offset: u64| {
       starts

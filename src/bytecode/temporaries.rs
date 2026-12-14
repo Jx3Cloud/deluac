@@ -1,4 +1,4 @@
-//! Recover the shared upvalue access operation from split table lookups.
+//! Collapse short-lived operand slots when the result has a distinct destination.
 use super::normalize::patch_jump;
 use super::{fields, jump_target, Exit, InstructionGraph, NormalizedCode, Op, Operation, Word};
 use crate::registers::Registers;
@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 // A relocatable key can instead occupy the higher register, leaving a hole
 // for the table. Recover the single lookup without changing the order in
 // which expressions are evaluated. Never discard a live or captured slot.
-pub(super) fn fold_indexed_upvalues(
+pub(super) fn fold_temporary_slots(
   code: &mut NormalizedCode<'_>,
   starts: &mut [Option<usize>],
   incoming: usize,
@@ -21,6 +21,7 @@ pub(super) fn fold_indexed_upvalues(
       let (op, first, _, _, _) = fields(pair[0]);
       let (next, dst, table, key, _) = fields(pair[1]);
       match next {
+        Op::Move if op == Op::Concat && table == first && dst < first => Some((pc, first)),
         Op::GetTable
           if op == Op::GetUpval && table == first && key < 256 && table.abs_diff(key) == 1 =>
         {
@@ -66,7 +67,12 @@ pub(super) fn fold_indexed_upvalues(
     }
     let (op, _, b, c, _) = fields(code[pc]);
     let (next, dst, table, key, _) = fields(code[pc + 1]);
-    if next == Op::GetTable {
+    if next == Op::Move {
+      // CONCAT overwrites its first operand in Lua 5.4 and later.
+      // A copy out of the dead operand frame is the destination of
+      // that same expression, even at the end of a logical choice.
+      rewrites.push((pc, None, Word::abc(Op::Concat, dst, b, c)));
+    } else if next == Op::GetTable {
       rewrites.push((pc, None, Word::abc(Op::GetTabUp, dst, b, key)));
     } else {
       rewrites.push((

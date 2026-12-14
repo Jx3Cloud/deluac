@@ -5,12 +5,12 @@ use std::ops::Range;
 
 mod block;
 mod effects;
-mod indexing;
 mod lower_modern;
 mod modern;
 mod normalize;
 mod opcode;
 mod prototype;
+mod temporaries;
 pub(crate) use block::{
   Arity, BlockInstruction, Capture, ClosureBindings, Comparison, Exit, ListBatch, Operation,
   RegisterCopy, RegisterValue, Store, Test, TestSet, Unary, Values,

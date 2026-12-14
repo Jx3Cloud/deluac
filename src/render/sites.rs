@@ -122,6 +122,7 @@ fn index_block(
       | Stmt::Call { .. }
       | Stmt::Return { .. }
       | Stmt::Break
+      | Stmt::Label(_)
       | Stmt::Goto { .. }
       | Stmt::Empty
       | Stmt::Close { .. }

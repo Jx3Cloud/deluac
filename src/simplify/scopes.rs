@@ -789,7 +789,7 @@ pub(super) fn preserves_declaration_frame(
       // a nested capture. That edge never reaches the later declaration.
       *slots & locals == Live::EMPTY && (*base >= end || matches!(kind, CloseKind::Break(_)))
     }
-    Stmt::Break | Stmt::Goto { .. } | Stmt::Empty => true,
+    Stmt::Break | Stmt::Label(_) | Stmt::Goto { .. } | Stmt::Empty => true,
   }
 }
 

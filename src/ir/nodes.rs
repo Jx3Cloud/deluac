@@ -156,6 +156,7 @@ pub(crate) enum Stmt {
     values: Vec<Expr>,
   },
   Break,
+  Label(usize),
   // A jump to the terminal label of an enclosing iteration. Carry the
   // successor's live registers across the statements skipped by the jump.
   Goto {
@@ -289,7 +290,7 @@ impl Stmt {
       Stmt::Set(l, r) => all(l) | all(r),
       Stmt::Call { expression, .. } => expression.reads(),
       Stmt::Return { values: v, .. } => all(v),
-      Stmt::Break | Stmt::Goto { .. } | Stmt::Empty => Registers::EMPTY,
+      Stmt::Break | Stmt::Label(_) | Stmt::Goto { .. } | Stmt::Empty => Registers::EMPTY,
       Stmt::Close { slots, .. } => *slots,
       Stmt::Locals(slots, b, ..) => block(b) & !*slots,
       Stmt::List(i, _, v) => slot(*i) | all(v),

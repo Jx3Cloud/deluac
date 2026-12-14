@@ -91,7 +91,7 @@ impl LiftedTest {
 }
 
 impl Lift<'_> {
-  fn iteration_jump(&self, pc: usize) -> Option<Stmt> {
+  fn iteration_jump(&self, pc: usize, loop_exit: Option<usize>) -> Option<Stmt> {
     if self.iteration_labels.is_empty() {
       return None;
     }
@@ -101,12 +101,21 @@ impl Lift<'_> {
       .iter()
       .rev()
       .find(|(at, _)| *at == target)?;
-    if self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
-      || (pc > 0
-        && (matches!(self.ins(pc - 1), Some((Op::Close, ..)))
-          || (!self.f.code[pc - 1].op.is_test()
-            && matches!(self.ins(target), Some((Op::Close, ..))))))
-    {
+    if loop_exit.is_some_and(|exit| self.exit_targets(exit).contains(&target)) {
+      return None;
+    }
+    let marked = self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose;
+    let closes = pc > 0
+      && matches!(self.ins(pc - 1), Some((Op::Close, ..)))
+      && !(pc >= 3 && self.f.code[pc - 3].op == Op::TForLoop);
+    let separate = self.f.compiler.breaks == BreakMode::DirectBranch
+      && pc > 0
+      && !self.f.code[pc - 1].op.is_test()
+      && (matches!(self.ins(target), Some((Op::Close, ..)))
+        || self
+          .plain_jump_target(pc - 1)
+          .is_some_and(|to| to == pc + 1 || to == pc + 2));
+    if marked || closes || separate {
       return Some(Stmt::Goto { label, live });
     }
     None
@@ -120,7 +129,7 @@ impl Lift<'_> {
     offsets: &mut BTreeMap<usize, usize>,
   ) -> Option<JumpStep> {
     let pc = instruction.pc;
-    if let Some(statement) = self.iteration_jump(pc) {
+    if let Some(statement) = self.iteration_jump(pc, bounds.loop_exit) {
       return Some(JumpStep::Goto(statement));
     }
     let jump = instruction.exit.jump()?;
@@ -544,8 +553,8 @@ impl Lift<'_> {
     if jump <= end
       && (jump == fall + 1 || jump == fall + 2 && matches!(self.ins(fall), Some((Op::Close, ..))))
     {
-      if let Some(skip) = self.iteration_jump(jump - 1) {
-        return Some(BranchStep::plain(
+      if let Some(skip) = self.iteration_jump(jump - 1, bounds.loop_exit) {
+        return Some(BranchStep::scoped(
           jump,
           Stmt::If(test.predicate, vec![skip], Vec::new()),
         ));
@@ -850,6 +859,37 @@ impl Lift<'_> {
     {
       self.graph_budget = budget;
     }
+    // A goto ending the taken arm is a statement in that arm, not
+    // the skip over an else. Keep its explicit transfer even when
+    // control-flow analysis would duplicate the following statements.
+    if test.jump > fall + 1
+      && test.raw_jump == test.jump
+      && test.jump <= end
+      && self.f.code[test.jump - 1].jump_kind == crate::bytecode::JumpKind::ReservedClose
+      && self
+        .iteration_jump(test.jump - 1, bounds.loop_exit)
+        .is_some()
+      && self.plain_jump_target(test.jump - 1) != loop_exit
+      && !self.has_external_entry(fall, test.jump)
+    {
+      let budget = self.graph_budget;
+      if let Some(arm) = LowerRegion
+        .apply(RegionInput {
+          lift: self,
+          start: fall,
+          end: test.jump,
+          depth,
+          loop_exit,
+        })
+        .filter(|arm| arm.continuation == test.jump)
+      {
+        return Some(BranchStep::scoped(
+          test.jump,
+          Stmt::If(test.predicate, arm.statements, Vec::new()),
+        ));
+      }
+      self.graph_budget = budget;
+    }
     let allow_shared = self.graph_budget.is_some();
     if test.raw_jump == test.jump {
       if let Some(region) = self.analyze_branch(test.first..=test.last, bounds) {
@@ -887,7 +927,7 @@ impl Lift<'_> {
 
   fn lift_lexical_branch(
     &mut self,
-    test: LiftedTest,
+    mut test: LiftedTest,
     bounds: &RegionBounds,
     body: &mut Vec<Stmt>,
     offsets: &mut BTreeMap<usize, usize>,
@@ -898,13 +938,14 @@ impl Lift<'_> {
       bounds.depth + 1,
       bounds.loop_exit,
     );
-    let arm_jump =
-      if dest > fall && self.ins(dest - 1)?.0 == Op::Jmp && self.iteration_jump(dest - 1).is_none()
-      {
-        Some(bounds.target(self.target(dest - 1)?))
-      } else {
-        None
-      };
+    let arm_jump = if dest > fall
+      && self.ins(dest - 1)?.0 == Op::Jmp
+      && self.iteration_jump(dest - 1, bounds.loop_exit).is_none()
+    {
+      Some(bounds.target(self.target(dest - 1)?))
+    } else {
+      None
+    };
     let mut continuation = dest;
     let statement = match arm_jump {
       Some(head) if head <= test.last => {
@@ -949,6 +990,9 @@ impl Lift<'_> {
       }
       Some(exit) if exit > dest && exit <= bounds.end && Some(exit) != loop_exit => {
         continuation = exit;
+        if self.f.code[dest - 1].jump_kind == crate::bytecode::JumpKind::ReservedClose {
+          test.predicate.mark_explicit_skip(dest - 1);
+        }
         let (yes, no) = self.else_arms(fall, dest, exit, depth, loop_exit)?;
         Stmt::If(test.predicate, yes, no)
       }
@@ -979,7 +1023,9 @@ impl Lift<'_> {
     if let Some(BranchElse::Lexical(otherwise)) = &branch.else_arm {
       if branch.on_jump_copy.is_none()
         && otherwise.start == branch.then_arm.end + 1
-        && self.iteration_jump(branch.then_arm.end).is_some()
+        && self
+          .iteration_jump(branch.then_arm.end, bounds.loop_exit)
+          .is_some()
       {
         branch.then_arm.end = otherwise.start;
         branch.continuation = otherwise.start;
@@ -1112,10 +1158,24 @@ impl Transform<BranchInput<'_, '_>> for LiftBranchRegion {
       region,
       depth,
       loop_exit,
-      condition,
+      mut condition,
       retain_copy_source,
     } = input;
     let then_end = empty_else_jump_start(lift, &region).unwrap_or(region.then_arm.end);
+    // A lexical else normally starts after an ordinary jump. A
+    // reserved close proves that the source had an explicit transfer
+    // past the following statements instead.
+    if lift.optimization == OptimizationLevel::Roundtrip
+      && region.on_jump_copy.is_none()
+      && matches!(region.else_arm, Some(BranchElse::Lexical(_)))
+      && lift
+        .f
+        .code
+        .get(then_end)
+        .is_some_and(|word| word.jump_kind == crate::bytecode::JumpKind::ReservedClose)
+    {
+      condition.mark_explicit_skip(then_end);
+    }
     let then_arm = lift.region(region.then_arm.start, then_end, depth, loop_exit)?;
     // Only a shared edge proves that the fallback is one expression.
     // A lexical else can contain a separately compiled copy of it.

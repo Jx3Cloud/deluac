@@ -149,7 +149,6 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "fakeredis/fakeredis.lua",
-      "java-tools.nvim/lua/java-tools/java/scanner/tokens.lua",
       "loopparsing/lua/loop/compiler/Arguments.lua"
     ]
   },
@@ -924,6 +923,10 @@
   {
     "prototypes": ["main.27"],
     "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
+    "solved": {
+      "prototypes": [],
+      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
+    },
     "samples": [
       "wjson/src/wjson.lua"
     ]

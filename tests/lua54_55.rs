@@ -339,6 +339,123 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
   (
+    r##"local function named(x)
+  if "string" == type(x) or "number" == type(x) then return x end
+end
+print(named(42), named(false), named("ok"))"##,
+    true,
+  ),
+  (
+    r##"local function choose(input, default)
+  local result
+  for i = 1, #input do
+    if input[i] then
+      result = input[i] or default
+      break
+    end
+  end
+  return result
+end
+print(choose({false, 3}, 5))"##,
+    true,
+  ),
+  (
+    r##"local function format(x, suffix)
+  x = x and suffix or "[" .. suffix .. "]"
+  return x
+end
+print(format("a", "b"), format(nil, "b"))"##,
+    true,
+  ),
+  (
+    r##"local t = {}
+for _, n in ipairs({1, 2, 3}) do
+  if n == 2 then goto next_item end
+  local value = n * 2
+  t[n] = function() return n, value end
+  ::next_item::
+end
+print(t[1](), t[2], t[3]())"##,
+    true,
+  ),
+  (
+    r##"local function collect(n)
+  local out = {}
+  while n > 0 do
+    n = n - 1
+    if n % 2 == 0 then goto next_item end
+    local s = tostring(n)
+    out[#out + 1] = s
+    ::next_item::
+  end
+  return table.concat(out)
+end
+print(collect(5))"##,
+    true,
+  ),
+  (
+    r##"local function scan(items)
+  for i = 1, #items do
+    local v = items[i]
+    if v == 0 or v == 1 then
+      break
+    elseif v < 0 then
+      print("negative")
+    else
+      print(v)
+    end
+  end
+end
+scan({4, -2, 1, 7})"##,
+    true,
+  ),
+  (
+    r##"local function join(start, stop)
+  if start == stop then
+    print("same")
+    goto done
+  end
+  do
+    local width = stop - start
+    print(width)
+  end
+  ::done::
+  print("done")
+end
+join(2, 2)
+join(1, 3)"##,
+    true,
+  ),
+  (
+    r##"local function count(n)
+  while n > 0 do
+    n = n - 1
+    if n > 2 then
+      while n > 1 do
+        n = n - 2
+        if n < 4 then break end
+      end
+    else
+      print(n)
+    end
+  end
+end
+count(11)"##,
+    true,
+  ),
+  (
+    r##"local handlers = {}
+for _, n in ipairs({1, 2, 3}) do
+  repeat
+    if n == 2 then break end
+    local x = n * 3
+    handlers[n] = function() return n, x end
+  until true
+end
+print(handlers[1](), handlers[2], handlers[3]())"##,
+    true,
+  ),
+  (
     r#"local function open(tag)
   return setmetatable({tag=tag}, {__close=function(self, err)
     print(self.tag, err or "ok")

@@ -67,7 +67,9 @@ impl Transform<LoopEntryInput<'_, '_>> for LiftLoopEntry {
       if let Some(latch) = latch.filter(|&latch| latch < end && lift.is_jump(latch)) {
         let continuation = latch + 1;
         if lift.unconditional_back_edge(latch) == Some(head) {
-          let statement = lift.lift_while_latch(head, latch, depth)?;
+          let statement = lift.with_while_label(head, latch, |lift| {
+            lift.lift_while_latch(head, latch, depth)
+          })?;
           return Some(LoopEntry::Lifted {
             statement,
             continuation,
@@ -97,7 +99,9 @@ impl Transform<(&mut Lift<'_>, LoopRegion, usize)> for LiftLoopRegion {
     lift.try_lift_loop(|lift| match region {
       LoopRegion::Iterator(region) => lift.raise_iterator(region, depth),
       LoopRegion::Repeat(region) => lift.raise_repeat(region, depth),
-      LoopRegion::While(region) => lift.raise_while(region, depth),
+      LoopRegion::While(region) => lift.with_while_label(region.entry, region.latch, |lift| {
+        lift.raise_while(region, depth)
+      }),
     })
   }
 }
@@ -184,6 +188,37 @@ impl Lift<'_> {
     *inputs = vec![Expr::Spread(Box::new(value.clone()))];
     setup.pop();
     Some(())
+  }
+
+  // A goto to a terminal label in a while body has been threaded
+  // through the latch to the next condition. A reserved close identifies
+  // this transfer independently of ordinary branches with the same target.
+  fn with_while_label(
+    &mut self,
+    head: usize,
+    latch: usize,
+    lift: impl FnOnce(&mut Self) -> Option<Stmt>,
+  ) -> Option<Stmt> {
+    let label = self.optimization == OptimizationLevel::Roundtrip
+      && self.f.language.closing_variables
+      && (head..latch).any(|pc| {
+        self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+          && self.plain_jump_target(pc) == Some(head)
+      });
+    if !label {
+      return lift(self);
+    }
+    self
+      .iteration_labels
+      .push((head, self.live_at(head) & !self.hidden_slots));
+    let result = lift(self);
+    self.iteration_labels.pop();
+    let mut statement = result?;
+    let Stmt::While(_, _, body, _) = &mut statement else {
+      return None;
+    };
+    body.push(Stmt::Label(head));
+    Some(statement)
   }
 
   fn lift_while_latch(&mut self, head: usize, latch: usize, depth: usize) -> Option<Stmt> {
@@ -326,7 +361,11 @@ impl Lift<'_> {
       return Some(repeat);
     }
     if let Some(latch) = self.retained_while_latch(entry, end) {
-      if let Some(stmt) = self.try_lift_loop(|lift| lift.lift_while_latch(entry, latch, depth)) {
+      if let Some(stmt) = self.try_lift_loop(|lift| {
+        lift.with_while_label(entry, latch, |lift| {
+          lift.lift_while_latch(entry, latch, depth)
+        })
+      }) {
         return Some((stmt, latch + 1));
       }
     }
@@ -447,14 +486,30 @@ impl Lift<'_> {
     let end = region.body.end;
     region.body.clone().find_map(|pc| {
       let target = self.plain_jump_target(pc)?;
-      let before_close = target + 1 == end && matches!(self.ins(target), Some((Op::Close, ..)));
-      if target != end && !before_close {
+      // Locals in the body and the iterator variables can each
+      // require a close at the terminal label.
+      if target > end || target <= pc || !(target..end).all(|at| self.f.code[at].op == Op::Close) {
         return None;
+      }
+      // A captured repeat-until-true nested inside the loop has an
+      // unreachable latch. Its breaks are not iterator transfers.
+      if let Some(head) = target
+        .checked_sub(1)
+        .and_then(|pc| self.unconditional_back_edge(pc))
+      {
+        if head >= region.body.start && self.literal_repeat_latch(head, target) == Some(target - 1)
+        {
+          return None;
+        }
       }
       // A jump over this jump distinguishes a conditional goto from
       // a branch that merely finishes at the loop's lexical close.
-      let separate =
-        before_close && pc > region.body.start && self.plain_jump_target(pc - 1) == Some(pc + 1);
+      let separate = self.f.compiler.breaks == crate::dialect::BreakMode::DirectBranch
+        && pc > region.body.start
+        && !matches!(self.ins(pc + 1), Some((Op::LoadBool, _, _, 1, _)))
+        && self.plain_jump_target(pc - 1).is_some_and(|to| {
+          to == pc + 1 || to == pc + 2 && self.plain_jump_target(pc + 1).is_some()
+        });
       (self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose || separate)
         .then_some(target)
     })
@@ -476,27 +531,45 @@ impl Lift<'_> {
     // outer frame even when the proposed loop fails to lift.
     let outer = self.hidden_slots;
     self.hidden_slots |= range(region.base, first);
-    let label = self.iteration_label(&region);
+    let mut label = self.iteration_label(&region);
     if let Some(at) = label {
       self
         .iteration_labels
-        .push((at, self.live_at(at) & Registers::below(region.base)));
+        // The next iterator step reads every enclosing control frame.
+        // Those hidden slots are never source-level locals.
+        .push((
+          at,
+          self.live_at(at) & Registers::below(region.base) & !self.hidden_slots,
+        ));
     }
-    let body = self
-      .iteration_with_continue(&region, first + count, depth)
-      .or_else(|| self.closed_iterator_body(&region, first + count, depth))
-      .or_else(|| {
-        self.region(
+    let mut body = self.try_lift_loop(|lift| {
+      lift
+        .iteration_with_continue(&region, first + count, depth)
+        .or_else(|| lift.closed_iterator_body(&region, first + count, depth))
+        .or_else(|| {
+          lift.region(
+            region.body.start,
+            region.body.end,
+            depth,
+            Some(region.continuation),
+          )
+        })
+    });
+    if label.is_some() {
+      self.iteration_labels.pop();
+      // Without a reserved close, an empty elseif can have the same
+      // pair of jumps. Retry as a normal branch if the label cannot lift.
+      if body.is_none() && self.f.compiler.breaks == crate::dialect::BreakMode::DirectBranch {
+        label = None;
+        body = self.region(
           region.body.start,
           region.body.end,
           depth,
           Some(region.continuation),
-        )
-      });
-    self.hidden_slots = outer;
-    if label.is_some() {
-      self.iteration_labels.pop();
+        );
+      }
     }
+    self.hidden_slots = outer;
     let mut body = body?;
     if self.optimization == OptimizationLevel::Roundtrip {
       if let Some(reserved) =

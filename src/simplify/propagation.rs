@@ -35,6 +35,7 @@ pub(super) fn operands(s: &mut Stmt, mut visit: impl FnMut(&mut Expr)) {
     }
     // Moving a definition into a repeated condition changes its frequency.
     Stmt::Break
+    | Stmt::Label(_)
     | Stmt::Goto { .. }
     | Stmt::Empty
     | Stmt::Close { .. }

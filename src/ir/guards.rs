@@ -224,7 +224,15 @@ impl Lift<'_> {
       return None;
     }
     let mut arms = Vec::with_capacity(clauses.len());
-    for (cond, begin, stop) in clauses {
+    for (mut cond, begin, stop) in clauses {
+      if self
+        .f
+        .code
+        .get(stop)
+        .is_some_and(|w| w.jump_kind == crate::bytecode::JumpKind::ReservedClose)
+      {
+        cond.mark_explicit_skip(stop);
+      }
       arms.push((cond, self.region(begin, stop, depth + 1, loop_exit)?));
     }
     Some((
@@ -1503,6 +1511,18 @@ impl Lift<'_> {
               if dst == r && key > 256 + k
                 && self.first_constant_references().get(key - 256) == Some(&(pc - 1))));
         let (operator, left, right) = match operator {
+          // EQK always places its constant on the right. When the
+          // literal was interned before a key used to evaluate the other
+          // operand, it must be written on the left to keep that order.
+          Comparison::Equal
+            if !self.f.compiler.ordered_rk
+              && matches!(right, Operand::Constant(k)
+              if self.first_constant_references().get(k) == Some(&pc)
+                && self.first_constant_references().get(k + 1).is_some_and(|&at| at < pc)
+                && self.f.constants[k].as_string().is_some()) =>
+          {
+            ("==", right, left)
+          }
           Comparison::Less if !literal_first && left.encoded() > right.encoded() => {
             (">", right, left)
           }

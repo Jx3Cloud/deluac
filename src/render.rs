@@ -904,6 +904,16 @@ impl<'selection> Render<'selection> {
     label: Option<usize>,
   ) -> Result<()> {
     if let Some(label) = label {
+      // The label can precede separate closes for a captured body local
+      // and the loop variables. Keep the local inside the loop body up to
+      // the label when no explicit cell update is needed.
+      let mut body = body;
+      while let Some((Stmt::Close { pc, slots, .. }, rest)) = body.split_last() {
+        if *pc < label || *slots != Registers::EMPTY {
+          break;
+        }
+        body = rest;
+      }
       // A branch normally flattens trailing local scopes. Keep a
       // terminal return inside its own block when a label follows.
       let mut last = body.last();
@@ -1314,6 +1324,13 @@ impl<'selection> Render<'selection> {
     level: usize,
   ) -> Result<()> {
     use conditional::Plan;
+    let (arms, tail) = branch_arms(stmt);
+    if arms
+      .iter()
+      .any(|(guard, _)| guard.explicit_skip().is_some())
+    {
+      return self.write_forward_skips(&arms, tail, n, s, id, level);
+    }
     let plan = if self.choices.is_some() {
       conditional::PlanConditional {
         statement: stmt,
@@ -1341,11 +1358,64 @@ impl<'selection> Render<'selection> {
         self.line(level, &format!("{target} = {value}"));
         Ok(())
       }
-      None => {
-        let (arms, tail) = branch_arms(stmt);
-        self.write_if(arm_expressions(arms), tail, n, s, id, level)
-      }
+      None => self.write_if(arm_expressions(arms), tail, n, s, id, level),
     }
+  }
+
+  // A local after a forward goto is not in scope at its destination.
+  // Give the skipped statements a block of their own so nested jumps
+  // can refer to the same continuation without entering a local scope.
+  fn write_forward_skips(
+    &mut self,
+    arms: &[BranchArm<'_>],
+    tail: &[Stmt],
+    n: &Node,
+    s: &Scope,
+    id: &str,
+    level: usize,
+  ) -> Result<()> {
+    let Some(index) = arms
+      .iter()
+      .position(|(guard, _)| guard.explicit_skip().is_some())
+    else {
+      if arms.is_empty() {
+        return self.branch(tail, n, s, id, level);
+      }
+      return self.write_if(
+        arms.iter().map(|(guard, body)| (&guard.expr, *body)),
+        tail,
+        n,
+        s,
+        id,
+        level,
+      );
+    };
+    if index > 0 {
+      self.write_if_arms(
+        arms[..index].iter().map(|(test, body)| (&test.expr, *body)),
+        true,
+        n,
+        s,
+        id,
+        level,
+      )?;
+      self.line(level, "else");
+      self.write_forward_skips(&arms[index..], tail, n, s, id, level + 1)?;
+      self.line(level, "end");
+      return Ok(());
+    }
+    let (guard, body) = arms[0];
+    let label = guard.explicit_skip().unwrap();
+    let test = self.condition(guard, n, s, id, level)?;
+    self.line(level, &format!("if {test} then"));
+    self.block_statements(body, n, s, id, level + 1, true)?;
+    self.line(level + 1, &format!("goto resume_{label}"));
+    self.line(level, "end");
+    self.line(level, "do");
+    self.write_forward_skips(&arms[1..], tail, n, s, id, level + 1)?;
+    self.line(level, "end");
+    self.line(level, &format!("::resume_{label}::"));
+    Ok(())
   }
 
   fn write_local_guard(
@@ -1893,6 +1963,7 @@ impl<'selection> Render<'selection> {
       }
       Stmt::Call { expression, .. } => self.expr(expression, n, s, id, d)?,
       Stmt::Break => "break".into(),
+      Stmt::Label(label) => format!("::continue_{label}::"),
       Stmt::Goto { label, .. } => format!("goto continue_{label}"),
       Stmt::Empty => return Ok(()),
       Stmt::Locals(..) => {

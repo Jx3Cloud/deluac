@@ -46,6 +46,7 @@ struct TestOrigin {
   operand_start: usize,
   // The final test skips to this loop's exit over a separate break arm.
   terminal_break: bool,
+  explicit_skip: Option<usize>,
   // A test can read a named binding or a temporary. Keep liveness
   // independent of the definitions we discover during substitution.
   dead_inputs: Registers,
@@ -152,6 +153,16 @@ impl Condition {
     )
   }
 
+  pub(super) fn mark_explicit_skip(&mut self, pc: usize) {
+    if let Some(origin) = self.origin.as_mut() {
+      origin.explicit_skip = Some(pc);
+    }
+  }
+
+  pub fn explicit_skip(&self) -> Option<usize> {
+    self.origin.as_ref()?.explicit_skip
+  }
+
   pub fn has_terminal_break(&self) -> bool {
     self
       .origin
@@ -207,6 +218,7 @@ impl Condition {
     let frame = right.first_frame(right.reads());
     if let (Some(first), Some(next)) = (&mut self.origin, right.origin) {
       first.terminal_break = next.terminal_break;
+      first.explicit_skip = next.explicit_skip;
       first.following.push(InlinedTest {
         setup: next.setup,
         operand_start: next.operand_start,
@@ -313,6 +325,7 @@ impl Lift<'_> {
         setup,
         operand_start: pc,
         terminal_break: self.terminal_break_layout(pc, last).is_some(),
+        explicit_skip: None,
         dead_inputs,
         defined,
         following,

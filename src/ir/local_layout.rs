@@ -561,8 +561,16 @@ impl Analyze<(&Lift<'_>, BlockInstruction<'_>)> for AnalyzeGuardLocal {
       matches!(allocation.operation, Operation::Closure { target, .. } if target == next);
     let iterator =
       (AnalyzeNumericIteratorFrame { end: self.end }).analyze((lift, join)) == Some(next);
-    let reserves_slot =
-      closure || iterator || lift.assignment_reuse_base(join, self.end, false) == Some(next);
+    let reserves_slot = closure
+      || iterator
+      || lift.assignment_reuse_base(join, self.end, false) == Some(next)
+      || (!lift.iteration_labels.is_empty()
+        && (AnalyzeFrameFrontier {
+          reserved: register,
+          end: self.end,
+        })
+        .analyze((lift, &[join]))
+          == Some(next));
     (reserves_slot && !lift.live_at(join).contains(register)).then_some(register)
   }
 }
@@ -576,7 +584,12 @@ impl Transform<&mut Stmt> for PreserveGuardLocal {
     let Stmt::If(condition, yes, no) = statement else {
       return;
     };
-    if !no.is_empty() || !matches!(yes.as_slice(), [Stmt::Return { .. } | Stmt::Break]) {
+    if !no.is_empty()
+      || !matches!(
+        yes.as_slice(),
+        [Stmt::Return { .. } | Stmt::Break | Stmt::Goto { .. }]
+      )
+    {
       return;
     }
     let tested = match &mut condition.expr {

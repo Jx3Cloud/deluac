@@ -64,6 +64,7 @@ pub(super) fn parameter_names<'a>(
         }
         Stmt::Repeat(b, _, ..) => collect(f, b, names, rejected),
         Stmt::Break
+        | Stmt::Label(_)
         | Stmt::Goto { .. }
         | Stmt::Empty
         | Stmt::Return { .. }

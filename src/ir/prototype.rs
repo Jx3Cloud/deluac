@@ -171,6 +171,9 @@ impl<'a> Node<'a> {
     let entry_after_prefix = reservations::AnalyzeEntryNilAfterPrefix.analyze(&lift);
     if let Some(body) = &mut node.body {
       layout.simplify_body(&lift, body, cells, returned_local, entry_after_prefix);
+      if f.language.closing_variables {
+        expose_labels(body);
+      }
     }
     if let Some(body) = &node.body {
       node.entry_locals = node.entry_nil_slots(
@@ -297,6 +300,36 @@ impl<'a> Node<'a> {
       candidates
     } else {
       Registers::EMPTY
+    }
+  }
+}
+
+// Inferred local scopes can absorb a trailing label. A branch from
+// before those declarations must still be able to reach the label.
+fn expose_labels(body: &mut Vec<Stmt>) {
+  for stmt in body.iter_mut() {
+    match stmt {
+      Stmt::Locals(_, b, _)
+      | Stmt::For(_, _, b, _)
+      | Stmt::Each(_, _, _, b, _)
+      | Stmt::Repeat(b, ..) => expose_labels(b),
+      Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => {
+        expose_labels(a);
+        expose_labels(b);
+      }
+      Stmt::ElseIf(arms, tail) => {
+        for (_, b) in arms {
+          expose_labels(b);
+        }
+        expose_labels(tail);
+      }
+      _ => {}
+    }
+  }
+  if let Some(Stmt::Locals(_, inner, _)) = body.last_mut() {
+    if matches!(inner.last(), Some(Stmt::Label(_))) {
+      let label = inner.pop().unwrap();
+      body.push(label);
     }
   }
 }

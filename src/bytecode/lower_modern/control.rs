@@ -10,6 +10,7 @@ pub(super) struct ControlFlow<'a> {
   words: &'a [Instruction],
   lua55: bool,
   targets: Vec<bool>,
+  local_joins: HashMap<usize, usize>,
   forwarded_exits: HashMap<(usize, usize), Vec<Range<usize>>>,
 }
 
@@ -31,6 +32,35 @@ impl<'a> ControlFlow<'a> {
         .and_then(|i| targets.get_mut(i))
       {
         *target = true;
+      }
+    }
+    // The last compiler pass threads jumps through other jumps. A
+    // TESTSET can therefore appear to break or restart a loop when its
+    // value actually meets the fallback just before that transfer.
+    // Restore the nearest unconditional jump only if both paths lead
+    // to precisely the same target. Paired test jumps are not joins.
+    let mut local_joins = HashMap::new();
+    let mut transfer = None;
+    for pc in (1..words.len()).rev() {
+      if words[pc].op != Jmp {
+        continue;
+      }
+      let Some(target) = (pc + 1).checked_add_signed(words[pc].jump()) else {
+        continue;
+      };
+      match words[pc - 1].op {
+        TestSet => {
+          if let Some((join, exit)) = transfer {
+            if exit == target && join > pc + 1 && !(pc + 1..=join).contains(&target) {
+              local_joins.insert(pc, join);
+            }
+          }
+        }
+        Eq | Lt | Le | EqK | EqI | LtI | LeI | GtI | GeI | Test => {}
+        // A jump over LFALSESKIP / LOADTRUE is part of the
+        // expression itself. The selected value bypasses both loads.
+        _ if words.get(pc + 1).is_some_and(|next| next.op == FalseSkip) => transfer = None,
+        _ => transfer = Some((pc, target)),
       }
     }
     // The instruction after a generic for's CLOSE may itself jump over
@@ -61,6 +91,7 @@ impl<'a> ControlFlow<'a> {
       words,
       lua55,
       targets,
+      local_joins,
       forwarded_exits,
     }
   }
@@ -113,6 +144,9 @@ impl<'a> ControlFlow<'a> {
       _ => unreachable!("expected a branch or loop instruction"),
     };
     let mut target = (pc + 1).checked_add_signed(delta).context("invalid jump")?;
+    if let Some(&join) = self.local_joins.get(&pc) {
+      return Ok((Word::abc(Op::Jmp, 0, 0, 0), join));
+    }
     // Lua 5.4 emits a shared close immediately after the latch for
     // breaks out of a while body. The failed entry test bypasses
     // the close because none of those locals have been created yet.

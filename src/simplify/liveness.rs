@@ -57,6 +57,7 @@ pub(super) fn through(stmt: &Stmt, after: Live, on_break: Live) -> Live {
     } => site.reserved,
     Stmt::Return { .. } => Live::EMPTY,
     Stmt::Break => on_break,
+    Stmt::Label(_) => after,
     Stmt::Goto { live, .. } => *live,
     Stmt::If(_, yes, no) => before(yes, after, on_break) | before(no, after, on_break),
     Stmt::ElseIf(arms, tail) => {
@@ -145,6 +146,7 @@ pub(super) fn live_in(stmt: &Stmt, after: Live, on_break: Live) -> Live {
       Stmt::List(r, _, v) => bit(*r) | reads(v),
       Stmt::Close { slots, .. } => *slots,
       Stmt::Break
+      | Stmt::Label(_)
       | Stmt::Goto { .. }
       | Stmt::Empty
       | Stmt::Locals(..)

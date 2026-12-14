@@ -88,7 +88,7 @@ fn resolve_body(body: &mut [Stmt], ids: &[usize]) {
       }
       Stmt::Return { values, .. } | Stmt::List(_, _, values) => resolve_exprs(values, ids),
       Stmt::Call { expression, .. } => resolve_expr(expression, ids),
-      Stmt::Break | Stmt::Goto { .. } | Stmt::Empty => {}
+      Stmt::Break | Stmt::Label(_) | Stmt::Goto { .. } | Stmt::Empty => {}
       Stmt::Close { pc, .. } => *pc = 0,
       Stmt::Locals(_, body, _) => resolve_body(body, ids),
       Stmt::If(test, yes, no) => {

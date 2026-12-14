@@ -32,12 +32,16 @@ pub(super) struct RegionBounds {
   pub operand_results: Registers,
   pub threaded_arm_join: Option<usize>,
   join: Option<usize>,
+  terminal_label_jump: Option<usize>,
   back_edge: Option<(usize, usize)>,
   exit_targets: Vec<usize>,
 }
 
 impl RegionBounds {
   pub fn target(&self, target: usize) -> usize {
+    if Some(target) == self.terminal_label_jump {
+      return self.end - 1;
+    }
     if self.exit_targets.contains(&target) {
       return self.exit_targets[0];
     }
@@ -99,6 +103,18 @@ impl Analyze<(&Lift<'_>, usize, usize, usize, Option<usize>)> for AnalyzeRegionB
               && lift.unconditional_back_edge(end) == Some(head)
           })
       });
+    // A branch can rejoin immediately before an explicit goto.
+    // Its target is threaded through the goto at compile time, but the
+    // jump itself must still appear once after the nested branch.
+    let terminal_label_jump = end
+      .checked_sub(1)
+      .filter(|&pc| pc > start)
+      .filter(|&pc| lift.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose)
+      .and_then(|pc| lift.plain_jump_target(pc))
+      .filter(|target| {
+        lift.iteration_labels.iter().any(|(at, _)| at == target)
+          && loop_exit.is_none_or(|exit| !lift.exit_targets(exit).contains(target))
+      });
     let forwarded_exit = loop_exit
       .filter(|&exit| back_edge.is_some() && exit == end + 1 && lift.forwarded_latch_break(end));
     let exit_targets = graph_exit
@@ -113,6 +129,7 @@ impl Analyze<(&Lift<'_>, usize, usize, usize, Option<usize>)> for AnalyzeRegionB
       operand_results: Registers::EMPTY,
       threaded_arm_join: lift.threaded_arm_join(end, loop_exit),
       join,
+      terminal_label_jump,
       back_edge,
       exit_targets,
     }

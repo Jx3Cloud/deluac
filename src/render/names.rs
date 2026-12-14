@@ -81,7 +81,9 @@ impl ReadKind {
       Stmt::Repeat(body, test, ..) => block(body) | read(test),
       Stmt::While(setup, test, body, _) => block(setup) | read(test) | block(body),
       Stmt::Locals(_, body, _) => block(body),
-      Stmt::Break | Stmt::Goto { .. } | Stmt::Empty | Stmt::Close { .. } => Registers::EMPTY,
+      Stmt::Break | Stmt::Label(_) | Stmt::Goto { .. } | Stmt::Empty | Stmt::Close { .. } => {
+        Registers::EMPTY
+      }
     }
   }
 
