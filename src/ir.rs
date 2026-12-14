@@ -491,6 +491,15 @@ impl<'a> Lift<'a> {
     })
   }
   fn closes_after_loop_test(&self, latch: usize, exit: usize) -> bool {
+    // Normalizing a closing break can produce the same pair of CLOSEs
+    // as a repeat test. Only the original backward test restarts a repeat.
+    if self.f.compiler.normalized_repeat_close {
+      return self
+        .f
+        .code
+        .get(latch)
+        .is_some_and(|word| word.jump_kind == crate::bytecode::JumpKind::RepeatRestart);
+    }
     let Some(test) = latch.checked_sub(5) else {
       return false;
     };
@@ -526,11 +535,11 @@ impl<'a> Lift<'a> {
     if self.all_captures == Registers::EMPTY {
       return captures;
     }
-    // A shared CLOSE may be the first instruction after a 5.4
-    // loop. Its use of the captured values ends their lifetime.
-    if let Some((Op::Close, first, ..)) =
-      self.ins(exit).filter(|_| self.f.language.closing_variables)
-    {
+    // A shared CLOSE can come from a closing jump or from an explicit
+    // close after the loop. It ends the lifetime of the incoming values.
+    let shared_exit =
+      self.f.language.closing_variables || self.f.compiler.closes == CloseMode::Jump;
+    if let Some((Op::Close, first, ..)) = self.ins(exit).filter(|_| shared_exit) {
       captures.shared_close = !Registers::below(first);
     }
     let after = exit + usize::from(captures.shared_close != Registers::EMPTY);
@@ -547,7 +556,7 @@ impl<'a> Lift<'a> {
       captures.carried | self.captured_at(latch),
       |open, &target| {
         let mut incoming = self.captured_at(target);
-        if self.f.language.closing_variables {
+        if shared_exit {
           if let Some((Op::Close, first, ..)) = self.ins(target) {
             incoming &= Registers::below(first);
           }

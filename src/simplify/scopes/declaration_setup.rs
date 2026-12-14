@@ -49,10 +49,11 @@ impl PlanDeclarationSetup {
     let Stmt::If(test, fallback, otherwise) = stmt else {
       return self.copy_assignment(stmt);
     };
-    let Unary(UnaryOp::Not, condition) = &test.expr else {
-      return None;
+    let condition = match &test.expr {
+      Unary(UnaryOp::Not, condition) => condition.as_ref(),
+      expr => expr,
     };
-    let Reg(register) = condition.as_ref() else {
+    let Reg(register) = condition else {
       return None;
     };
     if !otherwise.is_empty()
@@ -61,7 +62,7 @@ impl PlanDeclarationSetup {
     {
       return None;
     }
-    // Simplification can recover an in-place `value or fallback` here.
+    // Simplification can recover an in-place `and` or `or` initializer here.
     // The declaration plan still checks the folded writes before committing.
     let setup = fallback
       .iter()

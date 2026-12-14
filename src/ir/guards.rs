@@ -1301,16 +1301,20 @@ impl Lift<'_> {
       return Some(table);
     }
     let roundtrip = self.optimization == OptimizationLevel::Roundtrip;
-    // In a,b = literal,c Lua can write c directly into b before
-    // copying the staged literal into a. Both targets must predate
-    // the frame, and no path can reuse the old literal afterwards.
+    // In a,b = x,y Lua can write y directly into b before copying
+    // the staged result of x into a. Both expressions use only older
+    // bindings, and no path can reuse the staged value after the copy.
     if roundtrip
       && staged_stores
       && start + 2 < end
-      && matches!(first, Op::LoadK | Op::LoadBool)
+      && (matches!(first, Op::LoadK | Op::LoadBool) || first.is_operator())
       && matches!((self.ins(start+1), self.ins(start+2)),
-        (Some((Op::Move, right, value, ..)), Some((Op::Move, left, source, ..)))
-        if source == base && left != right && left < base && right < base && value < base)
+        (Some((op, right, ..)), Some((Op::Move, left, source, ..)))
+        if (op == Op::Move || op.is_operator())
+          && source == base && left != right && left < base && right < base)
+      && (self.graph.at(start)?.flow.reads | self.graph.at(start + 1)?.flow.reads)
+        & !Registers::below(base)
+        == Registers::EMPTY
       && !self.has_external_entry(start, start + 3)
       && !self.live_at(start + 3).contains(base)
     {

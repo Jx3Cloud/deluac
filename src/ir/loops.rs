@@ -64,6 +64,15 @@ impl Transform<LoopEntryInput<'_, '_>> for LiftLoopEntry {
     }
     let latch = lift.loop_headers().get(&head).copied();
     if !waiting_for_open_values && lift.graph_budget.is_some() {
+      // A for loop and an inner while can share their first instruction.
+      // The header map stores the outer latch, beyond this body's range.
+      let latch = if latch.is_some_and(|outer| outer >= end)
+        && matches!(lift.ins(end), Some((Op::ForLoop | Op::TForLoop, ..)))
+      {
+        lift.loop_latch(head, end).or(latch)
+      } else {
+        latch
+      };
       if let Some(latch) = latch.filter(|&latch| latch < end && lift.is_jump(latch)) {
         let continuation = latch + 1;
         if lift.unconditional_back_edge(latch) == Some(head) {
@@ -231,6 +240,26 @@ impl Lift<'_> {
   fn lift_while_latch(&mut self, head: usize, latch: usize, depth: usize) -> Option<Stmt> {
     let exit = latch + 1;
     let mut body = self.region(head, latch, depth + 1, Some(exit))?;
+    if let [Stmt::Repeat(repeated, _, None, _), tail @ ..] = &body[..] {
+      // A test and the outer latch can both jump to the same head.
+      // If the return consumes fresh iteration locals, keep it inside
+      // the guard where those declarations are still in scope.
+      if matches!(tail.last(), Some(Stmt::Return { .. })) && !has_free_break(repeated) {
+        let live =
+          crate::simplify::before(tail, Registers::EMPTY, Registers::EMPTY) & !self.live_at(head);
+        if repeated
+          .iter()
+          .filter_map(Stmt::local_initializer)
+          .any(|slots| slots & live != Registers::EMPTY)
+        {
+          let Stmt::Repeat(mut prefix, condition, ..) = body.remove(0) else {
+            unreachable!()
+          };
+          prefix.push(Stmt::If(condition, body, Vec::new()));
+          body = prefix;
+        }
+      }
+    }
     let scope = self.conditional_scope(&mut body, head, latch, exit);
     let preserve_jumps = self.optimization == OptimizationLevel::Roundtrip
       || scope.as_ref().is_some_and(|scope| scope.closes_after_test);
@@ -376,6 +405,15 @@ impl Lift<'_> {
         return Some((stmt, latch + 1));
       }
     }
+    if let Some(latch) = self.shared_header_latch(entry, end) {
+      if let Some(stmt) = self.try_lift_loop(|lift| {
+        lift.with_while_label(entry, latch, |lift| {
+          lift.lift_while_latch(entry, latch, depth)
+        })
+      }) {
+        return Some((stmt, latch + 1));
+      }
+    }
     let count = self.loop_regions.get(&entry)?.len();
     for index in 0..count {
       let plan = &self.loop_regions[&entry][index];
@@ -391,6 +429,24 @@ impl Lift<'_> {
       }
     }
     None
+  }
+
+  // Two nested while loops can have the same header. The break at
+  // the end of the inner body and an earlier exit must both reach
+  // the instruction following the inner back edge. Ordinary jumps
+  // at the end of an if arm can also go straight back to the header.
+  fn shared_header_latch(&self, head: usize, end: usize) -> Option<usize> {
+    if self.unconditional_back_edge(end) != Some(head) {
+      return None;
+    }
+    (head + 2..end).rev().find(|&pc| {
+      let exit = pc + 1;
+      self.unconditional_back_edge(pc) == Some(head)
+        && self.plain_jump_target(pc - 1) == Some(exit)
+        && self.has_edge(head..pc - 1, exit..exit + 1)
+        && !self.has_edge(head..pc, exit + 1..self.f.code.len())
+        && !self.has_external_entry(head, exit)
+    })
   }
 
   // An inner repeat sharing this header needs a distinct break before
@@ -787,7 +843,7 @@ impl Lift<'_> {
         after,
       );
     }
-    Some(Stmt::While(setup, condition, body, scope))
+    Some(while_with_setup(setup, condition, body, scope))
   }
 
   pub(super) fn fold_while_entry_break(
@@ -946,6 +1002,48 @@ impl Lift<'_> {
   }
 }
 
+// An initializer captured later in this iteration must stay in the body.
+// Move the test there as an early break so the binding is recreated.
+pub(super) fn while_with_setup(
+  mut setup: Vec<Stmt>,
+  condition: Condition,
+  body: Vec<Stmt>,
+  scope: Option<ConditionalScope>,
+) -> Stmt {
+  if captures_setup_binding(&setup, &body, scope.as_ref()) {
+    setup.push(Stmt::If(
+      condition.map_expr(guards::invert_guard),
+      vec![Stmt::Break],
+      vec![],
+    ));
+    setup.extend(body);
+    Stmt::While(
+      Vec::new(),
+      Condition::synthetic(Expr::Bool(true)),
+      setup,
+      scope,
+    )
+  } else {
+    Stmt::While(setup, condition, body, scope)
+  }
+}
+
+fn captures_setup_binding(setup: &[Stmt], body: &[Stmt], scope: Option<&ConditionalScope>) -> bool {
+  scope.is_some_and(|scope| {
+    // The CLOSE can also delimit uncaptured declarations used on both
+    // sides of the test, below the first captured register.
+    let closes_frame = body.iter().any(|s|
+      matches!(s, Stmt::Close { base, slots, .. } if *base == scope.first_local && *slots != Registers::EMPTY));
+    let candidates = if closes_frame { Registers::ALL } else { crate::simplify::captures(body) };
+    let private = candidates & crate::simplify::before(body, Registers::EMPTY, Registers::EMPTY)
+      & !(Registers::below(scope.first_local) | scope.captures.carried);
+    setup.iter().any(|stmt| {
+      matches!(stmt, Stmt::Set(to, _) if to.iter().any(|value|
+        matches!(value, Expr::Reg(reg) if private.contains(*reg))))
+    })
+  })
+}
+
 // A loop with several back edges can still have one entry condition.
 // Peel its first break guard, keeping any receiver or call setup inside
 // the loop so it runs again on every iteration.
@@ -975,15 +1073,7 @@ fn while_loop(
   {
     if let Some(guard) = break_guard(&body[i]).filter(|guard| !entry_break(guard)) {
       let rest = &body[i + 1..];
-      let captures_a_binding = scope.as_ref().is_some_and(|scope| {
-        let private = crate::simplify::captures(rest)
-          & crate::simplify::before(rest, Registers::EMPTY, Registers::EMPTY)
-          & !(Registers::below(scope.first_local) | scope.captures.carried);
-        body[..i].iter().any(|stmt| {
-          matches!(stmt, Stmt::Set(to, _) if to.iter().any(|value|
-            matches!(value, Expr::Reg(reg) if private.contains(*reg))))
-        })
-      });
+      let captures_a_binding = captures_setup_binding(&body[..i], rest, scope.as_ref());
       // An early break may follow the initializer of a local that spans
       // the rest of the body. Keep that initializer in the loop's scope.
       if !captures_a_binding {

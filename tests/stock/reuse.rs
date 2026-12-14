@@ -302,4 +302,208 @@ print(group({"a","a","b"},function() i=i+1 return i end))"#,
   return i
 end
 print(choose({ {},{done=true} },true))"#,
+  // An inner while and its enclosing for can share a header.
+  r#"local function scan(list)
+  for i=1,#list do
+    while true do
+      local pos = list[i]:find("x")
+      if not pos then break end
+      print(pos)
+      list[i]=list[i]:sub(pos+1)
+    end
+  end
+end
+scan({"x","axx"})"#,
+  // A captured initializer can short-circuit on a field read.
+  r#"local function bind(t,save)
+  for _,obj in ipairs(t) do
+    local tag = obj.id
+    local high = obj.ok and obj.x > obj.y
+    save(function() return obj.id,tag,high end)
+  end
+end
+bind({{id=1,ok=true,x=3,y=2}, {id=2}},function(f) print(f()) end)"#,
+  // A jump over the else arm still closes its captured local.
+  r#"local function bind(t,save)
+  for i=1,#t do
+    local a=t[i]
+    if a.stop then print(i)
+    else
+      local b=a.name
+      if b then save(function() return a.id,b end) end
+    end
+  end
+end
+bind({{name="one",id=1},{stop=true}},function(f) print(f()) end)"#,
+  // The guard reads a fresh local captured later in the iteration.
+  r#"local function bind(get,save)
+  while true do
+    local a=get()
+    if not a then break end
+    local result={}
+    local function cb() return a,result[1] end
+    result[1]=a+2
+    save(cb)
+  end
+end
+local n=3
+bind(function() n=n-1 if n>0 then return n end end,function(f) print(f()) end)"#,
+  // A second parallel assignment reuses the swap's temporary slots.
+  r#"local function exchange(list,i,j,k)
+  if i<j then
+    list[i],list[j]=list[j],list[i]
+    if i==k then k=j end
+    i,j=i+1,j-1
+  end
+  return i,j,k
+end
+local t={3,1}
+print(exchange(t,1,2,2))
+print(t[1],t[2])"#,
+  // The inner break can reach a shared close for the outer iterator.
+  r#"local function bind(t,check,save)
+  for _,outer in ipairs(t) do
+    for _,inner in ipairs(outer) do
+      if outer.done or inner then
+        local match=check(function() return inner end)
+        if match then break else save(function() return outer[1],match end) end
+      end
+    end
+  end
+end
+bind({{1,2},{3}},function(f) return f()==2 end,function(f) print(f()) end)"#,
+  // Four closing jumps cover two arms, the loop body and the iterator.
+  r#"local function install(keys,lookup,save)
+  for _,key in ipairs(keys) do
+    local cmd=lookup[key]
+    if cmd then
+      local flags=cmd.opts
+      if #flags>0 then
+        local n=#flags
+        save(function() return key,cmd.id,flags[n] end)
+      end
+    end
+  end
+end
+install({"a","b"},{a={id=3,opts={"v"}}},function(f) print(f()) end)"#,
+  // A branch close can be threaded through the while loop's back edge.
+  r#"local function bind(t,save)
+  local i=1
+  while i<=#t do
+    local q=t[i]
+    i=i+1
+    if q.ready then save(function() return q.id end)
+    else
+      local extra=q.tag
+      if extra then save(function() return q.id,extra end) end
+    end
+  end
+end
+bind({{id=1,ready=true},{id=2,tag="two"}},function(f) print(f()) end)"#,
+  // The first capture in a declaration can be above its first slot.
+  r#"local function install(t,save)
+  for _,item in ipairs(t) do
+    local a,b=item.x+1,item.y+1
+    if a>0 then
+      if item.ok then save(function() return item.x,b end)
+      else print(a) end
+    end
+  end
+end
+install({{x=3,y=5,ok=true}},function(f) print(f()) end)"#,
+  // The condition uses a temporary before the captured value is initialized.
+  r#"local function bind(items, save, check)
+  for _,item in ipairs(items) do
+    if item.ready and item.tag then
+      local name = item.tag
+      if check(name) and check(item) then
+        local value = item.id
+        save(function() return item.tag, value end)
+      end
+    end
+  end
+end
+bind({{ready=true,tag="a",id=2}},function(f) print(f()) end,tostring)"#,
+  // A nested scan updates locals before the iteration's first closure.
+  r#"local function scan(s)
+  local pos=1
+  while true do
+    local at
+    local start=pos
+    while true do
+      local a=s:find(":",start)
+      if not a then break end
+      if a>1 then at=a break end
+      start=a+1
+    end
+    if not at then break end
+    pos=at+1
+    local item=s:match("%a+",pos)
+    if not item then break end
+    local key=item:lower()
+    pos=pos+#item
+    local ok=pcall(function() print(item,key) end)
+    print(ok)
+  end
+end
+scan(":a::One")"#,
+  // A later update tests the joined result of the preceding choice.
+  r#"local function choose(t)
+  local n=(t.x or t.y) and tonumber(t.x) or 5
+  n=n or 3
+  return n+1
+end
+print(choose({x="8"}))"#,
+  // A guarded return sees both results of an iteration's call.
+  r#"local function keys(t,hidden)
+  local prev
+  return function()
+    while true do
+      local k, v=next(t,prev)
+      prev=k
+      if k==nil or not hidden[k] then return k,v end
+    end
+  end
+end
+local step=keys({1,2},{true})
+print(step())
+print(step())"#,
+  // A break closes captured locals before leaving the loop.
+  r#"local function bind(list,save)
+  local i=0
+  while true do
+    i=i+1
+    local x=list[i]
+    save(function() return x end)
+    if i==#list then break end
+  end
+end
+bind({2,3}, function(f) print(f()) end)"#,
+  // The closing jumps of an until test are distinct from a break.
+  r#"local function bind(list,save)
+  local i=0
+  repeat
+    i=i+1
+    local x=list[i]
+    save(function() return x end)
+  until i==#list
+end
+bind({2,3}, function(f) print(f()) end)"#,
+  // Two nested while loops share a header and have distinct exits.
+  r#"local function scan(t, check)
+  local i=0
+  while true do
+    while true do
+      i=i+1
+      local x=t[i]
+      if x==nil or check(x) then break end
+      if i>=#t then break end
+      local y=t[i+1]
+      if y==0 or check(y) then break end
+    end
+    if not t[i] then return i end
+    print(t[i])
+  end
+end
+print(scan({2,3,4},function(a) return a%2==1 end))"#,
 ];

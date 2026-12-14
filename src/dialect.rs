@@ -45,6 +45,8 @@ pub(crate) struct CompilerProfile {
   pub entry_nils: EntryNils,
   pub closure_target: ClosureTarget,
   pub closes: CloseMode,
+  /// Lowering expands or reorders the closing jumps of repeat tests.
+  pub normalized_repeat_close: bool,
   pub breaks: BreakMode,
   pub rk: RkPolicy,
   /// Ordered comparisons can use a constant-pool operand directly.
@@ -109,6 +111,7 @@ impl CompilerProfile {
       entry_nils: EntryNils::Explicit,
       closure_target: ClosureTarget::FreshSlot,
       closes: CloseMode::Jump,
+      normalized_repeat_close: true,
       breaks: BreakMode::DirectBranch,
       rk: RkPolicy::ReuseNumbers,
       ordered_rk: true,
@@ -128,6 +131,7 @@ impl CompilerProfile {
         entry_nils: EntryNils::Implicit,
         closure_target: ClosureTarget::Direct,
         closes: CloseMode::Instruction,
+        normalized_repeat_close: false,
         breaks: BreakMode::SeparateJump,
         rk: RkPolicy::CheckCapacity,
         ordered_rk: true,
@@ -148,6 +152,7 @@ impl CompilerProfile {
       },
       LuaVersion::Lua54 | LuaVersion::Lua55 => Self {
         closes: CloseMode::Instruction,
+        normalized_repeat_close: matches!(version, LuaVersion::Lua55),
         rk: RkPolicy::KeepLiteralLoads,
         breaks: if matches!(version, LuaVersion::Lua55) {
           BreakMode::SeparateJump

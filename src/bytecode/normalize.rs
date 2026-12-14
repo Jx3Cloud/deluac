@@ -68,57 +68,72 @@ fn initializer_base(word: Word) -> Option<usize> {
 }
 
 struct LoopClose {
-  // Level of the narrower of two jumps threaded to the loop latch.
+  // The first slot after the iterator variables.
   inner_base: usize,
+  branches: Vec<BranchClose>,
   initialized: Option<usize>,
   captured_above: Option<usize>,
 }
 
-// Two jumps can both close the loop body when only an inner branch
-// creates the captures. Lua threads the branch close through the body
-// close, replacing its level. Recover the first local initialized after
-// the guard when the closure has bindings on both sides of that level.
-fn nested_loop_close(
+struct BranchClose {
+  entry: usize,
+  base: usize,
+  close: usize,
+}
+
+// Lua threads the closing jumps of nested arms through the loop body
+// and sometimes the iterator close. They all acquire the same level.
+// Match those jumps from the inside out to arms whose initializers
+// separate captured locals on both sides of a register boundary.
+fn loop_branch_closes(
   words: &[Word],
   captures: &[Option<usize>; 256],
   start: usize,
   end: usize,
   first: usize,
-) -> Option<LoopClose> {
+  level: usize,
+) -> Vec<BranchClose> {
   let closes_body = |pc| {
-    matches!(fields(words[pc]), (Op::JmpClose, a, ..) if a == first + 1)
+    matches!(fields(words[pc]), (Op::JmpClose, a, ..) if a == level)
       && jump_target(words, pc) == Some(end)
   };
-  if !closes_body(end - 2) || !closes_body(end - 1) {
-    return None;
-  }
-  let capture = captures[first..]
-    .iter()
-    .flatten()
-    .copied()
-    .filter(|&at| at >= start)
-    .min()?;
-  let guard = (start + 1..capture)
+  let body = end - 1 - usize::from(level != first + 1);
+  let inner = (start..body)
     .rev()
-    .find(|&pc| closes_body(pc) && words[pc - 1].op.is_test())?;
-  // Only instructions that begin an expression with a register write
-  // can establish the inner level. Stores and tests carry other operands.
-  let (op, inner, ..) = fields(words[guard + 1]);
-  if !op.starts_value() {
-    return None;
-  };
-  let captured = |slot: &Option<usize>| slot.is_some_and(|at| at >= start);
-  if inner <= first
-    || !captures[first..inner].iter().any(captured)
-    || !captures[inner..].iter().any(captured)
-  {
-    return None;
+    .take_while(|&pc| closes_body(pc) && (pc == 0 || !words[pc - 1].op.is_test()))
+    .last()
+    .unwrap_or(body);
+  if inner == body || !closes_body(body) {
+    return Vec::new();
   }
-  Some(LoopClose {
-    inner_base: inner,
-    initialized: None,
-    captured_above: Some(capture),
-  })
+  let mut branches = Vec::new();
+  let mut upper = 256;
+  for pc in (start + 1..inner).rev().filter(|&pc| closes_body(pc)) {
+    let Some(base) = initializer_base(words[pc + 1]) else {
+      continue;
+    };
+    if base > first
+      && base < upper
+      && captures[first..base]
+        .iter()
+        .flatten()
+        .any(|&at| at >= start)
+      && captures[base..upper].iter().flatten().any(|&at| at > pc)
+    {
+      let close = inner + branches.len();
+      branches.push(BranchClose {
+        entry: pc + 1,
+        base,
+        close,
+      });
+      if close + 1 == body {
+        return branches;
+      }
+      upper = base;
+    }
+  }
+  // Without a complete set of boundaries, keep the shared body close.
+  Vec::new()
 }
 
 fn record_captures(f: &Function, child: usize, pc: usize, captures: &mut [Option<usize>; 256]) {
@@ -155,25 +170,25 @@ fn loop_closes(f: &Function, words: &[Word]) -> BTreeMap<usize, LoopClose> {
       continue;
     };
     if let Some(start) = jump_target(words, latch) {
-      if level == first_local + 1 {
-        if let Some(close) = nested_loop_close(words, &last_capture, start, pc, first_local) {
-          closes.insert(pc, close);
-        }
+      if level != base + 4 && level != first_local + 1 {
         continue;
       }
-      if level != base + 4 {
+      let branches = loop_branch_closes(words, &last_capture, start, pc, first_local, level);
+      if level == first_local + 1 && branches.is_empty() {
         continue;
       }
       // A guard can run after the binding was initialized but before
       // the closure captures it. Conversely an earlier arm can have
       // used this same slot as a temporary before it became a local.
-      let initialized = last_capture[first_local]
-        .filter(|&at| at >= start)
-        .map(|at| {
+      let initialized = last_capture
+        .iter()
+        .enumerate()
+        .skip(first_local)
+        .find_map(|(slot, at)| {
+          let at = at.filter(|&at| at >= start)?;
           (start..at)
             .rev()
-            .find(|&pc| initializer_base(words[pc]) == Some(first_local))
-            .unwrap_or(start)
+            .find(|&pc| initializer_base(words[pc]) == Some(slot))
         });
       // An uncaptured local may occupy the first slot. A capture above
       // it can still prove that a later guard leaves the body scope.
@@ -187,6 +202,7 @@ fn loop_closes(f: &Function, words: &[Word]) -> BTreeMap<usize, LoopClose> {
         pc,
         LoopClose {
           inner_base: first_local,
+          branches,
           initialized,
           captured_above,
         },
@@ -263,6 +279,13 @@ fn arm_closes(
       }
       continue;
     }
+    // A jump over an else arm also marks the start of that arm.
+    if level != 0 && arms.contains_key(&(pc + 1)) {
+      guards
+        .entry((level, target))
+        .or_insert_with(Vec::new)
+        .push(pc + 1);
+    }
     if level == 0
       || !matches!(words.get(pc+1).copied().map(fields), Some((Op::JmpClose,a,..)) if a == level)
       || jump_target(words, pc + 1) != Some(target)
@@ -275,7 +298,7 @@ fn arm_closes(
     // A guard can bypass both closes, even when a third jump skips
     // the else arm. Otherwise the guard can target the else arm itself.
     let ends_scope = target == pc + 2 && !loops.contains_key(&target)
-      || target > pc + 3
+      || (target > pc + 3 || target < pc)
         && matches!(
           words.get(pc + 2).copied().map(fields),
           Some((Op::JmpClose, 0, ..))
@@ -390,6 +413,20 @@ fn emit_close(
       if let Some(scope) = loop_close {
         let nested = target >= 3 && closes_at(target - 3) && standalone(target - 3);
         let inner = target - if nested { 3 } else { 2 };
+        if let Some(outer) = scope.branches.last() {
+          let branch = scope.branches.iter().find(|b| pc >= b.entry);
+          let close = branch.map_or(outer.close + 1, |b| b.close);
+          if pc < close {
+            return Ok(Some(close));
+          }
+          let base = scope
+            .branches
+            .iter()
+            .find(|b| pc == b.close)
+            .map_or(scope.inner_base, |b| b.base);
+          code.push(Word::abc(Op::Close, base, 0, 0));
+          return Ok(None);
+        }
         if pc >= inner {
           code.push(Word::abc(Op::Close, scope.inner_base, 0, 0));
           return Ok(None);
@@ -498,7 +535,9 @@ pub(super) fn normalize(
             }
             code.push(close);
             jumps.push((code.len(), target));
-            code.push(Word::abc(Op::Jmp, 0, 0, 0));
+            let mut back = Word::abc(Op::Jmp, 0, 0, 0);
+            back.jump_kind = super::JumpKind::RepeatRestart;
+            code.push(back);
             pc += 2;
             continue;
           }

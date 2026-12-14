@@ -141,7 +141,9 @@ pub(super) fn normalize(
         .checked_add_signed(words[pc + 2].jump())
         .context("invalid repeat back edge")?;
       jumps.push((code.len(), restart));
-      code.push(abc(Op::Jmp, 0, 0, 0));
+      let mut back = abc(Op::Jmp, 0, 0, 0);
+      back.jump_kind = super::JumpKind::RepeatRestart;
+      code.push(back);
       pc += 4;
       continue;
     }

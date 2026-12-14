@@ -298,6 +298,8 @@ pub(crate) enum JumpKind {
   /// Lua 5.5 reserves a CLOSE after a goto or break, even when no
   /// upvalues are open. Structured jumps do not have this placeholder.
   ReservedClose,
+  /// A repeat back edge identified before normalizing its closing jumps.
+  RepeatRestart,
   /// TFORPREP installs the fourth iterator result as a closing value.
   PrepareIterator(u8),
 }

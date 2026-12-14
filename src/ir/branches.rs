@@ -1006,7 +1006,7 @@ impl Lift<'_> {
             );
           }
         }
-        Stmt::While(setup, condition, inner, scope)
+        super::loops::while_with_setup(setup, condition, inner, scope)
       }
       Some(exit) if exit == dest && Some(exit) != loop_exit => {
         // A jump to the next instruction can encode an explicit empty else.

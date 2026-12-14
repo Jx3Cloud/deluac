@@ -9,7 +9,7 @@ use super::{
   live_in, new_captures, simplify, Simplification,
 };
 use crate::func::Constant;
-use crate::ir::{CloseKind, Expr, IterationCaptures, LocalScopeEnd, Stmt};
+use crate::ir::{CloseKind, Expr, IterationCaptures, LocalScopeEnd, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, slot as bit, Registers as Live};
 use crate::source::OptimizationLevel;
@@ -757,6 +757,10 @@ pub(super) fn preserves_declaration_frame(
           to.len() == values.len()
             && match values.get(index) {
               Some(Reg(src)) => *src >= end,
+              Some(Binary("+" | "-" | "*" | "/" | "^" | "%", left, right, None)) => {
+                matches!(left.as_ref(), Reg(r) | RetainedLocal(r) if r == slot)
+                  && matches!(right.as_ref(), Reg(_) | RetainedLocal(_) | K(_))
+              }
               Some(Call(_, _, base) | Method(_, _, _, base)) => *base >= end,
               // GETTABLE can update an active local directly when its
               // operands already occupy registers or constant slots.
@@ -787,8 +791,8 @@ pub(super) fn preserves_declaration_frame(
           .iter()
           .all(|stmt| preserves_declaration_frame(stmt, locals, end, true, try_capture_scopes))
     }
-    Stmt::While(setup, test, body, _) => block(setup) && above(test) && block(body),
-    Stmt::Repeat(body, test, ..) => above(test) && block(body),
+    Stmt::While(setup, test, body, _) => block(setup) && above(test) && arm(body),
+    Stmt::Repeat(body, test, ..) => above(test) && arm(body),
     Stmt::Close {
       base, slots, kind, ..
     } => {
@@ -825,9 +829,11 @@ fn direct_branch_local_update(stmt: &Stmt, locals: Live) -> bool {
             Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Nil
           )
       }
-      Binary("+" | "-", left, right, None) => {
-        matches!(left.as_ref(), Reg(register) | RetainedLocal(register) if register == slot)
-          && matches!(right.as_ref(), K(index) if *index < 256)
+      Binary("+" | "-" | "*" | "/" | "^" | "%", left, right, None) => [left, right]
+        .iter()
+        .all(|v| matches!(v.as_ref(), Reg(_) | RetainedLocal(_) | K(_))),
+      Unary(UnaryOp::Minus | UnaryOp::Length | UnaryOp::Not, inner) => {
+        matches!(inner.as_ref(), Reg(_) | RetainedLocal(_) | K(_))
       }
       _ => false,
     }

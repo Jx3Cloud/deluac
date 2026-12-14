@@ -299,8 +299,7 @@ fn keeps_expression_setup(
         matches!(
           (*op, value),
           ("or", Bool(false) | Nil) | ("and", Bool(true) | K(_))
-        ) || matches!(value, Binary(prev, first, ..)
-            if prev == op && matches!(first.as_ref(), Reg(slot) if slot == r))
+        ) || matches!(value, Binary(prev, ..) if prev == op)
       }
       _ => false,
     };
