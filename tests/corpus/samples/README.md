@@ -8,23 +8,24 @@ The sample folders retain the upstream copyright and license notices.
 The expanded collection covers Lua modules and runtime files from the releases below, skipping
 byte-identical duplicates and files that require syntax beyond Lua 5.1.
 
+The runner counts each source once. Both debug and stripped builds must match.
 The runner decompiles each chunk and recompiles the result with the same compiler release.
 An exact match requires identical function signatures, instructions, constants, child prototypes
 and the upvalue bindings stored in Lua 5.2 and 5.3 prototypes. The comparison ignores debug metadata.
 
 | Compiler | Exact by default | Exact with `--solve` |
 | --- | ---: | ---: |
-| Lua 5.1.2 | 10,378 | 10,378 |
-| Lua 5.1.5 | 10,378 | 10,378 |
-| Lua 5.2.4 | 10,378 | 10,378 |
-| Lua 5.3.6 | 10,378 | 10,378 |
+| Lua 5.1.2 | 5,189 | 5,189 |
+| Lua 5.1.5 | 5,189 | 5,189 |
+| Lua 5.2.4 | 5,189 | 5,189 |
+| Lua 5.3.6 | 5,189 | 5,189 |
 
 All 5,189 files match in both debug and stripped form on each release. The first reconstruction
 matches in every case, so `--solve` performs no additional searches. Separately, decoding and
 serializing each original chunk reproduces its bytes, including any debug information.
 
 All four baselines are empty. Any new executable difference fails the regression check.
-[Lua 5.1.5 baseline](known-differences.json) · [Lua 5.1.2 overrides](known-differences-5.1.2.json) · [Lua 5.2.4 baseline](known-differences-5.2.4.json) · [Lua 5.3.6 baseline](known-differences-5.3.6.json)
+[Lua 5.1.5 baseline](known-differences.json) · [Lua 5.1.2 baseline](known-differences-5.1.2.json) · [Lua 5.2.4 baseline](known-differences-5.2.4.json) · [Lua 5.3.6 baseline](known-differences-5.3.6.json)
 
 To reproduce the results, put `luac5.1.2`, `luac5.1` (5.1.5), `luac5.2` (5.2.4) and `luac5.3` (5.3.6) on `PATH`
 and run these commands from the repository root.
@@ -159,5 +160,10 @@ bitwise syntax. The corpus covers its other backends with Lua 5.1.
 | which-key.nvim 3.17.0-1 | [v3.17.0](https://github.com/folke/which-key.nvim/tree/v3.17.0) | 27 |
 | zen-mode.nvim 1.4.1-1 | [v1.4.1](https://github.com/folke/zen-mode.nvim/tree/v1.4.1) | 5 |
 
-To extend the corpus, add the Lua 5.1 source with its upstream notice and record the release here.
-Run `bun tests/corpus/run.ts luarocks` to check the bytecode and record any measured differences in the baseline.
+## Adding a release
+
+Keep the shipped Lua modules and runtime files together under the package directory, with their original notices. Record the release and upstream source here. The runner hashes the Lua files in sorted path order and compiles the first path for each distinct byte sequence.
+
+Run `bun tests/corpus/compatibility.ts --write` to probe all four compilers. Review [compatibility.json](compatibility.json) before committing. Unlisted sources must compile everywhere. A subset lists the precise releases that accept the source, and an empty set preserves a file that none can compile. Run the same command without `--write` to verify the recorded results. Regular corpus runs check expected failures with `luac -p` and compile every included source in both modes.
+
+Run both commands above and inspect the JSON reports before updating the baselines. Each entry records the differing prototypes and counts for both variants of a source. When `--solve` improves that result, its tighter limits go in the optional `solved` field. A path without an entry has to match on the first attempt in a default run.

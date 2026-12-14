@@ -132,16 +132,16 @@ bun tests/corpus/run.ts fixtures
 bun tests/corpus/run.ts all
 ```
 
-- `luarocks` compiles 5,189 checked-in Lua sources from 109 releases with and without debug information for 10,378 chunks. [Sample sources and results](tests/corpus/samples/README.md)
-- `generated` compiles 4,737 generated Lua sources with and without debug information for 9,474 chunks. Pass `--seed` with a 32-bit unsigned integer to run a separate set of 1,500 assignment programs. [Generated corpus and seeded checks](tests/corpus/generated/README.md)
+- `luarocks` compiles each distinct Lua source on every target that accepts it. [Package releases, compatibility and results](tests/corpus/samples/README.md)
+- `generated` compiles 4,737 generated Lua sources. Pass `--seed` with a 32-bit unsigned integer to run a separate set of 1,500 assignment programs. [Generated corpus and seeded checks](tests/corpus/generated/README.md)
 - `fixtures` runs the Rust round-trip integration tests with the bundled compiler, including runtime and solver checks for the 1,139 operand and replay cases. [Fixture sources](tests/corpus/fixtures)
 - `all` runs the three checked-in suites and checks each suite against its own expectations.
 
-With the default settings, deluac 0.3.0 reproduces the executable bytecode of all 10,378 LuaRocks chunks and all 9,474 fixed generated chunks on each of Lua 5.1.2, 5.1.5, 5.2.4 and 5.3.6. These suites use syntax shared by all four compilers. The [Lua 5.3 tests](tests/lua53.rs) also exercise the new operators, numeric types, long strings and metamethods.
+Each source counts once. Both the debug and stripped builds must reproduce the executable bytecode when recompiled by the same release. For example, `3000(+10)/3100` means 3,000 sources matched on the first attempt and `--solve` recovered another 10. A zero gain is omitted. The denominator includes only sources accepted by the selected compiler. This tests round trips within each release. Programs that compile on several versions can still behave differently between them.
 
-The LuaRocks and generated suites default to Lua 5.1.5 and write `target/corpus/luarocks.jsonl` and `target/corpus/generated.jsonl`. Each chunk is checked for bytecode decoding, serialization, and source recompilation. A newly differing prototype or an increase in any difference count fails the check.
+`luarocks` and `all` run Lua 5.1.2, 5.1.5, 5.2.4 and 5.3.6 by default. The runner checks `luac5.1.2`, `luac5.1`, `luac5.2` and `luac5.3` on `PATH` before starting. Select a single release with `--lua-version` or pass its executable with `--luac`. The standalone `generated` run defaults to Lua 5.1.5 and accepts `--lua-version all`. [Official Lua source releases](https://www.lua.org/ftp/)
 
-Use `--lua-version all` to run each source corpus with Lua 5.1.2, 5.1.5, 5.2.4 and 5.3.6. The runner looks for `luac5.1.2`, `luac5.1`, `luac5.2` and `luac5.3` on `PATH` and checks the release of each. For a single release, you can supply its path with `--luac`. Reports for other releases include the version in the filename. Add `--solve` for a separate `-solved.jsonl` report. The Rust fixtures use the bundled Lua 5.1.5 compiler. [Official Lua source releases](https://www.lua.org/ftp/)
+Reports in `target/corpus/` retain one JSON row per chunk. Lua 5.1.5 uses `luarocks.jsonl` and `generated.jsonl`. Other releases include the version in the filename. Add `--solve` for a separate `-solved.jsonl` report. Each variant has to pass binary serialization, recompilation and the regression checks for differing prototypes and difference counts.
 
 ```sh
 bun tests/corpus/run.ts luarocks --lua-version 5.1.2 --luac /path/to/lua-5.1.2/src/luac

@@ -1,0 +1,33 @@
+export const compilers = {
+  "5.1.2": "luac5.1.2",
+  "5.1.5": "luac5.1",
+  "5.2.4": "luac5.2",
+  "5.3.6": "luac5.3",
+};
+
+export type LuaVersion = keyof typeof compilers;
+export const versions = Object.keys(compilers) as LuaVersion[];
+
+function probe(program: string, expected?: LuaVersion) {
+  const path = Bun.which(program);
+  const hint = expected ? `Set --luac to a Lua ${expected} compiler.` : "Check --luac.";
+  if (!path) throw new Error(`Could not find ${program}. ${hint}`);
+  const result = Bun.spawnSync([path, "-v"]);
+  const detected = [result.stdout, result.stderr]
+    .map(stream => stream.toString().match(/^\s*Lua\s+(\d+\.\d+\.\d+)(?:\s|$)/)?.[1])
+    .find(Boolean);
+  const version = versions.find(v => v === detected);
+  if (!result.success || !version || (expected && version !== expected)) {
+    throw new Error(`Expected Lua ${expected ?? versions.join(" or ")} from ${path}, got ${detected ?? "unknown"}.`);
+  }
+  return { version, path };
+}
+
+// Check every executable before the first expensive run or report replacement.
+export function selectCompilers(requested?: string, program?: string) {
+  if (requested === undefined && program) return [probe(program)];
+  if (requested === "all" && program) throw new Error("Select a single Lua version when using --luac");
+  const selected = versions.filter(v => requested === undefined || requested === "all" || requested === v);
+  if (!selected.length) throw new Error(`Expected --lua-version ${versions.join(", ")} or all`);
+  return selected.map(version => probe(program ?? compilers[version], version));
+}

@@ -8,9 +8,10 @@ type RoundtripRow = {
   differences?: DifferenceCounts;
   prototype_differences?: { prototype: string }[];
   ir?: { indexed_match: boolean; resolved_match: boolean };
+  solver?: { attempts: number; solved: boolean };
 };
 
-type Report = Map<string, RoundtripRow>;
+export type Report = Map<string, RoundtripRow>;
 
 const statuses = new Set(["identical", "different", "different_number_model", "error"]);
 
@@ -29,6 +30,11 @@ export function readRoundtripRows(text: string): Report {
         (typeof row.ir?.indexed_match !== "boolean" || typeof row.ir?.resolved_match !== "boolean")) {
       throw new Error(`Invalid IR result for ${path}`);
     }
+    if (row.solver !== undefined &&
+        (typeof row.solver?.solved !== "boolean" || !Number.isInteger(row.solver.attempts) ||
+          row.solver.attempts < 0 || (row.solver.solved && (row.status !== "identical" || !row.solver.attempts)))) {
+      throw new Error(`Invalid solver result for ${path}`);
+    }
     if (row.prototype_differences !== undefined &&
         (!Array.isArray(row.prototype_differences) ||
           row.prototype_differences.some((entry) => typeof entry?.prototype !== "string"))) {
@@ -38,6 +44,27 @@ export function readRoundtripRows(text: string): Report {
   }
   if (!rows.size) throw new Error("No Lua chunks found in the corpus report");
   return rows;
+}
+
+// Only source suites have paired paths. An arbitrary bytecode tree may contain
+// either kind of chunk, so leave it ungrouped unless every pair is present.
+export function summarizeSources(report: Report) {
+  let total = 0;
+  let exact = 0;
+  let additional = 0;
+  for (const [path, debug] of report) {
+    if (!path.startsWith("debug/")) continue;
+    const name = path.slice("debug/".length);
+    const stripped = report.get(`stripped/${name}`);
+    if (!stripped || !name.endsWith(".luac")) return;
+    total++;
+    if (debug.status !== "identical" || stripped.status !== "identical") continue;
+    if (debug.solver?.solved || stripped.solver?.solved) additional++;
+    else exact++;
+  }
+  if (!total || total * 2 !== report.size) return;
+  const score = `${exact}${additional ? `(+${additional})` : ""}/${total}`;
+  return { total, exact, additional, score };
 }
 
 function summarize(report: Report) {
@@ -57,6 +84,7 @@ function summarize(report: Report) {
     }
   }
   return {
+    sources: summarizeSources(report),
     chunks: report.size,
     statuses: statusCounts,
     identicalSerialization,
