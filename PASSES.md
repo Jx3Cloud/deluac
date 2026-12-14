@@ -27,11 +27,15 @@ The [test reservation analysis](src/ir/flow/test_reservations.rs) follows forwar
 
 ## Lua dialects
 
-The [header reader](src/func/layout.rs) keeps each dialect and its numeric configuration separate from the widths used for counts and offsets. Lua 5.3 records both integer and floating-point sizes. Its two numeric tags and two string tags survive decoding, comparison and serialization. Compact and extended string lengths include a terminator that Lua 5.3 omits from the byte stream.
+The [chunk format](src/func/layout.rs) tells the reader and writer where to find the source name, main upvalue count and capture descriptors. Every chunk supplies its own byte order and scalar widths. Lua 5.3 records both integer and floating-point sizes. Its two numeric tags and two string tags survive [constant decoding and serialization](src/func/constants.rs). Compact and extended string lengths include a terminator that Lua 5.3 omits from the byte stream.
 
 The [opcode table](src/bytecode/opcode.rs) maps each version’s instruction numbers to named operations, operand roles and arithmetic symbols. Opcodes with the same mnemonic and different effects have separate entries, such as the two forms of `LOADNIL`. The decoder keeps one `Word` per original position and assigns payloads to their producers. `LOADKX` supplies a constant reference, while an extended `SETLIST` supplies a batch number. The listing, reference comparison and first-use analysis share those roles.
 
 [`Function::for_lift`](src/bytecode/prototype.rs) builds a `NormalizedPrototype` tree for the instruction graph and the lifter. Each node borrows constants, local names and upvalue descriptors from the original `Function`. [Normalization](src/bytecode/normalize.rs) expands closure captures and closing jumps, translates generic loops and extended operands, and remaps jump destinations and local lifetimes. Listings, serialization and exact comparisons keep the original words and offsets.
+
+Each normalized function carries a [compiler profile and source dialect](src/dialect.rs). The compiler profile describes allocation, branches and constant selection. For example, implicit nil initialization at function entry changes how much a first write tells us about the local frame. The source dialect defines lexical environment behavior, name eligibility and numeric loop semantics. A table key named `_ENV` can use dot syntax while the same key on the environment needs an explicit table access. Shared simplifications use the facts recovered by lifting and introduce method names only when the spelling is portable.
+
+The chunk header identifies the major and minor version. Where patch releases differ, the profile permits multiple instruction shapes and a pass checks for the corresponding evidence in the function. The requested verification compiler never overrides the input dialect.
 
 The normalized signature distinguishes a fixed parameter list, ordinary varargs, the Lua 5.1 compatibility slot and the Lua 5.1 `arg` table. Lua 5.3.2 and 5.3.3 use a separate flag for a function that declares varargs and never reads them. Both encodings produce the same variadic parameter list while their binary flags stay intact.
 

@@ -97,12 +97,12 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
     // outside the RK range forces a load, so in that case only a frame
     // above the stored slot can distinguish a local from a temporary.
     let global_literal = match lift.graph.at(self.pc)?.operation {
-      Operation::Store(Store::Global { .. }) if lift.f.version().uses_environment_upvalue() => {
+      Operation::Store(Store::Global { .. }) if lift.f.language.uses_environment_upvalue() => {
         AnalyzeRegisterResult
           .analyze(prefix.last()?)
           .filter(|(slot, _)| *slot == stored)
           .and_then(|(_, value)| match value {
-            Expr::K(index) => Some(*index < 256),
+            Expr::K(index) => Some(*index < Operand::RK_LIMIT),
             Expr::Bool(_) | Expr::Nil => Some(lift.prefers_staged_nil_or_boolean(self.pc)),
             _ => None,
           })

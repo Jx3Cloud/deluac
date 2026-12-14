@@ -219,8 +219,11 @@ pub(crate) enum Operand {
 }
 
 impl Operand {
+  /// Exclusive upper bound on constant indices in an RK operand.
+  pub const RK_LIMIT: usize = 1 << 8;
+
   pub(crate) fn decode(encoded: usize) -> Self {
-    match encoded.checked_sub(256) {
+    match encoded.checked_sub(Self::RK_LIMIT) {
       Some(index) => Self::Constant(index),
       None => Self::Register(encoded),
     }
@@ -230,7 +233,7 @@ impl Operand {
   pub fn encoded(self) -> usize {
     match self {
       Self::Register(register) => register,
-      Self::Constant(index) => 256 + index,
+      Self::Constant(index) => Self::RK_LIMIT + index,
     }
   }
 

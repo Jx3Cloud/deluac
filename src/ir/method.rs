@@ -31,7 +31,7 @@ impl MethodSetup {
       return None;
     };
     let bytes = lift.f.constants.get(name)?.as_string()?;
-    crate::source::field_identifier(lift.f, bytes)?;
+    lift.f.language.field_identifier(bytes)?;
     // A method name outside the RK constant range is loaded immediately
     // above SELF's two reserved slots. The argument frame can reuse it.
     (name >= 256
@@ -123,7 +123,7 @@ impl PlanMethodCall {
       return None;
     }
     let name = lift.f.constants.get(key)?.as_string()?;
-    let name = crate::source::field_identifier(lift.f, name)?.to_owned();
+    let name = lift.f.language.field_identifier(name)?.to_owned();
     let call_pc = (start + 1..input.bounds.end.min(start + 32)).find(|&pc| {
       lift
         .graph

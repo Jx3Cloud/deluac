@@ -10,7 +10,8 @@ use super::{
   binary, has_free_break, negate, retained_repeat_test_base, Condition, Expr, Lift, Stmt, UnaryOp,
 };
 use crate::bytecode::{BlockInstruction, Comparison, Op, Operation, RegisterCopy, Test, TestSet};
-use crate::func::{Constant, LuaVersion};
+use crate::dialect::{BreakMode, CloseMode};
+use crate::func::Constant;
 use crate::pass::{Analyze, Plan, Transform};
 use crate::source::OptimizationLevel;
 use crate::structure::{AnalyzeBranchRegion, AnalyzeValueRegion, BranchElse, BranchRegion};
@@ -149,7 +150,7 @@ impl Lift<'_> {
   // a test whose fallthrough is the target of that first jump.
   fn lift_true_disjunction(&mut self, pc: usize, bounds: &RegionBounds) -> Option<(Stmt, usize)> {
     let body = self.plain_jump_target(pc)?;
-    if self.f.version() != LuaVersion::Lua51 || body < pc + 3 || body >= bounds.end {
+    if !self.f.compiler.may_jump_on_true_literal || body < pc + 3 || body >= bounds.end {
       return None;
     }
     let test = self.next_guard_test(pc + 1, body)?;
@@ -533,7 +534,7 @@ impl Lift<'_> {
     // jump level distinguishes it from a plain jump to the join.
     let closing_break = jump == end
       && Some(end) == loop_exit
-      && self.f.version().closes_on_jump()
+      && self.f.compiler.closes == CloseMode::Jump
       && matches!((self.ins(last + 1), self.ins(end)), (Some((Op::Jmp, level, ..)), Some((Op::Close, base, ..))) if level == base + 1);
     if jump > end || closing_break {
       return self.lift_conditional_break(test, bounds);
@@ -725,7 +726,7 @@ impl Lift<'_> {
     // Lua 5.2 and 5.3 jump from each test to the loop exit. Invert
     // the individual tests to avoid materializing a NOT before the last
     // branch of a compound break condition.
-    let condition = if self.f.version().branches_to_break() {
+    let condition = if self.f.compiler.breaks == BreakMode::DirectBranch {
       let predicate = if test.is_single() {
         self.condition(test.first, self.branch_predicate(test.last)?)
       } else {

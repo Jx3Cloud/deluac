@@ -1,10 +1,10 @@
 //! Emit the register-based Lua fallback from lifted bytecode blocks.
-use super::{identifier, lua_literal, LiteralEncoding};
+use super::{lua_literal, LiteralEncoding};
 use crate::bytecode::{
   Arithmetic, Arity, BlockInstruction, Capture, Exit, InstructionGraph, ListBatch,
   NormalizedPrototype, Operand, Operation, RegisterValue, Store, Test, Unary, Values,
 };
-use crate::func::{Constant, Layout, LuaVersion};
+use crate::func::{Constant, Layout};
 use crate::listing::quoted;
 use anyhow::{bail, ensure, Context, Result};
 use std::io::Write;
@@ -62,7 +62,7 @@ impl BlockRenderer<'_> {
     };
     // A Lua module may replace the current environment partway through a block.
     // Emit real global accesses, qualifying names that would shadow generated locals.
-    Ok(match identifier(s) {
+    Ok(match self.function.language.global_identifier(s) {
       Some(name)
         if ![
           "r",
@@ -93,7 +93,7 @@ impl BlockRenderer<'_> {
         .get(index)
         .and_then(Constant::as_string)
       {
-        if let Some(name) = super::field_identifier(self.function, name) {
+        if let Some(name) = self.function.language.field_identifier(name) {
           return Ok(format!("r[{base}].{name}"));
         }
       }
@@ -228,7 +228,7 @@ impl BlockRenderer<'_> {
           }
         }
       }
-      Operation::ForPrepare(base) if self.function.version() == LuaVersion::Lua53 => {
+      Operation::ForPrepare(base) if self.function.language.integer_loops => {
         let limit = base + 1;
         let step = base + 2;
         let target = dest()?;

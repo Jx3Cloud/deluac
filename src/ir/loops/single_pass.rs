@@ -3,7 +3,7 @@ use super::{
   has_free_break, negate, Condition, Expr, IteratorRegion, Lift, OptimizationLevel, Registers, Stmt,
 };
 use crate::bytecode::Op;
-use crate::func::LuaVersion;
+use crate::dialect::{BreakMode, CloseMode};
 use std::ops::Range;
 
 impl Lift<'_> {
@@ -23,7 +23,9 @@ impl Lift<'_> {
   // In Lua 5.1 a captured local makes even "repeat ... until true"
   // close the body on both paths. The jump back remains unreachable.
   pub(in crate::ir) fn literal_repeat_latch(&self, head: usize, end: usize) -> Option<usize> {
-    if self.f.version() != LuaVersion::Lua51 || self.optimization != OptimizationLevel::Roundtrip {
+    if self.f.compiler.closes != CloseMode::Instruction
+      || self.optimization != OptimizationLevel::Roundtrip
+    {
       return None;
     }
     let latch = self.loop_latch(head, end)?;
@@ -74,14 +76,14 @@ impl Lift<'_> {
     {
       return None;
     }
-    let test = match self.f.version() {
-      LuaVersion::Lua51
+    let test = match self.f.compiler.breaks {
+      BreakMode::SeparateJump
         if self.plain_jump_target(end - 2) == Some(end)
           && matches!(self.ins(end - 3), Some((Op::Test, r, _, 1, ..)) if r == flag) =>
       {
         end - 3
       }
-      LuaVersion::Lua52 | LuaVersion::Lua53 if matches!(self.ins(end - 2), Some((Op::Test, r, _, 0, ..)) if r == flag) => {
+      BreakMode::DirectBranch if matches!(self.ins(end - 2), Some((Op::Test, r, _, 0, ..)) if r == flag) => {
         end - 2
       }
       _ => return None,
@@ -129,7 +131,9 @@ impl Lift<'_> {
     first: usize,
     depth: usize,
   ) -> Option<Vec<Stmt>> {
-    if !self.f.version().closes_on_jump() || self.optimization != OptimizationLevel::Roundtrip {
+    if self.f.compiler.closes != CloseMode::Jump
+      || self.optimization != OptimizationLevel::Roundtrip
+    {
       return None;
     }
     let start = region.body.start;

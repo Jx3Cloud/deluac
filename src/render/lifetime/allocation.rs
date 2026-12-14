@@ -1,5 +1,6 @@
 //! Identify the first temporary used by a statement at a potential scope exit.
 
+use crate::dialect::ClosureTarget;
 use crate::ir::{Expr, Node, Stmt};
 use crate::registers::{slot, Registers};
 use crate::render::{arithmetic_opcode, register_or_constant};
@@ -78,7 +79,8 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
     // write directly to an existing local, but storing the function
     // in a table or upvalue still requires a temporary.
     [Expr::Closure { base, .. }]
-      if n.f.version().closure_uses_fresh_slot() || !matches!(to.as_slice(), [Expr::Reg(_)]) =>
+      if n.f.compiler.closure_target == ClosureTarget::FreshSlot
+        || !matches!(to.as_slice(), [Expr::Reg(_)]) =>
     {
       Some(*base)
     }

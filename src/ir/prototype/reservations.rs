@@ -4,7 +4,7 @@ use super::super::frames::{
   AnalyzeEntryBranchFrame, AnalyzeEntryGuardFrame, AnalyzeInitializerFrame,
 };
 use crate::bytecode::{Arity, Exit, Operand, Operation, RegisterValue, Store, Test};
-use crate::func::LuaVersion;
+use crate::dialect::EntryNils;
 use crate::ir::{Expr, Lift, LocalScopeEnd, Stmt};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, slot, Registers};
@@ -40,7 +40,7 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
         .or_else(|| entry_nil_after_parameter_setup(lift, parameters));
     }
     let first = lift.f.initial_write_base(prefix);
-    if lift.f.version() == LuaVersion::Lua51 {
+    if lift.f.compiler.entry_nils == EntryNils::Implicit {
       // TESTSET copying the first loaded value down to a lower slot
       // proves that the destination was already allocated at entry.
       if let Some(base) = first.filter(|&base| base > parameters) {
@@ -56,7 +56,7 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
       .or_else(|| AnalyzeEntryBranchFrame.analyze((lift, 0)))
       .or_else(|| AnalyzeEntryGuardFrame.analyze((lift, 0)))
       .or_else(|| {
-        if lift.f.version() != LuaVersion::Lua51 {
+        if lift.f.compiler.entry_nils == EntryNils::Explicit {
           return None;
         }
         // Lua 5.1 omits leading nil loads. A path that skips the

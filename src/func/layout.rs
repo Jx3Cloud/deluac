@@ -24,27 +24,76 @@ impl std::fmt::Display for LuaVersion {
   }
 }
 
+/// The reader and writer share this description of the serialized structure.
+/// Scalar widths and byte order still come from the individual chunk.
+#[derive(Clone, Copy)]
+pub(super) struct ChunkFormat {
+  header: Header,
+  pub bindings: BindingLayout,
+  pub source: SourcePosition,
+  pub strings: StringLayout,
+  pub long_string_tag: bool,
+  pub main_upvalue_count: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Header {
+  Flags,
+  FlagsWithTail,
+  NumericMarkers,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BindingLayout {
+  Inline,
+  BeforeChildren,
+  AfterChildren,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SourcePosition {
+  Start,
+  Debug,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StringLayout {
+  Terminated,
+  Compact,
+}
+
 impl LuaVersion {
-  // Lua 5.2 and 5.3 fix a closure at the next free register before
-  // copying it to an existing variable. Lua 5.1 can target it directly.
-  pub(crate) fn closure_uses_fresh_slot(self) -> bool {
-    matches!(self, Self::Lua52 | Self::Lua53)
-  }
-
-  pub(crate) fn closes_on_jump(self) -> bool {
-    matches!(self, Self::Lua52 | Self::Lua53)
-  }
-
-  pub(crate) fn branches_to_break(self) -> bool {
-    matches!(self, Self::Lua52 | Self::Lua53)
-  }
-
-  pub(crate) fn uses_environment_upvalue(self) -> bool {
-    matches!(self, Self::Lua52 | Self::Lua53)
+  pub(super) const fn format(self) -> ChunkFormat {
+    match self {
+      Self::Lua51 => ChunkFormat {
+        header: Header::Flags,
+        bindings: BindingLayout::Inline,
+        source: SourcePosition::Start,
+        strings: StringLayout::Terminated,
+        long_string_tag: false,
+        main_upvalue_count: false,
+      },
+      Self::Lua52 => ChunkFormat {
+        header: Header::FlagsWithTail,
+        bindings: BindingLayout::AfterChildren,
+        source: SourcePosition::Debug,
+        strings: StringLayout::Terminated,
+        long_string_tag: false,
+        main_upvalue_count: false,
+      },
+      Self::Lua53 => ChunkFormat {
+        header: Header::NumericMarkers,
+        bindings: BindingLayout::BeforeChildren,
+        source: SourcePosition::Start,
+        strings: StringLayout::Compact,
+        long_string_tag: true,
+        main_upvalue_count: true,
+      },
+    }
   }
 
   pub(crate) fn has_bindings(self) -> bool {
-    matches!(self, Self::Lua52 | Self::Lua53)
+    self.format().bindings != BindingLayout::Inline
   }
 }
 
@@ -92,14 +141,14 @@ impl Layout {
       "unsupported number width {}",
       self.number
     );
-    match version {
-      LuaVersion::Lua51 | LuaVersion::Lua52 => ensure!(
+    match version.format().header {
+      Header::Flags | Header::FlagsWithTail => ensure!(
         self.integer.is_none(),
         "Lua {version} has no separate integer width"
       ),
-      LuaVersion::Lua53 => ensure!(
+      Header::NumericMarkers => ensure!(
         !self.integral && matches!(self.integer, Some(4 | 8)),
-        "invalid Lua 5.3 numeric layout"
+        "invalid Lua {version} numeric layout"
       ),
     }
     Ok(())
@@ -124,9 +173,12 @@ impl<'a> Reader<'a> {
       (0x53, 0) => LuaVersion::Lua53,
       _ => bail!("unsupported Lua version/format {:02x}/{}", h[0], h[1]),
     };
-    let (layout, offset) = if version == LuaVersion::Lua53 {
-      ensure!(&h[2..] == DATA, "invalid Lua 5.3 header data");
-      let sizes = input.get(12..17).context("truncated Lua 5.3 widths")?;
+    let header = version.format().header;
+    let (layout, offset) = if header == Header::NumericMarkers {
+      ensure!(&h[2..] == DATA, "invalid Lua {version} header data");
+      let sizes = input
+        .get(12..17)
+        .with_context(|| format!("truncated Lua {version} widths"))?;
       // LUAC_INT has a nonzero low byte and a zero high byte at either
       // supported width. Validate its entire value below.
       (
@@ -162,20 +214,20 @@ impl<'a> Reader<'a> {
       layout,
       version,
     };
-    if version == LuaVersion::Lua52 {
+    if header == Header::FlagsWithTail {
       ensure!(
         reader.take(DATA.len())? == DATA,
-        "invalid Lua 5.2 header tail"
+        "invalid Lua {version} header tail"
       );
     }
     if let Some(width) = layout.integer {
       ensure!(
         reader.unsigned(width)? == CHECK_INTEGER,
-        "invalid Lua 5.3 integer marker"
+        "invalid Lua {version} integer marker"
       );
       ensure!(
         reader.unsigned(layout.number)? == layout.check_number(),
-        "invalid Lua 5.3 number marker"
+        "invalid Lua {version} number marker"
       );
     }
     Ok(reader)
@@ -211,7 +263,7 @@ impl Writer {
         layout.number,
         layout.integral as u8,
       ]);
-      if version == LuaVersion::Lua52 {
+      if version.format().header == Header::FlagsWithTail {
         writer.data.extend_from_slice(DATA);
       }
     }

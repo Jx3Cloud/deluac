@@ -1,11 +1,13 @@
 use anyhow::{bail, ensure, Context, Result};
 
 pub(crate) mod boolean;
+mod constants;
 mod references;
 
 pub const LUA: &[u8; 4] = b"\x1bLua";
 
 mod layout;
+use layout::{BindingLayout, SourcePosition, StringLayout};
 pub use layout::{Layout, LuaVersion};
 
 pub struct Chunk {
@@ -43,16 +45,6 @@ pub struct Function {
 impl Function {
   pub fn version(&self) -> LuaVersion {
     self.version
-  }
-
-  // Lua 5.3 initializes the first upvalue on load even for a dumped
-  // function with multiple upvalues. Lua 5.2 only does so for one.
-  pub(crate) fn environment_slot(&self) -> Option<usize> {
-    match self.version {
-      LuaVersion::Lua52 if self.signature[0] == 1 => Some(0),
-      LuaVersion::Lua53 if self.signature[0] > 0 => Some(0),
-      _ => None,
-    }
   }
 
   pub(crate) fn same_prototype_code(&self, other: &Self) -> bool {
@@ -165,7 +157,7 @@ impl<'a> Reader<'a> {
   }
 
   fn string(&mut self) -> Result<Vec<u8>> {
-    if self.version == LuaVersion::Lua53 {
+    if self.version.format().strings == StringLayout::Compact {
       let size = match self.byte()? {
         0 => return Ok(Vec::new()),
         0xff => {
@@ -212,9 +204,8 @@ impl<'a> Reader<'a> {
 
   fn function(&mut self, depth: usize) -> Result<Function> {
     ensure!(depth < 200, "excessive Lua prototype nesting");
-    let lua51 = self.version == LuaVersion::Lua51;
-    let lua53 = self.version == LuaVersion::Lua53;
-    let mut source = if self.version == LuaVersion::Lua52 {
+    let format = self.version.format();
+    let mut source = if format.source == SourcePosition::Debug {
       Vec::new()
     } else {
       self.string()?
@@ -222,36 +213,18 @@ impl<'a> Reader<'a> {
     let first_line = self.int()?;
     let last_line = self.int()?;
     let mut signature = [0; 4];
-    let start = usize::from(!lua51);
+    let start = usize::from(self.version.has_bindings());
     signature[start..].copy_from_slice(self.take(4 - start)?);
     let code = self.list(|r| Ok(r.unsigned(r.layout.instruction)?.try_into()?))?;
-    let constants = self.list(|r| {
-      Ok(match r.byte()? {
-        0 => Constant::Nil,
-        1 => Constant::Bool(r.byte()? != 0),
-        3 => Constant::Number(r.unsigned(r.layout.number)?),
-        19 if lua53 => {
-          let width = r.layout.integer.context("missing integer width")?;
-          let shift = 64 - 8 * width;
-          Constant::Integer(((r.unsigned(width)? << shift) as i64) >> shift)
-        }
-        tag @ (4 | 20) if tag == 4 || lua53 => {
-          let s = r.string()?;
-          ensure!(!s.is_empty(), "null string constant");
-          if tag == 4 {
-            Constant::String(s)
-          } else {
-            Constant::LongString(s)
-          }
-        }
-        t => bail!("unknown constant type {t}"),
-      })
-    })?;
-    // The 5.3 format moved the bindings before the nested prototypes.
-    let mut bindings = lua53.then(|| self.bindings()).transpose()?;
+    let constants = self.list(Self::constant)?;
+    let mut bindings = (format.bindings == BindingLayout::BeforeChildren)
+      .then(|| self.bindings())
+      .transpose()?;
     let children = self.list(|r| r.function(depth + 1))?;
-    if self.version == LuaVersion::Lua52 {
+    if format.bindings == BindingLayout::AfterChildren {
       bindings = Some(self.bindings()?);
+    }
+    if format.source == SourcePosition::Debug {
       source = self.string()?;
     }
     if let Some(bindings) = &bindings {
@@ -284,7 +257,10 @@ impl Chunk {
 
   pub fn decode(input: &[u8]) -> Result<Self> {
     let mut reader = Reader::from_header(input)?;
-    let main_upvalues = (reader.version == LuaVersion::Lua53)
+    let main_upvalues = reader
+      .version
+      .format()
+      .main_upvalue_count
       .then(|| reader.byte())
       .transpose()?;
     let main = reader
@@ -315,7 +291,7 @@ impl Chunk {
       self.layout,
       target
     );
-    if self.version() == LuaVersion::Lua53 {
+    if self.version().format().main_upvalue_count {
       writer.data.push(self.main.signature[0]);
     }
     writer.function(&self.main)?;
@@ -357,7 +333,7 @@ impl Writer {
       bytes.is_empty() || bytes.last() == Some(&0),
       "unterminated Lua string"
     );
-    let compact = self.version == LuaVersion::Lua53;
+    let compact = self.version.format().strings == StringLayout::Compact;
     if compact && bytes.len() < 0xff {
       self.data.push(bytes.len() as u8);
     } else {
@@ -401,7 +377,8 @@ impl Writer {
       "inconsistent prototype bindings for Lua {}",
       self.version
     );
-    if self.version != LuaVersion::Lua52 {
+    let format = self.version.format();
+    if format.source == SourcePosition::Start {
       self.string(&f.source)?;
     }
     self.int(f.first_line)?;
@@ -415,49 +392,19 @@ impl Writer {
     }
     self.int(f.constants.len() as u64)?;
     for constant in &f.constants {
-      match constant {
-        Constant::Nil => self.data.push(0),
-        Constant::Bool(b) => self.data.extend_from_slice(&[1, *b as u8]),
-        Constant::Number(bits) => {
-          self.data.push(3);
-          self.unsigned(self.layout.number, *bits)?;
-        }
-        Constant::Integer(value) => {
-          let width = self
-            .layout
-            .integer
-            .context("integer constant requires Lua 5.3")?;
-          self.data.push(19);
-          let bits = if width == 4 {
-            u64::from(
-              i32::try_from(*value).context("integer constant exceeds target width")? as u32,
-            )
-          } else {
-            *value as u64
-          };
-          self.unsigned(width, bits)?;
-        }
-        Constant::String(s) | Constant::LongString(s) => {
-          ensure!(!s.is_empty(), "null string constant");
-          let long = matches!(constant, Constant::LongString(_));
-          ensure!(
-            !long || self.version == LuaVersion::Lua53,
-            "long string tag requires Lua 5.3"
-          );
-          self.data.push(if long { 20 } else { 4 });
-          self.string(s)?;
-        }
-      }
+      self.constant(constant)?;
     }
-    if self.version == LuaVersion::Lua53 {
+    if format.bindings == BindingLayout::BeforeChildren {
       self.bindings(f)?;
     }
     self.int(f.children.len() as u64)?;
     for child in &f.children {
       self.function(child)?;
     }
-    if self.version == LuaVersion::Lua52 {
+    if format.bindings == BindingLayout::AfterChildren {
       self.bindings(f)?;
+    }
+    if format.source == SourcePosition::Debug {
       self.string(&f.source)?;
     }
     self.int(f.lines.len() as u64)?;

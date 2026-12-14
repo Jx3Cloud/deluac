@@ -121,29 +121,6 @@ pub fn render_source_with_encoding(
   crate::render::write_node(chunk.layout, &root, out, optimization, encoding, None).map(|_| ())
 }
 
-pub(super) fn identifier(s: &[u8]) -> Option<&str> {
-  let name = std::str::from_utf8(s.strip_suffix(&[0])?).ok()?;
-  valid_identifier(name).then_some(name)
-}
-
-pub(crate) fn field_identifier<'a>(
-  f: &crate::bytecode::NormalizedPrototype<'_>,
-  s: &'a [u8],
-) -> Option<&'a str> {
-  identifier(s).filter(|name| *name != "goto" || f.version() == LuaVersion::Lua51)
-}
-
-pub(crate) fn valid_identifier(name: &str) -> bool {
-  !(name.is_empty()
-    || name.as_bytes()[0].is_ascii_digit()
-    || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    || [
-      "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in",
-      "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
-    ]
-    .contains(&name))
-}
-
 pub(super) fn lua_literal(k: &Constant, layout: Layout, encoding: LiteralEncoding) -> String {
   // Lua parses the decimal magnitude of the minimum signed integer
   // as a float. The hexadecimal representation uses integer wraparound.

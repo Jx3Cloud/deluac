@@ -11,6 +11,7 @@ pub(crate) use window::AssignmentWindowRecovery;
 use super::origins::{OperandGroup, StatementOrigins};
 use super::{regs, Expr, Lift, LocalScopeEnd, OptimizationLevel, Stmt};
 use crate::bytecode::{Op, Operation, RegisterValue};
+use crate::dialect::EntryNils;
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, slot, Registers};
 use std::ops::RangeInclusive;
@@ -59,7 +60,7 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
     // Lua 5.2 and 5.3 emit explicit clears for entry locals. If the following
     // frame starts immediately above the cleared slots, trimming even a
     // never-read slot shifts every local and closure in that frame.
-    if self.lift.f.version() != crate::func::LuaVersion::Lua51
+    if self.lift.f.compiler.entry_nils == EntryNils::Explicit
       && self.lift.optimization == OptimizationLevel::Roundtrip
       && self.pc == 0
       && first == usize::from(self.lift.f.signature.parameters)

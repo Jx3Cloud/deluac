@@ -15,7 +15,8 @@ mod terminal;
 mod value;
 
 use crate::bytecode::Op;
-use crate::func::{Constant, Layout, LuaVersion};
+use crate::dialect::BreakMode;
+use crate::func::{Constant, Layout};
 use crate::ir::{global_name, logical_terms, Capture, Condition, Expr, Node, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan};
 use crate::registers::{range, slot, Registers};
@@ -294,7 +295,7 @@ impl<'selection> Render<'selection> {
     let mut active = Vec::new();
     for (name, start, end) in &f.locals {
       active.retain(|to| to > start);
-      if let Some(name) = crate::source::field_identifier(f, name) {
+      if let Some(name) = f.language.field_identifier(name) {
         names.entry(active.len()).or_default().insert(name);
       }
       active.push(*end);
@@ -324,10 +325,7 @@ impl<'selection> Render<'selection> {
               inferred.get(&r).cloned().flatten()
             }
           })
-          .filter(|name| {
-            crate::source::valid_identifier(name)
-              && (f.version() == LuaVersion::Lua51 || !matches!(name.as_str(), "goto" | "_ENV"))
-          })
+          .filter(|name| f.language.can_bind(name))
           .unwrap_or_else(|| {
             if r < (f.signature.parameters as usize) {
               format!("arg{}", r + 1)
@@ -374,7 +372,7 @@ impl<'selection> Render<'selection> {
       nested_closes,
       // Only the 5.1 compiler needs a workaround for interning both
       // signs of zero together. Lua 5.3 can emit UNM for -0.0.
-      signed_zero_literal: f.version() != LuaVersion::Lua51,
+      signed_zero_literal: !f.compiler.merges_signed_zero,
     }
   }
   fn line(&mut self, indent: usize, s: &str) {
@@ -388,7 +386,7 @@ impl<'selection> Render<'selection> {
         return Ok(n.into());
       }
     }
-    if node.f.version().uses_environment_upvalue() {
+    if node.f.language.uses_environment_upvalue() {
       return Ok(format!(
         "_ENV[{}]",
         lua_literal(
@@ -529,7 +527,7 @@ impl<'selection> Render<'selection> {
       Field(t, k) => {
         // Parentheses force the upvalue read to precede a computed
         // key or right-hand side can replace it.
-        let table = if n.f.version().uses_environment_upvalue() && matches!(t.as_ref(), Up(_)) {
+        let table = if n.f.language.uses_environment_upvalue() && matches!(t.as_ref(), Up(_)) {
           format!("({})", sub(t)?)
         } else {
           prefix(t, sub(t)?)
@@ -641,7 +639,7 @@ impl<'selection> Render<'selection> {
   fn body(&mut self, n: &Node, s: &Scope, id: &str, level: usize) -> Result<()> {
     let body = n.body.as_ref().context("missing structured body")?;
     let mut scope = s.clone();
-    if self.choices.is_some() && n.f.version() == LuaVersion::Lua51 {
+    if self.choices.is_some() && n.f.compiler.merges_signed_zero {
       scope.signed_zero_literal =
         value::signed_zero_literal(n, body, self.layout, |stmt, choice| {
           self.choose(stmt, choice).is_some()
@@ -1786,7 +1784,9 @@ impl<'selection> Render<'selection> {
           // Lua's function declaration grammar accepts only a name or a
           // dotted name. Dynamic keys and cell accesses stay assignments.
           if n.children[*i].can_declare(up, |r| s.cells.contains_key(&r))
-            && lhs_text.split('.').all(crate::source::valid_identifier)
+            && lhs_text
+              .split('.')
+              .all(|name| n.f.language.is_identifier(name))
           {
             let function =
               self.closure(&n.children[*i], s, &id_for(id, *i), up, d, Some(&lhs_text))?;
@@ -1960,7 +1960,7 @@ impl<'selection> Render<'selection> {
           // Lua 5.2 and 5.3 branch directly to a break. Invert each
           // term so the last operand can feed that jump without NOT.
           loops::ExitTest::ContinueWhen(condition @ Expr::Binary("and" | "or", ..))
-            if n.f.version().branches_to_break() =>
+            if n.f.compiler.breaks == BreakMode::DirectBranch =>
           {
             self.condition(
               &crate::ir::invert_guard(condition.clone()),
@@ -2019,7 +2019,7 @@ impl<'selection> Render<'selection> {
 // Lua 5.1 may introduce an implicit `arg` in a variadic function. Its
 // lexical children inherit the same shadow of the global, unlike a script.
 fn compatibility_arg(n: &Node) -> bool {
-  n.f.version() == LuaVersion::Lua51 && n.f.signature.varargs.is_variadic()
+  n.f.language.implicit_arg && n.f.signature.varargs.is_variadic()
 }
 
 const RESERVED: &[&str] = &[
@@ -2050,7 +2050,7 @@ fn params(n: &Node, s: &Scope) -> String {
 fn key<'a>(n: &'a Node, k: &Expr) -> Option<&'a str> {
   let Expr::K(i) = k else { return None };
   let s = n.f.constants.get(*i)?.as_string()?;
-  crate::source::field_identifier(n.f, s)
+  n.f.language.field_identifier(s)
 }
 // Lua 5.3 inserts bitwise operators between comparisons and concatenation.
 // The relative order of the earlier dialects' operators stays the same.
@@ -2312,7 +2312,7 @@ pub(super) fn write_node(
   };
   r.factories(root, "0", false)?;
   let factories = std::mem::take(&mut r.out);
-  let uses_env = root.f.version().uses_environment_upvalue();
+  let uses_env = root.f.language.uses_environment_upvalue();
   let environment = root.f.environment;
   if root.body.is_some() {
     let mut taken = reserved_names(root);
@@ -2413,7 +2413,7 @@ end
       )?;
     }
     out.write_all(include_bytes!("source_runtime.lua"))?;
-    if root.f.version() == LuaVersion::Lua53 {
+    if root.f.language.integer_loops {
       out.write_all(include_bytes!("source/numeric_for.lua"))?;
     }
     writeln!(out, "end\n")?;

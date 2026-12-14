@@ -8,7 +8,7 @@ use crate::bytecode::{
   fields, Arity, InstructionGraph, NormalizedPrototype, Op, Operation, RegisterValue, Store,
   Values, Varargs,
 };
-use crate::func::LuaVersion;
+use crate::dialect::EntryNils;
 use crate::ir::ReturnSite;
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
@@ -235,7 +235,9 @@ impl<'a> Node<'a> {
     let preserve_prefix = optimization == OptimizationLevel::Roundtrip
       && match self.f.signature.varargs {
         Varargs::Fixed => true,
-        Varargs::Variadic => self.f.version() == LuaVersion::Lua51 || closure_base.is_some(),
+        Varargs::Variadic => {
+          self.f.compiler.entry_nils == EntryNils::Implicit || closure_base.is_some()
+        }
         _ => unused_compat_arg,
       };
     if bare == candidates || preserve_prefix && (bare != Registers::EMPTY || first_write.is_some())
@@ -348,7 +350,7 @@ impl PrototypeLayout {
       }
       RecoverCloseScopes {
         incoming: parameters,
-        implicit: if f.version() == LuaVersion::Lua51 {
+        implicit: if f.compiler.entry_nils == EntryNils::Implicit {
           range(
             self.incoming,
             f.initial_write_base(0)

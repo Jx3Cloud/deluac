@@ -9,6 +9,7 @@ use super::{
 use crate::bytecode::{
   Arity, BlockInstruction, Op, Operand, Operation, RegisterValue, Store, Values,
 };
+use crate::dialect::CloseMode;
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{slot, Registers};
 use crate::structure::{AnalyzeValueRegion, ValueRegion, ValueTerm, ValueTest};
@@ -187,7 +188,7 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
           .plain_jump_target(join)
           .is_some_and(|after| after > join + 1 || after <= first)
         || matches!(lift.ins(join), Some((Op::Close, close, ..)) if close > dst)
-          && lift.f.version().closes_on_jump()
+          && lift.f.compiler.closes == CloseMode::Jump
           && lift.plain_jump_target(first + 1) == Some(join));
     let staged_store = single_test_in_place
       && (AnalyzeStagedResult { result: dst, end })

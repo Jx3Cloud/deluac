@@ -93,7 +93,7 @@ pub(crate) fn simplify_expr(
       if let (Reg(r), K(i), Some(Reg(arg))) = (&**base, &**k, args.first()) {
         if r == arg && pins & bit(*r) == Live::EMPTY {
           if let Some(bytes) = constants.get(*i).and_then(Constant::as_string) {
-            if let Some(name) = crate::source::identifier(bytes).filter(|name| *name != "goto") {
+            if let Some(name) = crate::dialect::portable_identifier(bytes) {
               *e = Method(
                 base.clone(),
                 name.into(),

@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 
 fn literal_key<'a>(f: &'a NormalizedPrototype<'a>, expr: &Expr) -> Option<&'a str> {
   match expr {
-    Expr::K(k) => global_name(f, *k),
+    Expr::K(k) => crate::dialect::identifier_candidate(f.constants.get(*k)?.as_string()?),
     _ => None,
   }
 }

@@ -3,6 +3,7 @@
 //! Expanded instructions and local lifetimes use the same new word offsets.
 use super::normalize::normalize;
 use super::{decode_words, Argument, Op, Word};
+use crate::dialect::{CompilerProfile, SourceDialect};
 use crate::func::{Constant, Function, LuaVersion, UpvalueBinding};
 use anyhow::{bail, ensure, Result};
 
@@ -113,7 +114,8 @@ impl std::ops::Deref for NormalizedCode<'_> {
 }
 
 pub(crate) struct NormalizedPrototype<'a> {
-  version: LuaVersion,
+  pub compiler: CompilerProfile,
+  pub language: SourceDialect,
   pub environment: Option<usize>,
   pub signature: Signature,
   pub code: NormalizedCode<'a>,
@@ -127,17 +129,18 @@ pub(crate) struct NormalizedPrototype<'a> {
 
 impl Function {
   pub(crate) fn for_lift(&self) -> Result<NormalizedPrototype<'_>> {
-    NormalizedPrototype::build(self, self.environment_slot())
+    let language = SourceDialect::for_version(self.version());
+    NormalizedPrototype::build(self, language, language.main_environment(self.signature[0]))
   }
 }
 
 impl<'a> NormalizedPrototype<'a> {
-  fn build(f: &'a Function, environment: Option<usize>) -> Result<Self> {
+  fn build(f: &'a Function, language: SourceDialect, environment: Option<usize>) -> Result<Self> {
     let signature = Signature::decode(f)?;
     let (code, starts) = match f.version() {
       LuaVersion::Lua51 => (NormalizedCode::lua51(f)?, Vec::new()),
       LuaVersion::Lua52 | LuaVersion::Lua53 => {
-        let (words, starts) = normalize(f, environment)?;
+        let (words, starts) = normalize(f, language, environment)?;
         (
           NormalizedCode {
             words,
@@ -163,6 +166,10 @@ impl<'a> NormalizedPrototype<'a> {
       .children
       .iter()
       .map(|child| {
+        ensure!(
+          child.version() == f.version(),
+          "mixed Lua prototype versions"
+        );
         let inherited = environment.and_then(|slot| {
           child
             .bindings
@@ -170,11 +177,12 @@ impl<'a> NormalizedPrototype<'a> {
             .iter()
             .position(|binding| *binding == UpvalueBinding::Outer(slot as u8))
         });
-        Self::build(child, inherited)
+        Self::build(child, language, inherited)
       })
       .collect::<Result<_>>()?;
     Ok(Self {
-      version: f.version(),
+      compiler: CompilerProfile::for_version(f.version()),
+      language,
       environment,
       signature,
       code,
@@ -185,10 +193,6 @@ impl<'a> NormalizedPrototype<'a> {
       first_line: f.first_line,
       last_line: f.last_line,
     })
-  }
-
-  pub fn version(&self) -> LuaVersion {
-    self.version
   }
 
   pub fn incoming_registers(&self) -> usize {

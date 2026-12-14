@@ -9,6 +9,7 @@ use super::super::{Capture, Expr, LocalScopeEnd, Stmt};
 use super::schedule::ScheduledInstruction;
 use super::{spend_step, Boundary, GroupInput, PublishStatement, StatementEdit};
 use crate::bytecode::{Operand, Operation, Test};
+use crate::dialect::{ClosureTarget, EntryNils};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::source::OptimizationLevel;
 
@@ -72,7 +73,7 @@ fn lower_statement<'code>(
     Operation::Load { destination, value } => {
       if pc == 0
         && lift.optimization == OptimizationLevel::Roundtrip
-        && lift.f.version() == crate::func::LuaVersion::Lua51
+        && lift.f.compiler.entry_nils == EntryNils::Implicit
       {
         // The initial declarations have no LOADNIL in Lua 5.1.
         let first = lift.f.argument_slots();
@@ -251,7 +252,7 @@ fn lower_statement<'code>(
           prototype,
           // In Lua 5.2 and 5.3 a closure always starts in a fresh slot. A
           // self-capture therefore declares a recursive local function.
-          recursive_declaration: lift.f.version().closure_uses_fresh_slot()
+          recursive_declaration: lift.f.compiler.closure_target == ClosureTarget::FreshSlot
             && captures.contains(&Capture::Local(target)),
           captures,
           tested: lift.graph.lift(next).is_ok_and(|i| match i.operation {

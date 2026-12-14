@@ -458,3 +458,27 @@ fn data_words_are_decoded_in_their_producers_context() -> Result<()> {
   }
   Ok(())
 }
+
+#[test]
+fn lua51_accepts_goto_and_environment_as_ordinary_names() -> Result<()> {
+  use crate::source::{render_source, OptimizationLevel};
+  let original = compile(b"goto = 1; _ENV = 2; return goto, _ENV")?;
+  let mut text = Vec::new();
+  render_source(&original, &mut text, OptimizationLevel::Roundtrip)?;
+  let result = compile(&text)?;
+  assert!(
+    original.main.same_prototype_code(&result.main),
+    "{}",
+    String::from_utf8_lossy(&text)
+  );
+  Ok(())
+}
+
+#[test]
+fn mixed_prototype_versions_fail_before_lifting() -> Result<()> {
+  let mut chunk = compile(b"return function() return 42 end")?;
+  chunk.main.children[0].version = LuaVersion::Lua53;
+  assert!(chunk.encode(chunk.layout).is_err());
+  assert!(chunk.main.for_lift().is_err());
+  Ok(())
+}

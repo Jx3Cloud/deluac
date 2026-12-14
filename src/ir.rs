@@ -42,6 +42,7 @@ pub(crate) use prototype::{LiftAlternatives, LiftOptions};
 use crate::bytecode::{
   fields, jump_target, Exit, InstructionGraph, NormalizedPrototype, Op, Operand, Store,
 };
+use crate::dialect::{CloseMode, RkPolicy};
 use crate::func::Constant;
 use crate::pass::Transform;
 use crate::registers::Registers;
@@ -85,10 +86,9 @@ pub(super) fn explicit_closes(stmt: &Stmt, allow_loop_breaks: bool) -> Registers
 
 use Expr::{Reg, K};
 fn rk(x: usize) -> Expr {
-  if x < 256 {
-    Reg(x)
-  } else {
-    K(x - 256)
+  match Operand::decode(x) {
+    Operand::Register(r) => Reg(r),
+    Operand::Constant(k) => K(k),
   }
 }
 fn retain_local_operand(operand: usize, dest: usize) -> Expr {
@@ -281,7 +281,7 @@ impl<'a> Lift<'a> {
   // A staged LOADBOOL/LOADNIL spelling also works on earlier 5.3
   // releases, where a full constant window can force the same load.
   fn prefers_staged_nil_or_boolean(&self, end: usize) -> bool {
-    self.f.version() == crate::func::LuaVersion::Lua53 || self.first_references().rk_full >= end
+    self.f.compiler.rk == RkPolicy::InternLiterals || self.first_references().rk_full >= end
   }
 
   fn first_constant_references(&self) -> &[usize] {
@@ -305,7 +305,7 @@ impl<'a> Lift<'a> {
       FirstReferences {
         rk_full: constants
           .iter()
-          .skip(255)
+          .skip(Operand::RK_LIMIT - 1)
           .copied()
           .min()
           .unwrap_or(usize::MAX),
@@ -518,12 +518,12 @@ impl<'a> Lift<'a> {
       let Some((Op::Close, first, ..)) = self.ins(pc) else {
         return false;
       };
-      let iterator_close = self.f.version().closes_on_jump()
+      let iterator_close = self.f.compiler.closes == CloseMode::Jump
         && bindings != Registers::EMPTY
         && (first == base + 3 || first == base + 3 + bindings.count());
       // A nested break can close just the arm's locals on its way out.
       // The unreachable scope close identifies their original base.
-      let local_exit = self.f.version().closes_on_jump()
+      let local_exit = self.f.compiler.closes == CloseMode::Jump
         && first >= base
         && matches!(self.ins(pc+2), Some((Op::Close, local, ..)) if local==first);
       (first == base || iterator_close || local_exit)
@@ -716,5 +716,5 @@ impl<'a> Lift<'a> {
 
 pub(crate) fn global_name<'a>(f: &NormalizedPrototype<'a>, k: usize) -> Option<&'a str> {
   let s = f.constants.get(k)?.as_string()?;
-  crate::source::identifier(s)
+  f.language.global_identifier(s)
 }

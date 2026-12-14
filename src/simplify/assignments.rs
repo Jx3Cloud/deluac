@@ -554,7 +554,7 @@ pub(crate) fn assignment_constants_in_order(
           && constants
             .iter()
             .position(|constant| {
-              constant.as_string().and_then(crate::source::identifier) == Some(name.as_str())
+              constant.as_string().and_then(crate::dialect::constant_text) == Some(name.as_str())
             })
             .is_some_and(&mut *check)
           && args.iter().all(|arg| visit(arg, constants, check))
@@ -1376,7 +1376,7 @@ fn ordered_method_fields(targets: &[&Expr], values: &[Expr], constants: &[Consta
     && constants
       .get(key + targets.len())
       .and_then(Constant::as_string)
-      .and_then(crate::source::identifier)
+      .and_then(crate::dialect::constant_text)
       == Some(name.as_str())
     && targets.iter().enumerate().all(|(offset, target)| {
       matches!(target, Field(table, field)

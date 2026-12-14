@@ -38,6 +38,16 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
     (
+      r#"_ENV["goto"] = 7
+_ENV["_ENV"] = 8
+local t = { ["goto"] = 3, _ENV = 4 }
+local function read()
+  return _ENV["goto"], _ENV["_ENV"], t["goto"], t._ENV
+end
+print(read())"#,
+      true,
+    ),
+    (
       r#"local function zeros()
   return {0.0, -0.0, -0.0, 0.0}
 end

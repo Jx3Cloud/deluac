@@ -1,8 +1,9 @@
 //! Identify the last operand when assigning a local to itself emitted no copy.
 
 use super::order::{ordered_store_source, target_precedes_operand};
-use crate::bytecode::{Arity, Operation, RegisterValue, Store, Values};
-use crate::func::{Constant, LuaVersion};
+use crate::bytecode::{Arity, Operand, Operation, RegisterValue, Store, Values};
+use crate::dialect::{EntryNils, RkPolicy};
+use crate::func::Constant;
 use crate::ir::constructors::remaining_record_fields;
 use crate::ir::{Expr, Lift, Stmt};
 use crate::pass::Analyze;
@@ -148,7 +149,7 @@ impl AnalyzeStagedTail {
     // A normalized Lua 5.2 or 5.3 global is an indexed write through _ENV.
     let indexed = match store {
       Operation::Store(Store::Field { .. } | Store::UpvalueField { .. }) => true,
-      Operation::Store(Store::Global { .. }) => lift.f.version().uses_environment_upvalue(),
+      Operation::Store(Store::Global { .. }) => lift.f.language.uses_environment_upvalue(),
       Operation::Store(Store::Upvalue { .. }) => false,
       Operation::Load {
         value: RegisterValue::Copy(_),
@@ -158,8 +159,10 @@ impl AnalyzeStagedTail {
     };
     if first == 0 {
       // Lua 5.1 can omit the initial clear of a fresh nil slot.
-      return (lift.f.version() == LuaVersion::Lua51 && indexed && top == lift.f.argument_slots())
-        .then_some(());
+      return (lift.f.compiler.entry_nils == EntryNils::Implicit
+        && indexed
+        && top == lift.f.argument_slots())
+      .then_some(());
     }
     let producer = lift.graph.at(first - 1)?;
     // A jump past the load makes the slot a join of distinct values.
@@ -194,8 +197,8 @@ impl AnalyzeStagedTail {
         // Lua 5.1 checks available space before interning a number,
         // even if that number already has a small constant index.
         indexed
-          && index < 256
-          && (lift.f.version() != LuaVersion::Lua51
+          && index < Operand::RK_LIMIT
+          && (lift.f.compiler.rk != RkPolicy::CheckCapacity
             || lift
               .f
               .constants
@@ -203,7 +206,7 @@ impl AnalyzeStagedTail {
               .and_then(Constant::as_string)
               .is_some()
             || lift.first_references().rk_full >= self.end
-            || index == 255 && lift.first_references().rk_full == first - 1)
+            || index == Operand::RK_LIMIT - 1 && lift.first_references().rk_full == first - 1)
       }
       Operation::Load {
         value: RegisterValue::Boolean(_),

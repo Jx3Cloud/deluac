@@ -1,7 +1,8 @@
 //! Translate Lua 5.2 and 5.3 instructions into the register operations used by the
 //! analysis passes. Serialization, listings and exact comparisons always use
 //! the original words and prototype bindings.
-use super::opcode::{decode_words, fields, jump_target, Op, Word, JUMP_BIAS};
+use super::opcode::{decode_words, fields, jump_target, Op, Operand, Word, JUMP_BIAS};
+use crate::dialect::SourceDialect;
 use crate::func::{Function, UpvalueBinding};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
@@ -433,6 +434,7 @@ fn emit_close(
 
 pub(super) fn normalize(
   f: &Function,
+  language: SourceDialect,
   environment: Option<usize>,
 ) -> Result<(Vec<Word>, Vec<Option<usize>>)> {
   let words = decode_words(f)?;
@@ -446,10 +448,9 @@ pub(super) fn normalize(
     if Some(up) != environment {
       return None;
     }
-    let k = key.checked_sub(256)?;
+    let k = Operand::decode(key).constant()?;
     let name = f.constants.get(k)?.as_string()?;
-    let name = crate::source::identifier(name)?;
-    (!matches!(name, "_ENV" | "goto")).then_some(k)
+    language.global_identifier(name).map(|_| k)
   };
   let mut pc = 0;
   while let Some(&word) = words.get(pc) {
@@ -470,7 +471,7 @@ pub(super) fn normalize(
         None => word,
       }),
       Op::SetTabUp => code.push(match global(a, b) {
-        Some(name) if c < 256 => Word::abc(Op::SetGlobal, c, 0, name),
+        Some(name) if c < Operand::RK_LIMIT => Word::abc(Op::SetGlobal, c, 0, name),
         _ => word,
       }),
       Op::JmpClose | Op::ForLoop | Op::ForPrep | Op::TForJump => {
