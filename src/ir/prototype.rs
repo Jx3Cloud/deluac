@@ -14,10 +14,11 @@ use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
 use crate::simplify::{PropagateInitialNil, RecoverCloseScopes, ScopeTerminalCaptures};
 use crate::source::OptimizationLevel;
-use crate::structure::{AnalyzeLoopRegions, ControlFlowGraph, LoopRegion};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use crate::structure::{AnalyzeLoopRegions, ControlFlowGraph};
+use std::collections::{HashMap, HashSet};
 use Expr::Reg;
 
+mod labels;
 mod reservations;
 
 pub(crate) type LiftAlternatives = HashMap<String, LiftOptions>;
@@ -199,7 +200,7 @@ impl<'a> Node<'a> {
     let entry_after_prefix = reservations::AnalyzeEntryNilAfterPrefix.analyze(&lift);
     if let Some(body) = &mut node.body {
       layout.simplify_body(&lift, body, cells, returned_local, entry_after_prefix);
-      if f.language.closing_variables || options.prefer_labels {
+      if f.language.closing_variables || options.prefer_labels || lift.label_targets.is_some() {
         expose_labels(body, None);
       }
     }
@@ -445,13 +446,8 @@ fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<Fun
     lift.loop_regions = AnalyzeLoopRegions.analyze(&blocks);
     lift.blocks = Some(blocks);
   }
-  // Even a complete structured lift can turn an explicit backward
-  // transfer into a loop that changes the lifetime of its first local.
-  // Let the solver compare a labeled form in this case too.
   let direct = LowerFunction.apply(lift);
-  if !prefer_labels && direct.is_some() {
-    return direct;
-  }
+  let needs_sharing = direct.is_none();
   // Sharing a tail can repeat work. Bound that pass and keep the
   // reservations of a failed attempt out of the next one.
   let shared = Some(256 + 8 * f.code.len());
@@ -469,15 +465,13 @@ fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<Fun
   {
     return structured;
   }
-  // A goto can bypass a loop's ordinary successor. If the structured
-  // solution has to duplicate a write, prefer a branch that emits it
-  // just once. If either layout already needs cells, the solver can
-  // compare the two compiled results before choosing a representation.
-  if structured.as_ref().is_some_and(|body| {
-    !prefer_labels
-      && (lift.possible_cells != Registers::EMPTY
-        || !super::write::copies_assignment(&body.statements))
-  }) {
+  let candidates = labels::candidates(
+    lift,
+    structured.as_ref().map(|b| b.statements.as_slice()),
+    needs_sharing,
+    prefer_labels,
+  );
+  if candidates.is_empty() {
     return structured;
   }
   let saved = (
@@ -485,15 +479,10 @@ fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<Fun
     lift.entry_assignment_base,
     lift.graph_budget,
   );
-  let mut labels = explicit_labels(lift);
-  if prefer_labels {
-    // Forward transfers can have exactly the same encoding as a skip
-    // over an else arm. Only try them when the solver can recompile
-    // the alternative and compare the entire function.
-    labels.extend(forward_labels(lift));
-  }
-  if let Some(body) = retry(lift, None, Some(labels.clone())) {
-    return Some(body);
+  for targets in candidates {
+    if let Some(body) = retry(lift, None, Some(targets)) {
+      return Some(body);
+    }
   }
   if structured.is_some() {
     (
@@ -504,96 +493,8 @@ fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<Fun
     lift.label_targets = None;
     return structured;
   }
-  retry(lift, shared, Some(labels))
-}
-
-// A shared destination and crossing edges (a < b < target(a) < target(b))
-// can force a structured lift to duplicate a tail. Look for a standalone
-// jump among the predecessors. A reserved CLOSE identifies an explicit
-// transfer even if the other incoming edges are nested.
-fn forward_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
-  #[derive(Default)]
-  struct Incoming {
-    count: usize,
-    standalone: bool,
-    crossing_or_marked: bool,
-    skips_shared_entry: bool,
-  }
-  let mut incoming = BTreeMap::<usize, Incoming>::new();
-  for (pc, _) in lift.graph.iter() {
-    let Some(target) = lift.plain_jump_target(pc) else {
-      continue;
-    };
-    if target <= pc + 1 || target >= lift.f.code.len() {
-      continue;
-    }
-    let marked = lift.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose;
-    let crossing = incoming.range(pc + 1..target).next().is_some();
-    // A single conditional goto can jump over a shared fallthrough
-    // block. Count the incoming edges before adding this one, since
-    // the skipped block may also be the join of a short-circuit test.
-    let over_shared_entry = incoming
-      .get(&(pc + 1))
-      .is_some_and(|incoming| incoming.count > 1);
-    let edges = incoming.entry(target).or_default();
-    edges.count += 1;
-    edges.standalone |= pc > 0
-      && !lift.f.code[pc - 1].op.is_test()
-      && (marked
-        || lift.f.code[pc - 1].op != Op::Jmp
-        || lift.plain_jump_target(pc - 1) == Some(pc + 1));
-    edges.crossing_or_marked |= marked || crossing;
-    edges.skips_shared_entry |= pc > 0
-      && (lift.f.code[pc - 1].op.is_test() || lift.plain_jump_target(pc - 1) == Some(pc + 1))
-      && over_shared_entry;
-  }
-  incoming.retain(|target, edges| {
-    ((edges.count > 1 && edges.standalone && edges.crossing_or_marked)
-      || (edges.count == 1 && edges.skips_shared_entry))
-      && !matches!(
-        lift.ins(*target),
-        Some((Op::ForLoop | Op::TForLoop | Op::TForCall | Op::Close, ..))
-      )
-  });
-  incoming.into_keys().collect()
-}
-
-fn explicit_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
-  let mut labels = lift
-    .loop_regions
-    .values()
-    .flatten()
-    .filter_map(|region| match region {
-      LoopRegion::Iterator(region) => region.external_label,
-      _ => None,
-    })
-    .collect::<BTreeSet<_>>();
-  // A backward goto can leave locals that belong to the current arm.
-  // Its close or a jump over the following else arm distinguishes the
-  // transfer from an ordinary loop latch.
-  for (pc, _) in lift.graph.iter() {
-    let Some(target) = lift.unconditional_back_edge(pc) else {
-      continue;
-    };
-    // An earlier jump to a while header can name the label at the
-    // foot of the body. Let the loop provide it, keeping its latch.
-    if lift
-      .loop_headers()
-      .get(&target)
-      .is_some_and(|&latch| pc < latch && lift.unconditional_back_edge(latch) == Some(target))
-    {
-      continue;
-    }
-    if pc > 0 && matches!(lift.ins(pc - 1), Some((Op::Close, ..)))
-      || lift.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
-      || lift
-        .plain_jump_target(pc + 1)
-        .is_some_and(|next| next > pc + 1)
-    {
-      labels.insert(target);
-    }
-  }
-  labels
+  let targets = lift.label_targets.take();
+  retry(lift, shared, targets)
 }
 
 struct PrototypeLayout {

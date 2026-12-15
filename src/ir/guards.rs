@@ -1932,7 +1932,10 @@ impl Lift<'_> {
     // That jump can itself be forwarded by a jump in the enclosing arm.
     for then_end in start..end.saturating_sub(1) {
       let after = then_end + 2;
+      // Lua 5.5 reserves a CLOSE for an explicit goto. It cannot
+      // encode the implicit jump over an else arm.
       if !matches!(self.ins(then_end), Some((Op::Jmp, ..)))
+        || self.f.code[then_end].origin == crate::bytecode::WordOrigin::ReservedClose
         || !jumps_to_exit(self, then_end + 1)
         || !self
           .target(then_end)

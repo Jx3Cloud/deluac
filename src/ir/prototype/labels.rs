@@ -1,0 +1,259 @@
+//! Choose where a structured lift needs an explicit control transfer.
+
+use crate::bytecode::{Arity, Op, Operation, WordOrigin};
+use crate::ir::write::copies_assignment;
+use crate::ir::{Expr, Lift, Stmt};
+use crate::registers::Registers;
+use crate::structure::LoopRegion;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+/// Return label sets in retry order. Even an empty set enables
+/// unmarked transfers to the terminal label of an enclosing loop.
+pub(super) fn candidates(
+  lift: &Lift<'_>,
+  structured: Option<&[Stmt]>,
+  shared: bool,
+  prefer_labels: bool,
+) -> Vec<BTreeSet<usize>> {
+  let uncaptured = lift.all_captures == Registers::EMPTY;
+  if !prefer_labels && !shared && (!uncaptured || !lift.f.code.iter().any(|i| i.op == Op::Jmp)) {
+    return Vec::new();
+  }
+  let (mut labels, missed_transfer) = explicit_labels(lift, structured);
+  if prefer_labels {
+    labels.extend(forward_labels(lift));
+    return vec![labels];
+  }
+  let Some(body) = structured else {
+    return vec![labels];
+  };
+  // A close without a captured binding or a new call frame at the
+  // same base can rule out an otherwise complete structured lift.
+  if uncaptured
+    && (missed_transfer
+      || reuses_call_results(lift, body)
+      || shared && missing_else_jump(lift, body))
+  {
+    labels.extend(forward_labels(lift));
+    return vec![labels];
+  }
+  if !shared || !(copies_assignment(body) || uncaptured && copies_test(body)) {
+    return Vec::new();
+  }
+  // Shared tails can duplicate a write or a test. Try the explicit
+  // targets first, then the ambiguous forward jumps. When captures
+  // would need heap cells the solver must compare the alternatives.
+  let mut plans = Vec::new();
+  if lift.possible_cells == Registers::EMPTY {
+    plans.push(labels.clone());
+  }
+  if uncaptured {
+    labels.extend(forward_labels(lift));
+    if plans.last() != Some(&labels) {
+      plans.push(labels);
+    }
+  }
+  plans
+}
+
+// A call with several results reserves consecutive local slots. A
+// second initializer at the same base cannot belong to an else arm
+// inside the first declaration's lifetime. The jump that skips it
+// transfers control to a label outside the first scope.
+fn reuses_call_results(lift: &Lift<'_>, body: &[Stmt]) -> bool {
+  Stmt::any_in(body, |s| {
+    let Stmt::If(test, _, no) = s else {
+      return false;
+    };
+    let Some(Stmt::Set(next, _)) = no.first() else {
+      return false;
+    };
+    let Some(pc) = test.last_test() else {
+      return false;
+    };
+    let Some(Operation::Call {
+      callee,
+      results: Arity::Fixed(count),
+      ..
+    }) = pc
+      .checked_sub(1)
+      .and_then(|pc| lift.graph.lift(pc).ok())
+      .map(|ins| ins.operation)
+    else {
+      return false;
+    };
+    if count < 2 || !test.expr.reads().contains(callee) {
+      return false;
+    }
+    let Some(start) = lift.plain_jump_target(pc + 1) else {
+      return false;
+    };
+    if start == 0
+      || lift.plain_jump_target(start - 1).is_none()
+      || !next.range().is_some_and(|r| r.start == start)
+    {
+      return false;
+    }
+    let results = callee..callee + count;
+    if !next
+      .iter()
+      .any(|dest| matches!(dest, Expr::Reg(r) if results.contains(r)))
+    {
+      return false;
+    }
+    for stmt in no {
+      let Stmt::Set(to, rhs) = stmt else {
+        break;
+      };
+      if to.len() > 1 && matches!(rhs.as_slice(), [Expr::Call(_, _, base)] if *base == callee) {
+        return true;
+      }
+    }
+    false
+  })
+}
+
+// An else needs a jump over its body even when the then arm returns.
+// A back edge followed by a jump over the latch is another distinct
+// pair of transfers, a continuation and a break.
+fn missing_else_jump(lift: &Lift<'_>, body: &[Stmt]) -> bool {
+  Stmt::any_in(body, |stmt| {
+    let Stmt::If(test, _, no) = stmt else {
+      return false;
+    };
+    if no.is_empty() {
+      return false;
+    }
+    let Some(before) = test
+      .last_test()
+      .and_then(|pc| lift.plain_jump_target(pc + 1))
+      .and_then(|jump| jump.checked_sub(1))
+    else {
+      return false;
+    };
+    matches!(lift.ins(before), Some((Op::Return | Op::TailCall, ..)))
+      || before > 0
+        && lift
+          .unconditional_back_edge(before - 1)
+          .is_some_and(|head| {
+            lift.plain_jump_target(before).is_some_and(|exit| {
+              exit > before + 1 && lift.unconditional_back_edge(exit - 1) == Some(head)
+            })
+          })
+  })
+}
+
+fn copies_test(body: &[Stmt]) -> bool {
+  let mut seen = HashSet::new();
+  Stmt::any_in(body, |stmt| match stmt {
+    Stmt::If(test, ..) => test.last_test().is_some_and(|pc| !seen.insert(pc)),
+    Stmt::ElseIf(arms, _) => arms
+      .iter()
+      .any(|(test, _)| test.last_test().is_some_and(|pc| !seen.insert(pc))),
+    _ => false,
+  })
+}
+
+// A shared destination and crossing edges (a < b < target(a) < target(b))
+// can force a structured lift to duplicate a tail. Look for a standalone
+// jump among the predecessors. A reserved CLOSE identifies an explicit
+// transfer even if the other incoming edges are nested.
+fn forward_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
+  #[derive(Default)]
+  struct Incoming {
+    count: usize,
+    standalone: bool,
+    crossing_or_marked: bool,
+    skips_shared_entry: bool,
+  }
+  let mut incoming = BTreeMap::<usize, Incoming>::new();
+  for (pc, _) in lift.graph.iter() {
+    let Some(target) = lift.plain_jump_target(pc) else {
+      continue;
+    };
+    if target <= pc + 1 || target >= lift.f.code.len() {
+      continue;
+    }
+    let marked = lift.f.code[pc].origin == WordOrigin::ReservedClose;
+    let crossing = incoming.range(pc + 1..target).next().is_some();
+    // A single conditional goto can jump over a shared fallthrough
+    // block. Count the incoming edges before adding this one, since
+    // the skipped block may also be the join of a short-circuit test.
+    let over_shared_entry = incoming
+      .get(&(pc + 1))
+      .is_some_and(|incoming| incoming.count > 1);
+    let edges = incoming.entry(target).or_default();
+    edges.count += 1;
+    edges.standalone |= pc > 0
+      && !lift.f.code[pc - 1].op.is_test()
+      && (marked
+        || lift.f.code[pc - 1].op != Op::Jmp
+        || lift.plain_jump_target(pc - 1) == Some(pc + 1));
+    edges.crossing_or_marked |= marked || crossing;
+    edges.skips_shared_entry |= pc > 0
+      && (lift.f.code[pc - 1].op.is_test() || lift.plain_jump_target(pc - 1) == Some(pc + 1))
+      && over_shared_entry;
+  }
+  incoming.retain(|target, edges| {
+    ((edges.count > 1 && edges.standalone && edges.crossing_or_marked)
+      || (edges.count == 1 && edges.skips_shared_entry))
+      && !matches!(
+        lift.ins(*target),
+        Some((Op::ForLoop | Op::TForLoop | Op::TForCall | Op::Close, ..))
+      )
+  });
+  incoming.into_keys().collect()
+}
+
+fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> (BTreeSet<usize>, bool) {
+  let mut marked = BTreeSet::new();
+  let mut labels = lift
+    .loop_regions
+    .values()
+    .flatten()
+    .filter_map(|region| match region {
+      LoopRegion::Iterator(region) => region.external_label,
+      _ => None,
+    })
+    .collect::<BTreeSet<_>>();
+  // A backward goto can leave locals that belong to the current arm.
+  // Its close or a jump over the following else arm distinguishes the
+  // transfer from an ordinary loop latch.
+  for (pc, _) in lift.graph.iter() {
+    let Some(target) = lift.unconditional_back_edge(pc) else {
+      continue;
+    };
+    // An earlier jump to a while header can name the label at the
+    // foot of the body. Let the loop provide it, keeping its latch.
+    if lift
+      .loop_headers()
+      .get(&target)
+      .is_some_and(|&latch| pc < latch && lift.unconditional_back_edge(latch) == Some(target))
+    {
+      continue;
+    }
+    let reserved = lift.f.code[pc].origin == WordOrigin::ReservedClose;
+    if reserved || lift.transfer_close(pc).is_some() {
+      marked.insert(target);
+    }
+    if pc > 0 && matches!(lift.ins(pc - 1), Some((Op::Close, ..)))
+      || reserved
+      || lift
+        .plain_jump_target(pc + 1)
+        .is_some_and(|next| next > pc + 1)
+    {
+      labels.insert(target);
+    }
+  }
+  // An existing loop label may already express the transfer. A
+  // second label here would shorten the life of unrelated locals.
+  if let Some(body) = body.filter(|_| !marked.is_empty()) {
+    Stmt::any_in(body, |stmt| {
+      if let Stmt::Label(target) = stmt {
+        marked.remove(target);
+      }
+      marked.is_empty()
+    });
+  }
+  (labels, !marked.is_empty())
+}

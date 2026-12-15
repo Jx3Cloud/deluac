@@ -1,16 +1,5 @@
 [
   {
-    "prototypes": ["main.18"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "avante.nvim/lua/avante/sidebar.lua"
-    ]
-  },
-  {
     "prototypes": ["main.5"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "solved": {
@@ -18,63 +7,7 @@
       "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
     },
     "samples": [
-      "avante.nvim/lua/avante/utils/streaming_json_parser.lua",
       "java-tools.nvim/lua/java-tools/tools/jdk/impl.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.16"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "cord.nvim/lua/cord/api/config/init.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.35"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "fugit2.nvim/lua/fugit2/view/git_status.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.0"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "howl/lib/parse/lua.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.2.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "kong/kong/db/iteration.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.3"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "kong/kong/runloop/balancer/round_robin.lua"
     ]
   },
   {
@@ -86,50 +19,6 @@
     },
     "samples": [
       "lua-language-server/script/vm/sign.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.6"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "lua-resty-session/lib/resty/session/utils.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.14"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "markview.nvim/lua/markview/parsers/asciidoc.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.2"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "plenary.nvim/lua/plenary/profile/p.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.8"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "template-text/src/template-text.lua"
     ]
   }
 ]

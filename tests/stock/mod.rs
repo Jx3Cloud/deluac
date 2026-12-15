@@ -1165,24 +1165,72 @@ print(t.a)"#;
   ::done::
 end
 fold(true, "foo", string.upper)"#;
+  // Each initializer needs the same two slots. Nesting the second
+  // one in an else would extend the lifetime of the first pair.
+  let adjacent_scopes = r#"local function scan(next_pair, keep)
+  local total = 0
+  while keep() do
+    do
+      local n, weight = next_pair()
+      if n < 0 then
+        total = total - weight
+        goto skip
+      end
+    end
+    do
+      local k, add = next_pair()
+      if k == 0 then
+        total = total + add
+        goto skip
+      end
+    end
+    if total < 0 then goto skip end
+    total = total + 1
+    ::skip::
+  end
+  return total
+end
+local n = 0
+print(scan(function() n=n+1 return n-2, n end, function() return n < 5 end))"#;
+  // A goto followed by a break has two transfers of its own, even
+  // when the surrounding branch jumps to the same loop header.
+  let goto_before_break = r#"local function collect(values)
+  local i, sum = 1, 0
+  while i <= #values do
+    local x = values[i]
+    if x > 0 then
+      if x > 1 then
+        sum = sum + x
+        i = i + 1
+        goto again
+      end
+      break
+    else
+      i = i + 1
+    end
+    ::again::
+  end
+  return sum
+end
+print(collect({-1,3,1,4}))"#;
   let reuse = reuse::CASES.iter().map(|&program| (program, true));
   let programs = cases
     .into_iter()
-    .chain(reuse)
-    .chain(extra.iter().copied())
-    .map(|(code, exact)| (code, exact, false))
     .chain(
       [
-        checked_scope,
         while_label,
         repeat_label,
         restart,
         restart_iteration,
-        computed_key,
-        shared_entry,
+        adjacent_scopes,
+        goto_before_break,
       ]
-      .map(|code| (code, true, true)),
-    );
+      .map(|code| (code, true)),
+    )
+    .chain(reuse)
+    .chain(extra.iter().copied())
+    .map(|(code, exact)| (code, exact, false))
+    .chain([checked_scope, computed_key, shared_entry].map(|code| (code, true, true)));
   for (code, exact, needs_solver) in programs {
     fs::write(&source, code)?;
     for stripped in [false, true] {

@@ -33,22 +33,16 @@ pub(super) struct WriteOrigin {
 // Only a second write to the same slot proves duplication.
 pub(super) fn copies_assignment(body: &[Stmt]) -> bool {
   use std::collections::HashSet;
-  fn copied(body: &[Stmt], seen: &mut HashSet<(usize, usize)>) -> bool {
-    body.iter().any(|stmt| match stmt {
-      Stmt::Set(to, _) => to.range().is_some_and(|pc| {
-        to.iter()
-          .any(|dest| matches!(dest, Expr::Reg(r) if !seen.insert((pc.start, *r))))
-      }),
-      Stmt::Locals(_, b, _)
-      | Stmt::For(_, _, b, _)
-      | Stmt::Each(_, _, _, b, _)
-      | Stmt::Repeat(b, ..) => copied(b, seen),
-      Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => copied(a, seen) || copied(b, seen),
-      Stmt::ElseIf(arms, tail) => arms.iter().any(|(_, b)| copied(b, seen)) || copied(tail, seen),
-      _ => false,
+  let mut seen = HashSet::new();
+  Stmt::any_in(body, |stmt| {
+    let Stmt::Set(to, _) = stmt else {
+      return false;
+    };
+    to.range().is_some_and(|pc| {
+      to.iter()
+        .any(|dest| matches!(dest,Expr::Reg(r) if !seen.insert((pc.start,*r))))
     })
-  }
-  copied(body, &mut HashSet::new())
+  })
 }
 
 impl PartialEq for AssignmentTargets {

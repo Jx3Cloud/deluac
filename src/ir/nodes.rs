@@ -191,6 +191,24 @@ pub(crate) enum Stmt {
 }
 
 impl Stmt {
+  pub(super) fn any_in(body: &[Stmt], mut test: impl FnMut(&Stmt) -> bool) -> bool {
+    fn walk(body: &[Stmt], test: &mut impl FnMut(&Stmt) -> bool) -> bool {
+      body.iter().any(|stmt| {
+        test(stmt)
+          || match stmt {
+            Stmt::Locals(_, b, _)
+            | Stmt::For(_, _, b, _)
+            | Stmt::Each(_, _, _, b, _)
+            | Stmt::Repeat(b, ..) => walk(b, test),
+            Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => walk(a, test) || walk(b, test),
+            Stmt::ElseIf(arms, tail) => arms.iter().any(|(_, b)| walk(b, test)) || walk(tail, test),
+            _ => false,
+          }
+      })
+    }
+    walk(body, &mut test)
+  }
+
   // Synthetic consumers participate in substitution without borrowing
   // allocation evidence from any of the original exits.
   pub(crate) fn synthetic_return(values: Vec<Expr>) -> Self {
