@@ -7,7 +7,7 @@ cargo install deluac --locked
 deluac --source script.luac > recovered.lua
 ```
 
-For Lua 5.4 and 5.5 support, build from this checkout. Use `cargo install --path . --locked` to install or `cargo run -- --source script.luac` to run directly.
+From a source checkout, use `cargo install --path . --locked` to install or `cargo run -- --source script.luac` to run directly.
 
 Omit `--source` for the instruction listing. The reader takes endianness, integer widths, instruction width and number format from each chunk header. The decompiler lifts functions into an intermediate representation, follows register uses and renders structured Lua. A function with unrecognized control flow uses explicit basic blocks. Its neighbors can still use ordinary Lua syntax.
 
@@ -101,9 +101,15 @@ cargo run --release -- --roundtrip --roundtrip-details \
 
 The export preserves each original chunk's serialized layout and copies accompanying files byte for byte. If the compiler uses a different Lua number model or a chunk cannot fit its original layout, the export reports the error and removes the partial tree.
 
-## Unreleased changes
+## What's new in 0.4.0
 
-Lua 5.4 and 5.5 support includes chunk decoding and encoding, listings, source reconstruction and verification. The bundled compiler remains Lua 5.1.5.
+Version 0.4.0 adds Lua 5.4 and 5.5 chunk decoding and encoding, instruction listings, source reconstruction and round-trip verification. The decompiler can recover `<close>` locals in both versions, plus global declarations and vararg tables in Lua 5.5. It also tracks local lifetimes, short-circuit expressions and loop exits more accurately across all supported versions.
+
+To verify Lua 5.4 or 5.5 output, install `luac5.4` or `luac5.5` on `PATH`, or point `--luac` at the compiler that produced the chunk. The bundled compiler remains Lua 5.1.5.
+
+The default settings reproduced the executable bytecode for all 62,827 combinations of a LuaRocks source and a compiler that accepted it. That covers 125,654 debug and stripped chunks across six compiler releases without `--solve`. Eight of the 10,600 distinct sources failed to compile on every release and remain in their packages.
+
+## Upgrading from 0.3.0
 
 Rust callers matching `LuaVersion` exhaustively must handle `Lua54` and `Lua55`. Two fields have been added to `Function`. Use an empty vector for each when constructing earlier dialects.
 
