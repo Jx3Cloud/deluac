@@ -412,7 +412,10 @@ impl Transform<&mut Vec<Stmt>> for RecoverCloseScopes<'_> {
       try_capture_scopes,
       ..Simplification::new(constants, Live::EMPTY, Live::EMPTY, optimization)
     };
-    if try_capture_scopes {
+    // A closure in a call argument can capture one local while the
+    // results initialize others in the same block. Recover the call
+    // before locating those declarations and trimming their CLOSE.
+    if optimization == OptimizationLevel::Roundtrip || try_capture_scopes {
       fold_captured_calls(body, Live::EMPTY, Live::EMPTY, &settings);
     }
     trim_closes(body, Live::EMPTY, Live::EMPTY, None, &settings);
@@ -901,11 +904,11 @@ fn prepare_adjacent_locals(
       setup,
     })
   };
-  // A nil declaration can be followed by assignments to the same locals
+  // A nil or multi-result initializer can be followed by assignments
   // before the first capture. Keep the declaration separate from those
   // updates when they allocate all their temporaries above it.
   if settings.optimization == OptimizationLevel::Roundtrip {
-    if let Some(group) = nil_declaration(prefix, locals, end) {
+    if let Some(group) = frame_declaration(prefix, locals, end) {
       return Some(group);
     }
   }
@@ -932,10 +935,28 @@ fn nil_bindings(stmt: &Stmt) -> Option<Live> {
   }
 }
 
-fn nil_declaration(prefix: &[Stmt], locals: Live, end: usize) -> Option<PreparedDeclarations> {
-  let start = prefix
+fn frame_declaration(prefix: &[Stmt], locals: Live, end: usize) -> Option<PreparedDeclarations> {
+  let nil = |stmt: &Stmt| nil_bindings(stmt) == Some(locals);
+  let mut start = prefix
     .iter()
-    .rposition(|stmt| nil_bindings(stmt) == Some(locals))?;
+    .rposition(|stmt| nil(stmt) || locals.count() > 1 && stmt.call_initializer() == Some(locals))?;
+  // A loop using a forward-declared slot can be followed by a reset
+  // to nil before its first capture. A second declaration would put
+  // the captured local in a new block with its own closing level.
+  if nil(&prefix[start]) {
+    if let Some(previous) = prefix[..start].iter().rposition(nil) {
+      let middle = &prefix[previous + 1..start];
+      if middle.iter().any(|stmt| {
+        matches!(stmt, Stmt::Each(..) | Stmt::For(..))
+          && stmt.free_registers() & locals != Live::EMPTY
+      }) && middle
+        .iter()
+        .all(|stmt| preserves_declaration_frame(stmt, locals, end, false, true))
+      {
+        start = previous;
+      }
+    }
+  }
   let Stmt::Set(targets, values) = &prefix[start] else {
     return None;
   };
@@ -950,9 +971,8 @@ fn nil_declaration(prefix: &[Stmt], locals: Live, end: usize) -> Option<Prepared
           .closure_initializer()
           .is_some_and(|slot| locals.contains(slot))
         || preserves_declaration_frame(stmt, locals, end, false, true)
-        // A grouped clear reserves the entire frame. Direct writes to
-        // individual slots can precede the first closure using them.
-        || locals.count() > 1 && direct_local_update(stmt,locals)
+        || nil(stmt)
+        || locals.count() > 1 && direct_local_update(stmt, locals)
     })
     .then(|| PreparedDeclarations {
       start,
@@ -1106,12 +1126,23 @@ fn prepare_close_declarations(
     } else {
       None
     };
-    // The recursive function starts after any lower declarations, even
-    // when one of those locals is never captured.
-    let captured_end = recursive.unwrap_or_else(|| captured.iter().last().unwrap() + 1);
+    // A recursive function and a closing declaration both expose
+    // slots in their own initializer. TBC may mark just one of several
+    // results. Keep the complete declaration at that instruction.
+    let closing = match stmt {
+      Stmt::Set(dst, _) if dst.closing_slot().is_some_and(|r| captured.contains(r)) => {
+        stmt.local_initializer()
+      }
+      _ => None,
+    };
+    let declaration = recursive.map(bit).or(closing);
+    // First recover any lower locals declared before this instruction.
+    let captured_end = declaration
+      .and_then(|regs| regs.iter().next())
+      .unwrap_or_else(|| captured.iter().last().unwrap() + 1);
     // A higher local may already be declared before a closure first
     // captures a lower binding. Try recovering both declarations together.
-    let end = if recursive.is_none() && settings.optimization == OptimizationLevel::Roundtrip {
+    let end = if declaration.is_none() && settings.optimization == OptimizationLevel::Roundtrip {
       let live = before(&prefix[index..], Live::EMPTY, on_break);
       // A fresh declaration can be overwritten before its first read.
       // Other dead slots may still be temporaries for the closure.
@@ -1192,30 +1223,32 @@ fn prepare_close_declarations(
       previous = group.end;
       groups.push(group);
     }
-    if let (Some(dst), Stmt::Set(to, from)) = (recursive, stmt) {
-      if dst != next_slot || outside.contains(dst) {
+    if let (Some(bindings), Stmt::Set(to, from)) = (declaration, stmt) {
+      if bindings != range(next_slot, next_slot + bindings.count())
+        || outside & bindings != Live::EMPTY
+      {
         return None;
       }
-      let mut closure = from.clone();
+      let mut values = from.clone();
       if let [Closure {
         recursive_declaration,
         ..
-      }] = closure.as_mut_slice()
+      }] = values.as_mut_slice()
       {
-        *recursive_declaration = true;
+        *recursive_declaration |= recursive.is_some();
       }
       groups.push(PreparedDeclarations {
         start: index,
         end: index + 1,
-        bindings: vec![bit(dst)],
-        setup: vec![Stmt::Set(to.clone(), closure)],
+        bindings: vec![bindings],
+        setup: vec![Stmt::Set(to.clone(), values)],
       });
-      next_slot += 1;
+      next_slot += bindings.count();
     }
     // Only advance past a statement that we placed in a declaration.
     // A later capture may need a local initialized before this closure,
     // or the closure itself as an uncaptured intermediate binding.
-    if recursive.is_some() || settings.optimization != OptimizationLevel::Roundtrip {
+    if declaration.is_some() || settings.optimization != OptimizationLevel::Roundtrip {
       previous = index + 1;
     }
     if slots & !Live::below(next_slot) == Live::EMPTY {
@@ -1689,9 +1722,9 @@ fn analyze_close_scope(
     let latest = initializers
       .iter()
       .rposition(|stmt| stmt.local_initializer() == Some(slots))?;
-    // The last write before a capture may replace a table after the
-    // table has been used. A MOVE down from a higher result slot, for
-    // example, updates that binding without opening a new local.
+    // A call can consume a table or an earlier result and then replace
+    // it with a MOVE from a higher slot. This updates the binding whose
+    // storage the call left intact.
     let preserves = |stmt: &Stmt| {
       preserves_declaration_frame(stmt, slots, slots_end, false, settings.try_capture_scopes)
     };
@@ -1703,7 +1736,10 @@ fn analyze_close_scope(
         .iter()
         .rposition(|stmt| !preserves(stmt))
       {
-        if prefix[first].table_destination() == Some(slots_end - 1)
+        if (prefix[first].table_destination() == Some(slots_end - 1)
+          // A literal can begin a fresh declaration after a temporary
+          // call result has been moved into an unrelated lower binding.
+          || prefix[first].call_initializer() == Some(slots) && preserves(&prefix[latest]))
           && initializers[first + 1..latest]
             .iter()
             .any(|stmt| stmt.free_registers() & slots != Live::EMPTY)

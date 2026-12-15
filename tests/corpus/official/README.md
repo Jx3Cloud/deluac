@@ -14,10 +14,10 @@ The runner selects the [Lua test suite](https://www.lua.org/tests/) for each com
 | Lua 5.1.5 | [lua5.1-tests.tar.gz](https://www.lua.org/tests/lua5.1-tests.tar.gz) | `24/24` | [5.1.5](known-differences-5.1.5.json) |
 | Lua 5.2.4 | [lua-5.2.2-tests.tar.gz](https://www.lua.org/tests/lua-5.2.2-tests.tar.gz) | `27/27` | [5.2.4](known-differences-5.2.4.json) |
 | Lua 5.3.6 | [lua-5.3.4-tests.tar.gz](https://www.lua.org/tests/lua-5.3.4-tests.tar.gz) | `28/28` | [5.3.6](known-differences-5.3.6.json) |
-| Lua 5.4.9 | [lua-5.4.9-tests.tar.gz](https://www.lua.org/tests/lua-5.4.9-tests.tar.gz) | `29(+1)/33` | [5.4.9](known-differences-5.4.9.json) |
+| Lua 5.4.9 | [lua-5.4.9-tests.tar.gz](https://www.lua.org/tests/lua-5.4.9-tests.tar.gz) | `31/33` | [5.4.9](known-differences-5.4.9.json) |
 | Lua 5.5.1 | [lua-5.5.1-tests.tar.gz](https://www.lua.org/tests/lua-5.5.1-tests.tar.gz) | `26/34` | [5.5.1](known-differences-5.5.1.json) |
 
-A source counts once when both its debug and stripped chunks reproduce the original executable bytecode. The `+1` on Lua 5.4.9 is `coroutine.lua`, which matches with `--solve`. All 340 chunks serialize byte for byte and their reconstructed sources recompile. The regression checks allow only the listed differing prototypes and at most the recorded difference counts for each variant. A baseline can pass while some sources still differ.
+A source counts once when both its debug and stripped chunks reproduce the original executable bytecode. All 340 chunks serialize byte for byte and their reconstructed sources recompile. The regression checks allow only the listed differing prototypes and at most the recorded difference counts for each variant. A baseline can pass while some sources still differ.
 
 This corpus compiles every `.lua` file, including `all.lua`, individually. It does not execute the scripts, compile the C test modules or extract snippets created at runtime. For example, `closure.lua` on Lua 5.1 reproduces the executable bytecode, yet running the reconstructed script can fail a `debug.getinfo` assertion because the renderer spreads a one-line function across multiple lines. See [Lua’s test instructions](https://www.lua.org/tests/) for the separate interpreter checks.
 

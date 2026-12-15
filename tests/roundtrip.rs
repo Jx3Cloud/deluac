@@ -76,6 +76,24 @@ out = tostring(t[2].flag == print and saved == nil) .. t[4] .. calls"#,
 }
 
 #[test]
+fn a_capture_keeps_the_other_call_result_across_an_update() -> Result<()> {
+  check_without_search(
+    r#"local function split(f) return "before", f end
+do
+  local state = 0
+  local tag, inc = split(function() state = state + 1 end)
+  before = tag
+  tag = "after"
+  local function next_item() inc() end
+  next_item()
+  out = before .. tag .. state
+end
+assert(out == "beforeafter1")"#,
+    "return out",
+  )
+}
+
+#[test]
 fn negated_literal_guards_preserve_boolean_materialization() -> Result<()> {
   check_without_search(
     r#"local function call() error("never") end

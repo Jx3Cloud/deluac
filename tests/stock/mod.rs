@@ -460,6 +460,51 @@ goto last
 ::finish:: print(value)"#,
       true,
     ),
+    // An assignment can reset a loop result before the first capture.
+    (
+      r#"local sum = 0
+do
+  local function plus(n) return n + 1 end
+  local v
+  for i = 1, 3 do v = plus(i) end
+  sum = v
+  v = nil
+  local function check() return v, plus(sum) end
+  print(check())
+end
+print(sum)"#,
+      true,
+    ),
+    (
+      r#"local result = 0
+do
+  local function step(x) return x + 2 end
+  local v
+  for _, item in ipairs({3, 5}) do v = step(item) break end
+  result = v
+  v = nil
+  local function test() return v == nil and step(result) end
+  print(test())
+end
+print(result)"#,
+      true,
+    ),
+    // A closure argument and a result of the same call are captured
+    // at different instructions. Both belong to the enclosing block.
+    (
+      r#"local function make(f) return 2, f end
+do
+  local amount = 0
+  local count, update = make(function() amount = amount + 1 end)
+  print(count)
+  count = 7
+  local function apply() update() end
+  apply()
+  print(count, amount)
+end
+print("done")"#,
+      true,
+    ),
     // Each reader needs its own index and the same mutable base.
     (
       r#"local function make(a)

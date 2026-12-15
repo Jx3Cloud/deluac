@@ -1,40 +1,11 @@
 [
   {
     "prototypes": [
-      "main","main.18","main.21","main.23","main.25","main.32","main.33","main.34","main.35","main.36","main.40","main.41",
-      "main.42","main.43","main.45","main.46","main.47","main.53","main.55","main.56","main.58","main.59","main.60",
-      "main.61","main.62","main.63","main.64","main.65","main.66","main.67","main.68","main.69","main.70","main.71",
-      "main.72","main.75","main.77","main.78","main.79","main.80","main.81","main.82","main.83","main.84","main.85",
-      "main.86","main.87","main.88","main.89","main.90","main.91","main.92","main.93","main.94","main.95","main.96",
-      "main.97","main.98","main.99","main.100","main.101","main.102","main.103","main.104","main.105","main.106","main.107",
-      "main.108","main.109","main.110","main.111","main.112","main.113","main.114","main.115","main.116","main.117",
-      "main.118","main.119","main.121","main.122","main.123","main.125","main.127","main.128","main.129","main.130"
+      "main","main.34","main.35","main.37","main.39","main.40","main.41","main.43","main.44","main.45","main.46","main.47",
+      "main.48","main.49","main.50","main.51","main.52","main.53","main.54","main.59","main.60","main.61","main.62",
+      "main.63","main.65"
     ],
-    "counts": {"signature":87,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": ["coroutine.lua"]
-  },
-  {
-    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9"],
-    "counts": {"signature":11,"instructions":11,"constants":10,"child_count":10},
-    "samples": ["files.lua"]
-  },
-  {
-    "prototypes": [
-      "main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.7.0","main.8","main.9","main.10",
-      "main.11","main.12","main.13","main.14","main.15","main.15.0","main.16","main.17","main.18","main.19","main.19.0",
-      "main.20","main.20.0","main.21","main.21.0","main.22","main.22.0","main.23","main.24","main.25","main.26","main.26.0",
-      "main.27","main.27.0","main.28","main.28.0","main.29","main.29.0","main.30","main.30.0","main.31","main.32","main.33",
-      "main.33.0","main.34","main.34.0","main.35","main.35.0","main.36","main.37","main.38","main.38.0","main.39",
-      "main.39.0","main.40","main.41","main.42","main.42.0","main.43","main.44","main.45","main.46","main.46.0","main.47",
-      "main.48","main.49","main.50","main.51","main.51.0","main.52","main.52.0","main.53","main.54","main.54.0","main.55",
-      "main.56","main.57","main.58","main.58.0","main.59","main.59.0","main.60","main.60.0","main.61","main.61.0","main.62",
-      "main.62.0","main.63","main.64","main.64.0","main.65","main.65.0"
-    ],
-    "counts": {"signature":95,"instructions":95,"constants":70,"child_count":65},
+    "counts": {"signature":25,"instructions":1,"constants":0,"child_count":0},
     "samples": ["locals.lua"]
   },
   {

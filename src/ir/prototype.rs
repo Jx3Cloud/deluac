@@ -127,10 +127,13 @@ impl<'a> Node<'a> {
     }
     // A skipped close exposes the register layout to the next iteration.
     // Even readability optimizations must preserve this function's slots.
-    if f.language.goto_keyword
-      && has_explicit_close
-      && lift.all_captures != Registers::EMPTY
-      && lift.capture_flow().exposes_frame()
+    // A to-be-closed binding has an observable finalizer even when no
+    // closure references it. Recover its lexical end before simplifying.
+    if has_explicit_close
+      && (has_closing_local
+        || f.language.goto_keyword
+          && lift.all_captures != Registers::EMPTY
+          && lift.capture_flow().exposes_frame())
     {
       lift.optimization = OptimizationLevel::Roundtrip;
     }

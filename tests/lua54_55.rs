@@ -756,6 +756,25 @@ end
 scan({-1, 1})"##,
     true,
   ),
+  // Only the middle result is marked for closing. The other results
+  // and the surrounding closing declarations share its scope.
+  (
+    r#"local function track(x)
+  return setmetatable({}, {__close = function() print(x) end})
+end
+local function pack(x)
+  return x, track(x), x + 1
+end
+do
+  local off <close> = false
+  local x <close> = track("last")
+  local a, b <close>, c = pack(4)
+  local none <close> = nil
+  print(a, c)
+end
+print("done")"#,
+    true,
+  ),
   // The jump closes token before reaching the earlier label.
   (
     r#"local count = 0
