@@ -133,16 +133,29 @@ impl<'a> Node<'a> {
     {
       lift.optimization = OptimizationLevel::Roundtrip;
     }
-    let optimization = lift.optimization;
     let incoming = f.incoming_registers();
-    let layout = PrototypeLayout {
+    let mut layout = PrototypeLayout {
       incoming,
-      optimization,
+      optimization: lift.optimization,
       terminal_assignments: options.terminal_assignments,
       capture_scopes: options.capture_scopes,
       register_lifetimes: options.register_lifetimes,
     };
-    let recovered = recover_function_body(&mut lift, &layout, has_explicit_close, possible_cells);
+    let mut recovered =
+      recover_function_body(&mut lift, &layout, has_explicit_close, possible_cells);
+    // The block interpreter has to wrap captured locals. Before falling
+    // back, try the explicit labels available to round-trip recovery so
+    // closures can retain their native upvalue identity.
+    if recovered.is_none()
+      && lift.optimization != OptimizationLevel::Roundtrip
+      && f.language.goto_keyword
+      && lift.all_captures != Registers::EMPTY
+    {
+      layout.optimization = OptimizationLevel::Roundtrip;
+      lift = Lift::with_options(f, layout.optimization, options);
+      recovered = recover_function_body(&mut lift, &layout, has_explicit_close, possible_cells);
+    }
+    let optimization = layout.optimization;
     let (mut body, retained_suffix, cells) = match recovered {
       Some((body, cells)) => (Some(body.statements), body.retained_suffix, cells),
       None => (None, false, Registers::EMPTY),
@@ -477,8 +490,13 @@ fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<Function
     return structured;
   }
   let saved = std::mem::take(&mut lift.attempt);
+  let labeled = |lift: &mut Lift<'_>, budget, targets| {
+    lift
+      .lower_function(possible_cells, budget, Some(targets))
+      .filter(|body| labels::resolved(&body.statements))
+  };
   for targets in candidates {
-    if let Some(body) = lift.lower_function(possible_cells, None, Some(targets)) {
+    if let Some(body) = labeled(lift, None, targets) {
       return Some(body);
     }
   }
@@ -486,8 +504,8 @@ fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<Function
     lift.attempt = saved;
     return structured;
   }
-  let targets = lift.attempt.label_targets.take();
-  lift.lower_function(possible_cells, shared, targets)
+  let targets = lift.attempt.label_targets.take()?;
+  labeled(lift, shared, targets)
 }
 
 struct PrototypeLayout {

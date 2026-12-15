@@ -221,6 +221,47 @@ impl ControlFlowGraph {
     })
   }
 
+  // A test can jump into an arm while its fallthrough jumps past
+  // that arm. A block without predecessors between the two identifies
+  // code retained after an unconditional transfer.
+  pub fn skipped_arm_exit(&self, pc: usize) -> Option<usize> {
+    let test = self.paired_test_block_at(pc.checked_sub(2)?)?;
+    let (_, fall, arm) = self.test_pair(test)?;
+    let jump = &self.blocks[fall];
+    let exit = jump.successors[0]?;
+    (jump.plain_jump
+      && jump.terminator == pc
+      && fall + 1 < arm
+      && arm < exit
+      && self.blocks[fall + 1].predecessors.is_empty())
+    .then_some(self.blocks[exit].words.start)
+  }
+
+  /// Three unconditional jumps visit blocks in the order A, C, B, D
+  /// when the compiler emitted A, B, C, D. Preserve the destinations
+  /// so that the lifter can distinguish C to B from a loop latch.
+  pub fn reordered_jumps(&self) -> impl Iterator<Item = [usize; 3]> + '_ {
+    let jump = |id: BlockId| {
+      let block = &self.blocks[id];
+      if !block.plain_jump || self.is_test_jump(id) {
+        return None;
+      }
+      block.successors[0]
+    };
+    self.blocks.iter().enumerate().filter_map(move |(a, _)| {
+      let c = jump(a)?;
+      if c <= a + 1 {
+        return None;
+      }
+      let b = jump(c)?;
+      if !(a < b && b < c) {
+        return None;
+      }
+      let d = jump(b)?;
+      (c < d).then(|| [c, b, d].map(|id| self.blocks[id].words.start))
+    })
+  }
+
   pub(super) fn reverse_postorder(&self) -> Vec<BlockId> {
     let mut order = Vec::new();
     let mut visited = vec![false; self.blocks.len()];

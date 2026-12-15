@@ -1,8 +1,9 @@
 //! Choose where a structured lift needs an explicit control transfer.
 
 use crate::bytecode::{Arity, Op, Operation, WordOrigin};
+use crate::dialect::GotoMode;
 use crate::ir::write::copies_assignment;
-use crate::ir::{Expr, Lift, Stmt};
+use crate::ir::{Expr, Lift, LocalScopeEnd, Stmt};
 use crate::registers::Registers;
 use crate::structure::LoopRegion;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -216,10 +217,29 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> (BTreeSet<usize>, 
       _ => None,
     })
     .collect::<BTreeSet<_>>();
-  // A backward goto can leave locals that belong to the current arm.
-  // Its close or a jump over the following else arm distinguishes the
-  // transfer from an ordinary loop latch.
-  for (pc, _) in lift.graph.iter() {
+  for (pc, instruction) in lift.graph.iter() {
+    if matches!(instruction.operation, Operation::Jump) {
+      labels.extend(lift.skipped_arm_exit(pc));
+    }
+    // A test skipping only CLOSE and JMP can select an early exit
+    // to a return. Lua 5.5 uses a real close in place of the reserved
+    // word when the goto leaves captured locals behind.
+    if lift.f.compiler.gotos == GotoMode::ReservedClose
+      && matches!(instruction.operation, Operation::Close(_))
+      && pc >= 2
+      && lift.f.code[pc - 2].op.is_test()
+      && lift.plain_jump_target(pc - 1) == Some(pc + 2)
+    {
+      if let Some(exit) = lift
+        .plain_jump_target(pc + 1)
+        .filter(|&exit| exit > pc + 1 && matches!(lift.ins(exit), Some((Op::Return, ..))))
+      {
+        labels.insert(exit);
+      }
+    }
+    // A backward goto can leave locals that belong to the current arm.
+    // Its close or a jump over the following else arm distinguishes the
+    // transfer from an ordinary loop latch.
     let Some(target) = lift.unconditional_back_edge(pc) else {
       continue;
     };
@@ -245,6 +265,12 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> (BTreeSet<usize>, 
       labels.insert(target);
     }
   }
+  if let Some(graph) = &lift.blocks {
+    for [first, second, exit] in graph.reordered_jumps() {
+      labels.extend([first, second, exit]);
+      marked.insert(second);
+    }
+  }
   // An existing loop label may already express the transfer. A
   // second label here would shorten the life of unrelated locals.
   if let Some(body) = body.filter(|_| !marked.is_empty()) {
@@ -256,4 +282,65 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> (BTreeSet<usize>, 
     });
   }
   (labels, !marked.is_empty())
+}
+
+// A shared tail can put a label inside a sibling branch, or omit
+// its block entirely. Validate forward and backward gotos against
+// declarations in the current block and its enclosing blocks only.
+pub(super) fn resolved(body: &[Stmt]) -> bool {
+  fn block(
+    setup: &[Stmt],
+    body: &[Stmt],
+    terminal: Option<usize>,
+    visible: &mut HashSet<usize>,
+  ) -> bool {
+    let statements = || setup.iter().chain(body);
+    let declarations = || {
+      terminal
+        .into_iter()
+        .chain(statements().filter_map(|stmt| match stmt {
+          Stmt::Label(pc) => Some(*pc),
+          _ => None,
+        }))
+    };
+    if !declarations().all(|pc| visible.insert(pc)) {
+      return false;
+    }
+    let valid = statements().all(|stmt| match stmt {
+      Stmt::Goto { label, .. } => visible.contains(label),
+      Stmt::Locals(_, b, LocalScopeEnd::Label(pc)) => block(&[], b, Some(*pc), visible),
+      Stmt::Locals(_, b, _) | Stmt::Repeat(b, ..) => block(&[], b, None, visible),
+      Stmt::For(_, _, b, scope) | Stmt::Each(_, _, _, b, scope) => {
+        block(&[], b, scope.label, visible)
+      }
+      Stmt::While(setup, _, b, _) => block(setup, b, None, visible),
+      Stmt::If(_, a, b) => block(&[], a, None, visible) && block(&[], b, None, visible),
+      Stmt::ElseIf(arms, tail) => {
+        arms.iter().all(|(_, b)| block(&[], b, None, visible)) && block(&[], tail, None, visible)
+      }
+      _ => true,
+    });
+    for pc in declarations() {
+      visible.remove(&pc);
+    }
+    valid
+  }
+  block(&[], body, None, &mut HashSet::new())
+}
+
+#[test]
+fn jumps_can_see_enclosing_labels_but_not_sibling_labels() {
+  use crate::ir::JumpSite;
+
+  let jump = || Stmt::Goto {
+    label: 2,
+    live: Registers::EMPTY,
+    site: JumpSite { pc: 0, scope: None },
+  };
+  let scope = |s| Stmt::locals(Registers::EMPTY, vec![s]);
+  assert!(resolved(&[scope(jump()), Stmt::Label(2)]));
+  assert!(resolved(&[Stmt::Label(2), scope(jump())]));
+  assert!(!resolved(&[scope(Stmt::Label(2)), scope(jump())]));
+  assert!(!resolved(&[jump(), scope(Stmt::Label(2))]));
+  assert!(!resolved(&[Stmt::Label(2), Stmt::Label(2)]));
 }

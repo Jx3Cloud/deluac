@@ -208,7 +208,8 @@ impl LowerRegion {
     while continuation < end {
       spend_step(lift)?;
       let explicit_label = lift.has_label(continuation);
-      if explicit_label {
+      // The enclosing loop emits its own terminal label.
+      if explicit_label && lift.active_iteration_label(continuation).is_none() {
         state.body.push(Stmt::Label(continuation));
       }
       let (group, offset, loop_entry) = schedule.group_at(continuation)?;
@@ -255,9 +256,17 @@ impl LowerRegion {
       match progress {
         Boundary::Continue(next) => continuation = next,
         Boundary::Stop(next) => {
-          // A return ends one path. An earlier goto can still enter
-          // the following block at its label.
-          if next > continuation && lift.has_label(next) {
+          // A return can be followed by a label. After a goto, even
+          // unreachable statements before the next label can survive
+          // compilation. Keep those instructions in their original order.
+          let before_label = matches!(state.body.last(), Some(Stmt::Goto { .. }))
+            && next < end
+            && lift
+              .attempt
+              .label_targets
+              .as_ref()
+              .is_some_and(|labels| labels.range(next..end).next().is_some());
+          if next > continuation && (lift.has_label(next) || before_label) {
             continuation = next;
             continue;
           }

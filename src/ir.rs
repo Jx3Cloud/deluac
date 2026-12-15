@@ -518,12 +518,11 @@ impl<'a> Lift<'a> {
   fn push_statement(&self, body: &mut Vec<Stmt>, mut statement: Stmt, next: usize, end: usize) {
     // A physical CLOSE emitted for a goto belongs to the jump, not to a
     // second lexical block ending before it. Keep the fallthrough CLOSE.
-    if let Stmt::Goto { site, .. } = &statement {
-      if site.scope.is_some_and(|s| s.physical_pc + 1 == site.pc)
-        && matches!(body.last(), Some(Stmt::Close { pc, .. }) if *pc + 1 == site.pc)
-      {
-        body.pop();
-      }
+    if body
+      .last()
+      .is_some_and(|prev| self.goto_owns_close(prev, &statement))
+    {
+      body.pop();
     }
     if self.optimization == OptimizationLevel::Roundtrip {
       guards::bindings::RetainGuardBindings {

@@ -223,6 +223,73 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   let recovered = dir.path().join("recovered.lua");
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
+    // A jump enters the second of two blocks. Its back edge must
+    // reach the skipped block, including when it closes a capture.
+    (
+      r#"local out = {}
+for i = 1, 3 do
+  local f
+  goto make
+  ::save:: out[i] = f
+  goto done
+  error("unused")
+  ::make::
+  local v = i * 4
+  f = function () return v end
+  goto save
+  error("unreachable")
+  ::done::
+end
+print(out[1](), out[2](), out[3]())"#,
+      true,
+    ),
+    (
+      r#"local value = 3
+goto first
+::second:: value = value + 4
+goto finish
+::first:: value = value * 2
+goto second
+::finish:: print(value)"#,
+      true,
+    ),
+    (
+      r#"local value = 3
+goto multiply
+::plus:: value = value + 4
+goto more
+::multiply:: value = value * 2
+goto plus
+::last:: value = value - 1
+goto finish
+::more:: value = value * 5
+goto last
+::finish:: print(value)"#,
+      true,
+    ),
+    // The direct branch to add skips an unreachable statement.
+    // Losing that arm to the block interpreter changes closure identity.
+    (
+      r#"local fs, tag = {}, 7
+for i = 1, 2 do fs[i] = function() return tag end end
+local n = 0
+for i = 1, 4 do
+  if i % 2 == 0 then
+    goto add
+    error("unused")
+    ::add:: n = n + i
+  else
+    goto double
+    ::subtract:: n = n - 1
+    goto done
+    ::double:: n = n * 2
+    goto subtract
+    ::done::
+  end
+end
+print(n, fs[1] == fs[2])"#,
+      false,
+    ),
     (
       r#"_ENV["goto"] = 7
 _ENV["_ENV"] = 8
@@ -1340,6 +1407,27 @@ local function save(value)
 end
 save("A")
 print(t.a)"#;
+  // The two closures created on one visit share a native upvalue.
+  // A backward goto starts a new lifetime on the next visit.
+  let shared_upvalue = r#"local function make()
+  local out = {}
+  do
+    local step = 1
+    ::again::
+    local count = step * 10
+    out[step] = function() return count end
+    if step > 4 then goto done end
+    out[step + 1] = function() count = count + 1 end
+    step = step + 2
+    goto again
+  end
+  ::done::
+  return out
+end
+local fs = make()
+local id = debug.upvalueid
+fs[2]()
+print(fs[1](), fs[3](), fs[5](), id(fs[1], 1) == id(fs[2], 1), id(fs[1], 1) == id(fs[3], 1))"#;
   // Both failed tests enter the block skipped by a single goto.
   let shared_entry = r#"local function fold(flag, item, update)
   if flag then
@@ -1420,7 +1508,7 @@ print(collect({-1,3,1,4}))"#;
     .chain(reuse)
     .chain(extra.iter().copied())
     .map(|(code, exact)| (code, exact, false))
-    .chain([(shared_entry, true, true)]);
+    .chain([(shared_entry, true, true), (shared_upvalue, false, true)]);
   for (code, exact, needs_solver) in programs {
     fs::write(&source, code)?;
     for stripped in [false, true] {

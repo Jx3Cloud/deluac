@@ -1,7 +1,7 @@
 //! Open upvalues on VM edges and the source bindings they came from.
 use crate::bytecode::{Op, Operation, WordOrigin};
 use crate::dialect::GotoMode;
-use crate::ir::{JumpSite, Lift, ScopeExit};
+use crate::ir::{JumpSite, Lift, ScopeExit, Stmt};
 use crate::registers::Registers;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -184,6 +184,34 @@ impl Lift<'_> {
       return None;
     }
     self.capture_flow().exits.get(&pc).map(|s| s.scope)
+  }
+
+  pub(in crate::ir) fn goto_owns_close(&self, previous: &Stmt, jump: &Stmt) -> bool {
+    let Stmt::Goto { site, label, live } = jump else {
+      return false;
+    };
+    let Stmt::Close {
+      pc, base, slots, ..
+    } = previous
+    else {
+      return false;
+    };
+    if *pc + 1 != site.pc {
+      return false;
+    }
+    if let Some(scope) = site.scope {
+      return scope.physical_pc == *pc;
+    }
+
+    // A backward goto closes locals introduced after its label. Keeping
+    // the CLOSE as a separate statement can put each closure in a new
+    // wrapper and lose their shared upvalue identity. If another path
+    // forces a retry with heap cells, retain the explicit cell updates.
+    self.attempt.possible_cells == Registers::EMPTY
+      && *slots != Registers::EMPTY
+      && *label < site.pc
+      && self.has_label(*label)
+      && (*live | self.captured_at(*label)) & !Registers::below(*base) == Registers::EMPTY
   }
 
   pub(in crate::ir) fn jump_site(&self, pc: usize) -> JumpSite {

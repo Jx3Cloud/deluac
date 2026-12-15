@@ -92,6 +92,13 @@ impl LiftedTest {
 }
 
 impl Lift<'_> {
+  pub(super) fn skipped_arm_exit(&self, pc: usize) -> Option<usize> {
+    if self.f.compiler.gotos != GotoMode::DirectBranch {
+      return None;
+    }
+    self.blocks.as_ref()?.skipped_arm_exit(pc)
+  }
+
   fn iteration_jump(&self, pc: usize, loop_exit: Option<usize>) -> Option<Stmt> {
     if self.attempt.iteration_labels.is_empty() && self.attempt.label_targets.is_none() {
       return None;
@@ -99,14 +106,18 @@ impl Lift<'_> {
     let target = self.plain_jump_target(pc)?;
     let marked = self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose;
     // A jump immediately following another jump normally skips the
-    // else arm. The first jump can instead skip an explicit transfer.
+    // else arm. The first can instead skip an explicit transfer, or
+    // the second can jump over a block with its own entry label.
     if self.has_label(target)
       && (target < pc
         || marked
+        || self.transfer_close(pc).is_some()
         || self.f.compiler.gotos.can_omit_close()
           && (pc == 0
             || self.f.code[pc - 1].op != Op::Jmp
-            || self.plain_jump_target(pc - 1) == Some(pc + 1)))
+            || self.plain_jump_target(pc - 1) == Some(pc + 1)
+            || self.has_label(pc + 1)
+            || self.skipped_arm_exit(pc).is_some()))
     {
       return Some(Stmt::Goto {
         label: target,
