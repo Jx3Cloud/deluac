@@ -23,13 +23,6 @@
     ]
   },
   {
-    "prototypes": ["main.3.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "cord.nvim/lua/cord/server/ipc/receiver.lua"
-    ]
-  },
-  {
     "prototypes": ["main.35"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "solved": {
@@ -38,13 +31,6 @@
     },
     "samples": [
       "fugit2.nvim/lua/fugit2/view/git_status.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.23","main.23.0","main.23.1","main.23.2"],
-    "counts": {"signature":4,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "graphql/graphql/rules.lua"
     ]
   },
   {
@@ -111,13 +97,6 @@
     },
     "samples": [
       "markview.nvim/lua/markview/parsers/asciidoc.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.2"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "neo-tree.nvim/lua/neo-tree/sources/common/container.lua"
     ]
   },
   {

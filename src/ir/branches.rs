@@ -10,7 +10,7 @@ use super::{
   binary, has_free_break, negate, retained_repeat_test_base, Condition, Expr, Lift, Stmt, UnaryOp,
 };
 use crate::bytecode::{BlockInstruction, Comparison, Op, Operation, RegisterCopy, Test, TestSet};
-use crate::dialect::{BreakMode, CloseMode};
+use crate::dialect::{BreakMode, CloseMode, GotoMode};
 use crate::func::Constant;
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::Registers;
@@ -103,7 +103,7 @@ impl Lift<'_> {
     if self.has_label(target)
       && (target < pc
         || marked
-        || self.f.compiler.breaks == BreakMode::DirectBranch
+        || self.f.compiler.gotos.can_omit_close()
           && (pc == 0
             || self.f.code[pc - 1].op != Op::Jmp
             || self.plain_jump_target(pc - 1) == Some(pc + 1)))
@@ -113,30 +113,35 @@ impl Lift<'_> {
         live: self.live_at(target) & !self.hidden_slots,
       });
     }
-    let &(label, live) = self
-      .iteration_labels
-      .iter()
-      .rev()
-      .find(|(at, _)| *at == target)?;
-    if loop_exit.is_some_and(|exit| self.exit_targets(exit).contains(&target)) {
+    let label = self.active_iteration_label(target)?;
+    // A nested loop's break and a goto in its body can share an exit.
+    // In Lua 5.4 only the goto has a separate jump after the test.
+    let guarded_goto = self.f.compiler.gotos == GotoMode::SeparateJump
+      && pc > 0
+      && self.plain_jump_target(pc - 1) == Some(pc + 1);
+    if !guarded_goto && loop_exit.is_some_and(|exit| self.exit_targets(exit).contains(&target)) {
       return None;
     }
     // In 5.5 a CLOSE before JMP can end a captured block in the
     // ordinary then arm. A transfer out of that block also leaves a
     // lexical CLOSE on the other path, or lands at the loop's CLOSE.
     let closes = self.transfer_close(pc).is_some_and(|base| {
-      self.f.compiler.breaks == BreakMode::DirectBranch
+      self.f.compiler.gotos.can_omit_close()
         || self.captured_at(pc - 1) & !Registers::below(base) == Registers::EMPTY
         || matches!(self.ins(pc + 1), Some((Op::Close, next, ..)) if next == base)
         || matches!(self.ins(target), Some((Op::Close, ..)))
     });
-    let separate = self.f.compiler.breaks == BreakMode::DirectBranch
+    let separate = self.f.compiler.gotos.can_omit_close()
       && pc > 0
       && !self.f.code[pc - 1].op.is_test()
       && (matches!(self.ins(target), Some((Op::Close, ..)))
-        || self
-          .plain_jump_target(pc - 1)
-          .is_some_and(|to| to == pc + 1 || to == pc + 2));
+        || self.plain_jump_target(pc - 1).is_some_and(|to| {
+          to == pc + 1
+            || to == pc + 2
+            || self.f.compiler.gotos == GotoMode::SeparateJump
+              && to > pc + 2
+              && self.plain_jump_target(pc + 1) == Some(to)
+        }));
     // A transfer across nested loops needs no close when the
     // destination preserves all captured locals. A second consecutive
     // jump can still be an explicit transfer if the first exits the loop.
@@ -144,9 +149,18 @@ impl Lift<'_> {
       && (pc == 0
         || self.f.code[pc - 1].op != Op::Jmp
         || loop_exit.is_some_and(|exit| self.plain_jump_target(pc - 1) == Some(exit)))
-      && self.f.compiler.breaks == BreakMode::DirectBranch;
-    if marked || closes || separate || unmarked || self.doubled_back_edge(pc, target) {
-      return Some(Stmt::Goto { label, live });
+      && self.f.compiler.gotos.can_omit_close();
+    // A later explicit goto establishes the terminal label. An
+    // isolated earlier back edge can then end a separate guard. A pair
+    // of consecutive jumps must retain the one skipping the else arm.
+    let threaded = label.last_guarded_jump.is_some_and(|later| later >= pc + 2)
+      && target < pc
+      && self.unconditional_back_edge(pc).is_some()
+      && self.f.code[pc - 1].op != Op::Jmp
+      && self.plain_jump_target(pc + 1).is_none()
+      && self.transfer_close(pc).is_none();
+    if marked || closes || separate || unmarked || threaded || self.doubled_back_edge(pc, target) {
+      return Some(label.transfer());
     }
     None
   }
@@ -958,9 +972,12 @@ impl Lift<'_> {
     if test.jump > fall + 1
       && test.raw_jump == test.jump
       && test.jump <= end
-      && self.f.code[test.jump - 1].origin == crate::bytecode::WordOrigin::ReservedClose
-      && (self.iteration_jump(test.jump - 1, loop_exit).is_some()
-        || loop_exit.is_some_and(|exit| self.plain_jump_target(test.jump - 1) == Some(exit)))
+      && (self.f.code[test.jump - 1].origin == crate::bytecode::WordOrigin::ReservedClose
+        && (self.iteration_jump(test.jump - 1, loop_exit).is_some()
+          || loop_exit.is_some_and(|exit| self.plain_jump_target(test.jump - 1) == Some(exit)))
+        || self.f.compiler.gotos == GotoMode::SeparateJump
+          && self.unconditional_back_edge(test.jump - 1).is_some()
+          && self.iteration_jump(test.jump - 1, loop_exit).is_some())
       && !self.has_external_entry(fall, test.jump)
     {
       let budget = self.graph_budget;

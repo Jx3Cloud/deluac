@@ -47,12 +47,7 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
     // In (a and b) or c the first jump can lead to c. Require a
     // short-circuit edge to the loop exit before the final break.
     let target = bounds.target(lift.target(first + 1)?);
-    let exit = if target > bounds.end
-      && lift
-        .iteration_labels
-        .iter()
-        .any(|&(label, _)| label == target)
-    {
+    let exit = if target > bounds.end && lift.active_iteration_label(target).is_some() {
       target
     } else {
       exit
@@ -192,12 +187,7 @@ impl Plan<&mut Lift<'_>> for PlanLoopBreakGuard<'_> {
       let transfer = if self.bounds.loop_exit == Some(edges.exit) {
         Stmt::Break
       } else {
-        let &(label, live) = lift
-          .iteration_labels
-          .iter()
-          .rev()
-          .find(|&&(label, _)| label == edges.exit)?;
-        Stmt::Goto { label, live }
+        lift.active_iteration_label(edges.exit)?.transfer()
       };
       return Some((join, Stmt::If(condition, vec![transfer], otherwise)));
     }

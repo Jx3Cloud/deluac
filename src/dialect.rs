@@ -27,6 +27,23 @@ pub(crate) enum BreakMode {
   DirectBranch,
 }
 
+/// A conditional goto and a conditional break need not use the same
+/// lowering. Lua 5.4 folds only the break into the test's jump.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GotoMode {
+  Unsupported,
+  DirectBranch,
+  SeparateJump,
+  ReservedClose,
+}
+
+impl GotoMode {
+  /// A goto that crosses no captured locals can be an ordinary jump.
+  pub fn can_omit_close(self) -> bool {
+    matches!(self, Self::DirectBranch | Self::SeparateJump)
+  }
+}
+
 /// How the compiler chooses a constant operand when the RK window fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RkPolicy {
@@ -48,6 +65,7 @@ pub(crate) struct CompilerProfile {
   /// Lowering expands or reorders the closing jumps of repeat tests.
   pub normalized_repeat_close: bool,
   pub breaks: BreakMode,
+  pub gotos: GotoMode,
   pub rk: RkPolicy,
   /// Ordered comparisons can use a constant-pool operand directly.
   pub ordered_rk: bool,
@@ -113,6 +131,7 @@ impl CompilerProfile {
       closes: CloseMode::Jump,
       normalized_repeat_close: true,
       breaks: BreakMode::DirectBranch,
+      gotos: GotoMode::DirectBranch,
       rk: RkPolicy::ReuseNumbers,
       ordered_rk: true,
       may_jump_on_true_literal: false,
@@ -133,6 +152,7 @@ impl CompilerProfile {
         closes: CloseMode::Instruction,
         normalized_repeat_close: false,
         breaks: BreakMode::SeparateJump,
+        gotos: GotoMode::Unsupported,
         rk: RkPolicy::CheckCapacity,
         ordered_rk: true,
         // The older 5.1 compiler can jump over the rest of a disjunction.
@@ -158,6 +178,11 @@ impl CompilerProfile {
           BreakMode::SeparateJump
         } else {
           BreakMode::DirectBranch
+        },
+        gotos: if matches!(version, LuaVersion::Lua55) {
+          GotoMode::ReservedClose
+        } else {
+          GotoMode::SeparateJump
         },
         ordered_rk: false,
         tables: if matches!(version, LuaVersion::Lua54) {
@@ -323,6 +348,21 @@ mod tests {
     }
     assert!(portable_identifier(b"goto\0").is_none());
     assert_eq!(portable_identifier(b"_ENV\0"), Some("_ENV"));
+  }
+
+  #[test]
+  fn conditional_gotos_and_breaks_use_different_jump_forms() {
+    for (version, gotos, breaks) in [
+      (Lua51, GotoMode::Unsupported, BreakMode::SeparateJump),
+      (Lua52, GotoMode::DirectBranch, BreakMode::DirectBranch),
+      (Lua53, GotoMode::DirectBranch, BreakMode::DirectBranch),
+      (Lua54, GotoMode::SeparateJump, BreakMode::DirectBranch),
+      (Lua55, GotoMode::ReservedClose, BreakMode::SeparateJump),
+    ] {
+      let profile = CompilerProfile::for_version(version);
+      assert_eq!(profile.gotos, gotos);
+      assert_eq!(profile.breaks, breaks);
+    }
   }
 
   #[test]

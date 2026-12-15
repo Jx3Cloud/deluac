@@ -1,12 +1,5 @@
 [
   {
-    "prototypes": ["main.10"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "avante.nvim/lua/avante/providers/openai.lua"
-    ]
-  },
-  {
     "prototypes": ["main.18"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "solved": {
@@ -52,17 +45,6 @@
     ]
   },
   {
-    "prototypes": ["main.23","main.23.0","main.23.1","main.23.2"],
-    "counts": {"signature":4,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "graphql/graphql/rules.lua"
-    ]
-  },
-  {
     "prototypes": ["main.0"],
     "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
     "solved": {
@@ -93,34 +75,6 @@
     },
     "samples": [
       "kong/kong/runloop/balancer/round_robin.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.4"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "lua-language-server/script/core/definition.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "lua-language-server/script/core/diagnostics/circle-doc-class.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.1"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "lua-language-server/script/core/reference.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.42"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "lua-language-server/script/core/semantic-tokens.lua"
     ]
   },
   {
@@ -176,13 +130,6 @@
     },
     "samples": [
       "template-text/src/template-text.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.3.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "tulip/tulip/pkg/pubsub/pubsub.lua"
     ]
   }
 ]

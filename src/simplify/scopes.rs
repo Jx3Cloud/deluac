@@ -1722,7 +1722,24 @@ fn analyze_close_scope(
       Some((start, Vec::new()))
     })
     .or_else(single);
-  let (start, declarations) = start?;
+  // A closure in a loop can capture only part of a multi-result call.
+  // Keep the declaration intact when all of its results belong to this
+  // iteration, including the uncaptured result below the first capture.
+  let (start, declarations) = start.or_else(|| {
+    if !in_iteration {
+      return None;
+    }
+    let index = initializers.iter().rposition(|stmt| {
+      stmt
+        .local_initializer()
+        .is_some_and(|locals| locals & slots != Live::EMPTY)
+    })?;
+    let results = initializers[index].call_initializer()?;
+    (results.count() > 1
+      && results & slots == slots
+      && results & (outside | Live::below(*base)) == Live::EMPTY)
+      .then_some((index, vec![results]))
+  })?;
   // A coalesced nil write can declare an uncaptured local below the
   // captured bindings. Its scope still starts at the original CLOSE base.
   let leading = nil_prefix.filter(|&(index, bindings)| {

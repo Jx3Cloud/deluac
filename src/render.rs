@@ -971,6 +971,20 @@ impl<'selection> Render<'selection> {
   }
 
   fn block(&mut self, b: &[Stmt], n: &Node, s: &Scope, id: &str, level: usize) -> Result<()> {
+    // A loop label can be nested in the last branch. Keep the
+    // declarations and the label in the same block so that the label
+    // still names the CLOSE, even when the loop latch follows it.
+    if let Some((Stmt::Label(pc), prefix)) = b.split_last() {
+      if matches!(prefix.last(), Some(Stmt::Locals(..)))
+        && n
+          .f
+          .code
+          .get(*pc)
+          .is_some_and(|w| w.op == crate::bytecode::Op::Close)
+      {
+        return self.iteration_body(prefix, n, s, id, level, Some(*pc));
+      }
+    }
     if let [statement @ Stmt::Locals(slots, body, end)] = b {
       // Moving declarations down to their first write can leave an
       // empty wrapper. Its suffix still shares the branch's closing edge.

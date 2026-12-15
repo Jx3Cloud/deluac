@@ -631,7 +631,16 @@ fn keeps_slot_for_following_use(
             |arm| matches!(arm.first().and_then(single_store), Some((Reg(slot), _)) if slot == r),
           )
           && operand_frame_base(stmt) == Some(*r + 1);
+        // A short-circuit result tested by a conditional goto still
+        // occupies a local if the next frame begins above it.
+        let before_continue = matches!(value, Binary("or" | "and", ..))
+          && no.is_empty()
+          && matches!(yes.as_slice(), [Stmt::Goto { .. }])
+          && (operand_frame_base(stmt) == Some(*r + 1)
+            || matches!(stmt, Stmt::Set(to, _)
+              if matches!(to.first(), Some(Reg(dst)) if *dst == *r + 1)));
         updates_outer_local
+          || before_continue
           || initializes_missing_field
           || before_result
           || before_declaration

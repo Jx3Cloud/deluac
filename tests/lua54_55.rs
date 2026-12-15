@@ -338,6 +338,148 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // Exercise both kinds of early exit, successful and exceptional cleanup,
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
+  // The false edge skips the goto and the jump over the else.
+  (
+    r##"local function find(items)
+  local total = 0
+  for i, item in ipairs(items) do
+    local delta
+    if item.x then
+      delta = item.x - 2
+      if delta == 0 and i > 1 then goto continue end
+    else
+      delta = 1
+    end
+    total = total + delta
+    ::continue::
+  end
+  return total
+end
+print(find({{}, {x=2}, {x=6}}))"##,
+    true,
+  ),
+  // A guard at the end of an elseif can jump through its final goto.
+  (
+    r##"local function walk(items)
+  for _, step in pairs(items) do
+    if step == 1 then
+      print("step")
+    elseif step == 2 then
+      if items.flag then print(step) end
+      goto continue
+    elseif step == 3 then
+      print("three")
+    end
+    print("done")
+    ::continue::
+  end
+end
+walk({1, 2, 3})"##,
+    true,
+  ),
+  // The inner loop exit and a label inside the final branch share a CLOSE.
+  (
+    r##"local function visit(groups)
+  for _, group in ipairs(groups) do
+    if group then
+      if not group.list then goto continue end
+      local list = group.list
+      for i = 1, 3 do
+        local row = list[i]
+        if not row then goto continue end
+        for _, x in ipairs(row) do
+          if x == 2 then print(x) goto continue end
+        end
+      end
+      ::continue::
+    end
+  end
+end
+visit({{list={{1}, {2}}}, {}})"##,
+    true,
+  ),
+  // An explicit goto identifies earlier jumps threaded through the latch.
+  (
+    r##"local function loop(get)
+  local i = 0
+  while i < 3 do
+    i = i + 1
+    do
+      local x, err = get(i)
+      if not x then print(err) goto continue end
+    end
+    do
+      local ok, err = get(i+1)
+      if not ok then print(err) goto continue end
+    end
+    local v = get(i+2)
+    if not v then goto continue end
+    print(v)
+    ::continue::
+  end
+end
+loop(function(n) return n > 2 and n, "err" end)"##,
+    true,
+  ),
+  // The operand after a continue guard starts above its tested local.
+  (
+    r##"local function visit(items, max)
+  for _, item in ipairs(items) do
+    repeat
+      if item.off then break end
+      local required = item.width or 0
+      if required > max then break end
+      local text = tostring(item.name)
+      if text then print(text) end
+    until true
+  end
+end
+visit({{name="one"}, {width=9}}, 4)"##,
+    true,
+  ),
+  // A closure captures only the second result above a closing label.
+  (
+    r##"local function loop(next_value)
+  local i = 0
+  while i < 4 do
+    i = i + 1
+    local ok, data = pcall(next_value, i)
+    if not ok then print("failed") goto continue end
+    if not data or not data.n then print("empty") goto continue end
+    local function read() return data.n end
+    print(read())
+    ::continue::
+  end
+end
+loop(function(i)
+  if i == 1 then error("skip") end
+  if i > 2 then return {n=i} end
+end)"##,
+    true,
+  ),
+  // A later recursive closure reuses the slots of the iterator operands.
+  (
+    r##"local function collect(ctx, flag)
+  if ctx.data then
+    local map = {}
+    for _, v in ipairs(ctx.data.values or {}) do map[v] = true end
+    local result
+    if flag == 1 then
+      result = {ctx.item}
+    elseif flag == 2 then
+      local seen = {}
+      local function walk(v)
+        seen[v] = true
+        if v.next then walk(v.next) else result = ctx.data.values end
+      end
+      if ctx.root then walk(ctx.root) end
+    end
+    for _, item in ipairs(result or {}) do print(map[item]) end
+  end
+end
+collect({root={}, data={values={"x"}}}, 2)"##,
+    true,
+  ),
   // The inner test initializes a local before the early return.
   (
     r##"local function process(items, choose)

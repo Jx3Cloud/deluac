@@ -22,7 +22,7 @@ impl Plan<&CallFrameInput<'_, '_>> for PlanCapturedCallFrame {
         count: Arity::Fixed(arguments),
         ..
       },
-      results: Arity::Fixed(results @ 0..=1),
+      results: Arity::Fixed(results),
     } = instruction.operation
     else {
       return None;
@@ -36,7 +36,7 @@ impl Plan<&CallFrameInput<'_, '_>> for PlanCapturedCallFrame {
     let continuation = instruction.end;
     // A closure in another region can capture a slot that this call
     // uses as scratch. Use the captures and liveness at this site.
-    // A live call result replaces the previous operand in the base slot.
+    // The result window overwrites the previous operands in those slots.
     let (start, call) = PlanCapturedCallOperands.plan(CapturedCallOperands {
       setup: input.body,
       call: input.call,
@@ -48,7 +48,13 @@ impl Plan<&CallFrameInput<'_, '_>> for PlanCapturedCallFrame {
       require_argument_capture: false,
     })?;
     let origin = input.origins.operand_at(start)?;
-    if lift.has_external_entry(origin.instruction, continuation) {
+    // A multi-result call can occupy the same registers as its
+    // arguments. If an argument opens a capture, preserve that boundary
+    // for the later declaration pass that sees the whole result group.
+    if lift.has_external_entry(origin.instruction, continuation)
+      || results > 1
+        && lift.graph.captures_in(origin.instruction..instruction.pc) != Registers::EMPTY
+    {
       return None;
     }
     Some((

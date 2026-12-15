@@ -225,6 +225,32 @@ struct FirstReferences {
   upvalues: Vec<usize>,
 }
 
+#[derive(Clone, Copy)]
+struct IterationLabel {
+  target: usize,
+  live: Registers,
+  // An earlier unconditional edge can be threaded through the latch.
+  // A later conditional goto to the same label establishes its identity.
+  last_guarded_jump: Option<usize>,
+}
+
+impl IterationLabel {
+  fn new(target: usize, live: Registers) -> Self {
+    Self {
+      target,
+      live,
+      last_guarded_jump: None,
+    }
+  }
+
+  fn transfer(self) -> Stmt {
+    Stmt::Goto {
+      label: self.target,
+      live: self.live,
+    }
+  }
+}
+
 struct Lift<'a> {
   f: &'a NormalizedPrototype<'a>,
   graph: InstructionGraph<'a>,
@@ -236,7 +262,7 @@ struct Lift<'a> {
   // Compiler-reserved argument and iterator slots are unavailable as
   // source-level bindings even while their values are live.
   hidden_slots: Registers,
-  iteration_labels: Vec<(usize, Registers)>,
+  iteration_labels: Vec<IterationLabel>,
   // Only populated on the pass that admits explicit jumps between blocks.
   label_targets: Option<std::collections::BTreeSet<usize>>,
   open_at: std::cell::OnceCell<Vec<Registers>>,
@@ -457,6 +483,14 @@ impl<'a> Lift<'a> {
   }
   fn target(&self, pc: usize) -> Option<usize> {
     jump_target(&self.f.code, pc)
+  }
+  fn active_iteration_label(&self, target: usize) -> Option<IterationLabel> {
+    self
+      .iteration_labels
+      .iter()
+      .rev()
+      .find(|label| label.target == target)
+      .copied()
   }
   fn has_label(&self, pc: usize) -> bool {
     self

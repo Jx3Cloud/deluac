@@ -116,22 +116,18 @@ impl Analyze<(&Lift<'_>, usize, usize, usize, Option<usize>)> for AnalyzeRegionB
     // A branch can rejoin immediately before an explicit goto.
     // Its target is threaded through the goto at compile time, but the
     // jump itself must still appear once after the nested branch.
-    let terminal_label_jump = end
-      .checked_sub(1)
-      .filter(|&pc| pc > start)
-      .filter(|&pc| {
-        lift.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
-          || pc > 0
-            && !lift.f.code[pc - 1].op.is_test()
-            && lift
-              .plain_jump_target(pc)
-              .is_some_and(|t| lift.has_label(t))
-      })
-      .and_then(|pc| lift.plain_jump_target(pc))
-      .filter(|target| {
-        (lift.has_label(*target) || lift.iteration_labels.iter().any(|(at, _)| at == target))
-          && loop_exit.is_none_or(|exit| !lift.exit_targets(exit).contains(target))
-      });
+    let terminal_label_jump = end.checked_sub(1).filter(|&pc| pc > start).and_then(|pc| {
+      let target = lift.plain_jump_target(pc)?;
+      let named = lift.has_label(target);
+      let iteration = lift.active_iteration_label(target).is_some();
+      let separate = lift.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
+        || !lift.f.code[pc - 1].op.is_test()
+          && (named || lift.f.compiler.gotos == crate::dialect::GotoMode::SeparateJump);
+      (separate
+        && (named || iteration)
+        && loop_exit.is_none_or(|exit| !lift.exit_targets(exit).contains(&target)))
+      .then_some(target)
+    });
     let forwarded_exit = loop_exit
       .filter(|&exit| back_edge.is_some() && exit == end + 1 && lift.forwarded_latch_break(end));
     let exit_targets = graph_exit
