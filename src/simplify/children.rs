@@ -287,10 +287,13 @@ pub(super) fn simplify_children(
         // result, that result occupies a local until the iteration ends.
         // A call embedded in an assignment can follow a computed key.
         let mut tail = before(b, across, live) | live;
-        if let (true, Reg(slot), Some(Stmt::Set(to, from)), Some(Stmt::Call { base, .. })) =
+        if let (true, Reg(slot), Some(Stmt::Set(to, from)), Some(next)) =
           (keep_unused_initializers, &c.expr, setup.last(), b.first())
         {
-          if *base == *slot + 1
+          if (matches!(next, Stmt::Call { base, .. } if *base == *slot + 1)
+            || next
+              .call_initializer()
+              .is_some_and(|s| s.iter().next() == Some(*slot + 1)))
             && matches!((to.as_slice(), from.as_slice()),
               ([Reg(dst)], [Call(.., callee) | Method(.., callee)]) if dst == slot && callee == slot)
           {

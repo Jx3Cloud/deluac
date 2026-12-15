@@ -277,18 +277,51 @@ impl Lift<'_> {
     if tail <= fall + 1 || jump >= end || self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let (dst, join) = literal_boolean_tail(&self.f.code, tail)?;
-    if join != jump + 4 || join > end || self.has_external_entry(first, join) {
+    let join = jump + 4;
+    if join > end {
       return None;
     }
+    // Lua 5.1.2 can thread the first test past the literal true.
+    // Distinguish "(a and b) or true" from "a or (b and true)" by
+    // which outcome reaches the join and which jumps to the true load.
+    let conjunction = self.f.compiler.may_jump_on_true_literal
+      && self.plain_jump_target(tail + 1) == Some(join)
+      && self.plain_jump_target(tail + 2) == Some(join - 1)
+      && self.plain_jump_target(jump + 1) == Some(join);
+    let dst = if conjunction {
+      let dst = self.graph.lift(jump).ok()?.boolean_load(false, false)?;
+      if !matches!(self.ins(tail), Some((Op::Test, reg, 0, 1, _)) if reg == dst)
+        || self.graph.lift(jump + 2).ok()?.boolean_load(false, true) != Some(dst)
+        || self.graph.lift(jump + 3).ok()?.boolean_load(true, false) != Some(dst)
+      {
+        return None;
+      }
+      dst
+    } else {
+      let (dst, target) = literal_boolean_tail(&self.f.code, tail)?;
+      if target != join {
+        return None;
+      }
+      dst
+    };
     let test = self.next_guard_test(fall, tail)?;
-    if !matches!(self.ins(test), Some((Op::Test, source, 0, 1, _)) if source == dst)
+    if !matches!(self.ins(test), Some((Op::Test, source, 0, sense, _))
+      if source == dst && sense == usize::from(!conjunction))
       || self.plain_jump_target(test + 1)? != join
+      || self.has_external_entry(first, join)
     {
       return None;
     }
     let (selected, writes) = self.inline_operand(fall, test, Expr::Reg(dst), depth)?;
-    let (last, scratch) = self.inline_guard_operand(test + 2, tail, depth)?;
+    let (last, scratch) = if conjunction {
+      let operand = self.inline_operand(test + 2, tail, Expr::Reg(dst), depth)?;
+      if !operand.1.contains(dst) {
+        return None;
+      }
+      operand
+    } else {
+      self.inline_guard_operand(test + 2, tail, depth)?
+    };
     if !writes.contains(dst)
       || (writes | scratch) & (self.captured_at(fall) | (self.live_at(join) & !slot(dst)))
         != Registers::EMPTY
@@ -301,7 +334,11 @@ impl Lift<'_> {
     } else {
       condition.clone()
     };
-    let terms = binary("or", selected, binary("and", last, Expr::Bool(true)));
+    let terms = if conjunction {
+      binary("or", binary("and", selected, last), Expr::Bool(true))
+    } else {
+      binary("or", selected, binary("and", last, Expr::Bool(true)))
+    };
     let value = binary("or", binary("and", guard, terms), Expr::Bool(false));
     Some((join, Stmt::assign(vec![Expr::Reg(dst)], vec![value])))
   }

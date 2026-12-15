@@ -176,8 +176,7 @@
     "prototypes": ["main.10"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "lazydev.nvim/lua/lazydev/pkg.lua",
-      "lua-mqtt/src/mqtt311.lua"
+      "lazydev.nvim/lua/lazydev/pkg.lua"
     ]
   },
   {
@@ -208,13 +207,6 @@
     "counts": {"signature":2,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "lua-language-server/script/provider/provider.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.38"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "lua-mqtt/src/mqtt5.lua"
     ]
   },
   {

@@ -207,21 +207,45 @@ impl Lift<'_> {
       && self.unconditional_back_edge(pc + 1) == Some(head)
   }
 
+  // Generic for closes its own control frame after TFORLOOP. That
+  // CLOSE belongs to the iterator even if a jump immediately follows.
+  pub(super) fn transfer_close(&self, pc: usize) -> Option<usize> {
+    let (Op::Close, base, ..) = self.ins(pc.checked_sub(1)?)? else {
+      return None;
+    };
+    (pc < 3 || self.f.code[pc - 3].op != Op::TForLoop).then_some(base)
+  }
+
   pub(super) fn with_while_label(
     &mut self,
     head: usize,
     latch: usize,
     lift: impl FnOnce(&mut Self) -> Option<Stmt>,
   ) -> Option<Stmt> {
-    let label = self.optimization == OptimizationLevel::Roundtrip
-      && self.f.language.goto_keyword
-      && (head..latch).any(|pc| {
-        (self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
-          || self.label_targets.is_some()
-          || pc + 1 < latch && self.doubled_back_edge(pc, head))
-          && self.plain_jump_target(pc) == Some(head)
-      });
-    if !label {
+    if self.optimization != OptimizationLevel::Roundtrip || !self.f.language.goto_keyword {
+      return lift(self);
+    }
+    // An early back edge that closes a register range without captures
+    // crosses declarations on its way to a label before the loop test.
+    // A forward goto to the foot of the loop would omit that close.
+    let mut label = false;
+    let mut backward = false;
+    for pc in head..latch {
+      if self.f.code[pc].op != Op::Jmp || self.plain_jump_target(pc) != Some(head) {
+        continue;
+      }
+      if self
+        .transfer_close(pc)
+        .is_some_and(|base| self.captured_at(pc - 1) & !Registers::below(base) == Registers::EMPTY)
+      {
+        backward = true;
+        break;
+      }
+      label |= self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+        || self.label_targets.is_some()
+        || pc + 1 < latch && self.doubled_back_edge(pc, head);
+    }
+    if !backward && !label {
       return lift(self);
     }
     self
@@ -230,10 +254,14 @@ impl Lift<'_> {
     let result = lift(self);
     self.iteration_labels.pop();
     let mut statement = result?;
-    let Stmt::While(_, _, body, _) = &mut statement else {
+    let Stmt::While(setup, _, body, _) = &mut statement else {
       return None;
     };
-    body.push(Stmt::Label(head));
+    if backward {
+      setup.insert(0, Stmt::Label(head));
+    } else {
+      body.push(Stmt::Label(head));
+    }
     Some(statement)
   }
 

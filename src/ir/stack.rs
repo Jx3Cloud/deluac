@@ -295,13 +295,25 @@ fn assigned_closure(body: &[Stmt], base: usize) -> bool {
   let ([Reg(dst)], [Expr::Closure { captures, .. }]) = (to.as_slice(), from.as_slice()) else {
     return false;
   };
-  *dst == base
-    && (captures
-      .iter()
-      .any(|&c| matches!(c, Capture::Local(r) if r > base))
-      || matches!(prefix.last(), Some(Stmt::Set(slots, initial))
-        if slots.last() == Some(&Reg(base))
-          && matches!(initial.as_slice(), [Expr::RetainedInitializer(v)] if matches!(v.as_ref(), Expr::Nil))))
+  if *dst != base {
+    return false;
+  }
+  if captures
+    .iter()
+    .any(|&c| matches!(c, Capture::Local(r) if r > base))
+  {
+    return true;
+  }
+  // A single LOADNIL can reserve several forward declarations. The
+  // preceding closures can fill the lower slots before this last one.
+  let declaration = prefix
+    .iter()
+    .rev()
+    .find(|stmt| !stmt.closure_initializer().is_some_and(|r| r < base));
+  matches!(declaration, Some(Stmt::Set(slots, initial))
+    if slots.last() == Some(&Reg(base))
+      && (slots.len() > 1 && matches!(initial.as_slice(), [Expr::Nil])
+        || matches!(initial.as_slice(), [Expr::RetainedInitializer(v)] if matches!(v.as_ref(), Expr::Nil))))
 }
 
 struct PlanCallFrame;

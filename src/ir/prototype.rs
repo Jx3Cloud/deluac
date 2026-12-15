@@ -388,8 +388,25 @@ fn entry_closure_base(lift: &Lift<'_>) -> Option<usize> {
       // A closure assigned to an earlier local may capture a higher
       // one. All slots through that capture have already been declared,
       // including a possible gap between the destination and capture.
-      let last = lift.graph.captures_in(0..1).iter().last();
-      Some(last.filter(|&r| r > base).map_or(base, |r| r + 1))
+      // A later closure in the initial run may be the first to use it.
+      let mut end = base;
+      let mut pc = 0;
+      while let Ok(ins) = lift.graph.lift(pc) {
+        let Operation::Closure { target, .. } = ins.operation else {
+          break;
+        };
+        if let Some(capture) = lift
+          .graph
+          .captures_in(pc..pc + 1)
+          .iter()
+          .last()
+          .filter(|&r| r > target)
+        {
+          end = end.max(capture + 1);
+        }
+        pc = ins.end;
+      }
+      Some(end)
     }
     _ => None,
   }
@@ -500,6 +517,7 @@ fn forward_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
     count: usize,
     standalone: bool,
     crossing_or_marked: bool,
+    skips_shared_entry: bool,
   }
   let mut incoming = BTreeMap::<usize, Incoming>::new();
   for (pc, _) in lift.graph.iter() {
@@ -511,6 +529,12 @@ fn forward_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
     }
     let marked = lift.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose;
     let crossing = incoming.range(pc + 1..target).next().is_some();
+    // A single conditional goto can jump over a shared fallthrough
+    // block. Count the incoming edges before adding this one, since
+    // the skipped block may also be the join of a short-circuit test.
+    let over_shared_entry = incoming
+      .get(&(pc + 1))
+      .is_some_and(|incoming| incoming.count > 1);
     let edges = incoming.entry(target).or_default();
     edges.count += 1;
     edges.standalone |= pc > 0
@@ -519,11 +543,13 @@ fn forward_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
         || lift.f.code[pc - 1].op != Op::Jmp
         || lift.plain_jump_target(pc - 1) == Some(pc + 1));
     edges.crossing_or_marked |= marked || crossing;
+    edges.skips_shared_entry |= pc > 0
+      && (lift.f.code[pc - 1].op.is_test() || lift.plain_jump_target(pc - 1) == Some(pc + 1))
+      && over_shared_entry;
   }
   incoming.retain(|target, edges| {
-    edges.count > 1
-      && edges.standalone
-      && edges.crossing_or_marked
+    ((edges.count > 1 && edges.standalone && edges.crossing_or_marked)
+      || (edges.count == 1 && edges.skips_shared_entry))
       && !matches!(
         lift.ins(*target),
         Some((Op::ForLoop | Op::TForLoop | Op::TForCall | Op::Close, ..))

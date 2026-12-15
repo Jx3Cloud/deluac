@@ -169,7 +169,11 @@ impl Lift<'_> {
     let closes = |pc, slot| matches!(self.ins(pc), Some((Op::Close, base, ..)) if base == slot);
     let nested = closes(end - 1, region.base + 3) && closes(end - 2, first);
     let close = if nested { end - 3 } else { end - 1 };
-    if !closes(close, first) {
+    // Two closes with different bases end an inner branch and then
+    // its enclosing body. A repeat here would lose the inner close.
+    if !closes(close, first)
+      || !nested && matches!(self.ins(close - 1), Some((Op::Close, slot, ..)) if slot > first)
+    {
       return None;
     }
     let mut entry = start;

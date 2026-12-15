@@ -322,6 +322,40 @@ fn staged_nil_padding(
   Some((start, values))
 }
 
+// Lua can pass the final nil as an RK operand. The remaining nils
+// share a LOADNIL and are copied in reverse order. Recovering the
+// entire assignment preserves the order of the upvalue references.
+fn staged_field_clear(
+  prefix: &[Stmt],
+  base: usize,
+  targets: &[Expr],
+  settings: &Simplification<'_>,
+) -> Option<Expr> {
+  let [.., Stmt::Set(slots, init), last] = prefix else {
+    return None;
+  };
+  let (target @ Field(table, key), K(index)) = single_store(last)? else {
+    return None;
+  };
+  if !matches!(settings.constants.get(*index), Some(Constant::Nil))
+    || !matches!(init.as_slice(), [Nil])
+    || !slots.attributes.is_empty()
+    || slots.len() != targets.len()
+    || !slots
+      .iter()
+      .enumerate()
+      .all(|(i, t)| matches!(t, Reg(r) if *r == base + i))
+    || !super::allocation::lower_rk(key, base, settings.cells)
+    || !matches!(table.as_ref(), TableUpvalue(_))
+    || !targets
+      .iter()
+      .all(|t| matches!(t, Field(table, _) if matches!(table.as_ref(), TableUpvalue(_))))
+  {
+    return None;
+  }
+  Some(target.clone())
+}
+
 // Lua stores call results from right to left. Repeated destinations
 // still receive every copy. An indexed target can also use a register
 // directly, provided the earlier stores cannot change its table or key.
@@ -363,6 +397,16 @@ fn staged_result_assignment(
     targets.push(target.clone());
   }
   let count = targets.len();
+  if tables != Live::EMPTY && (live | cells) & range(base, base + count) == Live::EMPTY {
+    let prefix = &body[..body.len() - count];
+    if let Some(last) = staged_field_clear(prefix, base, &targets, settings) {
+      targets.push(last);
+      return Some((
+        prefix.len() - 2,
+        Stmt::assign(targets, vec![Nil; count + 1]),
+      ));
+    }
+  }
   // A call that starts above every result still reserves those slots,
   // even if the individual stores consume their final reads.
   if count < 2

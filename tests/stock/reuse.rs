@@ -1491,4 +1491,132 @@ print(n)"#,
   return n
 end
 print(read(function() return 1 end, print))"#,
+  // A later closure in the entry sequence captures a higher forward declaration.
+  r#"local a, b, c, d
+a = function(x) return x * 2 end
+b = function(x) return d(a(x)) end
+c = function(x) return d(x) end
+d = function(x) return x - 1 end
+print(b(4), c(5))"#,
+  // The last forward declaration is filled by a closure and returned directly.
+  r#"local step = 3
+local a, b, c
+a = function(x) return x + step end
+b = function(x) return x - 1 end
+c = function(x) return a(b(x)) end
+return c"#,
+  // A branch moves a fresh closure into a lower local.
+  r#"local chosen, spare
+if select('#', ...) == 0 then
+  local function triple(n) return n * 3 end
+  chosen = triple
+else
+  chosen = function(n) return spare or n end
+end
+print(chosen(5))"#,
+  // A recursive function takes the slot of the previous loop's local.
+  r#"local function scan(values)
+  local i = 1
+  while values[i] do
+    local result = tonumber(values[i])
+    if result then return result end
+    i = i + 1
+  end
+  local function count(n)
+    if n == 0 then return 0 end
+    return 1 + count(n - 1)
+  end
+  return count(i)
+end
+print(scan({"a", "b"}))"#,
+  // Both tested locals stay in scope through the repeat condition.
+  r#"local function walk(queue)
+  local found
+  repeat
+    found = false
+    local size = #queue
+    local last = 0
+    for i = 1, #queue do
+      last = i
+      if queue[i] then found = true break end
+    end
+  until found or last == size
+  return found
+end
+print(walk({false, true}))"#,
+  // A missing lookup is filled before the next expression allocates a table.
+  r#"local function collect(values, key)
+  local a = values.one[key]
+  if not a then
+    a = 10
+    values.one[key] = a
+  end
+  values.two = values.two or {}
+  return values.one[key]
+end
+print(collect({one = {}}, "x"))"#,
+  // The compiler visits upvalue receivers before clearing the fields in reverse.
+  r#"local first, second, third = {}, {}, {}
+local function clear(key)
+  first[key], second[key], third[key] = nil, nil, nil
+end
+clear(2)
+print(first[2], third[2])"#,
+  // The next assignment still allocates above the last table receiver.
+  r#"local items, current, stamp = {{}, {}}, 2, 17
+local function annotate()
+  repeat
+    local node = items[current]
+    node.id = stamp
+    current = current - 1
+  until current == 0
+end
+annotate()
+print(items[1].id)"#,
+  // Captured iteration and branch locals close at different levels.
+  r#"local function visit(values)
+  local found = {}
+  for _, key in ipairs(values) do
+    local i = key + 1
+    if not found[i] then
+      local total = 2
+      found[i] = function() return total + i end
+    end
+  end
+  return found[2]()
+end
+print(visit({1,2,1}))"#,
+  // The first flag test precedes a second literal write to the same slot.
+  r#"local loaded = false
+if loaded then return end
+loaded = true
+local base = math.abs
+print(base(-4))"#,
+  // The short-circuit operands can share a path to the same boolean load.
+  r#"local function pick(v, opts)
+  local result = v == 1 and (opts.short and "ok" or true) or false
+  return result
+end
+print(pick(1, {short=true}))"#,
+  // A constant false operand can have its own jump before the else arm.
+  r#"local function project(v, calc)
+  local x
+  if calc(v) == 4 or false then
+    x = 7
+  else
+    x = calc(-v)
+  end
+  return x
+end
+print(project(-4, math.abs))"#,
+  // The guard and increment share the local used as the table key.
+  r#"local t, extra = {}, 7
+local function add(i)
+  local d = i or 0
+  if d > 10 then return end
+  d = d + 1
+  t[d] = extra
+end
+add(2)
+print(t[3])"#,
 ];

@@ -1127,13 +1127,62 @@ print(lookup(function() return "ok", 3 end))"#;
   return text:sub(pos)
 end
 print(skip("- a"))"#;
+  // A backward jump to the top of a while crosses a declaration, even
+  // though no nested function captures the local.
+  let restart_iteration = r#"local function count(values, observe)
+  local i, total = 1, 0
+  while true do
+    ::again::
+    observe(i)
+    local n = values[i]
+    if not n then break end
+    if n < 0 then
+      i = i + 1
+      goto again
+    end
+    total = total + n
+    i = i + 1
+  end
+  return total
+end
+print(count({-1, 3}, function() end))"#;
+  // The callee and table receiver must introduce upvalues in that order.
+  let computed_key = r#"local t = {}
+local function save(value)
+  local key = string.lower(value)
+  t[key] = value
+end
+save("A")
+print(t.a)"#;
+  // Both failed tests enter the block skipped by a single goto.
+  let shared_entry = r#"local function fold(flag, item, update)
+  if flag then
+    local x = item:lower()
+    if x == "foo" and item == "FOO" then goto done end
+  end
+  local v = update(item)
+  print(v)
+  ::done::
+end
+fold(true, "foo", string.upper)"#;
   let reuse = reuse::CASES.iter().map(|&program| (program, true));
   let programs = cases
     .into_iter()
     .chain(reuse)
     .chain(extra.iter().copied())
     .map(|(code, exact)| (code, exact, false))
-    .chain([checked_scope, while_label, repeat_label, restart].map(|code| (code, true, true)));
+    .chain(
+      [
+        checked_scope,
+        while_label,
+        repeat_label,
+        restart,
+        restart_iteration,
+        computed_key,
+        shared_entry,
+      ]
+      .map(|code| (code, true, true)),
+    );
   for (code, exact, needs_solver) in programs {
     fs::write(&source, code)?;
     for stripped in [false, true] {

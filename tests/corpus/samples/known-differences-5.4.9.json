@@ -1,25 +1,19 @@
 [
   {
-    "prototypes": ["main.9"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "avante.nvim/lua/avante/libs/xmlparser.lua",
-      "lua-language-server/script/core/rename.lua",
-      "taskwarrior.nvim/lua/taskwarrior/notify.lua"
-    ]
-  },
-  {
     "prototypes": ["main.10"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "avante.nvim/lua/avante/providers/openai.lua",
-      "lazydev.nvim/lua/lazydev/pkg.lua",
-      "lua-mqtt/src/mqtt311.lua"
+      "lazydev.nvim/lua/lazydev/pkg.lua"
     ]
   },
   {
     "prototypes": ["main.18"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "solved": {
+      "prototypes": [],
+      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
+    },
     "samples": [
       "avante.nvim/lua/avante/sidebar.lua"
     ]
@@ -34,13 +28,6 @@
     "samples": [
       "avante.nvim/lua/avante/utils/streaming_json_parser.lua",
       "java-tools.nvim/lua/java-tools/tools/jdk/impl.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.9"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "banana.nvim/lua/banana/wikigen/gendoc.lua"
     ]
   },
   {
@@ -184,17 +171,18 @@
     ]
   },
   {
+    "prototypes": ["main.9"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "lua-language-server/script/core/rename.lua",
+      "taskwarrior.nvim/lua/taskwarrior/notify.lua"
+    ]
+  },
+  {
     "prototypes": ["main.42"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "lua-language-server/script/core/semantic-tokens.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.21"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "lua-language-server/script/plugins/ffi/c-parser/cpp.lua"
     ]
   },
   {
@@ -223,13 +211,6 @@
     ]
   },
   {
-    "prototypes": ["main.38"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "lua-mqtt/src/mqtt5.lua"
-    ]
-  },
-  {
     "prototypes": ["main.6"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "solved": {
@@ -251,6 +232,10 @@
   {
     "prototypes": ["main.14"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "solved": {
+      "prototypes": [],
+      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
+    },
     "samples": [
       "markview.nvim/lua/markview/parsers/asciidoc.lua"
     ]

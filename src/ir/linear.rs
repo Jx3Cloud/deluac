@@ -84,9 +84,13 @@ impl Lift<'_> {
             Some((Op::Not, into, from, ..)) if into == source && from == destination)
           && matches!(self.ins(pc + 1), Some((Op::ForLoop, controls, ..)) if controls > source)
           && !self.has_external_entry(pc.saturating_sub(1), pc + 1);
+        // A compiler that can write CLOSURE directly into a local
+        // needs a separate MOVE only when it also bound the source.
         let staged_closure = self.optimization == OptimizationLevel::Roundtrip
           && destination < source
-          && forwarded_closure(prefix, source);
+          && (forwarded_closure(prefix, source)
+            || self.f.compiler.closure_target == crate::dialect::ClosureTarget::Direct
+              && prefix.last().and_then(Stmt::closure_initializer) == Some(source));
         if staged_choice
           || staged_negation
           || staged_closure

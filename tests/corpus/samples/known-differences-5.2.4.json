@@ -11,22 +11,12 @@
     ]
   },
   {
-    "prototypes": ["main.9"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "avante.nvim/lua/avante/libs/xmlparser.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.1","main.1.14","main.1.15"],
-    "counts": {"signature":3,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "avante.nvim/lua/avante/llm_tools/replace_in_file.lua"
-    ]
-  },
-  {
     "prototypes": ["main.18"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "solved": {
+      "prototypes": [],
+      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
+    },
     "samples": [
       "avante.nvim/lua/avante/sidebar.lua"
     ]
@@ -44,22 +34,12 @@
     ]
   },
   {
-    "prototypes": ["main.9"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "banana.nvim/lua/banana/wikigen/gendoc.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.6","main.7"],
-    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
-    "samples": [
-      "bars.nvim/lua/bars/statusline.lua"
-    ]
-  },
-  {
     "prototypes": ["main.2"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "solved": {
+      "prototypes": [],
+      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
+    },
     "samples": [
       "colorbuddy.nvim/lua/colorbuddy/group.lua"
     ]
@@ -132,15 +112,12 @@
     ]
   },
   {
-    "prototypes": ["main.0.27"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "luaexpat/src/lxp/threat.lua"
-    ]
-  },
-  {
     "prototypes": ["main.14"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "solved": {
+      "prototypes": [],
+      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
+    },
     "samples": [
       "markview.nvim/lua/markview/parsers/asciidoc.lua"
     ]
@@ -148,22 +125,12 @@
   {
     "prototypes": ["main.16"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
+    "solved": {
+      "prototypes": [],
+      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
+    },
     "samples": [
       "nvim-cokeline/lua/cokeline/buffers.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.0.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "nvim-scrollview/lua/scrollview/signs/textwidth.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.17"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/extensions/ics/init.lua"
     ]
   },
   {
@@ -186,13 +153,6 @@
     },
     "samples": [
       "org.nvim/lua/org/extensions/views_util.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.8"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/table/typing.lua"
     ]
   },
   {

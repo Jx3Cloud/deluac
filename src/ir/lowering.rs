@@ -38,6 +38,16 @@ pub(super) struct RegionBounds {
 }
 
 impl RegionBounds {
+  // The skip at the end of an inner arm can already point through
+  // the jump that closes the enclosing branch.
+  pub fn arm_target(&self, target: usize) -> usize {
+    if Some(target) == self.threaded_arm_join {
+      self.end
+    } else {
+      self.target(target)
+    }
+  }
+
   pub fn target(&self, target: usize) -> usize {
     if Some(target) == self.terminal_label_jump {
       return self.end - 1;

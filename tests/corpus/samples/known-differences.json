@@ -1,22 +1,5 @@
 [
   {
-    "prototypes": ["main"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "awestore/src/easing.lua",
-      "compat52/compat52/mstrict.lua",
-      "jsonschema/lib/jsonschema.lua",
-      "org.nvim/lua/org/config/init.lua"
-    ]
-  },
-  {
-    "prototypes": ["main"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "awestore/src/tweened.lua"
-    ]
-  },
-  {
     "prototypes": ["main.5"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "solved": {
@@ -28,27 +11,6 @@
     ]
   },
   {
-    "prototypes": ["main.16"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "lean.nvim/lua/lean/rpc.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.22"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "lua-language-server/script/json-edit.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.21"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/extensions/code/symbols.lua"
-    ]
-  },
-  {
     "prototypes": ["main.26"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "solved": {
@@ -57,20 +19,6 @@
     },
     "samples": [
       "org.nvim/lua/org/extensions/views_util.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.2"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/indent.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.0.18"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/table/calc_vec.lua"
     ]
   },
   {

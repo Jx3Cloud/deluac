@@ -57,6 +57,16 @@ pub(super) fn keeps_consumed_binding(
   settings: &Simplification<'_>,
 ) -> bool {
   if settings.optimization == OptimizationLevel::Roundtrip {
+    // Reassigning a flag after its early return establishes a local.
+    // Folding the initial literal into the guard can remove the TEST.
+    if matches!(value, Bool(_) | Nil)
+      && matches!(next, Stmt::If(test, yes, no) if choice_tests_register(test, *r)
+        && yes.iter().chain(no).any(|s| matches!(s, Stmt::Return { .. })))
+      && matches!(following.last().and_then(|(stmt, _)| single_store(stmt)),
+        Some((Reg(dst), RetainedInitializer(_))) if dst == r)
+    {
+      return true;
+    }
     // A retained local is tested in its own slot before a fallback.
     // Folding the update into a field store would need a TESTSET to
     // copy that result above the local.
@@ -66,9 +76,30 @@ pub(super) fn keeps_consumed_binding(
     {
       return true;
     }
+    // Keep updates below a returned constructor in front of NEWTABLE.
+    if value.reads().contains(*r)
+      && matches!(next, Stmt::Return { values, .. }
+        if matches!(values.as_slice(), [t @ Table { base, .. }] if base > r && t.reads().contains(*r)))
+    {
+      return true;
+    }
     // A computed key lives just below the value being prepared. An
     // in-place update below that frame addresses an existing local.
-    if let Some((Field(_, key), stored)) = single_store(next) {
+    if let Some((Field(receiver, key), stored)) = single_store(next) {
+      // Inlining a call into an upvalue table's key can change the
+      // capture order. Try the local form under compiler verification.
+      // A guarded counter update also fixes the key below the value.
+      if matches!(key.as_ref(), Reg(k) if k == r)
+        && matches!(receiver.as_ref(), TableUpvalue(_))
+        && (settings.try_register_lifetimes
+          && matches!(value, Call(.., base) | Method(.., base) if base == r)
+          || matches!(stored, Up(_) | Global(_))
+            && value.arithmetic_operands().is_some()
+            && value.reads().contains(*r)
+            && matches!(remaining.last(), Some(Stmt::If(test, ..)) if test.reads().contains(*r)))
+      {
+        return true;
+      }
       if matches!(key.as_ref(), Reg(k) | RetainedLocal(k) if k == r)
         && value.reads().contains(*r)
         && (stored.frame_base().is_some_and(|base| base > *r + 1)
@@ -589,7 +620,16 @@ fn keeps_slot_for_following_use(
         let before_result = returning_guard
           && value.arithmetic_operands().is_some()
           && matches!(stmt, Stmt::Set(to,from) if matches!((to.as_slice(),from.as_slice()),([Reg(slot)],[Field(_,_) | Binary(_,_,_,_)]) if *slot==*r+1));
+        // A guarded lookup updates its local on a miss. The next
+        // expression still allocates above that local.
+        let initializes_missing_field = matches!(value, Field(..))
+          && choice_tests_register(test, *r)
+          && [yes, no].iter().any(
+            |arm| matches!(arm.first().and_then(single_store), Some((Reg(slot), _)) if slot == r),
+          )
+          && operand_frame_base(stmt) == Some(*r + 1);
         updates_outer_local
+          || initializes_missing_field
           || before_result
           || before_declaration
           || before_later_return
@@ -614,6 +654,8 @@ fn keeps_slot_for_following_use(
           });
         // The next statement can allocate above the table
         // even when the field store is the table's last read.
+        let stored_receiver = matches!(value, Field(..))
+          && following_stmt.is_some_and(|(stmt, _)| operand_frame_base(stmt) == Some(*r + 1));
         let stored_call = matches!(value, Field(..))
           && matches!(from.as_slice(), [Call(.., base) | Method(.., base)] if *base == *r + 1)
           && following_stmt.is_some_and(|(stmt, _)| stmt.local_initializer().is_some());
@@ -639,7 +681,8 @@ fn keeps_slot_for_following_use(
             ([Up(_) | Global(_) | Field(..)], [Reg(src)]) if src == r)
             || receiver_used)
           || receiver_used
-            && (table_still_allocated
+            && (stored_receiver
+              || table_still_allocated
               || stored_table
               || matches!(value, Up(_)) && field_store_before_guarded_call(following, *r))
       }

@@ -97,8 +97,15 @@ impl Lift<'_> {
     }
     let target = self.plain_jump_target(pc)?;
     let marked = self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose;
+    // A jump immediately following another jump normally skips the
+    // else arm. The first jump can instead skip an explicit transfer.
     if self.has_label(target)
-      && (target < pc || self.f.compiler.breaks == BreakMode::DirectBranch || marked)
+      && (target < pc
+        || marked
+        || self.f.compiler.breaks == BreakMode::DirectBranch
+          && (pc == 0
+            || self.f.code[pc - 1].op != Op::Jmp
+            || self.plain_jump_target(pc - 1) == Some(pc + 1)))
     {
       return Some(Stmt::Goto {
         label: target,
@@ -113,9 +120,7 @@ impl Lift<'_> {
     if loop_exit.is_some_and(|exit| self.exit_targets(exit).contains(&target)) {
       return None;
     }
-    let closes = pc > 0
-      && matches!(self.ins(pc - 1), Some((Op::Close, ..)))
-      && !(pc >= 3 && self.f.code[pc - 3].op == Op::TForLoop);
+    let closes = self.transfer_close(pc).is_some();
     let separate = self.f.compiler.breaks == BreakMode::DirectBranch
       && pc > 0
       && !self.f.code[pc - 1].op.is_test()
@@ -125,9 +130,11 @@ impl Lift<'_> {
           .is_some_and(|to| to == pc + 1 || to == pc + 2));
     // A transfer across nested loops needs no close when the
     // destination preserves all captured locals. A second consecutive
-    // jump is the skip over an else arm, outside that transfer.
+    // jump can still be an explicit transfer if the first exits the loop.
     let unmarked = self.label_targets.is_some()
-      && (pc == 0 || self.f.code[pc - 1].op != Op::Jmp)
+      && (pc == 0
+        || self.f.code[pc - 1].op != Op::Jmp
+        || loop_exit.is_some_and(|exit| self.plain_jump_target(pc - 1) == Some(exit)))
       && self.f.compiler.breaks == BreakMode::DirectBranch;
     if marked || closes || separate || unmarked || self.doubled_back_edge(pc, target) {
       return Some(Stmt::Goto { label, live });
@@ -296,16 +303,9 @@ impl Lift<'_> {
       end,
       depth,
       loop_exit,
-      threaded_arm_join,
       ..
     } = *bounds;
-    let arm_target = |target| {
-      if Some(target) == threaded_arm_join {
-        end
-      } else {
-        bounds.target(target)
-      }
-    };
+    let arm_target = |target| bounds.arm_target(target);
     let after = self.skipped_arm_end(pc, end, arm_target).filter(|&after| {
       (after == end || !self.ins(after).is_some_and(|i| i.0 == Op::TForLoop))
         && !self.cuts_loop(pc, after)
@@ -746,38 +746,48 @@ impl Lift<'_> {
   ) -> Option<BranchStep> {
     let guard_end = test.fallthrough();
     let body_start = guard_end + 1;
-    // Lua 5.1.2 emits both the guard's jump and the trailing false
-    // literal's jump. The original body follows the two skipped paths.
-    if self.optimization != OptimizationLevel::Roundtrip
-      || body_start >= test.jump
-      || self
-        .plain_jump_target(guard_end)
-        .map(|target| bounds.target(target))
-        != Some(test.jump)
-      || self.has_external_entry(test.first, body_start)
-      || self.has_external_entry(guard_end, test.jump)
-    {
+    if self.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
-    let then_end = test.jump - 1;
-    let join = bounds.target(self.plain_jump_target(then_end)?);
-    if !matches!(self.ins(then_end.checked_sub(1)?), Some((Op::Return, ..)))
-      || !(test.jump + 1..=bounds.end).contains(&join)
+    let literal_jump = self.plain_jump_target(guard_end)?;
+    // Lua 5.1.2 leaves a jump for the constant in "guard or false".
+    // The predicate jumps past it into the body. With "guard and false"
+    // both jumps bypass the body and a return identifies the skipped arm.
+    let disjunction =
+      test.jump == body_start && test.is_single() && self.f.compiler.may_jump_on_true_literal;
+    let otherwise = if disjunction {
+      literal_jump
+    } else if test.jump > body_start && bounds.target(literal_jump) == test.jump {
+      test.jump
+    } else {
+      return None;
+    };
+    if otherwise <= body_start + 1 || otherwise >= bounds.end {
+      return None;
+    }
+    let then_end = otherwise - 1;
+    let join = bounds.arm_target(self.plain_jump_target(then_end)?);
+    if !(otherwise + 1..=bounds.end).contains(&join)
       || self.cuts_loop(body_start, join)
-      || self.has_external_entry(test.jump, join)
+      || self.has_external_entry(test.first, join)
+      || !disjunction && !matches!(self.ins(then_end - 1), Some((Op::Return, ..)))
     {
       return None;
     }
+    let condition = test.predicate.clone().map_expr(|expr| {
+      if disjunction {
+        binary("or", negate(expr), Expr::Bool(false))
+      } else {
+        binary("and", expr, Expr::Bool(false))
+      }
+    });
     let budget = self.graph_budget;
     let lifted = LiftBranchRegion.apply(BranchInput {
-      condition: test
-        .predicate
-        .clone()
-        .map_expr(|expr| binary("and", expr, Expr::Bool(false))),
+      condition,
       lift: self,
       region: BranchRegion {
         then_arm: body_start..then_end,
-        else_arm: Some(BranchElse::Lexical(test.jump..join)),
+        else_arm: Some(BranchElse::Lexical(otherwise..join)),
         on_jump_copy: None,
         continuation: join,
       },

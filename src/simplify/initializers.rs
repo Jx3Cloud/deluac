@@ -211,18 +211,25 @@ pub(crate) fn scope_initializers(
   // Track fresh initializers whose slots can be reused by a later
   // guard. An assignment to an existing local cannot start such a scope.
   let mut declared = Live::EMPTY;
-  let mut guard_base = None;
+  let mut next_free = None;
   for (statement, after) in body.iter_mut().zip(suffix.into_iter().rev()) {
     if reservations.keep_nil_declarations {
-      // A call in the preceding guard occupied the first free slot.
-      // If a closure now captures itself there, it starts a new binding
-      // even if an arm also declared a local at the same register.
-      if let Some(slot) = guard_base {
+      // A self-capture in the previous expression's scratch slot starts
+      // a new binding, even when a branch used the same slot as a local.
+      // A run of local functions can also advance the frame one at a time.
+      if let Some(slot) = next_free {
         mark_recursive_local(statement, slot);
       }
-      guard_base = match statement {
-        Stmt::If(test, ..) => guard_call_base(first_test(test)),
-        _ => None,
+      next_free = match statement {
+        Stmt::If(test, ..) => guard_call_base(first_test(test)).or_else(|| test_frame(statement)),
+        Stmt::While(_, _, body, _) => body.first().and_then(super::operand_frame_base),
+        Stmt::Set(targets, ..) if matches!(targets.as_slice(), [Field(..)]) => {
+          super::operand_frame_base(statement)
+        }
+        _ => statement
+          .closure_initializer()
+          .map(|slot| slot + 1)
+          .filter(|&slot| !reservations.nil.contains(slot)),
       };
       if let Some(base) = test_frame(statement).filter(|&base| declared.contains(base)) {
         // Keep enclosing bindings and values live past the conditional.
@@ -973,8 +980,9 @@ fn scope_repeat(
     let reserved = outside | reservations.nil | reservations.captured;
     let tested = test.reads() & !reserved;
     let mut earlier = reserved;
+    let mut prefix = Some(Live::EMPTY);
     for (index, stmt) in body.iter().enumerate() {
-      if tested == Live::EMPTY || earlier & tested != Live::EMPTY {
+      if tested == Live::EMPTY || earlier & tested & !prefix.unwrap_or_default() != Live::EMPTY {
         break;
       }
       if let Some(init) = stmt.local_initializer() {
@@ -984,14 +992,24 @@ fn scope_repeat(
         let fresh = reservations.keep_nil_declarations
           && end.is_some()
           && body.get(index + 1).and_then(super::operand_frame_base) == end;
-        if (index == 0 || fresh)
-          && tested & !init == Live::EMPTY
-          && init & earlier == Live::EMPTY
-          && (reservations.keep_nil_declarations || init == tested)
+        // Several leading declarations may contribute to the same
+        // until test. The first operand frame bounds the whole group.
+        if let Some(slots) = &mut prefix {
+          *slots |= init & !earlier;
+        }
+        let group =
+          fresh && tested.count() > 1 && prefix.is_some_and(|slots| tested & !slots == Live::EMPTY);
+        if group
+          || (index == 0 || fresh)
+            && tested & !init == Live::EMPTY
+            && init & earlier == Live::EMPTY
+            && (reservations.keep_nil_declarations || init == tested)
         {
           *base = end;
           break;
         }
+      } else {
+        prefix = None;
       }
       earlier |= stmt.free_registers();
     }

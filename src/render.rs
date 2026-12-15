@@ -2140,7 +2140,13 @@ impl<'selection> Render<'selection> {
       loops::While::Header { condition, body } => {
         let test = self.condition(&condition, n, s, id, level)?;
         self.line(level, &format!("while {test} do"));
-        self.block(body, n, s, id, level + 1)?;
+        // A backward goto must see the label and the locals it leaves
+        // in the same block. A synthetic do would change the close level.
+        if matches!(body.first(), Some(Stmt::Label(_))) {
+          self.branch(body, n, s, id, level + 1)?;
+        } else {
+          self.block(body, n, s, id, level + 1)?;
+        }
         self.line(level, "end");
       }
       loops::While::Setup { setup, test, body } => {
