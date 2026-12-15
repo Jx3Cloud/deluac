@@ -3,9 +3,9 @@
 mod stock;
 
 use anyhow::Result;
-use deluac::func::{Chunk, Constant, Layout, LuaVersion, UpvalueBinding};
-use deluac::listing::listing;
-use deluac::source::{
+use deluac_core::listing::listing;
+use deluac_core::{Chunk, Constant, Layout, LuaVersion, UpvalueBinding};
+use deluac_decompiler::source::{
   compare_ir, reconstruct, render_source, write_verified_source, OptimizationLevel,
 };
 use std::fs;
@@ -61,7 +61,7 @@ fn stripped_bindings_and_layout_roundtrip() -> Result<()> {
   assert!(source.contains("return print("));
   assert!(!source.contains("local _ENV"));
   #[cfg(feature = "lua51")]
-  assert!(deluac::vm::adapt_bytecode(&mlua::Lua::new(), EXAMPLE).is_err());
+  assert!(deluac_vm::adapt_bytecode(&deluac_vm::Lua::new(), EXAMPLE).is_err());
   Ok(())
 }
 

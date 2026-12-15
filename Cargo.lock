@@ -149,15 +149,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
-name = "deluac"
+name = "deluac-cli"
 version = "0.4.2"
 dependencies = [
  "anyhow",
  "clap",
+ "deluac-core",
+ "deluac-decompiler",
+ "deluac-vm",
  "encoding_rs",
- "mlua",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "deluac-core"
+version = "0.4.2"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
+name = "deluac-decompiler"
+version = "0.4.2"
+dependencies = [
+ "anyhow",
+ "deluac-core",
+ "deluac-vm",
+ "encoding_rs",
+]
+
+[[package]]
+name = "deluac-vm"
+version = "0.4.2"
+dependencies = [
+ "anyhow",
+ "deluac-core",
+ "mlua",
 ]
 
 [[package]]

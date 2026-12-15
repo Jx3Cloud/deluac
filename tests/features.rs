@@ -1,7 +1,7 @@
 use anyhow::Result;
-use deluac::func::{Chunk, Function, Layout, LuaVersion, LUA};
-use deluac::listing::listing;
-use deluac::source::{reconstruct, render_source, OptimizationLevel};
+use deluac_core::listing::listing;
+use deluac_core::{Chunk, Function, Layout, LuaVersion, LUA};
+use deluac_decompiler::source::{reconstruct, render_source, OptimizationLevel};
 use std::process::Command;
 
 const VERSIONS: &[(LuaVersion, bool, &[&str])] = &[
@@ -17,16 +17,17 @@ const VERSIONS: &[(LuaVersion, bool, &[&str])] = &[
 ];
 
 #[test]
-fn library_and_cli_agree_on_enabled_versions() -> Result<()> {
+fn cli_advertises_only_its_own_versions() -> Result<()> {
   let binary = env!("CARGO_BIN_EXE_deluac");
   let output = Command::new(binary).arg("--help").output()?;
   assert!(output.status.success());
   let help = String::from_utf8(output.stdout)?;
   let mut expected = Vec::new();
   for &(version, enabled, releases) in VERSIONS {
-    assert_eq!(version.is_enabled(), enabled);
     if enabled {
-      expected.push(version);
+      assert!(version.is_enabled());
+      assert!(deluac_decompiler::supports(version));
+      expected.push(version.to_string());
     }
     for &release in releases {
       assert_eq!(help.contains(release), enabled, "{help}");
@@ -39,7 +40,39 @@ fn library_and_cli_agree_on_enabled_versions() -> Result<()> {
       }
     }
   }
-  assert_eq!(LuaVersion::ENABLED, expected);
+  if expected.is_empty() {
+    assert!(help.contains("No Lua versions enabled."));
+  } else {
+    assert!(help
+      .trim_end()
+      .ends_with(&format!("Enabled Lua versions: {}", expected.join(", "))));
+  }
+  Ok(())
+}
+
+#[cfg(feature = "lua51")]
+#[test]
+fn source_verification_uses_the_callers_compiler() -> Result<()> {
+  use deluac_decompiler::source::reconstruct_with_compiler;
+  use deluac_vm::{Compiler, BUNDLED_COMPILER};
+
+  let compiler = Compiler::default();
+  let original = compiler.compile(b"return 42", "input")?;
+  let mut source = Vec::new();
+  reconstruct(&original, &mut source)?;
+  assert!(std::str::from_utf8(&source)?.contains("Verification skipped"));
+
+  source.clear();
+  reconstruct_with_compiler(
+    &original,
+    &mut source,
+    OptimizationLevel::Roundtrip,
+    BUNDLED_COMPILER,
+    |bytes| compiler.compile(bytes, "input"),
+  )?;
+  let text = std::str::from_utf8(&source)?;
+  assert!(text.contains(BUNDLED_COMPILER));
+  assert!(text.contains("Executable bytecode: identical"));
   Ok(())
 }
 
@@ -88,23 +121,43 @@ fn feature_selection_applies_to_headers_and_constructed_chunks() -> Result<()> {
   for &(version, enabled, _) in VERSIONS {
     let chunk = empty_function(version);
     let mut output = Vec::new();
-    if enabled {
+    header[4] = version as u8;
+    let message = format!("--features lua{:x}", version as u8);
+    if version.is_enabled() {
       let bytes = chunk.encode(chunk.layout)?;
       assert_eq!(Layout::parse(&bytes)?, chunk.layout);
       let decoded = Chunk::decode(&bytes)?;
       assert_eq!(decoded.version(), version);
       listing(&decoded, None, &mut output)?;
-      assert!(String::from_utf8(output)?.contains("RETURN"));
-      render_source(&decoded, &mut Vec::new(), OptimizationLevel::Roundtrip)?;
+      assert!(std::str::from_utf8(&output)?.contains("RETURN"));
+      output.clear();
+      // Cargo can enable additional library features through other members.
+      if !enabled {
+        let input = tempfile::NamedTempFile::new()?;
+        std::fs::write(input.path(), bytes)?;
+        let rejected = Command::new(env!("CARGO_BIN_EXE_deluac"))
+          .arg(input.path())
+          .output()?;
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8(rejected.stderr)?.contains(&message));
+      }
+    } else {
+      for error in [
+        Layout::parse(&header).unwrap_err(),
+        Chunk::decode(&header).err().unwrap(),
+        chunk.encode(chunk.layout).unwrap_err(),
+        listing(&chunk, None, &mut output).unwrap_err(),
+      ] {
+        assert!(error.to_string().contains(&message), "{error}");
+      }
+      assert!(output.is_empty());
+    }
+    if deluac_decompiler::supports(version) {
+      assert!(version.is_enabled());
+      render_source(&chunk, &mut output, OptimizationLevel::Roundtrip)?;
       continue;
     }
-    header[4] = version as u8;
-    let message = format!("--features lua{:x}", version as u8);
     for error in [
-      Layout::parse(&header).unwrap_err(),
-      Chunk::decode(&header).err().unwrap(),
-      chunk.encode(chunk.layout).unwrap_err(),
-      listing(&chunk, None, &mut output).unwrap_err(),
       render_source(&chunk, &mut output, OptimizationLevel::Roundtrip).unwrap_err(),
       reconstruct(&chunk, &mut output).unwrap_err(),
     ] {

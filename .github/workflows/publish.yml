@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
-      checksum: ${{ steps.package.outputs.checksum }}
+      checksums: ${{ steps.package.outputs.checksums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,7 +35,7 @@ jobs:
             exit 1
           }
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "deluac") | .version')
+            version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '[.packages[].version] | unique | select(length == 1) | .[0]')
             [[ "$GITHUB_REF_NAME" == "v$version" ]] || {
               echo "::error::Expected tag v$version for this Cargo.toml."
               exit 1
@@ -46,16 +46,24 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: cargo fmt --all --check
-      - run: cargo test --locked --all-targets
-      - run: cargo test --locked --no-default-features --features lua52,lua54,lua55 --test features
-      - run: bun test tests/corpus/run.test.ts tools/check-package.test.ts
-      - name: Build and audit the crate
+      - run: cargo test --workspace --locked --all-targets
+      - run: cargo test --workspace --locked --doc
+      - name: Build the libraries without a C compiler
+        run: cargo build --locked -p deluac-core -p deluac-decompiler
+        env:
+          CC: /no-c-compiler
+          CARGO_TARGET_DIR: target/pure-rust
+      - name: Test independent CLI, decompiler and core feature selection
+        run: cargo test --locked -p deluac-cli --no-default-features --features lua52,lua54,deluac-core/lua51,deluac-decompiler/lua55 --test features
+      - run: bun test ./tests/corpus/run.test.ts ./tools/check-package.test.ts
+      - name: Build and audit the four crates
         id: package
         run: |
-          cargo package --locked
-          checksum=$(bun tools/check-package.ts)
-          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
-          printf 'Verified crate SHA-256\n\n    %s\n' "$checksum" >> "$GITHUB_STEP_SUMMARY"
+          cargo package --workspace --locked
+          checksums=$(bun tools/check-package.ts)
+          printf 'checksums<<EOF\n%s\nEOF\n' "$checksums" >> "$GITHUB_OUTPUT"
+          printf 'Verified crate SHA-256 checksums\n\n' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$checksums" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: verify
@@ -71,16 +79,16 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Match the verified archive before requesting credentials
+      - name: Match all verified archives before requesting credentials
         env:
-          CHECKSUM: ${{ needs.verify.outputs.checksum }}
+          CHECKSUMS: ${{ needs.verify.outputs.checksums }}
         run: |
-          [[ "$CHECKSUM" =~ ^[0-9a-f]{64}$ ]]
-          cargo package --locked --no-verify
-          printf '%s  %s\n' "$CHECKSUM" "target/package/deluac-${GITHUB_REF_NAME#v}.crate" | sha256sum --check --strict
+          cargo package --workspace --locked --no-verify
+          cd target/package
+          sha256sum -- *.crate | diff -u <(printf '%s\n' "$CHECKSUMS") -
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
-      # The read-only job already built the crate. Keep build scripts out of this job.
-      - run: cargo publish --locked --registry crates-io --no-verify
+      # The read-only job already built the crates. Keep build scripts out of this job.
+      - run: cargo publish --workspace --locked --registry crates-io --no-verify
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

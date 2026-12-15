@@ -1,31 +1,56 @@
-[package]
-name = "deluac"
+[workspace]
+members = ["crates/deluac-core", "crates/deluac-decompiler", "crates/deluac-vm"]
+default-members = [".", "crates/*"]
+resolver = "2"
+
+[workspace.package]
 version = "0.4.2"
 edition = "2021"
-description = "Disassemble and decompile Lua 5.1 through 5.5 bytecode with round-trip verification"
 license = "MIT"
 repository = "https://github.com/Jx3Cloud/deluac"
-documentation = "https://docs.rs/deluac"
+
+[workspace.dependencies]
+anyhow = "1"
+encoding_rs = "0.8"
+deluac-core = { path = "crates/deluac-core", version = "=0.4.2", default-features = false }
+deluac-decompiler = { path = "crates/deluac-decompiler", version = "=0.4.2", default-features = false }
+deluac-vm = { path = "crates/deluac-vm", version = "=0.4.2", default-features = false }
+
+[package]
+name = "deluac-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Disassemble and decompile Lua 5.1 through 5.5 bytecode with round-trip verification"
 readme = "README.md"
 keywords = ["lua", "bytecode", "disassembler", "luac", "decompiler"]
 categories = ["command-line-utilities", "development-tools"]
 include = ["/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md", "/PASSES.md", "/src/**"]
 
+[[bin]]
+name = "deluac"
+path = "src/main.rs"
+
 [features]
 default = ["lua51", "lua52", "lua53", "lua54", "lua55"]
-lua51 = ["dep:mlua"]
-lua52 = []
-lua53 = []
-lua54 = []
-lua55 = []
+lua51 = ["deluac-core/lua51", "deluac-decompiler/lua51", "dep:deluac-vm"]
+lua52 = ["deluac-core/lua52", "deluac-decompiler/lua52"]
+lua53 = ["deluac-core/lua53", "deluac-decompiler/lua53"]
+lua54 = ["deluac-core/lua54", "deluac-decompiler/lua54"]
+lua55 = ["deluac-core/lua55", "deluac-decompiler/lua55"]
 
 [dependencies]
+anyhow.workspace = true
+deluac-core.workspace = true
+deluac-decompiler.workspace = true
+deluac-vm = { workspace = true, optional = true, features = ["lua51"] }
 clap = { version = "4.3.19", features = ["derive"] }
-anyhow = "1"
-encoding_rs = "0.8"
-mlua = { version = "0.9.9", features = ["lua51", "vendored"], optional = true }
 serde_json = "1"
 tempfile = "3"
+
+[dev-dependencies]
+encoding_rs.workspace = true
 
 [profile.test]
 opt-level = 2

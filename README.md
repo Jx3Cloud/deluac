@@ -1,13 +1,13 @@
 # deluac
 
-`deluac` disassembles Lua 5.1 through 5.5 bytecode and reconstructs Lua source. Install the CLI from crates.io with Cargo. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
+`deluac` disassembles Lua 5.1 through 5.5 bytecode and reconstructs Lua source. Install the CLI from the workspace root. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
 
 ```sh
-cargo install deluac --locked
+cargo install --path . --locked
 deluac --source script.luac > recovered.lua
 ```
 
-From a source checkout, use `cargo install --path . --locked` to install or `cargo run -- --source script.luac` to run directly.
+Use `cargo run -- --source script.luac` to run directly. The CLI package is now named `deluac-cli` and still installs the `deluac` command. For the previous single-crate release, use `cargo install deluac --version 0.4.2 --locked`.
 
 Omit `--source` for the instruction listing. The reader takes endianness, integer widths, instruction width and number format from each chunk header. The decompiler lifts functions into an intermediate representation, follows register uses and renders structured Lua. A function with unrecognized control flow uses explicit basic blocks. Its neighbors can still use ordinary Lua syntax.
 
@@ -19,20 +19,55 @@ Generated local names get an underscore prefix where the renderer can verify tha
 
 Each reconstructed chunk starts with a Lua comment that records the original binary layout and the optimization level. When a compiler is available, the comment names it and reports executable bytecode equality and both indexed and resolved IR equality. Differences name the first affected prototype. Add `--solve` to try alternate layouts before reporting the emitted result.
 
+## Workspace
+
+| Package | Responsibility | Runtime dependencies within the workspace |
+| --- | --- | --- |
+| [deluac-core](crates/deluac-core) | Binary formats, layout conversion, instruction traversal, disassembly and global accesses | None |
+| [deluac-decompiler](crates/deluac-decompiler) | Instruction normalization, IR, source reconstruction, export discovery and verification callbacks | Core |
+| [deluac-vm](crates/deluac-vm) | Bundled Lua 5.1 compilation, layout adaptation and loading with `mlua` | Core |
+| [deluac-cli](src/main.rs) | The `deluac` command, compiler selection, directory handling and JSON reports | Core, decompiler and optionally VM |
+
+Core and the decompiler build in pure Rust for every dialect. The decompiler's Lua 5.1 execution tests use the VM as a development dependency. Run `cargo test --workspace --locked` for all four packages or `cargo test -p deluac-core --locked` for core alone.
+
+### Migrating Rust code
+
+- Import `Chunk`, `Function`, `Layout`, `LuaVersion` and other bytecode types from `deluac_core`. The `func` and `listing` modules live there too.
+- Replace `deluac::source` and `deluac::exports` with `deluac_decompiler::source` and `deluac_decompiler::exports`. Use `chunk.globals()?` for static reads and writes. Use `exports::published_names` for the higher-level analysis of records copied into the global table.
+- Replace `deluac::vm` with `deluac_vm`. It re-exports the matching `mlua` types. Only load bytecode you trust.
+- `source::reconstruct` and `source::reconstruct_with_optimization` now emit unverified source for every dialect. To retain Lua 5.1 verification, pass a compiler to `source::reconstruct_with_compiler`. The CLI still selects the bundled verifier automatically.
+
+```rust
+use deluac_core::Chunk;
+use deluac_decompiler::source::{reconstruct_with_compiler, OptimizationLevel};
+use deluac_vm::{Compiler, BUNDLED_COMPILER};
+
+fn recover_lua51(input: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let original = Chunk::decode(input)?;
+    let compiler = Compiler::default();
+    let mut output = Vec::new();
+    reconstruct_with_compiler(
+        &original, &mut output, OptimizationLevel::Roundtrip, BUNDLED_COMPILER,
+        |source| compiler.compile(source, "recovered"),
+    )?;
+    Ok(output)
+}
+```
+
 ### Choosing Lua versions at build time
 
 Cargo enables `lua51`, `lua52`, `lua53`, `lua54` and `lua55` by default. Features are additive. To build for a subset, disable the defaults and select one or more versions.
 
 ```sh
 cargo build --release --no-default-features --features lua54
-cargo install deluac --locked --no-default-features --features lua52,lua54,lua55
+cargo install --path . --locked --no-default-features --features lua52,lua54,lua55
 ```
 
-Only `lua51` pulls in `mlua`, the bundled Lua 5.1.5 compiler and the C toolchain requirement. It also enables verification with an external Lua 5.1.2 compiler. Both releases share the same chunk format.
+Only the CLI's `lua51` feature pulls in `deluac-vm`, the bundled Lua 5.1.5 compiler and the C toolchain requirement. It also enables verification with an external Lua 5.1.2 compiler. Both releases share the same chunk format.
 
 `deluac --help` lists the enabled versions and verification releases. A disabled chunk reports the feature needed to read it. With no features enabled the crate builds and accepts no Lua chunks.
 
-Library users can set `default-features = false` and `features = ["lua54"]` on the `deluac` dependency. All `func::LuaVersion` variants remain available. Use `LuaVersion::ENABLED` to list the supported dialects or `version.is_enabled()` to check one. The `vm` module and `source::BUNDLED_COMPILER` require `lua51`.
+Library users can set `default-features = false` and `features = ["lua54"]` on both `deluac-core` and `deluac-decompiler`. All `LuaVersion` variants remain available, and `LuaVersion::detect` can identify a disabled dialect. Use `LuaVersion::ENABLED` to list the decoders or `version.is_enabled()` to check one. Cargo can enable extra decoders through other dependencies. Use `deluac_decompiler::supports(version)` to check whether you can also reconstruct source.
 
 ### Selecting the verification compiler
 

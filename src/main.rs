@@ -4,17 +4,17 @@ mod tree;
 
 use anyhow::{ensure, Context, Result};
 use clap::Parser;
-use deluac::source::{
+use deluac_core::{listing::listing, Chunk, LuaVersion};
+use deluac_decompiler::source::{
   reconstruct_with_compiler_and_encoding, solve_roundtrip_with_encoding, write_verified_source,
   EncodingOptions, OptimizationLevel, OutputEncoding, StringEncoding,
 };
-use deluac::{func::Chunk, listing::listing};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
 /// Disassemble Lua bytecode or reconstruct source from local scripts.
 #[derive(Parser)]
-#[command(version, after_help = enabled_versions())]
+#[command(name = "deluac", version, after_help = version_help())]
 #[command(group(clap::ArgGroup::new("reconstruction").args(["source", "roundtrip"])))]
 struct Args {
   /// Compiled chunk, or a directory of extracted files.
@@ -73,14 +73,25 @@ struct Args {
   output_encoding: OutputEncoding,
 }
 
-fn enabled_versions() -> String {
-  let versions = deluac::func::LuaVersion::ENABLED;
-  if versions.is_empty() {
+fn version_help() -> String {
+  let names = compiler::enabled_versions()
+    .map(|v| v.to_string())
+    .collect::<Vec<_>>();
+  if names.is_empty() {
     return "No Lua versions enabled. Rebuild with a version feature such as --features lua54."
       .into();
   }
-  let names = versions.iter().map(ToString::to_string).collect::<Vec<_>>();
   format!("Enabled Lua versions: {}", names.join(", "))
+}
+
+fn decode_input(bytes: &[u8]) -> Result<Chunk> {
+  let version = LuaVersion::detect(bytes)?;
+  ensure!(
+    compiler::enabled_versions().any(|v| v == version),
+    "Lua {version} support is disabled in this build. Rebuild with --features lua{:x}",
+    version as u8
+  );
+  Chunk::decode(bytes)
 }
 
 fn main() -> Result<()> {
@@ -142,7 +153,7 @@ fn main() -> Result<()> {
   );
   let bytes = std::fs::read(&args.name).with_context(|| args.name.display().to_string())?;
   let mut out = BufWriter::new(io::stdout().lock());
-  let chunk = Chunk::decode(&bytes)?;
+  let chunk = decode_input(&bytes)?;
   if let Some(compiler) = compiler.as_ref() {
     write_source(
       &chunk,
@@ -170,7 +181,7 @@ fn write_source(
 ) -> Result<()> {
   let Some(compiler) = compilers.for_chunk(chunk)? else {
     ensure!(!solve, "{}", compiler::missing_compiler(chunk.version()));
-    return deluac::source::write_unverified_source(chunk, out, optimization, encoding);
+    return deluac_decompiler::source::write_unverified_source(chunk, out, optimization, encoding);
   };
   let label = compiler.label();
   if solve {

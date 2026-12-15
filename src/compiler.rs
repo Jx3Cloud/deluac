@@ -3,11 +3,9 @@
 //! each input header and probes a default program at most once per run.
 use anyhow::{ensure, Context, Result};
 use clap::{builder::PossibleValue, ValueEnum};
-use deluac::func::{Chunk, Function, LuaVersion};
+use deluac_core::{Chunk, Function, LuaVersion};
 #[cfg(feature = "lua51")]
-use deluac::source::BUNDLED_COMPILER;
-#[cfg(feature = "lua51")]
-use mlua::Lua;
+use deluac_vm::{Compiler as BundledCompiler, BUNDLED_COMPILER};
 use std::{
   cell::OnceCell,
   fs, io,
@@ -79,6 +77,12 @@ const RELEASES: &[CompilerVersion] = &[
   },
 ];
 
+// Another workspace member can enable more decoders in core. Only versions
+// selected by this CLI have a default verification program in RELEASES.
+pub(super) fn enabled_versions() -> impl Iterator<Item = LuaVersion> {
+  RELEASES.iter().filter_map(|release| release.default_for)
+}
+
 impl ValueEnum for CompilerVersion {
   fn value_variants<'a>() -> &'a [Self] {
     RELEASES
@@ -96,7 +100,7 @@ impl Program {
       Self::Bundled => Ok(Compiler {
         version: LuaVersion::Lua51,
         label: BUNDLED_COMPILER.to_owned(),
-        backend: Backend::Bundled(Lua::new()),
+        backend: Backend::Bundled(BundledCompiler::default()),
       }),
       Self::External(name) => Compiler::external(Path::new(name), requested),
     }
@@ -181,7 +185,7 @@ pub(super) struct Compiler {
 
 enum Backend {
   #[cfg(feature = "lua51")]
-  Bundled(Lua),
+  Bundled(BundledCompiler),
   External(Luac),
 }
 
@@ -229,14 +233,7 @@ impl Compiler {
   pub(super) fn compile(&self, source: &[u8], name: &Path) -> Result<Chunk> {
     match &self.backend {
       #[cfg(feature = "lua51")]
-      Backend::Bundled(lua) => {
-        let bytes = lua
-          .load(source)
-          .set_name(name.to_string_lossy())
-          .into_function()?
-          .dump(true);
-        Chunk::decode(&bytes).context("decode recompiled chunk")
-      }
+      Backend::Bundled(compiler) => compiler.compile(source, &name.to_string_lossy()),
       Backend::External(luac) => {
         let mut chunk = luac.compile(source)?;
         rename(&mut chunk.main, name.to_string_lossy().as_bytes());
@@ -348,9 +345,13 @@ mod tests {
         .iter()
         .filter(|target| target.default_for == Some(version))
         .collect();
-      assert_eq!(defaults.len(), usize::from(version.is_enabled()));
+      let prefix = format!("{version}.");
+      let enabled = RELEASES.iter().any(|r| r.release.starts_with(&prefix));
+      assert_eq!(defaults.len(), usize::from(enabled));
       if let Some(default) = defaults.first() {
-        assert!(default.release.starts_with(&format!("{version}.")));
+        assert!(default.release.starts_with(&prefix));
+        assert!(version.is_enabled());
+        assert!(deluac_decompiler::supports(version));
       }
     }
     for target in RELEASES {
@@ -390,7 +391,7 @@ mod tests {
   #[cfg(feature = "lua51")]
   #[test]
   fn automatic_selection_lazily_reuses_only_the_requested_dialect() -> Result<()> {
-    let chunk = Chunk::decode(&Lua::new().load("return 1").into_function()?.dump(true))?;
+    let chunk = BundledCompiler::default().compile(b"return 1", "input")?;
     let compilers = Compilers::select(None, None)?;
     let Compilers::Auto(defaults) = &compilers else {
       panic!("expected automatic selection")

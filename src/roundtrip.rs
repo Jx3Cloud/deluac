@@ -1,11 +1,9 @@
 use crate::compiler::{missing_compiler, CompilerVersion, Compilers};
 use anyhow::{ensure, Context, Result};
-use deluac::{
-  func::{Chunk, Function, LUA},
-  source::{
-    compare_ir, render_source_with_encoding, solve_roundtrip_with_encoding, EncodingOptions,
-    OptimizationLevel,
-  },
+use deluac_core::{Function, LUA};
+use deluac_decompiler::source::{
+  compare_ir, render_source_with_encoding, solve_roundtrip_with_encoding, EncodingOptions,
+  OptimizationLevel,
 };
 use serde_json::{json, Value};
 use std::{
@@ -116,7 +114,7 @@ fn compare(
   export: Option<&Path>,
   options: &Options<'_>,
 ) -> Result<Value> {
-  let original = Chunk::decode(bytes).context("decode original chunk")?;
+  let original = crate::decode_input(bytes).context("decode original chunk")?;
   let compiler = compilers
     .for_chunk(&original)?
     .with_context(|| missing_compiler(original.version()))?;

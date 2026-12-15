@@ -3,9 +3,9 @@
 mod stock;
 
 use anyhow::Result;
-use deluac::func::{Chunk, Constant, Layout, LuaVersion, UpvalueBinding};
-use deluac::listing::listing;
-use deluac::source::{compare_ir, reconstruct, render_source, OptimizationLevel};
+use deluac_core::listing::listing;
+use deluac_core::{Chunk, Constant, Layout, LuaVersion, UpvalueBinding};
+use deluac_decompiler::source::{compare_ir, reconstruct, render_source, OptimizationLevel};
 use std::fs;
 use std::process::Command;
 
@@ -77,7 +77,7 @@ fn stock_chunk_preserves_numeric_subtypes_opcodes_and_captures() -> Result<()> {
     assert!(source.contains(op), "{source}");
   }
   #[cfg(feature = "lua51")]
-  assert!(deluac::vm::adapt_bytecode(&mlua::Lua::new(), EXAMPLE).is_err());
+  assert!(deluac_vm::adapt_bytecode(&deluac_vm::Lua::new(), EXAMPLE).is_err());
   Ok(())
 }
 

@@ -1,9 +1,9 @@
 #![cfg(feature = "lua51")]
 
 use anyhow::Result;
-use deluac::func::{Chunk, Layout};
-use deluac::source::{compare_ir, OptimizationLevel};
-use mlua::Lua;
+use deluac_core::{Chunk, Layout};
+use deluac_decompiler::source::{compare_ir, OptimizationLevel};
+use deluac_vm::{mlua, Lua};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -535,7 +535,7 @@ fn roundtrip_explains_boolean_conversion_bytecode() -> Result<()> {
 #[cfg(all(feature = "lua52", feature = "lua53"))]
 #[test]
 fn missing_compilers_only_skip_verification_for_their_own_dialect() -> Result<()> {
-  use deluac::func::{LuaVersion, UpvalueBinding};
+  use deluac_core::{LuaVersion, UpvalueBinding};
   let dir = tempfile::tempdir()?;
   let input = dir.path().join("input");
   let dest = dir.path().join("output");
@@ -746,7 +746,7 @@ fn solver_preserves_receiver_scope_and_parallel_evaluation() -> Result<()> {
     "{interacting}"
   );
   let rebuilt = Chunk::decode(&lua.load(&source.stdout).into_function()?.dump(true))?;
-  fn same_function(a: &deluac::func::Function, b: &deluac::func::Function) {
+  fn same_function(a: &deluac_core::Function, b: &deluac_core::Function) {
     assert_eq!(a.signature, b.signature);
     assert_eq!(a.code, b.code);
     assert!(a.constants == b.constants);
@@ -919,6 +919,6 @@ fn roundtrip_exports_in_the_original_layout_and_preserves_the_tree() -> Result<(
 
 fn recover_source(chunk: &Chunk) -> Result<Vec<u8>> {
   let mut bytes = Vec::new();
-  deluac::source::reconstruct(chunk, &mut bytes)?;
+  deluac_decompiler::source::reconstruct(chunk, &mut bytes)?;
   Ok(bytes)
 }

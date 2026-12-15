@@ -1,5 +1,5 @@
 use anyhow::{ensure, Context, Result};
-use deluac::func::{Chunk, LUA};
+use deluac_core::{Chunk, LUA};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
@@ -86,7 +86,7 @@ fn convert(
   let mut out = BufWriter::new(File::create_new(target)?);
   if bytes == LUA {
     file.read_to_end(&mut bytes)?;
-    reconstruct(&Chunk::decode(&bytes)?, input, &mut out)?;
+    reconstruct(&crate::decode_input(&bytes)?, input, &mut out)?;
     counts.chunks += 1;
   } else {
     out.write_all(&bytes)?;

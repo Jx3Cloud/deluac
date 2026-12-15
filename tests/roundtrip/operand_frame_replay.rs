@@ -1,6 +1,6 @@
 use super::Fixtures;
 use anyhow::{bail, ensure, Context, Result};
-use mlua::Lua;
+use deluac_vm::{mlua, Lua};
 
 pub(super) const EXERCISE: &str = include_str!("../corpus/fixtures/operand_frames_replay.lua");
 const MANIFEST: &str = include_str!("../corpus/fixtures/operand_frames_replay.txt");

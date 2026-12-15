@@ -1,11 +1,11 @@
 #![cfg(feature = "lua51")]
 
 use anyhow::{Context, Result};
-use deluac::func::{Chunk, Constant, Function, Layout};
-use deluac::source::{
+use deluac_core::{Chunk, Constant, Function, Layout};
+use deluac_decompiler::source::{
   reconstruct, reconstruct_with_optimization, solve_roundtrip, OptimizationLevel,
 };
-use mlua::Lua;
+use deluac_vm::Lua;
 
 #[path = "roundtrip/operand_frames.rs"]
 mod operand_frames;
@@ -17644,7 +17644,7 @@ fn discovers_the_names_actually_exported_by_a_package_module() -> Result<()> {
   reconstruct(&foreign, &mut source)?;
   let recompiled = Chunk::decode(&compiler.load(&source).into_function()?.dump(false))?;
   for script in [&foreign, &recompiled] {
-    let names = deluac::exports::published_names(&script.main, "page_options");
+    let names = deluac_decompiler::exports::published_names(&script.main, "page_options");
     assert_eq!(
       names.into_iter().collect::<Vec<_>>(),
       ["DISABLED", "OpenPage", "PAGE", "PAGE_HOME", "PAGE_SETTINGS"]

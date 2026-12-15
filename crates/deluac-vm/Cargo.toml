@@ -1,0 +1,19 @@
+[package]
+name = "deluac-vm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Adapt and load Lua 5.1 bytecode with the bundled mlua runtime"
+keywords = ["lua", "bytecode", "mlua", "luac"]
+categories = ["development-tools"]
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/src/**"]
+
+[features]
+default = ["lua51"]
+lua51 = ["dep:anyhow", "dep:deluac-core", "deluac-core/lua51", "dep:mlua"]
+
+[dependencies]
+anyhow = { workspace = true, optional = true }
+deluac-core = { workspace = true, optional = true }
+mlua = { version = "0.9.9", features = ["lua51", "vendored"], optional = true }

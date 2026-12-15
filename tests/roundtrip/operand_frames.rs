@@ -1,8 +1,8 @@
 use super::{check_with_runner, compare_executable, run};
 use anyhow::{ensure, Context, Result};
-use deluac::func::Chunk;
-use deluac::source::{render_source, solve_roundtrip, OptimizationLevel};
-use mlua::Lua;
+use deluac_core::Chunk;
+use deluac_decompiler::source::{render_source, solve_roundtrip, OptimizationLevel};
+use deluac_vm::Lua;
 use std::collections::BTreeSet;
 
 #[path = "repeated_patterns.rs"]

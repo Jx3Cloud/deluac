@@ -1,0 +1,21 @@
+[package]
+name = "deluac-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure Rust Lua bytecode decoding, encoding, disassembly and static analysis"
+keywords = ["lua", "bytecode", "disassembler", "luac"]
+categories = ["parser-implementations", "development-tools"]
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/src/**"]
+
+[features]
+default = ["lua51", "lua52", "lua53", "lua54", "lua55"]
+lua51 = []
+lua52 = []
+lua53 = []
+lua54 = []
+lua55 = []
+
+[dependencies]
+anyhow.workspace = true

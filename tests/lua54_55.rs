@@ -3,9 +3,9 @@
 mod stock;
 
 use anyhow::Result;
-use deluac::func::{Chunk, Constant, Layout, LuaVersion, UpvalueBinding};
-use deluac::listing::listing;
-use deluac::source::{render_source, OptimizationLevel};
+use deluac_core::listing::listing;
+use deluac_core::{Chunk, Constant, Layout, LuaVersion, UpvalueBinding};
+use deluac_decompiler::source::{render_source, OptimizationLevel};
 use std::fs;
 use std::process::Command;
 
@@ -117,7 +117,7 @@ fn stock_chunks_keep_operands_and_capture_kinds() -> Result<()> {
     changed.main.children[0].upvalue_kinds[0] ^= 1;
     assert!(!chunk.matches_after_resolving_references(&changed));
     #[cfg(feature = "lua51")]
-    assert!(deluac::vm::adapt_bytecode(&mlua::Lua::new(), bytes).is_err());
+    assert!(deluac_vm::adapt_bytecode(&deluac_vm::Lua::new(), bytes).is_err());
   }
   Ok(())
 }
