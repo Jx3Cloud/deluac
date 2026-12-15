@@ -693,6 +693,13 @@ fn adjacent_close_locals(
   // that share a close. Preserve their original order and slot positions.
   for stmt in &prefix[start..] {
     let locals = stmt.local_initializer()?;
+    // CALL returns into its own frame. A copy down to an earlier
+    // register updates a binding that was already in scope.
+    if matches!(stmt, Stmt::Set(_, values)
+      if matches!(values.as_slice(), [Call(.., base) | Method(.., base)] if *base > next))
+    {
+      return None;
+    }
     let limit = next + locals.count();
     if limit > end || locals != range(next, limit) {
       return None;

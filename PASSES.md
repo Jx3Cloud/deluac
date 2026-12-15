@@ -220,7 +220,7 @@ Large blocks are simplified in bounded windows. Once constructor folding reduces
 | Scope exit before operand reuse | Keep initializers and their users together until a later operand frame reuses their slots. A guard can identify that boundary when its nonempty arms allocate at the same base. Recover consecutive declarations from their first writes. For computed locals, require an intervening allocation above the whole group and verify liveness and captures at reuse. | [PlanFrameScopes](src/simplify/frame_scopes.rs#L25) · [RecoverFrameScopes](src/simplify/frame_scopes.rs#L14) |
 | Scope before a captured binding | Release a frame when a table or closure reuses its base. Place later declarations at their first writes within the old frame and check intervening allocations, captures, and liveness before releasing it. | [RecoverCapturedFrameScopes](src/simplify/frame_scopes.rs) |
 | Scope exit before a closure store | End a consecutive group of literal locals when a later closure store reuses their frame. Check each first use, intervening allocations, captures, and liveness at the store. | [RecoverLiteralFrameScopes](src/simplify/frame_scopes.rs) |
-| Redundant close removal | Prune close markers whose effects are already accounted for by the recovered scopes and cells. | [Close cleanup](src/simplify/scopes.rs#L2304) |
+| Redundant close removal | Prune close markers whose effects are already accounted for by the recovered scopes and cells. | [Close cleanup](src/simplify/scopes.rs#L2311) |
 
 ## Source layout decisions
 

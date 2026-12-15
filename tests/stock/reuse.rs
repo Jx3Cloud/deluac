@@ -1,6 +1,52 @@
 //! The same operand lifetimes occur on every supported Lua dialect.
 
 pub const CASES: &[&str] = &[
+  // The final call declares both results read by the until condition.
+  r#"local function untilChanged(pair, t)
+  local a, b = pair(t)
+  local n = 1
+  repeat
+    n = n + 1
+    t[n] = true
+    local first, second = pair(t)
+  until first ~= a or second ~= b
+end
+local t = {}
+untilChanged(function(t) return t[3], t[4] end, t)
+print(t[2], t[3], t[4])"#,
+  // A call copied into y is an update before the captured declarations.
+  r#"local function id(v) return v end
+if id(true) then
+  local x = id(3)
+  print(x)
+  local y = id(4)
+  print(y)
+  y = id(6)
+  local a = id(y)
+  print(a)
+  local b = id(8)
+  local c = id(1)
+  local function inspect() return b, c end
+  print(inspect())
+end"#,
+  // A new closure starts below a loop counter. A captured table then
+  // occupies the counter's slot and shares the closure's closing level.
+  r#"do
+  local a, b = 2, 3
+  print(a, b)
+end
+do
+  local function twice(n) return n * 2 end
+  do
+    local count = 0
+    for _ in pairs({11, 12, 13}) do count = count + 1 end
+    print(twice(count))
+  end
+  local list = {4, 5, 6}
+  for k, v in ipairs(list) do print(k, v) end
+  local function use(i) return twice(i), list[i] end
+  print(use(2))
+end"#,
   // The table reserves the second slot of an earlier call's results.
   r#"do
   local a,b = pcall(tonumber, "3")

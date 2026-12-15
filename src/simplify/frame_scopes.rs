@@ -175,6 +175,15 @@ impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
     for (index, (statement, live)) in body.iter().zip(live_at.into_iter().rev()).enumerate() {
       let reuse = operand_frame_base(statement)
         .or_else(|| {
+          // A recovered capture scope can already own the table.
+          // NEWTABLE still ends the previous binding in the same slot.
+          let Stmt::Locals(bindings, inner, _) = statement else {
+            return None;
+          };
+          let base = inner.first()?.table_destination()?;
+          (self.roundtrip && bindings.contains(base)).then_some(base)
+        })
+        .or_else(|| {
           self
             .roundtrip
             .then(|| stored_closure_frame_base(statement))

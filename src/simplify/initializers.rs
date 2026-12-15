@@ -394,6 +394,22 @@ fn scope_statement(
       if reservations.keep_nil_declarations && *end == LocalScopeEnd::Inferred {
         scope_capture_initializers(slots, body, earlier | later, reservations.captured);
       }
+      // A closure declared at the start of this block reserves its
+      // own register. Higher slots that appeared before the block may
+      // now be declared inside it. Retain any live inputs.
+      let earlier = if let Some(base) =
+        body
+          .first()
+          .and_then(Stmt::closure_initializer)
+          .filter(|&base| {
+            reservations.keep_nil_declarations
+              && *slots == slot(base)
+              && matches!(end, LocalScopeEnd::Inferred | LocalScopeEnd::Shared)
+          }) {
+        earlier & (Live::below(base) | reservations.entry | before(body, Live::EMPTY, Live::ALL))
+      } else {
+        earlier
+      };
       let outside = earlier | later | *slots;
       // NEWTABLE can start a fresh scope even when a later closure reuses
       // the slot. If this block already owns that allocation, process only
@@ -989,9 +1005,13 @@ fn scope_repeat(
         let end = init.iter().last().map(|r| r + 1);
         // A break guard can precede the local read by "until". The
         // next allocation just above it confirms the declaration.
-        let fresh = reservations.keep_nil_declarations
-          && end.is_some()
-          && body.get(index + 1).and_then(super::operand_frame_base) == end;
+        let next_frame =
+          end.is_some() && body.get(index + 1).and_then(super::operand_frame_base) == end;
+        // The final call can feed an until comparison directly. Its
+        // multiple results still occupy the original callee's slots.
+        let final_call =
+          index + 1 == body.len() && init.count() > 1 && stmt.call_initializer() == Some(init);
+        let fresh = reservations.keep_nil_declarations && (next_frame || final_call);
         // Several leading declarations may contribute to the same
         // until test. The first operand frame bounds the whole group.
         if let Some(slots) = &mut prefix {

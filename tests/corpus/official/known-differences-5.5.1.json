@@ -1,12 +1,1 @@
-[
-  {
-    "prototypes": ["main","main.5"],
-    "counts": {"signature":2,"instructions":2,"constants":0,"child_count":0},
-    "samples": ["nextvar.lua"]
-  },
-  {
-    "prototypes": ["main","main.10"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": ["strings.lua"]
-  }
-]
+[]
