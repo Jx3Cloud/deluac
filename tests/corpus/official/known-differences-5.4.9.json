@@ -1,10 +1,5 @@
 [
   {
-    "prototypes": ["main","main.14","main.15"],
-    "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
-    "samples": ["attrib.lua"]
-  },
-  {
     "prototypes": [
       "main","main.1","main.2","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12","main.13",
       "main.14","main.15","main.16","main.17","main.18","main.20","main.21","main.22"

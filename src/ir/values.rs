@@ -422,32 +422,39 @@ impl Lift<'_> {
     } else {
       cond.clone()
     };
-    if self.optimization == OptimizationLevel::Roundtrip && direct_fall && direct_jump {
-      // Explicit arms also use two direct writes. An "or false" expression
-      // leaves a second false load that skips the true load at the join.
-      if jump != fall + 3
-        || join != fall + 4
-        || self.ins(fall + 1)?.0 != Op::Jmp
-        || self.target(fall + 1)? != join
-        || !matches!(self.ins(fall + 2), Some((Op::LoadBool, dst, 0, 1, _)) if dst == reg)
-      {
-        return None;
-      }
-      if !on_jump || self.has_external_entry(first, join) {
-        return None;
-      }
-      // Negating a conjunction with a falsy last operand leaves a
-      // true load on both paths. Keep evaluation of the guard itself.
-      if on_fall {
-        let value = negate(binary("and", cond, Expr::Nil));
+    if self.optimization == OptimizationLevel::Roundtrip && direct_fall {
+      // An explicit assignment can also leave two direct writes. The
+      // skipped false/true pair distinguishes a short circuit with a
+      // literal last operand, possibly coerced to a boolean.
+      let literal_tail = join == fall + 4
+        && self.plain_jump_target(fall + 1) == Some(join)
+        && matches!(self.ins(fall + 2), Some((Op::LoadBool, dst, 0, 1, _)) if dst == reg)
+        && matches!(self.ins(fall + 3), Some((Op::LoadBool, dst, 1, 0, _)) if dst == reg)
+        && !self.has_external_entry(first, join);
+      if literal_tail && jump == fall + 2 && on_fall {
+        let value = boolean(binary("and", cond, Expr::Bool(true)));
         return Some((join, Stmt::assign(vec![Expr::Reg(reg)], vec![value])));
       }
-      let choice = invert_guard(cond);
-      if !truthy_result_is_true(&choice) {
-        return None;
+      if direct_jump {
+        if !literal_tail || jump != fall + 3 {
+          return None;
+        }
+        // Negating a conjunction with a falsy last operand leaves a
+        // true load on both paths. Keep evaluation of the guard itself.
+        let value = if on_fall {
+          negate(binary("and", cond, Expr::Nil))
+        } else {
+          let choice = invert_guard(cond);
+          let coerced = !truthy_result_is_true(&choice);
+          let value = binary("or", choice, Expr::Bool(false));
+          if coerced {
+            boolean(value)
+          } else {
+            value
+          }
+        };
+        return Some((join, Stmt::assign(vec![Expr::Reg(reg)], vec![value])));
       }
-      let value = binary("or", choice, Expr::Bool(false));
-      return Some((join, Stmt::assign(vec![Expr::Reg(reg)], vec![value])));
     }
     if on_fall == on_jump {
       return None;

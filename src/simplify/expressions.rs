@@ -74,6 +74,26 @@ pub(crate) fn simplify_expr(
       return true;
     }
   }
+  // Negating a short circuit can yield a literal test followed by
+  // a materialized NOT. Preserve which operand the compiler tests
+  // before it evaluates the right hand side.
+  if optimization == OptimizationLevel::Roundtrip {
+    if let Binary(op @ ("and" | "or"), left, right, None) = e {
+      if let (Unary(UnaryOp::Not, first), Unary(UnaryOp::MaterializedNot, last)) =
+        (&mut **left, &mut **right)
+      {
+        if matches!(**first, K(_) | Bool(_) | Nil) {
+          let original = crate::ir::binary(
+            if *op == "or" { "and" } else { "or" },
+            std::mem::replace(&mut **first, Nil),
+            std::mem::replace(&mut **last, Nil),
+          );
+          *e = Unary(UnaryOp::Not, Box::new(original));
+          return true;
+        }
+      }
+    }
+  }
   if let Unary(UnaryOp::Not, inner) = e {
     if matches!(**inner, Binary("and" | "or", _, _, _)) && inner.can_invert_without_not() {
       *e = boolean(invert_guard(std::mem::replace(&mut **inner, Nil)));

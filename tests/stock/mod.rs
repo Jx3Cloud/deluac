@@ -224,6 +224,31 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
     (
+      r#"local seen = ""
+local function log(x)
+  seen = seen .. x
+  return x, -x
+end
+a,b = log(4), 6, log(3), log(8)
+print(seen .. a .. b)"#,
+      true,
+    ),
+    (
+      r#"local t = {}
+local calls = 0
+local function note(x) calls = calls + 1 return x end
+t.x, t.y, saved = {1,2}, note(3), 6, note(4), false
+print(t.x[2] + t.y + saved + calls)"#,
+      true,
+    ),
+    (
+      r#"local function call() error("never") end
+assert(not (nil and call()))
+assert(not not (73 or false))
+assert((not not (nil and 42)) == false)"#,
+      true,
+    ),
+    (
       r#"local function trial(test, event)
   repeat
     local n = 5

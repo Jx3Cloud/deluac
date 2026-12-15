@@ -950,24 +950,67 @@ fn surplus_assignment_values(
   count: usize,
   first_temporary: usize,
   occupied: Live,
+  constants: &[Constant],
 ) -> Option<(usize, Vec<Expr>)> {
-  let Stmt::Set(targets, _) = body.last()? else {
-    return None;
+  // Surplus expressions still run before the stores. An unparenthesized
+  // call in the final position requests zero results and has no Set.
+  let (producers, final_call, end) = match body.split_last()? {
+    (Stmt::Set(targets, _), _) => {
+      let Reg(last) = targets.last()? else {
+        return None;
+      };
+      (body, None, last + 1)
+    }
+    (
+      Stmt::Call {
+        base: slot,
+        expression,
+      },
+      prefix,
+    ) => (prefix, Some((*slot, expression)), slot + 1),
+    _ => return None,
   };
-  let Reg(last) = targets.last()? else {
-    return None;
-  };
-  let end = last + 1;
   if count < 2 || end <= base + count || occupied & range(base + count, end) != Live::EMPTY {
     return None;
   }
-  let (start, values) = staged_assignment_values(body, base, end - base, false, None)?;
-  (values.len() == end - base
-    && reads(&values) & !Live::below(first_temporary) == Live::EMPTY
-    && values[count..]
-      .iter()
-      .all(|expr| matches!(expr, Nil | Reg(_) | RetainedLocal(_) | K(_) | Bool(_))))
-  .then_some((start, values))
+  let (start, mut values) =
+    staged_assignment_values(body, base, end - base, false, None).or_else(|| {
+      let start = operand_setup_start(producers, base, true);
+      let setup = &producers[start..];
+      if setup.is_empty() || assignment_setup_writes(setup) & occupied != Live::EMPTY {
+        return None;
+      }
+      let normalized = simplify_assignment_setup(
+        setup,
+        base,
+        range(base, end),
+        final_call,
+        occupied,
+        constants,
+      );
+      let (0, values) = staged_assignment_values(&normalized, base, end - base, false, None)?
+      else {
+        return None;
+      };
+      Some((start, values))
+    })?;
+  if values.len() != end - base
+    || reads(&values) & !Live::below(first_temporary) != Live::EMPTY
+    || !values[count..].iter().all(|expr| {
+      matches!(
+        expr,
+        Nil | Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Call(..) | Method(..)
+      )
+    })
+  {
+    return None;
+  }
+  if final_call.is_none() {
+    if let Some(last @ (Call(..) | Method(..))) = values.last_mut() {
+      *last = SingleResult(Box::new(std::mem::replace(last, Nil)));
+    }
+  }
+  Some((start, values))
 }
 
 pub(crate) struct ParallelAssignment {
@@ -975,6 +1018,40 @@ pub(crate) struct ParallelAssignment {
   pub first_temporary: usize,
   pub statement: Stmt,
   pub omitted_target: bool,
+}
+
+// The receiver's future slot is free during key evaluation. Lua can
+// use it for the left operand, writing the result above that slot just
+// before loading the table. Require both operands in evaluation order.
+fn computed_upvalue_key(setup: &[Stmt], table: usize, index: usize) -> Option<(usize, Expr)> {
+  let (last, prefix) = setup.split_last()?;
+  let (Reg(dst), value) = single_store(last)? else {
+    return None;
+  };
+  if *dst != index {
+    return None;
+  }
+  if let Up(_) = value {
+    return Some((prefix.len(), value.clone()));
+  }
+  let Binary(op, left, right, None) = value else {
+    return None;
+  };
+  crate::bytecode::Arithmetic::opcode(op)?;
+  if !matches!((&**left,&**right),(Reg(l)|RetainedLocal(l),Reg(r)|RetainedLocal(r)) if *l==table && *r==index)
+  {
+    return None;
+  }
+  let [earlier @ .., lhs, rhs] = prefix else {
+    return None;
+  };
+  let (Reg(a), x @ Up(_)) = single_store(lhs)? else {
+    return None;
+  };
+  let (Reg(b), y @ Up(_)) = single_store(rhs)? else {
+    return None;
+  };
+  (*a == table && *b == index).then(|| (earlier.len(), crate::ir::binary(op, x.clone(), y.clone())))
 }
 
 // Lua 5.4+ reads an upvalue receiver after its computed key. The
@@ -993,13 +1070,17 @@ fn upvalue_addresses(
   let mut at = setup.len();
   let mut result = Vec::with_capacity(targets.len());
   for target in targets.iter().rev() {
+    if matches!(target, Up(_)) {
+      result.push((*target).clone());
+      continue;
+    }
     let Field(receiver, key) = target else {
       return None;
     };
-    let (Reg(index) | RetainedLocal(index)) = key.as_ref() else {
-      return None;
-    };
     if !computed_upvalue_keys {
+      let (Reg(index) | RetainedLocal(index)) = key.as_ref() else {
+        return None;
+      };
       let TableUpvalue(up) = receiver.as_ref() else {
         return None;
       };
@@ -1024,24 +1105,24 @@ fn upvalue_addresses(
     if slot != table {
       return None;
     }
-    let key = if *index == *table + 1 && next == *index + 1 {
-      at = at.checked_sub(1)?;
-      let (Reg(dst), value @ Up(_)) = single_store(&setup[at])? else {
-        return None;
-      };
-      if dst != index {
-        return None;
+    let key = match key.as_ref() {
+      // A conflicting upvalue assignment saves the receiver even
+      // when the key is a constant that would fit in SETTABUP.
+      K(index) if next == *table + 1 && result.contains(&Up(*up)) => K(*index),
+      Reg(index) | RetainedLocal(index) if *index == *table + 1 && next == *index + 1 => {
+        let (start, value) = computed_upvalue_key(&setup[..at], *table, *index)?;
+        at = start;
+        value
       }
-      value.clone()
-    } else if *table + 1 == next && index < table {
-      RetainedLocal(*index)
-    } else {
-      return None;
+      Reg(index) | RetainedLocal(index) if next == *table + 1 && index < table => {
+        RetainedLocal(*index)
+      }
+      _ => return None,
     };
     result.push(Field(Box::new(TableUpvalue(*up)), Box::new(key)));
     next = *table;
   }
-  if (occupied | reads(&result)) & range(next, base) != Live::EMPTY {
+  if next == base || (occupied | reads(&result)) & range(next, base) != Live::EMPTY {
     return None;
   }
   result.reverse();
@@ -1190,6 +1271,7 @@ pub(crate) fn parallel_assignment(
       staged_count,
       first_temporary,
       live | captured,
+      constants,
     )
   });
   let mut omitted_target = saved_address.is_some();

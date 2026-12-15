@@ -415,12 +415,18 @@ impl<'code> Transform<(GroupInput<'_, 'code>, StatementEdit<'code>)> for Publish
     {
       lift.recover_parallel_assignment(pc, next, bounds.end, &mut state.body, &mut state.origins);
     }
+    // A trailing RHS call with no results can precede the reversed
+    // stores of a parallel assignment. Keep its argument producers.
+    let discarded_call = roundtrip
+      && next < bounds.end
+      && matches!(state.body.last(), Some(Stmt::Call{base,..}) if lift.staged_at(next).is_some_and(|store| store.source < *base));
     // A list batch can finish an inner table while the outer frame remains open.
     state.origins.finish_instruction(
       next,
       state.body.len(),
       raw_assignment
-        || lift.tracks_assignment_operands() && matches!(operation, Operation::List(_)),
+        || lift.tracks_assignment_operands()
+          && (matches!(operation, Operation::List(_)) || discarded_call),
       raw_setup || matches!(operation, Operation::List(_)),
     );
     if returns {

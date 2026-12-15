@@ -52,6 +52,42 @@ fn check_executable_roundtrip(sample: &str) -> Result<()> {
 }
 
 #[test]
+fn surplus_assignment_calls_keep_their_effects_and_result_counts() -> Result<()> {
+  for last in ["log(8)", "(log(8))"] {
+    let sample = format!(
+      r#"local seen = ""
+local function log(x)
+  seen = seen .. x
+  return x, -x
+end
+a,b = log(4), 6, log(3), {last}
+out = seen .. a .. b"#
+    );
+    check_without_search(&sample, "return out")?;
+  }
+  check_without_search(
+    r#"local t = {}
+local calls = 0
+local function note(x) calls = calls + 1 return x end
+t[2], note(t)[4], saved = {flag = print}, note(3), t[2], 9, note(t), 12
+out = tostring(t[2].flag == print and saved == nil) .. t[4] .. calls"#,
+    "return out",
+  )
+}
+
+#[test]
+fn negated_literal_guards_preserve_boolean_materialization() -> Result<()> {
+  check_without_search(
+    r#"local function call() error("never") end
+assert(not (nil and call()))
+assert(not not (73 or false))
+assert((not not (nil and 42)) == false)
+out = "done""#,
+    "return out",
+  )
+}
+
+#[test]
 fn a_threaded_else_break_keeps_the_iteration_tail() -> Result<()> {
   check_without_search(
     r#"local function trial(test, event)
