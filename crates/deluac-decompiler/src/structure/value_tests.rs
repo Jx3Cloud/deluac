@@ -2,10 +2,10 @@ use super::tests::{blocks, compile};
 use super::{AnalyzeValueRegion, ValueTest};
 use crate::bytecode::{InstructionGraph, Operation, RegisterCopy, Test};
 use crate::pass::Analyze;
-use anyhow::{Context, Result};
+use crate::TestResult;
 
 #[test]
-fn value_region_records_the_selected_register_and_the_lazy_fallback() -> Result<()> {
+fn value_region_records_the_selected_register_and_the_lazy_fallback() -> TestResult {
   let chunk = compile(b"local input = ...; return input or Load()")?;
   let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
   let graph = InstructionGraph::for_code(&main.code);
@@ -13,10 +13,10 @@ fn value_region_records_the_selected_register_and_the_lazy_fallback() -> Result<
   let test = graph
     .iter()
     .find_map(|(pc, _)| graph.test_set(pc).map(|_| pc))
-    .context("missing TESTSET")?;
+    .expect("missing TESTSET");
   let plan = AnalyzeValueRegion::new(&graph, Some(&blocks))
     .analyze(test..chunk.main.code.len())
-    .context("missing short-circuit region")?;
+    .expect("missing short-circuit region");
   assert_eq!(plan.terms.len(), 1);
   let term = &plan.terms[0];
   assert_eq!(term.setup, test..test);
@@ -31,7 +31,7 @@ fn value_region_records_the_selected_register_and_the_lazy_fallback() -> Result<
 }
 
 #[test]
-fn value_setup_owns_a_closures_binding_words() -> Result<()> {
+fn value_setup_owns_a_closures_binding_words() -> TestResult {
   let chunk = compile(b"local input = ...; return input and function() return input end")?;
   let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
   let graph = InstructionGraph::for_code(&main.code);
@@ -39,15 +39,13 @@ fn value_setup_owns_a_closures_binding_words() -> Result<()> {
   let test = graph
     .iter()
     .find_map(|(pc, _)| graph.test_set(pc).map(|_| pc))
-    .context("missing TESTSET")?;
+    .expect("missing TESTSET");
   let plan = AnalyzeValueRegion::new(&graph, Some(&blocks))
     .analyze(test..chunk.main.code.len())
-    .context("missing closure-valued fallback")?;
-  let producer = graph
-    .lift(plan.fallback.start)
-    .map_err(anyhow::Error::msg)?;
+    .expect("missing closure-valued fallback");
+  let producer = graph.lift(plan.fallback.start)?;
   let Operation::Closure { bindings, .. } = producer.operation else {
-    anyhow::bail!("fallback should start with the closure");
+    panic!("fallback should start with the closure");
   };
   assert_eq!(bindings.iter().count(), 1);
   assert!(graph.at(producer.pc + 1).is_none());
@@ -56,7 +54,7 @@ fn value_setup_owns_a_closures_binding_words() -> Result<()> {
 }
 
 #[test]
-fn value_region_identifies_a_boolean_load_alongside_register_values() -> Result<()> {
+fn value_region_identifies_a_boolean_load_alongside_register_values() -> TestResult {
   let chunk = compile(b"local left, right, fallback = ...; return left and right < 5 or fallback")?;
   let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
   let graph = InstructionGraph::for_code(&main.code);
@@ -68,14 +66,14 @@ fn value_region_identifies_a_boolean_load_alongside_register_values() -> Result<
         matches!(instruction.operation, Operation::Test(Test::Truth { .. }))
       })
     })
-    .context("missing TEST")?
+    .expect("missing TEST")
     .0;
   let plan = AnalyzeValueRegion::new(&graph, Some(&blocks))
     .analyze(first..chunk.main.code.len())
-    .context("missing value choice with a boolean tail")?;
+    .expect("missing value choice with a boolean tail");
   assert!(plan.has_boolean_tail);
   let [left, comparison] = plan.terms.as_slice() else {
-    anyhow::bail!("expected two tests");
+    panic!("expected two tests");
   };
   assert_eq!(left.taken, plan.fallback.start);
   assert_eq!(left.literal_on_jump, None);
@@ -86,14 +84,14 @@ fn value_region_identifies_a_boolean_load_alongside_register_values() -> Result<
 }
 
 #[test]
-fn value_region_declines_an_entry_that_skips_the_test_set_copy() -> Result<()> {
+fn value_region_declines_an_entry_that_skips_the_test_set_copy() -> TestResult {
   let mut chunk = compile(b"local input = ...; return input or Load()")?;
   let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
   let graph = InstructionGraph::for_code(&main.code);
   let test = graph
     .iter()
     .find_map(|(pc, _)| graph.test_set(pc).map(|_| pc))
-    .context("missing TESTSET")?;
+    .expect("missing TESTSET");
   let paired = test as u32 + 3;
   chunk
     .main

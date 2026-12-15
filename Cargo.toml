@@ -10,8 +10,8 @@ license = "MIT"
 repository = "https://github.com/Jx3Cloud/deluac"
 
 [workspace.dependencies]
-anyhow = "1"
 encoding_rs = "0.8"
+thiserror = "2"
 deluac-core = { path = "crates/deluac-core", version = "=0.4.2", default-features = false }
 deluac-decompiler = { path = "crates/deluac-decompiler", version = "=0.4.2", default-features = false }
 deluac-vm = { path = "crates/deluac-vm", version = "=0.4.2", default-features = false }
@@ -41,7 +41,7 @@ lua54 = ["deluac-core/lua54", "deluac-decompiler/lua54"]
 lua55 = ["deluac-core/lua55", "deluac-decompiler/lua55"]
 
 [dependencies]
-anyhow.workspace = true
+anyhow = "1"
 deluac-core.workspace = true
 deluac-decompiler.workspace = true
 deluac-vm = { workspace = true, optional = true, features = ["lua51"] }

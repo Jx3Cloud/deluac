@@ -898,11 +898,11 @@ mod tests {
   use super::*;
   use crate::func::Chunk;
   use crate::source::OptimizationLevel;
-  use anyhow::Result;
+  use crate::TestResult;
   use deluac_vm::mlua::Lua;
 
   #[test]
-  fn shared_close_reads_only_the_capturing_edge() -> Result<()> {
+  fn shared_close_reads_only_the_capturing_edge() -> TestResult {
     let bytes = Lua::new()
       .load("local f; do local x = ...; if x then f = function() return x end end end; return f")
       .into_function()?

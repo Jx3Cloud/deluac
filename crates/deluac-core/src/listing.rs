@@ -1,6 +1,6 @@
 use crate::bytecode::{wire_instructions, Argument};
 use crate::func::{Chunk, Constant, Function, Layout, UpvalueBinding};
-use anyhow::{ensure, Context, Result};
+use crate::{Error, Result};
 use std::io::Write;
 
 pub fn quoted(bytes: &[u8]) -> String {
@@ -129,7 +129,10 @@ pub fn listing(chunk: &Chunk, line: Option<u64>, out: &mut impl Write) -> Result
         writeln!(out, "  local {} {start}..{end}", quoted(name))?;
       }
       for (pc, word) in wire_instructions(f)
-        .with_context(|| format!("decode instructions in {id}"))?
+        .map_err(|source| Error::Listing {
+          prototype: id.to_owned(),
+          source: Box::new(source),
+        })?
         .into_iter()
         .enumerate()
       {
@@ -165,6 +168,8 @@ pub fn listing(chunk: &Chunk, line: Option<u64>, out: &mut impl Write) -> Result
     Ok(())
   }
   visit(&chunk.main, "main", chunk.layout, line, &mut found, out)?;
-  ensure!(found, "no function starts on the requested line");
+  if let Some(line) = line.filter(|_| !found) {
+    return Err(Error::MissingFunction { line });
+  }
   Ok(())
 }

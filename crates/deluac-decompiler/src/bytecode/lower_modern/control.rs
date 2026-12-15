@@ -2,7 +2,7 @@
 //! length. All targets here are offsets in the original prototype.
 use crate::bytecode::modern::{Instruction, Opcode::*};
 use crate::bytecode::{Op, Word, WordOrigin};
-use anyhow::{ensure, Context, Result};
+use crate::{Error, Result};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -136,16 +136,17 @@ impl<'a> ControlFlow<'a> {
       ForLoop => (Op::ForLoop, a, -(bx as isize)),
       TForPrep => (Op::Jmp, 0, bx as isize),
       TForLoop => {
-        ensure!(
-          pc > 0 && words[pc - 1].op == TForCall && words[pc - 1].a == a,
-          "unpaired TFORLOOP"
-        );
+        if pc == 0 || words[pc - 1].op != TForCall || words[pc - 1].a != a {
+          return Err(Error::UnpairedIteratorLoop { pc });
+        }
         (Op::Jmp, 0, -(bx as isize))
       }
       Jmp => (Op::Jmp, 0, ins.jump()),
       _ => unreachable!("expected a branch or loop instruction"),
     };
-    let mut target = (pc + 1).checked_add_signed(delta).context("invalid jump")?;
+    let mut target = (pc + 1)
+      .checked_add_signed(delta)
+      .ok_or(Error::InvalidJumpOffset { pc })?;
     if let Some(&join) = self.local_joins.get(&pc) {
       return Ok((Word::abc(Op::Jmp, 0, 0, 0), join));
     }
@@ -176,12 +177,12 @@ impl<'a> ControlFlow<'a> {
     }
     let mut word = Word::abc(jump, base, 0, 0);
     if op == TForPrep {
-      ensure!(
-        words
-          .get(target)
-          .is_some_and(|w| w.op == TForCall && w.a == a),
-        "TFORPREP has no matching TFORCALL"
-      );
+      if words
+        .get(target)
+        .is_none_or(|w| w.op != TForCall || w.a != a)
+      {
+        return Err(Error::UnpairedIteratorPrep { pc });
+      }
       word.origin = WordOrigin::PrepareIterator(a as u8);
     } else if self.lua55
       && op == Jmp

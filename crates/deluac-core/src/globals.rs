@@ -1,8 +1,7 @@
 //! Static reads and writes of the loaded chunk's global environment.
 //! Names are Lua byte strings, without the serialization terminator.
 use crate::bytecode::Op;
-use crate::{Argument, Chunk, Function, Instruction, Opcode};
-use anyhow::{ensure, Context, Result};
+use crate::{Argument, Chunk, Error, Function, Instruction, Opcode, Result};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +141,7 @@ impl<'a> State<'a> {
       .function
       .constants
       .get(i)
-      .context("invalid global key constant")?;
+      .ok_or(Error::InvalidGlobalKey(i))?;
     Ok(
       constant
         .as_string()
@@ -158,7 +157,9 @@ impl<'a> State<'a> {
     let access = match effect {
       GetGlobal | SetGlobal => {
         let name = self.name(b)?;
-        ensure!(name.is_some(), "invalid global name at {}", op.pc);
+        if name.is_none() {
+          return Err(Error::InvalidGlobalName { pc: op.pc });
+        }
         Some((if effect == GetGlobal { Read } else { Write }, name))
       }
       GetTable | Method if self.value(b) == Some(Value::Environment) => Some((Read, self.name(c)?)),

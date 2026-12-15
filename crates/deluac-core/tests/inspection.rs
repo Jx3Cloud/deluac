@@ -1,6 +1,6 @@
-use anyhow::Result;
 use deluac_core::{
-  Argument, Chunk, Constant, Function, GlobalAccessKind, Layout, LuaVersion, UpvalueBinding, LUA,
+  Argument, Chunk, Constant, Error, Function, GlobalAccessKind, Layout, LuaVersion, Result,
+  UpvalueBinding, LUA,
 };
 use std::borrow::Cow;
 use LuaVersion::*;
@@ -50,20 +50,73 @@ fn detection_is_independent_of_decoder_features() {
   for version in [Lua51, Lua52, Lua53, Lua54, Lua55] {
     let mut prefix = LUA.to_vec();
     prefix.push(version as u8);
-    assert!(LuaVersion::detect(&prefix).is_err());
+    assert!(matches!(
+      LuaVersion::detect(&prefix),
+      Err(Error::TruncatedHeader)
+    ));
     prefix.push(0);
     assert_eq!(LuaVersion::detect(&prefix).unwrap(), version);
-    assert!(Layout::parse(&prefix).is_err());
+    assert!(matches!(
+      Layout::parse(&prefix),
+      Err(Error::TruncatedHeader)
+    ));
     prefix[5] = 1;
-    assert!(LuaVersion::detect(&prefix).is_err());
+    assert!(matches!(
+      LuaVersion::detect(&prefix),
+      Err(Error::UnsupportedFormat { version: byte, format: 1 }) if byte == version as u8
+    ));
     if !version.is_enabled() {
       let chunk = chunk(version, vec![]);
-      assert!(chunk.main.instructions().is_err());
-      assert!(chunk.globals().is_err());
+      assert!(matches!(chunk.main.instructions(), Err(Error::VersionDisabled(v)) if v == version));
+      assert!(matches!(chunk.globals(), Err(Error::VersionDisabled(v)) if v == version));
     }
   }
-  assert!(LuaVersion::detect(b"return 1").is_err());
-  assert!(LuaVersion::detect(b"\x1bLua\x56\0").is_err());
+  assert!(matches!(
+    LuaVersion::detect(b"return 1"),
+    Err(Error::MissingSignature)
+  ));
+  assert!(matches!(
+    LuaVersion::detect(b"\x1bLua\x56\0"),
+    Err(Error::UnsupportedFormat {
+      version: 0x56,
+      format: 0
+    })
+  ));
+}
+
+#[test]
+fn decoding_and_listing_keep_the_failure_location_and_cause() -> Result<()> {
+  use deluac_core::listing::listing;
+  use std::error::Error as _;
+  for &version in LuaVersion::ENABLED {
+    let original = chunk(version, vec![u32::MAX]);
+    let bytes = original.encode(original.layout)?;
+    let error = Chunk::decode(&bytes[..bytes.len() - 1]).err().unwrap();
+    let Error::Decode { offset, ref source } = error else {
+      panic!("expected a decoding error, got {error:?}");
+    };
+    assert!(offset > 0 && offset < bytes.len());
+    assert!(
+      matches!(**source, Error::TruncatedChunk),
+      "{version} {error:?}"
+    );
+    assert_eq!(error.source().unwrap().to_string(), "truncated chunk");
+
+    let error = listing(&original, None, &mut Vec::new()).unwrap_err();
+    let Error::Listing { prototype, source } = error else {
+      panic!("expected a listing error, got {error:?}");
+    };
+    assert_eq!(prototype, "main");
+    assert!(matches!(
+      *source,
+      Error::UnknownOpcode { version: v, pc: 0, .. } if v == version
+    ));
+    assert!(matches!(
+      listing(&original, Some(42), &mut Vec::new()),
+      Err(Error::MissingFunction { line: 42 })
+    ));
+  }
+  Ok(())
 }
 
 #[test]
@@ -90,15 +143,18 @@ fn layout_conversion_borrows_native_bytes_and_round_trips_foreign_bytes() -> Res
     assert!(matches!(converted, Cow::Owned(_)));
     assert_eq!(Layout::parse(&converted)?, other);
     assert_eq!(Chunk::convert_layout(&converted, layout)?, bytes);
-    assert!(Chunk::convert_layout(
-      &bytes,
-      Layout {
-        number: 4,
-        ..layout
-      }
-    )
-    .is_err());
-    assert!(Chunk::convert_layout(&bytes[..6], layout).is_err());
+    let narrow = Layout {
+      number: 4,
+      ..layout
+    };
+    assert!(matches!(
+      Chunk::convert_layout(&bytes, narrow),
+      Err(Error::NumberModelMismatch { chunk, target }) if chunk == layout && target == narrow
+    ));
+    assert!(matches!(
+      Chunk::convert_layout(&bytes[..6], layout),
+      Err(Error::TruncatedHeader)
+    ));
   }
   Ok(())
 }
@@ -188,11 +244,17 @@ fn lua51_inline_data_does_not_create_instructions_or_globals() -> Result<()> {
   assert_eq!(accesses.len(), 2);
   assert_eq!(accesses[1].prototype, [0]);
   root.main.code[3] = 5;
-  assert!(root.global_accesses().is_err());
+  assert!(matches!(
+    root.global_accesses(),
+    Err(Error::InvalidClosureBinding { pc: 3 })
+  ));
   root.main.code.truncate(3);
-  assert!(root.main.instructions().is_err());
+  assert!(matches!(
+    root.main.instructions(),
+    Err(Error::MissingClosureBinding)
+  ));
   root.main.code = vec![5 | (10 << 14)];
-  assert!(root.globals().is_err());
+  assert!(matches!(root.globals(), Err(Error::InvalidGlobalKey(10))));
   Ok(())
 }
 

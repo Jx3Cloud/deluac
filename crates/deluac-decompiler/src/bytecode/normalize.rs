@@ -5,7 +5,7 @@ use super::relocate::{emit_bindings, patch_jump};
 use super::{decode_words, fields, jump_target, Op, Operand, Word, JUMP_BIAS};
 use crate::dialect::SourceDialect;
 use crate::func::{Function, UpvalueBinding};
-use anyhow::{bail, ensure, Context, Result};
+use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn jump_forward(skip: usize) -> Word {
@@ -567,7 +567,7 @@ fn emit_close(
       code.push(jump_forward(1));
     } else {
       // Invert the test to skip over CLOSE and its following JMP.
-      let condition = code.last_mut().context("missing jump test")?;
+      let condition = code.last_mut().ok_or(Error::MissingJumpTest { pc })?;
       let (op, a, b, c, _) = fields(*condition);
       *condition = if op == Op::Test {
         Word::abc(op, a, b, c ^ 1)
@@ -613,7 +613,9 @@ pub(super) fn normalize(
         pc += 1;
       }
       Op::LoadNilCount => {
-        ensure!(a + b < 256, "invalid LOADNIL range");
+        if a + b >= 256 {
+          return Err(Error::InvalidLoadNilRange { pc });
+        }
         code.push(Word::abc(Op::LoadNil, a, a + b, 0));
       }
       Op::GetTabUp => code.push(match global(b, c) {
@@ -625,7 +627,7 @@ pub(super) fn normalize(
         _ => word,
       }),
       Op::JmpClose | Op::ForLoop | Op::ForPrep | Op::TForJump => {
-        let mut target = jump_target(&words, pc).context("invalid Lua jump")?;
+        let mut target = jump_target(&words, pc).ok_or(Error::InvalidJumpOffset { pc })?;
         if op == Op::JmpClose && target < pc && a > 0 && words[pc - 1].op.is_plain_test() {
           if let Some(group) = repeats
             .get_mut(&(target, a))
@@ -696,10 +698,10 @@ pub(super) fn normalize(
             (Op::Jmp, level)
           }
           Op::TForJump => {
-            ensure!(
-              pc > 0 && matches!(fields(words[pc-1]), (Op::TForCall, base, ..) if base + 2 == a),
-              "unpaired TFORLOOP"
-            );
+            if pc == 0 || !matches!(fields(words[pc-1]), (Op::TForCall, base, ..) if base + 2 == a)
+            {
+              return Err(Error::UnpairedIteratorLoop { pc });
+            }
             (Op::Jmp, 0)
           }
           _ => (op, a),
@@ -714,17 +716,16 @@ pub(super) fn normalize(
         code.push(branch);
       }
       Op::TForCall => {
-        ensure!(
-          words.get(pc + 1).is_some_and(|w| w.op == Op::TForJump),
-          "unpaired TFORCALL"
-        );
+        if words.get(pc + 1).is_none_or(|w| w.op != Op::TForJump) {
+          return Err(Error::UnpairedIteratorCall { pc });
+        }
         code.push(Word::abc(Op::TForLoop, a, 0, c));
       }
       Op::Closure => {
         code.push(word);
         emit_bindings(f, bx, &mut code)?;
       }
-      Op::ExtraArg | Op::ExtraConstant | Op::Block => bail!("unexpected payload at {pc}"),
+      Op::ExtraArg | Op::ExtraConstant | Op::Block => return Err(Error::UnexpectedPayload { pc }),
       _ => code.push(word),
     }
     pc += 1;
@@ -735,7 +736,7 @@ pub(super) fn normalize(
       .get(dest)
       .copied()
       .flatten()
-      .context("jump outside code or into payload")?;
+      .ok_or(Error::InvalidJumpTarget { target: dest })?;
     patch_jump(&mut code, at, target)?;
   }
   Ok((code, starts))

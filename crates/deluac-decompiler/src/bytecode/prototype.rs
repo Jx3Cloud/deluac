@@ -4,7 +4,7 @@
 use super::{NormalizedCode, Op, Signature, Varargs};
 use crate::dialect::{CompilerProfile, SourceDialect};
 use crate::func::{Chunk, Constant, Function, UpvalueBinding};
-use anyhow::{ensure, Result};
+use crate::Result;
 use std::borrow::Cow;
 
 pub(crate) struct NormalizedPrototype<'a> {
@@ -86,10 +86,15 @@ impl<'a> NormalizedPrototype<'a> {
       .children
       .iter()
       .map(|child| {
-        ensure!(
-          child.version() == f.version(),
-          "mixed Lua prototype versions"
-        );
+        if child.version() != f.version() {
+          return Err(
+            deluac_core::Error::MixedVersions {
+              parent: f.version(),
+              child: child.version(),
+            }
+            .into(),
+          );
+        }
         let inherited = child.inherited_environment(environment);
         Self::build(child, language, inherited, number)
       })

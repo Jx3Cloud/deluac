@@ -2,8 +2,7 @@ use crate::compiler::{missing_compiler, CompilerVersion, Compilers};
 use anyhow::{ensure, Context, Result};
 use deluac_core::{Function, LUA};
 use deluac_decompiler::source::{
-  compare_ir, render_source_with_encoding, solve_roundtrip_with_encoding, EncodingOptions,
-  OptimizationLevel,
+  compare_ir, render_source_with_encoding, EncodingOptions, OptimizationLevel,
 };
 use serde_json::{json, Value};
 use std::{
@@ -120,10 +119,9 @@ fn compare(
     .with_context(|| missing_compiler(original.version()))?;
   let binary_identical = original.encode(original.layout)? == bytes;
   let (recompiled, solver) = if options.solve {
-    let result = solve_roundtrip_with_encoding(&original, options.encoding, |source| {
-      compiler.compile(source, path)
-    })
-    .context("solve Lua source layout")?;
+    let result = compiler
+      .solve(&original, options.encoding, path)
+      .context("solve Lua source layout")?;
     (
       result.compiled,
       Some(json!({"attempts": result.attempts, "solved": result.solved})),

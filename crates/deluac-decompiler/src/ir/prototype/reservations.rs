@@ -579,11 +579,11 @@ fn copied_result_sites(lift: &Lift<'_>, reserved: Registers) -> Vec<usize> {
 mod tests {
   use super::*;
   use crate::func::Chunk;
-  use anyhow::Result;
+  use crate::TestResult;
   use deluac_vm::mlua::Lua;
 
   #[test]
-  fn extended_list_block_is_not_a_nil_reservation() -> Result<()> {
+  fn extended_list_block_is_not_a_nil_reservation() -> TestResult {
     let lua = Lua::new();
     let bytes = lua.load("return {1, 2}").into_function()?.dump(true);
     let mut chunk = Chunk::decode(&bytes)?;

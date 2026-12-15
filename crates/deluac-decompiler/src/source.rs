@@ -16,7 +16,7 @@ pub use solve::{solve_roundtrip, solve_roundtrip_with_encoding, SolvedSource};
 
 use crate::func::{Chunk, Constant, Layout};
 use crate::listing::literal;
-use anyhow::Result;
+use crate::Result;
 use std::io::Write;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -54,12 +54,15 @@ pub fn write_unverified_source(
   render_source_with_encoding(chunk, out, optimization, encoding)
 }
 
-pub fn reconstruct_with_compiler(
+/// Verify using a caller-supplied compiler. A compiler failure is recorded
+/// in the output so the reconstructed text remains available for inspection.
+/// Use [solve_roundtrip] to propagate the compiler error instead.
+pub fn reconstruct_with_compiler<E>(
   chunk: &Chunk,
   out: &mut impl Write,
   optimization: OptimizationLevel,
   compiler: &str,
-  compile: impl FnOnce(&[u8]) -> Result<Chunk>,
+  compile: impl FnOnce(&[u8]) -> std::result::Result<Chunk, E>,
 ) -> Result<()> {
   reconstruct_with_compiler_and_encoding(
     chunk,
@@ -72,26 +75,26 @@ pub fn reconstruct_with_compiler(
 }
 
 /// Render and verify source using the selected string and file encodings.
-pub fn reconstruct_with_compiler_and_encoding(
+pub fn reconstruct_with_compiler_and_encoding<E>(
   chunk: &Chunk,
   out: &mut impl Write,
   optimization: OptimizationLevel,
   encoding: EncodingOptions,
   compiler: &str,
-  compile: impl FnOnce(&[u8]) -> Result<Chunk>,
+  compile: impl FnOnce(&[u8]) -> std::result::Result<Chunk, E>,
 ) -> Result<()> {
   let mut source = Vec::new();
   render_source_with_encoding(chunk, &mut source, optimization, encoding)?;
   // Preserve the source for inspection if the compiler cannot verify it.
   let compiled = compile(&source).ok();
-  Ok(write_verified_source(
+  write_verified_source(
     chunk,
     &source,
     compiled.as_ref(),
     compiler,
     optimization,
     out,
-  )?)
+  )
 }
 
 /// Render Lua for a caller that performs its own bytecode comparison.

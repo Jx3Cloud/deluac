@@ -1,6 +1,6 @@
 use crate::func::Function;
 use crate::listing::{matches_quoted_bytes, quoted_text};
-use anyhow::{ensure, Context, Result};
+use crate::{Error, Result};
 use encoding_rs::{Encoding, GB18030, UTF_8};
 use std::borrow::Cow;
 use std::io::Write;
@@ -17,7 +17,7 @@ pub enum StringEncoding {
 }
 
 impl FromStr for StringEncoding {
-  type Err = anyhow::Error;
+  type Err = Error;
 
   fn from_str(label: &str) -> Result<Self> {
     if label.eq_ignore_ascii_case("auto") {
@@ -45,22 +45,20 @@ impl Default for OutputEncoding {
 }
 
 impl FromStr for OutputEncoding {
-  type Err = anyhow::Error;
+  type Err = Error;
 
   fn from_str(label: &str) -> Result<Self> {
     let codec = lookup(label)?;
-    ensure!(
-      codec.is_ascii_compatible(),
-      "{} cannot encode Lua source because it is not ASCII-compatible",
-      codec.name()
-    );
+    if !codec.is_ascii_compatible() {
+      return Err(Error::IncompatibleEncoding(codec.name()));
+    }
     Ok(Self(codec))
   }
 }
 
 fn lookup(label: &str) -> Result<&'static Encoding> {
   Encoding::for_label_no_replacement(label.as_bytes())
-    .with_context(|| format!("unknown or unsupported encoding {label:?}"))
+    .ok_or_else(|| Error::UnknownEncoding(label.to_owned()))
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -94,7 +92,7 @@ impl OutputEncoding {
   pub(crate) fn write(self, out: &mut impl Write, text: &str) -> Result<()> {
     let bytes = self
       .encode(text)
-      .context("encode reconstructed Lua source")?;
+      .ok_or(Error::UnrepresentableSource(self.0.name()))?;
     Ok(out.write_all(&bytes)?)
   }
 }

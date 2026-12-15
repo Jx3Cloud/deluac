@@ -1,6 +1,6 @@
 // The tag is independent of both the number width and the string prefix.
 use super::{Constant, Reader, Writer};
-use anyhow::{bail, ensure, Context, Result};
+use crate::{Error, Result};
 
 const NIL: u8 = 0;
 const BOOLEAN: u8 = 1;
@@ -22,14 +22,13 @@ impl Reader<'_> {
         let width = self
           .layout
           .integer
-          .context("integer constant requires Lua 5.3 or later")?;
+          .ok_or(Error::UnsupportedIntegerConstant)?;
         let shift = 64 - 8 * width;
         let value = if format.zigzag {
           let bits = self.varint()?;
-          ensure!(
-            width == 8 || bits <= u64::from(u32::MAX),
-            "integer constant exceeds target width"
-          );
+          if width != 8 && bits > u64::from(u32::MAX) {
+            return Err(Error::IntegerConstantOverflow);
+          }
           ((bits >> 1) as i64) ^ -((bits & 1) as i64)
         } else {
           ((self.unsigned(width)? << shift) as i64) >> shift
@@ -38,14 +37,16 @@ impl Reader<'_> {
       }
       tag @ (STRING | LONG_STRING) if tag == STRING || format.long_strings => {
         let s = self.string()?;
-        ensure!(!s.is_empty(), "null string constant");
+        if s.is_empty() {
+          return Err(Error::NullStringConstant);
+        }
         if tag == STRING {
           Constant::String(s)
         } else {
           Constant::LongString(s)
         }
       }
-      t => bail!("unknown constant type {t}"),
+      tag => return Err(Error::UnknownConstantType(tag)),
     })
   }
 }
@@ -65,14 +66,14 @@ impl Writer {
         let width = self
           .layout
           .integer
-          .context("integer constant requires Lua 5.3 or later")?;
+          .ok_or(Error::UnsupportedIntegerConstant)?;
         self.data.push(
           format
             .integer_tag
-            .context("integer constant requires Lua 5.3 or later")?,
+            .ok_or(Error::UnsupportedIntegerConstant)?,
         );
         let bits = if width == 4 {
-          u64::from(i32::try_from(*value).context("integer constant exceeds target width")? as u32)
+          u64::from(i32::try_from(*value).map_err(|_| Error::IntegerConstantOverflow)? as u32)
         } else {
           *value as u64
         };
@@ -83,12 +84,13 @@ impl Writer {
         }
       }
       Constant::String(s) | Constant::LongString(s) => {
-        ensure!(!s.is_empty(), "null string constant");
+        if s.is_empty() {
+          return Err(Error::NullStringConstant);
+        }
         let long = matches!(constant, Constant::LongString(_));
-        ensure!(
-          !long || format.long_strings,
-          "long string tag requires Lua 5.3 or later"
-        );
+        if long && !format.long_strings {
+          return Err(Error::UnsupportedLongString);
+        }
         self.data.push(if long { LONG_STRING } else { STRING });
         self.string(s)?;
       }

@@ -8,6 +8,10 @@ VM's layout before loading. Both return a function for the caller to invoke.
 Use `adapt_bytecode` to obtain just the converted bytes. The crate re-exports
 `mlua` so that callers can use the same runtime types.
 
+Match `deluac_vm::Error::UnsupportedVersion` for a different Lua dialect,
+`Error::Bytecode` for bytecode adaptation failures and `Error::Lua` for an
+`mlua::Error`, including syntax errors in source.
+
 ## Prepare once, load repeatedly
 
 `prepare` accepts Lua source with an optional UTF-8 BOM or a Lua 5.1 binary chunk.
@@ -23,7 +27,7 @@ for _ in 0..2 {
     let function = load_bytecode(&lua, "example.lua", &cached)?;
     assert_eq!(function.call::<_, i64>(())?, 42);
 }
-# Ok::<(), anyhow::Error>(())
+# Ok::<(), deluac_vm::Error>(())
 ```
 
 Compatible bytecode keeps its original bytes, including source names and debug
@@ -41,7 +45,7 @@ names, and never guesses the original identifiers.
 ```rust
 use deluac_vm::{prepare_with_options, Lua, PrepareOptions};
 
-fn prepare_for_debug(lua: &Lua, bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+fn prepare_for_debug(lua: &Lua, bytes: &[u8]) -> deluac_vm::Result<Vec<u8>> {
     let options = PrepareOptions { repair_upvalue_names: true };
     prepare_with_options(lua, "module.lua", bytes, options)
 }

@@ -800,11 +800,11 @@ mod tests {
   use crate::func::Chunk;
   use crate::pass::Analyze;
   use crate::structure::{AnalyzeValueRegion, ControlFlowGraph};
-  use anyhow::{Context, Result};
+  use crate::TestResult;
   use deluac_vm::mlua::Lua;
 
   #[test]
-  fn shared_literal_jumps_retain_each_test_and_the_fallback_frame() -> Result<()> {
+  fn shared_literal_jumps_retain_each_test_and_the_fallback_frame() -> TestResult {
     let bytes = Lua::new()
       .load("return function(p, q, read) return p and true or q and true or read() end")
       .into_function()?
@@ -830,18 +830,18 @@ mod tests {
       abc(30, 3, 2, 0),
       abc(30, 0, 1, 0),
     ];
-    let group = lift_test_group(function)?.context("expected the two guarded literals")?;
+    let group = lift_test_group(function)?.expect("expected the two guarded literals");
     assert_eq!(group.instructions, 0..11);
     let Stmt::Set(targets, values) = group.statement else {
-      anyhow::bail!("expected one write");
+      panic!("expected one write");
     };
     assert_eq!(targets.temporary_base(&values), Some(3));
     let [Expr::Binary("or", tests, fallback, _)] = values.as_slice() else {
-      anyhow::bail!("expected a fallback after both tests");
+      panic!("expected a fallback after both tests");
     };
     assert!(matches!(fallback.as_ref(), Expr::Call(.., 3)));
     let Expr::Binary("or", first, second, _) = tests.as_ref() else {
-      anyhow::bail!("expected two ordered operands");
+      panic!("expected two ordered operands");
     };
     for (reg, operand) in [first, second].into_iter().enumerate() {
       assert!(
@@ -853,7 +853,7 @@ mod tests {
   }
 
   #[test]
-  fn larger_group_keeps_liveness_at_an_earlier_operand_exit() -> Result<()> {
+  fn larger_group_keeps_liveness_at_an_earlier_operand_exit() -> TestResult {
     let lua = Lua::new();
     let bytes = lua
       .load("return function(enabled, primary, fallback) return enabled and primary('arg') or fallback() end")
@@ -861,14 +861,13 @@ mod tests {
       .dump(true);
     let mut chunk = Chunk::decode(&bytes)?;
     let function = &mut chunk.main.children[0];
-    let group = lift_test_group(function)?.context("expected the original short-circuit group")?;
+    let group = lift_test_group(function)?.expect("expected the original short-circuit group");
     assert_eq!(group.instructions.start, 0);
     let join = group.instructions.end;
     let normalized = NormalizedPrototype::from_function(function, 8)?;
     let lift = Lift::new(&normalized, OptimizationLevel::Roundtrip);
-    let Operation::Return(returned) = lift.graph.lift(join).map_err(anyhow::Error::msg)?.operation
-    else {
-      anyhow::bail!("the group should end at its return");
+    let Operation::Return(returned) = lift.graph.lift(join)?.operation else {
+      panic!("the group should end at its return");
     };
     assert_eq!(returned.count, Arity::Fixed(1));
     let argument = returned.first + 1;
@@ -885,14 +884,14 @@ mod tests {
     Ok(())
   }
 
-  fn lift_test_group(function: &crate::func::Function) -> Result<Option<LiftedValueGroup>> {
+  fn lift_test_group(function: &crate::func::Function) -> TestResult<Option<LiftedValueGroup>> {
     let normalized = NormalizedPrototype::from_function(function, 8)?;
     let mut lift = Lift::new(&normalized, OptimizationLevel::Roundtrip);
     lift.blocks = ControlFlowGraph::for_regions(&lift.graph);
     let end = function.code.len();
     let region = AnalyzeValueRegion::new(&lift.graph, lift.blocks.as_ref())
       .analyze(0..end)
-      .context("expected a graph region with a common result")?;
+      .expect("expected a graph region with a common result");
     Ok(
       PlanValueGroup
         .plan(ValueGroupInput {

@@ -18,9 +18,9 @@ lua54 = ["deluac-core/lua54"]
 lua55 = ["deluac-core/lua55"]
 
 [dependencies]
-anyhow.workspace = true
 deluac-core.workspace = true
 encoding_rs.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 # Only the in-tree execution tests need a Lua interpreter.

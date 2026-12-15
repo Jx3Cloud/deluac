@@ -3,7 +3,7 @@ use crate::bytecode::NormalizedPrototype;
 use crate::func::{Chunk, Function, Layout};
 use crate::ir::{AssignmentWindowRecovery, LiftAlternatives, LiftOptions, Node};
 use crate::render::{write_node, RenderSelection, RenderSite};
-use anyhow::Result;
+use crate::{Error, Result, SolveError};
 use std::collections::{BTreeMap, HashSet};
 
 const COMPILATION_BUDGET: usize = 32;
@@ -89,31 +89,35 @@ fn layouts(sites: usize) -> impl Iterator<Item = Vec<usize>> {
 }
 
 /// Search the renderer's layout choices against an executable roundtrip.
-/// Candidate compilations may fail, for example when a block exhausts its locals.
-pub fn solve_roundtrip(
+/// A failure of the initial compilation returns [SolveError::Compiler].
+/// Rejected candidates count against the search budget and are skipped.
+pub fn solve_roundtrip<E>(
   original: &Chunk,
-  compile: impl FnMut(&[u8]) -> Result<Chunk>,
-) -> Result<SolvedSource> {
+  compile: impl FnMut(&[u8]) -> std::result::Result<Chunk, E>,
+) -> std::result::Result<SolvedSource, SolveError<E>> {
   solve_roundtrip_with_encoding(original, EncodingOptions::default(), compile)
 }
 
 /// Search and verify source layouts in the selected file encoding.
-pub fn solve_roundtrip_with_encoding(
+pub fn solve_roundtrip_with_encoding<E>(
   original: &Chunk,
   encoding: EncodingOptions,
-  mut compile: impl FnMut(&[u8]) -> Result<Chunk>,
-) -> Result<SolvedSource> {
+  mut compile: impl FnMut(&[u8]) -> std::result::Result<Chunk, E>,
+) -> std::result::Result<SolvedSource, SolveError<E>> {
   let encoding = LiteralEncoding::new(&original.main, encoding);
   let main = NormalizedPrototype::from_chunk(original)?;
   let root = Node::lift(&main, OptimizationLevel::Roundtrip);
   let initial = render(original.layout, &root, &[], encoding)?;
-  let compiled = compile(&initial.source)?;
-  anyhow::ensure!(
-    original.version() == compiled.version(),
-    "verification compiler produced Lua {}, expected Lua {}",
-    compiled.version(),
-    original.version()
-  );
+  let compiled = compile(&initial.source).map_err(SolveError::Compiler)?;
+  if original.version() != compiled.version() {
+    return Err(
+      Error::VersionMismatch {
+        expected: original.version(),
+        actual: compiled.version(),
+      }
+      .into(),
+    );
+  }
   let result = SolvedSource {
     source: initial.source,
     compiled,
@@ -184,7 +188,7 @@ struct Search<'a, Compile> {
   lifted_sources: HashSet<Vec<u8>>,
 }
 
-impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
+impl<'a, E, Compile: FnMut(&[u8]) -> std::result::Result<Chunk, E>> Search<'a, Compile> {
   fn new(
     original: &'a Chunk,
     root: Node<'a>,
@@ -546,11 +550,12 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
 #[cfg(all(test, feature = "lua51"))]
 mod tests {
   use super::*;
+  use crate::TestResult;
   use deluac_vm::mlua::Lua;
   use std::cell::Cell;
 
   #[test]
-  fn capture_search_uses_close_instructions_and_skips_extended_list_offsets() -> Result<()> {
+  fn capture_search_uses_close_instructions_and_skips_extended_list_offsets() -> TestResult {
     let lua = Lua::new();
     let bytes = lua.load("return {1, 2}").into_function()?.dump(true);
     let mut chunk = Chunk::decode(&bytes)?;
@@ -598,7 +603,7 @@ mod tests {
   }
 
   #[test]
-  fn a_layout_site_selects_the_same_statement_in_an_independent_lift() -> Result<()> {
+  fn a_layout_site_selects_the_same_statement_in_an_independent_lift() -> TestResult {
     let lua = Lua::new();
     // Both prototypes have the same choice of where to bind the
     // receiver. Selecting one site must leave the other untouched.
@@ -665,9 +670,13 @@ mod tests {
   }
 
   #[test]
-  fn a_child_match_under_a_differing_parent_only_guides_the_search() -> Result<()> {
+  fn a_child_match_under_a_differing_parent_only_guides_the_search() -> TestResult {
     let lua = Lua::new();
-    let compile = |source: &[u8]| Chunk::decode(&lua.load(source).into_function()?.dump(true));
+    let compile = |source: &[u8]| -> deluac_vm::Result<Chunk> {
+      Ok(Chunk::decode(
+        &lua.load(source).into_function()?.dump(true),
+      )?)
+    };
     let goal = b"local n=2 return function() return n end";
     let baseline = b"local n=3 return function() return n-1 end";
     let child_only = b"local n=3 return function() return n end";
@@ -720,7 +729,7 @@ mod tests {
   }
 
   #[test]
-  fn rejected_candidates_count_toward_the_shared_compilation_budget() -> Result<()> {
+  fn rejected_candidates_count_toward_the_shared_compilation_budget() -> TestResult {
     let lua = Lua::new();
     let original = Chunk::decode(&lua.load("return 0").into_function()?.dump(true))?;
     let compiled = Chunk::decode(&lua.load("return 1").into_function()?.dump(true))?;
@@ -732,7 +741,7 @@ mod tests {
       LiteralEncoding::new(&original.main, EncodingOptions::default()),
       |_: &[u8]| {
         calls.set(calls.get() + 1);
-        anyhow::bail!("candidate did not compile")
+        Err("candidate did not compile")
       },
       SolvedSource {
         source: b"return 1".to_vec(),

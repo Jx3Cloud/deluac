@@ -21,7 +21,7 @@ use crate::ir::{global_name, logical_terms, Capture, Condition, Expr, Node, Stmt
 use crate::pass::{Analyze, Plan};
 use crate::registers::{range, slot, Registers};
 use crate::source::{lua_literal, prototype, LiteralEncoding, OptimizationLevel};
-use anyhow::{Context, Result};
+use crate::{Error, Result};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write;
@@ -200,7 +200,7 @@ impl Scope {
       Ok(Binding::Cell(cell.clone()))
     } else {
       Ok(Binding::Value(
-        self.regs.get(r).context("invalid IR register")?.clone(),
+        self.regs.get(r).ok_or(Error::InvalidRegister(r))?.clone(),
       ))
     }
   }
@@ -215,7 +215,7 @@ impl Scope {
     let mut names = self
       .regs
       .get(slots.clone())
-      .context("invalid iterator registers")?
+      .ok_or(Error::InvalidIterator(slots.clone()))?
       .to_vec();
     let mut inner = self.clone();
     inner.locals |= range(slots.start, slots.end);
@@ -474,7 +474,7 @@ impl<'selection> Render<'selection> {
       return Ok(format!(
         "_ENV[{}]",
         lua_literal(
-          node.f.constants.get(k).context("unknown global")?,
+          node.f.constants.get(k).ok_or(Error::UnknownGlobal(k))?,
           self.layout,
           self.encoding
         )
@@ -484,7 +484,7 @@ impl<'selection> Render<'selection> {
     Ok(format!(
       "__lua_env(1)[{}]",
       lua_literal(
-        node.f.constants.get(k).context("unknown global")?,
+        node.f.constants.get(k).ok_or(Error::UnknownGlobal(k))?,
         self.layout,
         self.encoding
       )
@@ -493,7 +493,7 @@ impl<'selection> Render<'selection> {
   fn binding(&self, s: &Scope, c: &Capture) -> Result<Binding> {
     match c {
       Capture::Local(i) => s.register(*i),
-      Capture::Up(i) => s.up.get(*i).cloned().context("invalid closure capture"),
+      Capture::Up(i) => s.up.get(*i).cloned().ok_or(Error::InvalidCapture(*i)),
     }
   }
   fn closure(
@@ -594,9 +594,9 @@ impl<'selection> Render<'selection> {
     Ok(match e {
       Reg(r) | RetainedLocal(r) => s.register(*r)?.read(),
       RetainedInitializer(value) => self.expr(value, n, s, id, level)?,
-      Up(i) | TableUpvalue(i) => s.up.get(*i).context("invalid IR upvalue")?.read(),
+      Up(i) | TableUpvalue(i) => s.up.get(*i).ok_or(Error::InvalidUpvalue(*i))?.read(),
       K(k) => {
-        let value = n.f.constants.get(*k).context("invalid constant")?;
+        let value = n.f.constants.get(*k).ok_or(Error::InvalidConstant(*k))?;
         if s.signed_zero_literal && value::is_negative_zero(self.layout, value) {
           "(-0.0)".into()
         } else {
@@ -752,7 +752,7 @@ impl<'selection> Render<'selection> {
   }
 
   fn body(&mut self, n: &Node, s: &Scope, id: &str, level: usize) -> Result<()> {
-    let body = n.body.as_ref().context("missing structured body")?;
+    let body = n.body.as_ref().ok_or(Error::MissingBody)?;
     if n.has_checked_globals {
       // Subsequent undeclared globals are otherwise a syntax error.
       self.line(level, "global *");
@@ -1729,9 +1729,7 @@ impl<'selection> Render<'selection> {
     id: &str,
     level: usize,
   ) -> Result<()> {
-    let (last, prefix) = body
-      .split_last()
-      .context("empty shared continuation setup")?;
+    let (last, prefix) = body.split_last().ok_or(Error::EmptyContinuation)?;
     let scope = self.block_statements(prefix, n, s, id, level, true)?;
     if let Stmt::Locals(slots, nested, _) = last {
       let reads = names::AnalyzeLocalReads.analyze(local_tail);
@@ -2051,7 +2049,7 @@ impl<'selection> Render<'selection> {
               _ => None,
             })
             .collect::<Option<Vec<_>>>()
-            .context("invalid declared global name")?
+            .ok_or(Error::InvalidGlobalDeclaration)?
             .join(", ");
           let values = self.values(rhs, n, s, id, d, true)?.join(", ");
           self.line(d, &format!("global {names} = {values}"));
@@ -2063,7 +2061,7 @@ impl<'selection> Render<'selection> {
             let index = lhs
               .iter()
               .position(|target| target == &Reg(*slot))
-              .context("missing attributed local")?;
+              .ok_or(Error::MissingAttributedLocal(*slot))?;
             names[index].push_str(match attribute {
               crate::ir::LocalAttribute::Const => " <const>",
               crate::ir::LocalAttribute::Close => " <close>",

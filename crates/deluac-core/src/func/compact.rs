@@ -3,7 +3,7 @@ use super::{
   layout::{Counts, LineLayout},
   Function, Reader, Writer,
 };
-use anyhow::{ensure, Context, Result};
+use crate::{Error, Result};
 
 const ABSOLUTE: i8 = i8::MIN;
 // The stock VM estimates a lower bound on the anchor index from the
@@ -20,15 +20,16 @@ impl Reader<'_> {
     let mut n = 0u64;
     loop {
       let byte = self.byte()?;
-      ensure!(
-        n <= (u64::MAX >> 7),
-        "overflowing Lua variable-length integer"
-      );
+      if n > (u64::MAX >> 7) {
+        return Err(Error::VarintOverflow);
+      }
       n = (n << 7) | u64::from(byte & 0x7f);
       if byte & 0x80 == stop {
         return Ok(n);
       }
-      ensure!(n != 0, "noncanonical Lua variable-length integer");
+      if n == 0 {
+        return Err(Error::NoncanonicalVarint);
+      }
     }
   }
 
@@ -38,10 +39,9 @@ impl Reader<'_> {
     if self.version.format().aligned_arrays {
       let offset = self.length - self.data.len();
       let pad = offset.next_multiple_of(width as usize) - offset;
-      ensure!(
-        self.take(pad)?.iter().all(|&b| b == 0),
-        "invalid Lua alignment padding"
-      );
+      if self.take(pad)?.iter().any(|&b| b != 0) {
+        return Err(Error::InvalidPadding);
+      }
     }
     Ok(())
   }
@@ -55,13 +55,14 @@ impl Reader<'_> {
       return Ok((self.list(Self::int)?, Vec::new()));
     }
     let size = usize::try_from(self.int()?)?;
-    ensure!(
-      size == 0 || size == instructions,
-      "inconsistent Lua line info length"
-    );
+    if size != 0 && size != instructions {
+      return Err(Error::LineInfoLength);
+    }
     let deltas = self.take(size)?;
     let count = usize::try_from(self.int()?)?;
-    ensure!(count <= size, "invalid absolute line count");
+    if count > size {
+      return Err(Error::InvalidLineCount);
+    }
     let fixed = self.version.format().lines == LineLayout::DeltasWithFixedAnchors;
     let width = self.layout.int;
     if count != 0 {
@@ -79,21 +80,24 @@ impl Reader<'_> {
     for (pc, &byte) in deltas.iter().enumerate() {
       let delta = byte as i8;
       line = if delta == ABSOLUTE {
-        ensure!(
-          anchors.len() < count && absolute()? == pc as u64,
-          "invalid absolute line position"
-        );
+        if anchors.len() >= count || absolute()? != pc as u64 {
+          return Err(Error::InvalidLinePosition);
+        }
         anchors.push(pc);
         absolute()?
       } else {
         line
           .checked_add_signed(i64::from(delta))
-          .context("invalid line delta")?
+          .ok_or(Error::InvalidLineDelta)?
       };
-      ensure!(line >> (width * 8 - 1) == 0, "invalid source line");
+      if line >> (width * 8 - 1) != 0 {
+        return Err(Error::InvalidSourceLine(line));
+      }
       lines.push(line);
     }
-    ensure!(anchors.len() == count, "missing absolute line markers");
+    if anchors.len() != count {
+      return Err(Error::MissingLineMarkers);
+    }
     Ok((lines, anchors))
   }
 }
@@ -130,10 +134,9 @@ impl Writer {
       }
       return Ok(());
     }
-    ensure!(
-      f.lines.is_empty() || f.lines.len() == f.code.len(),
-      "inconsistent Lua line info length"
-    );
+    if !f.lines.is_empty() && f.lines.len() != f.code.len() {
+      return Err(Error::LineInfoLength);
+    }
     // A compiler can force an anchor even for a small delta when it
     // replaces the previous instruction. Keep those boundaries intact.
     let mut anchors = Vec::new();
@@ -141,10 +144,9 @@ impl Writer {
     let mut last_anchor = 0;
     let mut previous = f.first_line;
     for (pc, &line) in f.lines.iter().enumerate() {
-      ensure!(
-        line >> (8 * self.layout.int - 1) == 0,
-        "invalid source line"
-      );
+      if line >> (8 * self.layout.int - 1) != 0 {
+        return Err(Error::InvalidSourceLine(line));
+      }
       let delta = i128::from(line) - i128::from(previous);
       let absolute = forced.next_if_eq(&pc).is_some()
         || delta.abs() >= 128
@@ -158,7 +160,9 @@ impl Writer {
       });
       previous = line;
     }
-    ensure!(forced.next().is_none(), "invalid absolute line position");
+    if forced.next().is_some() {
+      return Err(Error::InvalidLinePosition);
+    }
     self.int(anchors.len() as u64)?;
     if !anchors.is_empty() {
       self.align(self.layout.int);

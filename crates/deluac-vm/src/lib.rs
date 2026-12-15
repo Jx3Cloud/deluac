@@ -1,13 +1,29 @@
 #![cfg(feature = "lua51")]
 #![doc = include_str!("../README.md")]
 
-use anyhow::{ensure, Context, Result};
 use deluac_core::{Chunk, Layout, LuaVersion, LUA};
 pub use mlua;
 pub use mlua::Lua;
 use mlua::{ChunkMode, Function};
 use std::borrow::Cow;
 use std::sync::OnceLock;
+
+/// The result of preparing, compiling or loading Lua code.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Errors from the bundled Lua VM and its bytecode adapter.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+  #[error("the bundled VM requires Lua 5.1 bytecode")]
+  UnsupportedVersion(LuaVersion),
+  #[error(transparent)]
+  Bytecode(#[from] deluac_core::Error),
+  #[error("decode recompiled chunk")]
+  RecompiledChunk(#[source] deluac_core::Error),
+  #[error(transparent)]
+  Lua(#[from] mlua::Error),
+}
 
 /// Label used in the source verification report.
 pub const BUNDLED_COMPILER: &str = "Lua 5.1.5 (bundled)";
@@ -28,7 +44,7 @@ impl Compiler {
       .set_mode(ChunkMode::Text)
       .into_function()?
       .dump(false);
-    Chunk::decode(&bytes).context("decode recompiled chunk")
+    Chunk::decode(&bytes).map_err(Error::RecompiledChunk)
   }
 }
 
@@ -56,13 +72,13 @@ fn native_bytecode<'a>(
   bytes: &'a [u8],
   options: PrepareOptions,
 ) -> Result<Cow<'a, [u8]>> {
-  ensure!(
-    LuaVersion::detect(bytes)? == LuaVersion::Lua51,
-    "the bundled VM requires Lua 5.1 bytecode"
-  );
+  let version = LuaVersion::detect(bytes)?;
+  if version != LuaVersion::Lua51 {
+    return Err(Error::UnsupportedVersion(version));
+  }
   let target = vm_layout(lua)?;
   if !options.repair_upvalue_names {
-    return Chunk::convert_layout(bytes, target);
+    return Ok(Chunk::convert_layout(bytes, target)?);
   }
   let mut chunk = Chunk::decode(bytes)?;
   if chunk.repair_lua51_upvalue_names() == 0 && chunk.layout == target {

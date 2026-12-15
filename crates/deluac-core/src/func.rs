@@ -1,4 +1,4 @@
-use anyhow::{bail, ensure, Context, Result};
+use crate::{Error, Result};
 use std::borrow::Cow;
 
 pub mod boolean;
@@ -157,7 +157,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
   fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-    let (head, tail) = self.data.split_at_checked(n).context("truncated chunk")?;
+    let (head, tail) = self.data.split_at_checked(n).ok_or(Error::TruncatedChunk)?;
     self.data = tail;
     Ok(head)
   }
@@ -186,7 +186,9 @@ impl<'a> Reader<'a> {
     } else {
       self.unsigned(width)?
     };
-    ensure!(n >> (width * 8 - 1) == 0, "negative Lua int in chunk");
+    if n >> (width * 8 - 1) != 0 {
+      return Err(Error::NegativeInt);
+    }
     Ok(n)
   }
 
@@ -198,7 +200,9 @@ impl<'a> Reader<'a> {
       StringLayout::Compact => match self.byte()? {
         0xff => {
           let size = self.unsigned(self.layout.size_t)?;
-          ensure!(size >= 0xff, "invalid extended Lua string length");
+          if size < 0xff {
+            return Err(Error::InvalidStringLength);
+          }
           size
         }
         n => u64::from(n),
@@ -212,7 +216,7 @@ impl<'a> Reader<'a> {
             self
               .strings
               .get(index - 1)
-              .context("invalid Lua string reference")?
+              .ok_or(Error::InvalidStringReference(index))?
               .to_vec(),
           );
         }
@@ -226,7 +230,9 @@ impl<'a> Reader<'a> {
       return Ok(bytes);
     }
     let data = self.take(size.try_into()?)?;
-    ensure!(data.last() == Some(&0), "unterminated Lua string");
+    if data.last() != Some(&0) {
+      return Err(Error::UnterminatedString);
+    }
     if format == StringLayout::Shared {
       self.strings.push(data);
     }
@@ -239,7 +245,9 @@ impl<'a> Reader<'a> {
   }
 
   fn items<T>(&mut self, n: u64, mut read: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
-    ensure!(n <= self.data.len() as u64, "invalid Lua vector count {n}");
+    if n > self.data.len() as u64 {
+      return Err(Error::InvalidVectorCount(n));
+    }
     // Grow with the elements actually decoded.
     let mut values = Vec::new();
     for _ in 0..n {
@@ -253,7 +261,7 @@ impl<'a> Reader<'a> {
       let binding = match r.byte()? {
         0 => UpvalueBinding::Outer(r.byte()?),
         1 => UpvalueBinding::Stack(r.byte()?),
-        _ => bail!("invalid upvalue binding"),
+        flag => return Err(Error::InvalidUpvalueBinding(flag)),
       };
       if r.version.format().upvalue_kinds {
         kinds.push(r.byte()?);
@@ -263,7 +271,9 @@ impl<'a> Reader<'a> {
   }
 
   fn function(&mut self, depth: usize) -> Result<Function> {
-    ensure!(depth < 200, "excessive Lua prototype nesting");
+    if depth >= 200 {
+      return Err(Error::ExcessiveNesting);
+    }
     let format = self.version.format();
     let mut source = if format.source == SourcePosition::Debug {
       Vec::new()
@@ -291,7 +301,10 @@ impl<'a> Reader<'a> {
       source = self.string()?;
     }
     if let Some(bindings) = &bindings {
-      signature[0] = bindings.len().try_into().context("too many upvalues")?;
+      signature[0] = bindings
+        .len()
+        .try_into()
+        .map_err(|_| Error::TooManyUpvalues(bindings.len()))?;
     }
     let (lines, line_anchors) = self.lines(first_line, code.len())?;
     let locals = self.list(|r| Ok((r.string()?, r.int()?, r.int()?)))?;
@@ -369,18 +382,16 @@ impl Chunk {
       .main_upvalue_count
       .then(|| reader.byte())
       .transpose()?;
-    let main = reader
-      .function(0)
-      .with_context(|| format!("decoding Lua at byte {}", reader.length - reader.data.len()))?;
-    ensure!(
-      reader.data.is_empty(),
-      "{} trailing bytes in Lua chunk",
-      reader.data.len()
-    );
-    ensure!(
-      main_upvalues.is_none_or(|n| n == main.signature[0]),
-      "inconsistent main upvalue count"
-    );
+    let main = reader.function(0).map_err(|source| Error::Decode {
+      offset: reader.length - reader.data.len(),
+      source: Box::new(source),
+    })?;
+    if !reader.data.is_empty() {
+      return Err(Error::TrailingBytes(reader.data.len()));
+    }
+    if main_upvalues.is_some_and(|n| n != main.signature[0]) {
+      return Err(Error::MainUpvalueCount);
+    }
     Ok(Self {
       layout: reader.layout,
       main,
@@ -391,12 +402,12 @@ impl Chunk {
   /// sizes from Rust types. Different arithmetic models need a matching VM.
   pub fn encode(&self, target: Layout) -> Result<Vec<u8>> {
     let mut writer = Writer::with_header(target, self.version())?;
-    ensure!(
-      self.layout.same_number_model(target),
-      "Lua number model differs: chunk {:?}, VM {:?}",
-      self.layout,
-      target
-    );
+    if !self.layout.same_number_model(target) {
+      return Err(Error::NumberModelMismatch {
+        chunk: self.layout,
+        target,
+      });
+    }
     if self.version().format().main_upvalue_count {
       writer.data.push(self.main.signature[0]);
     }
@@ -413,10 +424,9 @@ struct Writer {
 }
 impl Writer {
   fn unsigned(&mut self, width: u8, n: u64) -> Result<()> {
-    ensure!(
-      width == 8 || n < (1u64 << (8 * width)),
-      "{n} exceeds target width {width}"
-    );
+    if width != 8 && n >= (1u64 << (8 * width)) {
+      return Err(Error::UnsignedOverflow { value: n, width });
+    }
     let width = width as usize;
     if self.layout.little_endian {
       self.data.extend_from_slice(&n.to_le_bytes()[..width]);
@@ -428,10 +438,9 @@ impl Writer {
 
   fn int(&mut self, n: u64) -> Result<()> {
     let width = self.layout.int;
-    ensure!(
-      n >> (8 * width - 1) == 0,
-      "{n} exceeds target signed int width {width}"
-    );
+    if n >> (8 * width - 1) != 0 {
+      return Err(Error::SignedOverflow { value: n, width });
+    }
     if self.version.format().counts != Counts::Fixed {
       self.varint(n);
       Ok(())
@@ -441,10 +450,9 @@ impl Writer {
   }
 
   fn string(&mut self, bytes: &[u8]) -> Result<()> {
-    ensure!(
-      bytes.is_empty() || bytes.last() == Some(&0),
-      "unterminated Lua string"
-    );
+    if !bytes.is_empty() && bytes.last() != Some(&0) {
+      return Err(Error::UnterminatedString);
+    }
     let format = self.version.format().strings;
     let size = bytes.len() as u64;
     match format {
@@ -482,20 +490,15 @@ impl Writer {
   }
 
   fn bindings(&mut self, f: &Function) -> Result<()> {
-    let bindings = f
-      .bindings
-      .as_deref()
-      .context("missing prototype bindings")?;
-    ensure!(
-      bindings.len() == usize::from(f.signature[0]),
-      "inconsistent upvalue count"
-    );
+    let bindings = f.bindings.as_deref().ok_or(Error::MissingBindings)?;
+    if bindings.len() != usize::from(f.signature[0]) {
+      return Err(Error::UpvalueCount);
+    }
     self.int(bindings.len() as u64)?;
     let has_kinds = self.version.format().upvalue_kinds;
-    ensure!(
-      f.upvalue_kinds.len() == if has_kinds { bindings.len() } else { 0 },
-      "inconsistent upvalue kind count"
-    );
+    if f.upvalue_kinds.len() != if has_kinds { bindings.len() } else { 0 } {
+      return Err(Error::UpvalueKindCount);
+    }
     for (i, binding) in bindings.iter().enumerate() {
       self.data.extend(match *binding {
         UpvalueBinding::Outer(index) => [0, index],
@@ -509,12 +512,15 @@ impl Writer {
   }
 
   fn function(&mut self, f: &Function) -> Result<()> {
-    ensure!(f.version() == self.version, "mixed Lua prototype versions");
-    ensure!(
-      f.bindings.is_some() == self.version.has_bindings(),
-      "inconsistent prototype bindings for Lua {}",
-      self.version
-    );
+    if f.version() != self.version {
+      return Err(Error::MixedVersions {
+        parent: self.version,
+        child: f.version(),
+      });
+    }
+    if f.bindings.is_some() != self.version.has_bindings() {
+      return Err(Error::InconsistentBindings(self.version));
+    }
     let format = self.version.format();
     if format.source == SourcePosition::Start {
       self.string(&f.source)?;
@@ -578,7 +584,9 @@ mod tests {
     assert_eq!(chunk.encode(chunk.layout)?, bytes);
     let mut text = Vec::new();
     listing(&chunk, None, &mut text)?;
-    assert!(String::from_utf8(text)?.contains("-9223372036854775808"));
+    assert!(String::from_utf8(text)
+      .unwrap()
+      .contains("-9223372036854775808"));
     for end in 0..bytes.len() {
       assert!(Chunk::decode(&bytes[..end]).is_err());
     }

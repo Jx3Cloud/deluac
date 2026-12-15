@@ -12,8 +12,8 @@ mod opcode;
 mod prototype;
 
 pub use block::{
-  Arity, BlockInstruction, Capture, ClosureBindings, Comparison, Exit, ListBatch, Operation,
-  RegisterCopy, RegisterValue, Store, Test, TestSet, Unary, Values,
+  Arity, BlockError, BlockInstruction, Capture, ClosureBindings, Comparison, Exit, ListBatch,
+  Operation, RegisterCopy, RegisterValue, Store, Test, TestSet, Unary, Values,
 };
 pub use layout::{LoopLayout, TableLayout};
 pub(crate) use opcode::wire_instructions;

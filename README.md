@@ -39,6 +39,8 @@ For repeated Lua 5.1 loads, [`deluac_vm::prepare`](crates/deluac-vm/README.md#pr
 - Import `Chunk`, `Function`, `Layout`, `LuaVersion` and other bytecode types from `deluac_core`. The `func` and `listing` modules live there too.
 - Replace `deluac::source` and `deluac::exports` with `deluac_decompiler::source` and `deluac_decompiler::exports`. Use `chunk.globals()?` for static reads and writes. Use `exports::published_names` for the higher-level analysis of records copied into the global table.
 - Replace `deluac::vm` with `deluac_vm`. It re-exports the matching `mlua` types. Only load bytecode you trust.
+- Each library exports its own `Error` and `Result<T>`. Match the variants to handle specific failures. The decompiler and VM convert core errors to `Error::Bytecode` through `?`. Only the CLI depends on `anyhow`.
+- `source::solve_roundtrip` returns `Result<SolvedSource, SolveError<E>>`. Match `SolveError::Compiler(e)` to handle an initial compiler failure or `SolveError::Decompile(e)` to inspect a reconstruction failure.
 - `source::reconstruct` and `source::reconstruct_with_optimization` now emit unverified source for every dialect. To retain Lua 5.1 verification, pass a compiler to `source::reconstruct_with_compiler`. The CLI still selects the bundled verifier automatically.
 
 ```rust
@@ -46,7 +48,7 @@ use deluac_core::Chunk;
 use deluac_decompiler::source::{reconstruct_with_compiler, OptimizationLevel};
 use deluac_vm::{Compiler, BUNDLED_COMPILER};
 
-fn recover_lua51(input: &[u8]) -> anyhow::Result<Vec<u8>> {
+fn recover_lua51(input: &[u8]) -> deluac_decompiler::Result<Vec<u8>> {
     let original = Chunk::decode(input)?;
     let compiler = Compiler::default();
     let mut output = Vec::new();

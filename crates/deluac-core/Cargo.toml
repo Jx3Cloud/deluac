@@ -18,4 +18,4 @@ lua54 = []
 lua55 = []
 
 [dependencies]
-anyhow.workspace = true
+thiserror.workspace = true

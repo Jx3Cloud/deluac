@@ -1,14 +1,15 @@
 use super::{
-  fields, Arity, Capture, Exit, InstructionGraph, NormalizedPrototype, Op, Operation, Values,
+  fields, Arity, BlockError, Capture, Exit, InstructionGraph, NormalizedPrototype, Op, Operation,
+  Values,
 };
 use crate::func::{Chunk, LuaVersion};
-use anyhow::Result;
+use crate::TestResult;
 use deluac_vm::mlua::Lua;
 
-fn compile(source: &[u8]) -> Result<Chunk> {
+fn compile(source: &[u8]) -> TestResult<Chunk> {
   let lua = Lua::new();
   let bytes = lua.load(source).into_function()?.dump(true);
-  Chunk::decode(&bytes)
+  Ok(Chunk::decode(&bytes)?)
 }
 
 fn check_graph(function: &NormalizedPrototype<'_>) {
@@ -47,7 +48,7 @@ fn check_graph(function: &NormalizedPrototype<'_>) {
 }
 
 #[test]
-fn builds_instruction_graphs_for_the_runtime_and_roundtrip_fixtures() -> Result<()> {
+fn builds_instruction_graphs_for_the_runtime_and_roundtrip_fixtures() -> TestResult {
   check_graph(&NormalizedPrototype::from_chunk(&compile(
     include_bytes!("../source_runtime.lua"),
   )?)?);
@@ -71,7 +72,7 @@ fn builds_instruction_graphs_for_the_runtime_and_roundtrip_fixtures() -> Result<
 }
 
 #[test]
-fn payload_words_belong_to_their_instruction() -> Result<()> {
+fn payload_words_belong_to_their_instruction() -> TestResult {
   let chunk = compile(b"local value = 1; return function() return value end")?;
   let main = NormalizedPrototype::from_chunk(&chunk)?;
   let graph = InstructionGraph::for_code(&main.code);
@@ -127,7 +128,7 @@ fn payload_words_belong_to_their_instruction() -> Result<()> {
 }
 
 #[test]
-fn rejects_a_missing_closure_prototype_during_source_fallback() -> Result<()> {
+fn rejects_a_missing_closure_prototype_during_source_fallback() -> TestResult {
   let mut chunk = compile(b"return function() end")?;
   let closure = chunk
     .main
@@ -137,12 +138,18 @@ fn rejects_a_missing_closure_prototype_during_source_fallback() -> Result<()> {
     .unwrap();
   *closure |= 1 << 14;
   let error = crate::source::reconstruct(&chunk, &mut Vec::new()).unwrap_err();
-  assert!(format!("{error:#}").contains("unknown child prototype"));
+  assert!(matches!(
+    error,
+    crate::Error::Block {
+      source: BlockError::InvalidClosure,
+      ..
+    }
+  ));
   Ok(())
 }
 
 #[test]
-fn records_conditional_writes_and_open_call_windows() -> Result<()> {
+fn records_conditional_writes_and_open_call_windows() -> TestResult {
   let chunk = compile(
     b"return function(value) return value or 1 end, function(read, emit) return emit(read()) end",
   )?;
@@ -205,7 +212,7 @@ fn records_conditional_writes_and_open_call_windows() -> Result<()> {
 }
 
 #[test]
-fn close_accepts_an_empty_suffix_but_cannot_start_past_the_frame() -> Result<()> {
+fn close_accepts_an_empty_suffix_but_cannot_start_past_the_frame() -> TestResult {
   let chunk = compile(b"return")?;
   let mut main = NormalizedPrototype::from_chunk(&chunk)?;
   let stack = usize::from(main.signature.stack);
@@ -229,7 +236,7 @@ fn close_accepts_an_empty_suffix_but_cannot_start_past_the_frame() -> Result<()>
 
 #[cfg(feature = "lua54")]
 #[test]
-fn an_escaping_loop_capture_only_pins_the_owning_function() -> Result<()> {
+fn an_escaping_loop_capture_only_pins_the_owning_function() -> TestResult {
   use super::relocate::patch_jump;
   use super::Word;
   use crate::dialect::{CompilerProfile, SourceDialect};
@@ -274,7 +281,7 @@ fn an_escaping_loop_capture_only_pins_the_owning_function() -> Result<()> {
 }
 
 #[test]
-fn generic_iterator_writes_results_on_both_edges() -> Result<()> {
+fn generic_iterator_writes_results_on_both_edges() -> TestResult {
   let chunk = compile(b"for key, value in Iterator() do Save(key, value) end")?;
   let main = NormalizedPrototype::from_chunk(&chunk)?;
   let graph = InstructionGraph::for_code(&main.code);
@@ -303,7 +310,7 @@ fn generic_iterator_writes_results_on_both_edges() -> Result<()> {
 }
 
 #[test]
-fn structured_and_fallback_sources_execute_the_same_block_operations() -> Result<()> {
+fn structured_and_fallback_sources_execute_the_same_block_operations() -> TestResult {
   use crate::ir::Node;
   use crate::source::OptimizationLevel;
 
@@ -373,7 +380,7 @@ fn structured_and_fallback_sources_execute_the_same_block_operations() -> Result
 
 #[cfg(feature = "lua53")]
 #[test]
-fn normalization_keeps_the_original_pc_space_and_capture_descriptors() -> Result<()> {
+fn normalization_keeps_the_original_pc_space_and_capture_descriptors() -> TestResult {
   use crate::func::{Constant, Function, Layout, UpvalueBinding};
   // Lua 5.3: local n = ...; local function f() return print(n) end; return f
   let mut main = Function {
@@ -463,7 +470,7 @@ fn normalization_keeps_the_original_pc_space_and_capture_descriptors() -> Result
 }
 
 #[test]
-fn vararg_declaration_and_implicit_argument_slots_are_independent() -> Result<()> {
+fn vararg_declaration_and_implicit_argument_slots_are_independent() -> TestResult {
   let mut chunk = compile(b"return ...")?;
   for (version, flag, reserved, initialized) in [
     (LuaVersion::Lua51, 2, 0, 0),
@@ -491,7 +498,7 @@ fn vararg_declaration_and_implicit_argument_slots_are_independent() -> Result<()
 }
 
 #[test]
-fn data_words_are_decoded_in_their_producers_context() -> Result<()> {
+fn data_words_are_decoded_in_their_producers_context() -> TestResult {
   use super::{decode_words, Argument};
   let mut f = compile(b"return")?.main;
   f.code = vec![34, u32::MAX, 30];
@@ -530,7 +537,7 @@ fn data_words_are_decoded_in_their_producers_context() -> Result<()> {
 }
 
 #[test]
-fn lua51_accepts_goto_and_environment_as_ordinary_names() -> Result<()> {
+fn lua51_accepts_goto_and_environment_as_ordinary_names() -> TestResult {
   use crate::source::{render_source, OptimizationLevel};
   let original = compile(b"goto = 1; _ENV = 2; return goto, _ENV")?;
   let mut text = Vec::new();
@@ -545,7 +552,7 @@ fn lua51_accepts_goto_and_environment_as_ordinary_names() -> Result<()> {
 }
 
 #[test]
-fn mixed_prototype_versions_fail_before_lifting() -> Result<()> {
+fn mixed_prototype_versions_fail_before_lifting() -> TestResult {
   let mut chunk = compile(b"return function() return 42 end")?;
   chunk.main.children[0].version = LuaVersion::Lua53;
   assert!(chunk.encode(chunk.layout).is_err());

@@ -4,10 +4,10 @@ use crate::func::Chunk;
 use crate::ir::{Node, Stmt};
 use crate::source::OptimizationLevel;
 use crate::structure::ControlFlowGraph;
-use anyhow::Result;
+use crate::TestResult;
 use deluac_vm::mlua::Lua;
 
-fn final_test(body: &str) -> Result<Condition> {
+fn final_test(body: &str) -> TestResult<Condition> {
   let bytes = Lua::new()
     .load(format!("local t, emit = ...\n{body}"))
     .into_function()?
@@ -33,7 +33,7 @@ fn field() -> Expr {
 }
 
 #[test]
-fn a_test_cannot_claim_a_bypassed_live_or_captured_write() -> Result<()> {
+fn a_test_cannot_claim_a_bypassed_live_or_captured_write() -> TestResult {
   let bypass = final_test("local v; if emit then v = t.ready end; if v then emit(t) end")?;
   assert!(bypass.setup().unwrap().is_empty());
   assert_eq!(bypass.prepared_inputs(), Registers::EMPTY);
@@ -50,7 +50,7 @@ fn a_test_cannot_claim_a_bypassed_live_or_captured_write() -> Result<()> {
 }
 
 #[test]
-fn identical_expressions_keep_independent_allocation_evidence() -> Result<()> {
+fn identical_expressions_keep_independent_allocation_evidence() -> TestResult {
   let inner = final_test("local v = t; if t.ready then emit(v) end")?;
   let outer = final_test("if t.ready then emit(t) end")?;
   assert_eq!(inner.prepared_inputs(), slot(3));
@@ -79,7 +79,7 @@ fn identical_expressions_keep_independent_allocation_evidence() -> Result<()> {
 }
 
 #[test]
-fn later_terms_supply_the_frame_for_a_comparison_of_locals() -> Result<()> {
+fn later_terms_supply_the_frame_for_a_comparison_of_locals() -> TestResult {
   let bytes = Lua::new()
     .load("return function(t, k, emit) if k == 3 and t.ready and t.other then emit(t) end end")
     .into_function()?
@@ -88,7 +88,7 @@ fn later_terms_supply_the_frame_for_a_comparison_of_locals() -> Result<()> {
   let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
   let node = Node::lift(&main.children[0], OptimizationLevel::Roundtrip);
   let Some([Stmt::If(condition, ..)]) = node.body.as_deref() else {
-    anyhow::bail!("expected a single compound condition");
+    panic!("expected a single compound condition");
   };
   assert_eq!(condition.prepared_inputs(), Registers::EMPTY);
   assert_eq!(condition.temporary_base(), Some(3));
@@ -102,7 +102,7 @@ fn later_terms_supply_the_frame_for_a_comparison_of_locals() -> Result<()> {
 }
 
 #[test]
-fn while_and_until_keep_their_own_test_operands() -> Result<()> {
+fn while_and_until_keep_their_own_test_operands() -> TestResult {
   let bytes = Lua::new()
     .load(
       r#"
@@ -122,7 +122,7 @@ fn while_and_until_keep_their_own_test_operands() -> Result<()> {
   let node = Node::lift(&main.children[0], OptimizationLevel::Roundtrip);
   let Some([Stmt::While(setup, header, ..), Stmt::Repeat(_, latch, ..)]) = node.body.as_deref()
   else {
-    anyhow::bail!("expected separate pre-test and post-test loops");
+    panic!("expected separate pre-test and post-test loops");
   };
   assert!(setup.is_empty());
   assert_eq!(header.temporary_base(), Some(3));
@@ -135,7 +135,7 @@ fn while_and_until_keep_their_own_test_operands() -> Result<()> {
 }
 
 #[test]
-fn constant_index_controls_whether_a_comparison_needs_a_register() -> Result<()> {
+fn constant_index_controls_whether_a_comparison_needs_a_register() -> TestResult {
   let test = final_test("if t.ready then emit(t) end")?;
   for (index, base) in [(255, None), (256, Some(2))] {
     let test = test

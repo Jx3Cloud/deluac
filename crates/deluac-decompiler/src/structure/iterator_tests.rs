@@ -2,7 +2,7 @@ use super::iterators::recover;
 use super::tests::{blocks, compile};
 use super::IteratorKind;
 use crate::source::{reconstruct_with_optimization, OptimizationLevel};
-use anyhow::{Context, Result};
+use crate::TestResult;
 use deluac_vm::mlua::{Function, Lua};
 
 const NUMERIC_LOOP: &[u8] = br#"
@@ -32,7 +32,7 @@ const GENERIC_LOOP: &[u8] = br#"
 "#;
 
 #[test]
-fn iterator_pass_recovers_both_latch_layouts_without_lifting_the_body() -> Result<()> {
+fn iterator_pass_recovers_both_latch_layouts_without_lifting_the_body() -> TestResult {
   for (source, expected_kind, latch_width) in [
     (NUMERIC_LOOP, IteratorKind::Numeric, 1),
     (GENERIC_LOOP, IteratorKind::Generic { count: 3 }, 2),
@@ -45,15 +45,15 @@ fn iterator_pass_recovers_both_latch_layouts_without_lifting_the_body() -> Resul
     assert_eq!(plan.kind, expected_kind);
     assert_eq!(plan.body.start, plan.entry + 1);
     assert_eq!(plan.continuation, plan.body.end + latch_width);
-    let latch = graph.block_at(plan.body.end).context("missing latch")?;
-    let entry = graph.block_at(plan.body.start).context("missing body")? - 1;
+    let latch = graph.block_at(plan.body.end).expect("missing latch");
+    let entry = graph.block_at(plan.body.start).expect("missing body") - 1;
     assert_eq!(graph.blocks[entry].successors, [Some(latch), None]);
   }
   Ok(())
 }
 
 #[test]
-fn iterator_pass_accepts_empty_bodies_and_rejects_bypassing_initialization() -> Result<()> {
+fn iterator_pass_accepts_empty_bodies_and_rejects_bypassing_initialization() -> TestResult {
   for source in [
     b"for i = 1, 2 do end".as_slice(),
     b"for i, v in Iterator() do end".as_slice(),
@@ -62,18 +62,14 @@ fn iterator_pass_accepts_empty_bodies_and_rejects_bypassing_initialization() -> 
     let graph = blocks(&chunk)?;
     assert!(recover(&graph)
       .next()
-      .context("missing empty iterator")?
+      .expect("missing empty iterator")
       .body
       .is_empty());
   }
   for source in [NUMERIC_LOOP, GENERIC_LOOP] {
     let mut chunk = compile(source)?;
     let graph = blocks(&chunk)?;
-    let body = recover(&graph)
-      .next()
-      .context("missing iterator")?
-      .body
-      .start as u32;
+    let body = recover(&graph).next().expect("missing iterator").body.start as u32;
     // This edge enters the body without the latch producing its bindings.
     chunk
       .main
@@ -85,7 +81,7 @@ fn iterator_pass_accepts_empty_bodies_and_rejects_bypassing_initialization() -> 
 }
 
 #[test]
-fn a_forwarded_break_keeps_the_iterators_lexical_exit() -> Result<()> {
+fn a_forwarded_break_keeps_the_iterators_lexical_exit() -> TestResult {
   let chunk = compile(
     br#"
     while Ready() do
@@ -99,12 +95,12 @@ fn a_forwarded_break_keeps_the_iterators_lexical_exit() -> Result<()> {
   let graph = blocks(&chunk)?;
   let plan = recover(&graph)
     .next()
-    .context("missing iterator with a forwarded break")?;
+    .expect("missing iterator with a forwarded break");
   let exit = graph
     .block_at(plan.continuation)
-    .context("missing iterator exit")?;
+    .expect("missing iterator exit");
   let [Some(target), None] = graph.blocks[exit].successors else {
-    anyhow::bail!("expected a jump back to the while header");
+    panic!("expected a jump back to the while header");
   };
   assert_ne!(exit, target);
   assert!(graph.blocks.iter().any(|block| {
@@ -114,7 +110,7 @@ fn a_forwarded_break_keeps_the_iterators_lexical_exit() -> Result<()> {
 }
 
 #[test]
-fn iterator_source_preserves_control_calls_breaks_and_captured_bindings() -> Result<()> {
+fn iterator_source_preserves_control_calls_breaks_and_captured_bindings() -> TestResult {
   let lua = Lua::new();
   let exercise: Function = lua
     .load(

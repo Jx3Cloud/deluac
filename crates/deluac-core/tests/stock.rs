@@ -1,5 +1,4 @@
-use anyhow::{ensure, Context, Result};
-use deluac_core::{Chunk, Layout, LuaVersion};
+use deluac_core::{Chunk, Layout, LuaVersion, Result};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -45,10 +44,11 @@ fn stock_chunks_preserve_bytecode_and_global_names() -> Result<()> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .with_context(|| format!("start {command}"))?;
-      process.stdin.take().unwrap().write_all(source.as_bytes())?;
+        .unwrap_or_else(|error| panic!("start {command}: {error}"));
+      let written = process.stdin.take().unwrap().write_all(source.as_bytes());
       let output = process.wait_with_output()?;
-      ensure!(output.status.success(), "{command} failed");
+      written?;
+      assert!(output.status.success(), "{command} failed");
       let chunk = Chunk::decode(&output.stdout)?;
       assert_eq!(chunk.version(), version);
       assert_eq!(chunk.encode(chunk.layout)?, output.stdout, "{command}");

@@ -185,12 +185,12 @@ mod tests {
   use crate::pass::Transform;
   use crate::source::OptimizationLevel;
   use crate::structure::{AnalyzeLoopRegions, ControlFlowGraph};
-  use anyhow::{Context, Result};
+  use crate::TestResult;
   use deluac_vm::mlua::Lua;
   use std::rc::Rc;
 
   #[test]
-  fn nested_list_batches_preserve_the_outer_record_count() -> Result<()> {
+  fn nested_list_batches_preserve_the_outer_record_count() -> TestResult {
     let numbers = (0..263)
       .map(|n| n.to_string())
       .collect::<Vec<_>>()
@@ -214,7 +214,7 @@ mod tests {
   }
 
   #[test]
-  fn bounded_lowering_can_resume_inside_a_linear_run() -> Result<()> {
+  fn bounded_lowering_can_resume_inside_a_linear_run() -> TestResult {
     let bytes = Lua::new()
       .load("local a, b, c = 1, 2, 3; return a + b + c")
       .into_function()?
@@ -230,9 +230,9 @@ mod tests {
         depth: 0,
         loop_exit: None,
       })
-      .context("missing first assignment")?;
+      .expect("missing first assignment");
     assert_eq!(first.continuation, 1);
-    let schedule = Rc::clone(lift.lowering.get().context("missing function schedule")?);
+    let schedule = Rc::clone(lift.lowering.get().expect("missing function schedule"));
     assert!(matches!(
       schedule.group_at(1),
       Some((Group::Linear(_), 1, false))
@@ -245,10 +245,10 @@ mod tests {
         depth: 1,
         loop_exit: None,
       })
-      .context("missing bounded assignments")?;
+      .expect("missing bounded assignments");
     assert_eq!(nested.continuation, 3);
     let [Stmt::Set(b, _), Stmt::Set(c, _)] = nested.statements.as_slice() else {
-      anyhow::bail!("expected the two assignments inside the requested range");
+      panic!("expected the two assignments inside the requested range");
     };
     assert!(matches!(b.as_slice(), [Expr::Reg(1)]));
     assert!(matches!(c.as_slice(), [Expr::Reg(2)]));
@@ -257,7 +257,7 @@ mod tests {
   }
 
   #[test]
-  fn schedule_reserves_for_preparation_for_the_loop_pass() -> Result<()> {
+  fn schedule_reserves_for_preparation_for_the_loop_pass() -> TestResult {
     let bytes = Lua::new()
       .load("local sum = 0; for i = 1, 3 do sum = sum + i end; return sum")
       .into_function()?
@@ -265,7 +265,7 @@ mod tests {
     let chunk = Chunk::decode(&bytes)?;
     let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
     let mut lift = Lift::new(&main, OptimizationLevel::Roundtrip);
-    let cfg = ControlFlowGraph::build(&lift.graph).context("missing block graph")?;
+    let cfg = ControlFlowGraph::build(&lift.graph).expect("missing block graph");
     lift.loop_regions = AnalyzeLoopRegions.analyze(&cfg);
     let schedule = AnalyzeLoweringSchedule.analyze(&lift);
     let prepare = lift
@@ -278,16 +278,15 @@ mod tests {
         )
         .then_some(pc)
       })
-      .context("missing for preparation")?;
-    let (Group::Transfer(entry), 0, true) =
-      schedule.group_at(prepare).context("missing loop entry")?
+      .expect("missing for preparation");
+    let (Group::Transfer(entry), 0, true) = schedule.group_at(prepare).expect("missing loop entry")
     else {
-      anyhow::bail!("the loop pass should claim the control boundary");
+      panic!("the loop pass should claim the control boundary");
     };
     assert!(!entry.structured_operands);
-    let (Group::Linear(setup), 0, false) = schedule.group_at(0).context("missing setup block")?
+    let (Group::Linear(setup), 0, false) = schedule.group_at(0).expect("missing setup block")
     else {
-      anyhow::bail!("the setup should have its own linear block");
+      panic!("the setup should have its own linear block");
     };
     assert!(setup.len() > 1);
     assert_eq!(setup.last().unwrap().instruction.end, prepare);
@@ -295,7 +294,7 @@ mod tests {
   }
 
   #[test]
-  fn schedule_does_not_enqueue_a_setlist_payload_as_a_transfer() -> Result<()> {
+  fn schedule_does_not_enqueue_a_setlist_payload_as_a_transfer() -> TestResult {
     let bytes = Lua::new().load("return {1, 2}").into_function()?.dump(true);
     let mut chunk = Chunk::decode(&bytes)?;
     let list = chunk
@@ -303,15 +302,15 @@ mod tests {
       .code
       .iter()
       .position(|word| word & 63 == 34)
-      .context("missing list write")?;
+      .expect("missing list write");
     chunk.main.code[list] &= !(511 << 14);
     chunk.main.code.insert(list + 1, 22);
     let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
     let lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let schedule = AnalyzeLoweringSchedule.analyze(&lift);
-    let (Group::Linear(run), offset, _) = schedule.group_at(list).context("missing list write")?
+    let (Group::Linear(run), offset, _) = schedule.group_at(list).expect("missing list write")
     else {
-      anyhow::bail!("the list write should stay in a linear block");
+      panic!("the list write should stay in a linear block");
     };
     assert_eq!(run[offset].instruction.end, list + 2);
     assert!(schedule.group_at(list + 1).is_none());

@@ -2,7 +2,7 @@
 use super::relocate::patch_jump;
 use super::{fields, jump_target, Exit, InstructionGraph, NormalizedCode, Op, Operation, Word};
 use crate::registers::Registers;
-use anyhow::{Context, Result};
+use crate::{Error, Result};
 
 // For upvalue[key()], the call leaves its result in the target register.
 // Lua then reads the table into a higher register just before indexing it.
@@ -141,7 +141,7 @@ pub(super) fn fold_temporary_slots(
     if matches!(word.op, Op::Jmp | Op::ForLoop | Op::ForPrep) {
       let target = jump_target(code, pc)
         .and_then(|pc| offsets.get(pc))
-        .context("invalid jump")?;
+        .ok_or(Error::InvalidJumpOffset { pc })?;
       patch_jump(&mut code.words, at, *target)?;
     }
   }

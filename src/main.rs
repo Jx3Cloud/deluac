@@ -6,7 +6,7 @@ use anyhow::{ensure, Context, Result};
 use clap::Parser;
 use deluac_core::{listing::listing, Chunk, LuaVersion};
 use deluac_decompiler::source::{
-  reconstruct_with_compiler_and_encoding, solve_roundtrip_with_encoding, write_verified_source,
+  reconstruct_with_compiler_and_encoding, write_unverified_source, write_verified_source,
   EncodingOptions, OptimizationLevel, OutputEncoding, StringEncoding,
 };
 use std::io::{self, BufWriter, Write};
@@ -88,10 +88,9 @@ fn decode_input(bytes: &[u8]) -> Result<Chunk> {
   let version = LuaVersion::detect(bytes)?;
   ensure!(
     compiler::enabled_versions().any(|v| v == version),
-    "Lua {version} support is disabled in this build. Rebuild with --features lua{:x}",
-    version as u8
+    deluac_core::Error::VersionDisabled(version)
   );
-  Chunk::decode(bytes)
+  Ok(Chunk::decode(bytes)?)
 }
 
 fn main() -> Result<()> {
@@ -181,12 +180,12 @@ fn write_source(
 ) -> Result<()> {
   let Some(compiler) = compilers.for_chunk(chunk)? else {
     ensure!(!solve, "{}", compiler::missing_compiler(chunk.version()));
-    return deluac_decompiler::source::write_unverified_source(chunk, out, optimization, encoding);
+    write_unverified_source(chunk, out, optimization, encoding)?;
+    return Ok(());
   };
   let label = compiler.label();
   if solve {
-    let result =
-      solve_roundtrip_with_encoding(chunk, encoding, |source| compiler.compile(source, path))?;
+    let result = compiler.solve(chunk, encoding, path)?;
     write_verified_source(
       chunk,
       &result.source,
@@ -195,10 +194,10 @@ fn write_source(
       optimization,
       out,
     )?;
-    Ok(())
   } else {
     reconstruct_with_compiler_and_encoding(chunk, out, optimization, encoding, label, |source| {
       compiler.compile(source, path)
-    })
+    })?;
   }
+  Ok(())
 }

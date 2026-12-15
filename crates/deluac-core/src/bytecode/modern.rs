@@ -3,7 +3,7 @@
 //! multi-word operations only after identifying their payloads.
 use super::opcode::{Argument, WireInstruction};
 use crate::func::{Function, LuaVersion};
-use anyhow::{bail, ensure, Context, Result};
+use crate::{Error, Result};
 
 #[derive(Clone, Copy)]
 enum Field {
@@ -238,21 +238,25 @@ impl Instruction {
 
 pub fn decode(f: &Function) -> Result<Vec<Instruction>> {
   f.version().require_enabled()?;
-  ensure!(
-    matches!(f.version(), LuaVersion::Lua54 | LuaVersion::Lua55),
-    "expected a seven-bit opcode"
-  );
+  if !matches!(f.version(), LuaVersion::Lua54 | LuaVersion::Lua55) {
+    return Err(Error::ExpectedModernOpcode);
+  }
   let mut words = Vec::with_capacity(f.code.len());
   let mut payload = false;
   for (pc, &raw) in f.code.iter().enumerate() {
     let word = raw as usize;
     let n = word & 127;
-    let op = Opcode::decode(f.version(), n)
-      .with_context(|| format!("unexpected Lua {} opcode {n} at {pc}", f.version()))?;
+    let op = Opcode::decode(f.version(), n).ok_or(Error::UnknownOpcode {
+      version: f.version(),
+      opcode: n,
+      pc,
+    })?;
     if payload {
-      ensure!(op == Opcode::ExtraArg, "expected EXTRAARG at {pc}");
+      if op != Opcode::ExtraArg {
+        return Err(Error::ExpectedExtraArg { pc });
+      }
     } else if op == Opcode::ExtraArg {
-      bail!("unexpected EXTRAARG at {pc}");
+      return Err(Error::UnexpectedExtraArg { pc });
     }
     let split =
       if f.version() == LuaVersion::Lua55 && matches!(op, Opcode::NewTable | Opcode::SetList) {
@@ -271,7 +275,9 @@ pub fn decode(f: &Function) -> Result<Vec<Instruction>> {
     payload = decoded.has_extra();
     words.push(decoded);
   }
-  ensure!(!payload, "missing EXTRAARG");
+  if payload {
+    return Err(Error::MissingExtraArg);
+  }
   Ok(words)
 }
 

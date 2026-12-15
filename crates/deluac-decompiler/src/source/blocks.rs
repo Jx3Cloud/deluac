@@ -6,7 +6,7 @@ use crate::bytecode::{
 };
 use crate::func::{Constant, Layout};
 use crate::listing::quoted;
-use anyhow::{bail, ensure, Context, Result};
+use crate::{Error, Result};
 use std::io::Write;
 
 fn last_value(values: Values) -> String {
@@ -46,7 +46,10 @@ impl BlockRenderer<'_> {
       .constants
       .get(index)
       .map(String::as_str)
-      .with_context(|| format!("unknown constant K{index} in {}", self.id))
+      .ok_or_else(|| Error::UnknownConstant {
+        prototype: self.id.to_owned(),
+        index,
+      })
   }
 
   fn operand(&self, operand: Operand) -> Result<String> {
@@ -58,7 +61,10 @@ impl BlockRenderer<'_> {
 
   fn global(&self, i: usize) -> Result<String> {
     let Some(s) = self.function.constants.get(i).and_then(Constant::as_string) else {
-      bail!("expected string global K{i} in {}", self.id)
+      return Err(Error::ExpectedGlobalString {
+        prototype: self.id.to_owned(),
+        index: i,
+      });
     };
     // A Lua module may replace the current environment partway through a block.
     // Emit real global accesses, qualifying names that would shadow generated locals.
@@ -164,13 +170,19 @@ impl BlockRenderer<'_> {
         .exit
         .jump()
         .filter(|&target| target < self.function.code.len())
-        .with_context(|| format!("invalid jump at {id}:{pc}"))
+        .ok_or_else(|| Error::InvalidJump {
+          prototype: id.to_owned(),
+          pc,
+        })
     };
     let branch = || {
       instruction
         .exit
         .branch()
-        .with_context(|| format!("invalid branch at {id}:{pc}"))
+        .ok_or_else(|| Error::InvalidBranch {
+          prototype: id.to_owned(),
+          pc,
+        })
     };
     let choose = |pred: String, yes: usize, no: usize| {
       format!("if {pred} then return {yes} else return {no} end")
@@ -357,7 +369,11 @@ impl BlockRenderer<'_> {
       } => {
         let mut cells = Vec::new();
         for (index, binding) in bindings.iter().enumerate() {
-          let cell = match binding.map_err(|error| anyhow::anyhow!("{error} at {id}:{pc}"))? {
+          let cell = match binding.map_err(|source| Error::Closure {
+            prototype: id.to_owned(),
+            pc,
+            source,
+          })? {
             Capture::Local(slot) => format!("H.capture(s, {slot})"),
             Capture::Up(slot) => format!("s.up[{slot}]"),
           };
@@ -383,12 +399,17 @@ impl BlockRenderer<'_> {
     end: usize,
     out: &mut impl Write,
   ) -> Result<()> {
-    ensure!(end <= self.function.code.len(), "branch outside prototype");
+    if end > self.function.code.len() {
+      return Err(Error::BranchOutsidePrototype);
+    }
     writeln!(out, "  code[{start}] = function(s)\n    local r = s.r")?;
     let mut exit = Exit::Next;
     for instruction in graph.lift_block(start..end) {
-      let instruction = instruction
-        .map_err(|error| anyhow::anyhow!("{error} in {} starting at {start}", self.id))?;
+      let instruction = instruction.map_err(|source| Error::Block {
+        prototype: self.id.to_owned(),
+        start,
+        source,
+      })?;
       exit = instruction.exit;
       if self.function.language.closing_variables
         && matches!(

@@ -4,7 +4,7 @@ use crate::bytecode::{InstructionGraph, NormalizedPrototype, RegisterCopy};
 use crate::func::Chunk;
 use crate::pass::Analyze;
 use crate::source::{reconstruct_with_optimization, OptimizationLevel};
-use anyhow::{Context, Result};
+use crate::TestResult;
 use deluac_vm::mlua::{Function, Lua};
 use std::ops::RangeInclusive;
 
@@ -64,14 +64,14 @@ fn analyze_branch(
 }
 
 #[test]
-fn branch_graph_finds_capture_arms_with_one_continuation() -> Result<()> {
+fn branch_graph_finds_capture_arms_with_one_continuation() -> TestResult {
   let mut chunk = compile(CAPTURED_ARMS)?;
   let graph = blocks(&chunk)?;
-  let test = tests(&graph).next().context("missing test")?;
+  let test = tests(&graph).next().expect("missing test");
   let end = chunk.main.code.len();
-  let plan = analyze_branch(&graph, test..=test, end, None, false).context("missing branch")?;
+  let plan = analyze_branch(&graph, test..=test, end, None, false).expect("missing branch");
   let Some(BranchElse::Lexical(otherwise)) = plan.else_arm else {
-    anyhow::bail!("missing lexical else arm");
+    panic!("missing lexical else arm");
   };
   assert_eq!(plan.then_arm.end + 1, otherwise.start);
   assert_eq!(otherwise.end, plan.continuation);
@@ -89,12 +89,12 @@ fn branch_graph_finds_capture_arms_with_one_continuation() -> Result<()> {
 }
 
 #[test]
-fn early_exits_are_distinct_from_the_branch_continuation() -> Result<()> {
+fn early_exits_are_distinct_from_the_branch_continuation() -> TestResult {
   let chunk = compile(RETURN_ARM)?;
   let graph = blocks(&chunk)?;
-  let test = tests(&graph).next().context("missing test")?;
+  let test = tests(&graph).next().expect("missing test");
   let plan = analyze_branch(&graph, test..=test, chunk.main.code.len(), None, true)
-    .context("missing return branch")?;
+    .expect("missing return branch");
   assert!(matches!(plan.else_arm, Some(BranchElse::Lexical(_))));
   assert!(graph.blocks.iter().any(|block| {
     plan.then_arm.contains(&block.terminator) && block.exit == crate::bytecode::Exit::Return
@@ -103,15 +103,15 @@ fn early_exits_are_distinct_from_the_branch_continuation() -> Result<()> {
   let chunk = compile(BREAK_ARM)?;
   let graph = blocks(&chunk)?;
   let mut conditions = tests(&graph);
-  let while_test = conditions.next().context("missing while test")?;
-  let break_test = conditions.next().context("missing break test")?;
+  let while_test = conditions.next().expect("missing while test");
+  let break_test = conditions.next().expect("missing break test");
   let exit = crate::bytecode::jump_target(
     &NormalizedPrototype::from_chunk(&chunk)?.code,
     while_test + 1,
   )
-  .context("missing loop exit")?;
+  .expect("missing loop exit");
   let plan = analyze_branch(&graph, break_test..=break_test, exit - 1, Some(exit), false)
-    .context("missing break branch")?;
+    .expect("missing break branch");
   assert!(matches!(plan.else_arm, Some(BranchElse::Lexical(_))));
   assert!(plan.continuation < exit - 1);
   assert!(analyze_branch(&graph, break_test..=break_test, exit - 1, None, false).is_none());
@@ -119,7 +119,7 @@ fn early_exits_are_distinct_from_the_branch_continuation() -> Result<()> {
 }
 
 #[test]
-fn graph_finds_a_join_after_interleaved_branch_paths() -> Result<()> {
+fn graph_finds_a_join_after_interleaved_branch_paths() -> TestResult {
   let mut chunk = compile(b"return")?;
   let jump = |pc: u32, target: u32| 22 | ((131_071 + target - pc - 1) << 14);
   chunk.main.code = vec![
@@ -133,14 +133,14 @@ fn graph_finds_a_join_after_interleaved_branch_paths() -> Result<()> {
     30 | (1 << 23),
   ];
   let graph = blocks(&chunk)?;
-  let plan = analyze_branch(&graph, 0..=0, 8, None, true).context("missing join")?;
+  let plan = analyze_branch(&graph, 0..=0, 8, None, true).expect("missing join");
   assert_eq!(plan.then_arm, 2..7);
   assert_eq!(plan.else_arm, Some(BranchElse::Shared(4..7)));
   assert_eq!(plan.continuation, 7);
   Ok(())
 }
 
-fn routed_copy(sense: u32) -> Result<Chunk> {
+fn routed_copy(sense: u32) -> TestResult<Chunk> {
   let mut chunk = compile(b"return function(source, prior, reject, accept) return prior end")?;
   let abc = |op: u32, a: u32, b: u32, c: u32| op | (a << 6) | (b << 23) | (c << 14);
   let jump = |pc: u32, target: u32| 22 | ((131_071 + target - pc - 1) << 14);
@@ -165,15 +165,15 @@ fn routed_copy(sense: u32) -> Result<Chunk> {
 }
 
 #[test]
-fn branch_plan_keeps_the_copy_on_the_taken_edge() -> Result<()> {
+fn branch_plan_keeps_the_copy_on_the_taken_edge() -> TestResult {
   let mut chunk = routed_copy(1)?;
   let route = &mut chunk.main.children[0];
   let graph = ControlFlowGraph::build(&InstructionGraph::for_code(
     &NormalizedPrototype::from_function(route, 8)?.code,
   ))
-  .context("missing block graph")?;
+  .expect("missing block graph");
   let plan = analyze_branch(&graph, 0..=0, route.code.len(), None, false)
-    .context("missing branch with a copy")?;
+    .expect("missing branch with a copy");
   assert_eq!(plan.then_arm, 2..5);
   assert_eq!(plan.else_arm, Some(BranchElse::Lexical(6..9)));
   assert_eq!(
@@ -191,13 +191,13 @@ fn branch_plan_keeps_the_copy_on_the_taken_edge() -> Result<()> {
   let graph = ControlFlowGraph::build(&InstructionGraph::for_code(
     &NormalizedPrototype::from_function(route, 8)?.code,
   ))
-  .context("missing block graph")?;
+  .expect("missing block graph");
   assert!(analyze_branch(&graph, 2..=2, route.code.len(), None, false).is_none());
   Ok(())
 }
 
 #[test]
-fn edge_copy_runs_before_the_taken_arm_and_keeps_exact_lua_values() -> Result<()> {
+fn edge_copy_runs_before_the_taken_arm_and_keeps_exact_lua_values() -> TestResult {
   use crate::ir::Node;
   use crate::render::write_node;
 
@@ -230,7 +230,7 @@ fn edge_copy_runs_before_the_taken_arm_and_keeps_exact_lua_values() -> Result<()
     let original: Function = lua
       .load(&encoded)
       .eval()
-      .with_context(|| format!("original TESTSET sense {sense}"))?;
+      .unwrap_or_else(|error| panic!("original TESTSET sense {sense}: {error}"));
     let expected: String = execute.call(original)?;
     for mode in [OptimizationLevel::Roundtrip, OptimizationLevel::Readable] {
       let mut output = Vec::new();
@@ -263,7 +263,7 @@ fn edge_copy_runs_before_the_taken_arm_and_keeps_exact_lua_values() -> Result<()
 }
 
 #[test]
-fn branch_source_preserves_exit_traces_and_captured_bindings() -> Result<()> {
+fn branch_source_preserves_exit_traces_and_captured_bindings() -> TestResult {
   let lua = Lua::new();
   let exercise: Function = lua
     .load(

@@ -1,10 +1,9 @@
 #![cfg(feature = "lua51")]
 
-use anyhow::Result;
 use deluac_core::{Chunk, Layout, LuaVersion};
 use deluac_vm::{
-  adapt_bytecode, load, load_bytecode, mlua, prepare, prepare_with_options, Compiler, Lua,
-  PrepareOptions,
+  adapt_bytecode, load, load_bytecode, mlua, prepare, prepare_with_options, Compiler, Error, Lua,
+  PrepareOptions, Result,
 };
 
 const REPAIR: PrepareOptions = PrepareOptions {
@@ -26,7 +25,10 @@ fn prepared_source_can_be_cached_across_states_without_executing_it() -> Result<
     assert_eq!(chunk.main.source, b"@cached.lua\0");
     assert!(!chunk.main.lines.is_empty());
     assert_eq!(prepare(&lua, "different-name", &bytes)?, bytes);
-    assert!(prepare(&lua, "invalid", b"return (").is_err());
+    assert!(matches!(
+      prepare(&lua, "invalid", b"return ("),
+      Err(Error::Lua(mlua::Error::SyntaxError { .. }))
+    ));
     bytes
   };
   for _ in 0..2 {
@@ -145,9 +147,16 @@ fn compiler_only_accepts_source_and_loader_checks_the_dialect() -> Result<()> {
   assert!(compiler.compile(&bytes, "binary").is_err());
   bytes[4] = LuaVersion::Lua54 as u8;
   let lua = Lua::new();
-  assert!(prepare(&lua, "wrong", &bytes).is_err());
-  assert!(prepare_with_options(&lua, "wrong", &bytes, REPAIR).is_err());
-  assert!(prepare(&lua, "truncated", b"\x1bLua\x51\0").is_err());
+  for options in [PrepareOptions::default(), REPAIR] {
+    assert!(matches!(
+      prepare_with_options(&lua, "wrong", &bytes, options),
+      Err(Error::UnsupportedVersion(LuaVersion::Lua54))
+    ));
+  }
+  assert!(matches!(
+    prepare(&lua, "truncated", b"\x1bLua\x51\0"),
+    Err(Error::Bytecode(deluac_core::Error::TruncatedHeader))
+  ));
   assert!(load(&lua, "wrong", &bytes).is_err());
   assert!(load_bytecode(&lua, "text", b"return 1").is_err());
   assert!(load(&lua, "bad", b"\x1bLua").is_err());

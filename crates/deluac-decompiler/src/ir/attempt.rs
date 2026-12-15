@@ -103,12 +103,12 @@ mod tests {
   use crate::func::Chunk;
   use crate::registers::slot;
   use crate::source::OptimizationLevel;
-  use anyhow::Result;
+  use crate::TestResult;
   use deluac_vm::mlua::Lua;
   use std::rc::Rc;
 
   #[test]
-  fn rejected_arms_restore_only_their_own_reservations() -> Result<()> {
+  fn rejected_arms_restore_only_their_own_reservations() -> TestResult {
     let bytes = Lua::new().load("return").into_function()?.dump(true);
     let chunk = Chunk::decode(&bytes)?;
     let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
@@ -137,7 +137,7 @@ mod tests {
   }
 
   #[test]
-  fn whole_function_retries_share_analysis_and_start_with_clean_state() -> Result<()> {
+  fn whole_function_retries_share_analysis_and_start_with_clean_state() -> TestResult {
     let bytes = Lua::new().load("return ...").into_function()?.dump(true);
     let chunk = Chunk::decode(&bytes)?;
     let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;

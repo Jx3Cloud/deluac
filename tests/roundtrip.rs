@@ -14,6 +14,12 @@ fn abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
   op | (a << 6) | (b << 23) | (c << 14)
 }
 
+fn compile_stripped(lua: &Lua, source: &[u8]) -> deluac_vm::Result<Chunk> {
+  Ok(Chunk::decode(
+    &lua.load(source).into_function()?.dump(true),
+  )?)
+}
+
 fn strip_debug(f: &mut Function) {
   f.source.clear();
   f.locals.clear();
@@ -320,9 +326,7 @@ fn check_without_search(sample: &str, exercise: &str) -> Result<()> {
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
-  let result = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let result = solve_roundtrip(&chunk, |source| compile_stripped(&lua, source))?;
   let source = String::from_utf8(result.source)?;
   assert!(!result.solved, "{source}");
   assert_eq!(result.attempts, 0, "{source}");
@@ -1989,7 +1993,7 @@ fn solver_compiles_each_rendered_guard_once() -> Result<()> {
       "{}",
       String::from_utf8_lossy(source)
     );
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
+    compile_stripped(&lua, source)
   })?;
   assert!(!result.solved);
   assert!(result.attempts >= 2);
@@ -2744,9 +2748,7 @@ fn preserves_the_original_signed_zero_constant_without_search() -> Result<()> {
   let original = lua.load("return 0, 1").into_function()?.dump(true);
   let mut chunk = Chunk::decode(&original)?;
   chunk.main.constants[1] = Constant::Number(1 << (chunk.layout.number * 8 - 1));
-  let selected = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let selected = solve_roundtrip(&chunk, |source| compile_stripped(&lua, source))?;
   let signs = lua
     .load("local read = ...; local a, b = read(); return a == 0 and b == 0 and 1/a > 0 and 1/b < 0")
     .into_function()?;
@@ -2974,9 +2976,7 @@ fn rebinds_a_register_after_its_closure_scope_ends_without_search() -> Result<()
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
-  let solved = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let solved = solve_roundtrip(&chunk, |source| compile_stripped(&lua, source))?;
   let source = String::from_utf8(solved.source)?;
   assert!(!solved.solved && solved.attempts == 0, "{source}");
   compare_executable(&chunk.main, &solved.compiled.main, &source);
@@ -4851,9 +4851,7 @@ fn combines_iterator_rebindings_with_a_scope_exit_without_search() -> Result<()>
   let lua = Lua::new();
   let bytes = lua.load(sample).into_function()?.dump(true);
   let original = Chunk::decode(&bytes)?;
-  let rebuilt = solve_roundtrip(&original, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let rebuilt = solve_roundtrip(&original, |source| compile_stripped(&lua, source))?;
   let source = String::from_utf8(rebuilt.source)?;
   assert!(!rebuilt.solved && rebuilt.attempts == 0, "{source}");
   compare_executable(&original.main, &rebuilt.compiled.main, &source);
@@ -11771,9 +11769,7 @@ fn ends_locals_before_register_reuse_without_search() -> Result<()> {
       ..chunk.layout
     };
     let input = Chunk::decode(&chunk.encode(foreign)?)?;
-    let solved = solve_roundtrip(&input, |source| {
-      Chunk::decode(&lua.load(source).into_function()?.dump(true))
-    })?;
+    let solved = solve_roundtrip(&input, |source| compile_stripped(&lua, source))?;
     let source = String::from_utf8(solved.source)?;
     assert!(!solved.solved && solved.attempts == 0, "{source}");
     compare_executable(&input.main, &solved.compiled.main, &source);
@@ -11982,7 +11978,7 @@ fn keeps_verified_source_when_an_earlier_prototype_cannot_roundtrip() -> Result<
       return true
     end
   "#;
-  let compile = |source: &[u8]| Chunk::decode(&lua.load(source).into_function()?.dump(true));
+  let compile = |source: &[u8]| compile_stripped(&lua, source);
   let mut chunk = compile(sample.as_bytes())?;
   // The executable can carry an unused constant that the compiler will
   // never intern when it reads a reconstruction of these instructions.
@@ -12141,9 +12137,7 @@ fn recovers_shared_guard_continuations_once_without_search() -> Result<()> {
     ..chunk.layout
   };
   let input = Chunk::decode(&chunk.encode(foreign)?)?;
-  let solved = solve_roundtrip(&input, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let solved = solve_roundtrip(&input, |source| compile_stripped(&lua, source))?;
   let source = String::from_utf8(solved.source)?;
   assert!(!solved.solved && solved.attempts == 0, "{source}");
   assert_eq!(source.matches("\"shared\"").count(), 1, "{source}");
@@ -12268,9 +12262,7 @@ fn retains_locals_across_adjacent_statements_without_search() -> Result<()> {
     ..chunk.layout
   };
   let input = Chunk::decode(&chunk.encode(foreign)?)?;
-  let solved = solve_roundtrip(&input, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let solved = solve_roundtrip(&input, |source| compile_stripped(&lua, source))?;
   let source = String::from_utf8(solved.source)?;
   assert!(!solved.solved && solved.attempts == 0, "{source}");
   compare_executable(&input.main, &solved.compiled.main, &source);
@@ -12376,9 +12368,7 @@ fn preserves_fallback_slots_before_comparison_arithmetic_and_store_without_searc
     ..chunk.layout
   };
   let input = Chunk::decode(&chunk.encode(foreign)?)?;
-  let solved = solve_roundtrip(&input, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let solved = solve_roundtrip(&input, |source| compile_stripped(&lua, source))?;
   let source = String::from_utf8(solved.source)?;
   assert!(!solved.solved && solved.attempts == 0, "{source}");
   compare_executable(&input.main, &solved.compiled.main, &source);
@@ -12483,9 +12473,7 @@ fn keeps_locals_across_guard_conditions_in_foreign_layouts_without_search() -> R
     ..chunk.layout
   };
   let input = Chunk::decode(&chunk.encode(foreign)?)?;
-  let solved = solve_roundtrip(&input, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let solved = solve_roundtrip(&input, |source| compile_stripped(&lua, source))?;
   let source = String::from_utf8(solved.source)?;
   assert!(!solved.solved && solved.attempts == 0, "{source}");
   compare_executable(&input.main, &solved.compiled.main, &source);
@@ -12606,9 +12594,7 @@ fn preserves_registers_of_returned_and_assigned_values_without_search() -> Resul
   let expected = run(&original, exercise)?;
   for layout in [chunk.layout, foreign] {
     let input = Chunk::decode(&chunk.encode(layout)?)?;
-    let solved = solve_roundtrip(&input, |source| {
-      Chunk::decode(&lua.load(source).into_function()?.dump(true))
-    })?;
+    let solved = solve_roundtrip(&input, |source| compile_stripped(&lua, source))?;
     let source = String::from_utf8(solved.source)?;
     assert!(!solved.solved && solved.attempts == 0, "{source}");
     compare_executable(&input.main, &solved.compiled.main, &source);
@@ -12816,9 +12802,7 @@ fn recovers_branch_and_loop_locals_reused_by_later_bindings() -> Result<()> {
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
-  let source = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let source = solve_roundtrip(&chunk, |source| compile_stripped(&lua, source))?;
   let text = String::from_utf8(source.source)?;
   assert_eq!(source.attempts, 0, "{text}");
   assert!(
@@ -12920,9 +12904,7 @@ fn solves_a_terminal_loop_return_with_iteration_locals() -> Result<()> {
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let input = Chunk::decode(&original)?;
-  let solved = solve_roundtrip(&input, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let solved = solve_roundtrip(&input, |source| compile_stripped(&lua, source))?;
   let source = String::from_utf8(solved.source)?;
   assert!(solved.solved, "{source}");
   assert_eq!(source.matches("while true do").count(), 3, "{source}");
@@ -15193,9 +15175,7 @@ fn recovers_parallel_field_results_before_a_closure_reuses_their_frame() -> Resu
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
-  let result = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let result = solve_roundtrip(&chunk, |source| compile_stripped(&lua, source))?;
   let source = String::from_utf8(result.source)?;
   compare_executable(&chunk.main, &result.compiled.main, &source);
   assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
@@ -18548,9 +18528,7 @@ fn parallel_indexed_stores_recover_the_frame_before_a_direct_return() -> Result<
     );
     let lua = Lua::new();
     let original = Chunk::decode(&lua.load(&sample).into_function()?.dump(true))?;
-    let solved = solve_roundtrip(&original, |source| {
-      Chunk::decode(&lua.load(source).into_function()?.dump(true))
-    })?;
+    let solved = solve_roundtrip(&original, |source| compile_stripped(&lua, source))?;
     let source = String::from_utf8(solved.source)?;
     compare_executable(&original.main, &solved.compiled.main, &source);
     assert!(source.contains(".action,"), "{source}");
@@ -22450,9 +22428,7 @@ fn reconstructs_nested_list_fields_in_slots_captured_by_a_sibling_arm() -> Resul
     let source = String::from_utf8(source)?;
     assert!(!source.contains("__lua_setlist"), "{source}");
   }
-  let solved = solve_roundtrip(&chunk, |source| {
-    Chunk::decode(&lua.load(source).into_function()?.dump(true))
-  })?;
+  let solved = solve_roundtrip(&chunk, |source| compile_stripped(&lua, source))?;
   let source = String::from_utf8(solved.source)?;
   compare_executable(&chunk.main, &solved.compiled.main, &source);
   Ok(())

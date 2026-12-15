@@ -3,10 +3,10 @@ use crate::bytecode::{Op, Operation};
 use crate::func::Chunk;
 use crate::ir::Node;
 use crate::source::OptimizationLevel;
-use anyhow::Result;
+use crate::TestResult;
 use deluac_vm::mlua::Lua;
 
-fn store_inputs(body: &str) -> Result<Registers> {
+fn store_inputs(body: &str) -> TestResult<Registers> {
   let bytes = Lua::new()
     .load(format!("return function(t) {body} end"))
     .into_function()?
@@ -32,7 +32,7 @@ fn store_inputs(body: &str) -> Result<Registers> {
 }
 
 #[test]
-fn a_live_or_captured_input_cannot_be_a_temporary() -> Result<()> {
+fn a_live_or_captured_input_cannot_be_a_temporary() -> TestResult {
   assert_eq!(
     store_inputs("local v=t.x; t.y=v; return v,t")?,
     Registers::EMPTY
@@ -111,7 +111,7 @@ fn exits_only_absorb_their_own_producers() {
 }
 
 #[test]
-fn two_return_sites_keep_their_own_call_and_fallback() -> Result<()> {
+fn two_return_sites_keep_their_own_call_and_fallback() -> TestResult {
   let bytes = Lua::new()
     .load(
       "return function(flag, read, backup)
@@ -125,7 +125,7 @@ fn two_return_sites_keep_their_own_call_and_fallback() -> Result<()> {
   let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
   let node = Node::lift(&main.children[0], OptimizationLevel::Roundtrip);
   let Some([Stmt::If(_, yes, _), second]) = node.body.as_deref() else {
-    anyhow::bail!("expected two exits, got {:?}", node.body);
+    panic!("expected two exits, got {:?}", node.body);
   };
   let mut previous = 0;
   for exit in [&yes[0], second] {
@@ -133,7 +133,7 @@ fn two_return_sites_keep_their_own_call_and_fallback() -> Result<()> {
       site: Some(site), ..
     } = exit
     else {
-      anyhow::bail!("expected a bytecode-backed return");
+      panic!("expected a bytecode-backed return");
     };
     assert_eq!(site.base, 3);
     assert!(site.instructions.start >= previous);
@@ -177,7 +177,7 @@ fn surviving_receiver_and_key_reads_keep_their_bindings() {
 }
 
 #[test]
-fn repeated_stores_preserve_independent_frames_through_folding() -> Result<()> {
+fn repeated_stores_preserve_independent_frames_through_folding() -> TestResult {
   let bytes = Lua::new()
     .load(
       "return function(t, emit, k)
@@ -191,7 +191,7 @@ fn repeated_stores_preserve_independent_frames_through_folding() -> Result<()> {
   let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
   let node = Node::lift(&main.children[0], OptimizationLevel::Roundtrip);
   let Some([Stmt::Locals(_, inner, _), outer]) = node.body.as_deref() else {
-    anyhow::bail!("expected the first assignment inside a recovered scope");
+    panic!("expected the first assignment inside a recovered scope");
   };
   let frame = |stmt: &Stmt| {
     let Stmt::Set(targets, values) = stmt else {

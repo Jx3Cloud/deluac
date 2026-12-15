@@ -4,6 +4,8 @@
 use anyhow::{ensure, Context, Result};
 use clap::{builder::PossibleValue, ValueEnum};
 use deluac_core::{Chunk, Function, LuaVersion};
+use deluac_decompiler::source::{solve_roundtrip_with_encoding, EncodingOptions, SolvedSource};
+use deluac_decompiler::SolveError;
 #[cfg(feature = "lua51")]
 use deluac_vm::{Compiler as BundledCompiler, BUNDLED_COMPILER};
 use std::{
@@ -230,10 +232,24 @@ impl Compiler {
     &self.label
   }
 
+  pub(super) fn solve(
+    &self,
+    chunk: &Chunk,
+    encoding: EncodingOptions,
+    name: &Path,
+  ) -> Result<SolvedSource> {
+    solve_roundtrip_with_encoding(chunk, encoding, |source| self.compile(source, name)).map_err(
+      |error| match error {
+        SolveError::Compiler(error) => error,
+        SolveError::Decompile(error) => error.into(),
+      },
+    )
+  }
+
   pub(super) fn compile(&self, source: &[u8], name: &Path) -> Result<Chunk> {
     match &self.backend {
       #[cfg(feature = "lua51")]
-      Backend::Bundled(compiler) => compiler.compile(source, &name.to_string_lossy()),
+      Backend::Bundled(compiler) => Ok(compiler.compile(source, &name.to_string_lossy())?),
       Backend::External(luac) => {
         let mut chunk = luac.compile(source)?;
         rename(&mut chunk.main, name.to_string_lossy().as_bytes());

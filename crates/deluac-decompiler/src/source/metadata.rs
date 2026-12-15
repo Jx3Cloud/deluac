@@ -2,13 +2,14 @@
 
 use super::{compare_ir, OptimizationLevel};
 use crate::func::{Chunk, Function};
-use std::io::{self, Write};
+use crate::Result;
+use std::io::Write;
 
 pub(super) fn write_header(
   original: &Chunk,
   optimization: OptimizationLevel,
   out: &mut impl Write,
-) -> io::Result<()> {
+) -> Result<()> {
   crate::require_enabled(original.version())?;
   let layout = original.layout;
   let endian = if layout.little_endian {
@@ -46,7 +47,7 @@ pub fn write_verified_source(
   compiler: &str,
   optimization: OptimizationLevel,
   out: &mut impl Write,
-) -> io::Result<()> {
+) -> Result<()> {
   write_header(original, optimization, out)?;
   let layout = original.layout;
   writeln!(out, "-- Verification compiler: {compiler:?}")?;
@@ -83,7 +84,8 @@ pub fn write_verified_source(
       "-- Executable bytecode and IR: unavailable (compile failed)"
     )?;
   }
-  out.write_all(source)
+  out.write_all(source)?;
+  Ok(())
 }
 
 fn first_bytecode_difference(a: &Function, b: &Function, path: String) -> Option<String> {
@@ -100,11 +102,11 @@ fn first_bytecode_difference(a: &Function, b: &Function, path: String) -> Option
 #[cfg(all(test, feature = "lua51"))]
 mod tests {
   use super::*;
-  use anyhow::Result;
+  use crate::TestResult;
   use deluac_vm::{mlua::Lua, BUNDLED_COMPILER};
 
   #[test]
-  fn reports_failed_compilation_and_incompatible_number_models() -> Result<()> {
+  fn reports_failed_compilation_and_incompatible_number_models() -> TestResult {
     let lua = Lua::new();
     let source: &[u8] = b"return 1\n";
     let bytes = lua.load(source).into_function()?.dump(true);
@@ -115,7 +117,7 @@ mod tests {
       &mut annotated,
       OptimizationLevel::Roundtrip,
       BUNDLED_COMPILER,
-      |_| anyhow::bail!("test compiler failure"),
+      |_| Err("test compiler failure"),
     )?;
     let text = std::str::from_utf8(&annotated)?;
     assert!(text.contains("-- Executable bytecode and IR: unavailable (compile failed)"));

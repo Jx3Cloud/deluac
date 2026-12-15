@@ -287,15 +287,35 @@ impl Operation<'_> {
   }
 }
 
+/// Invalid operands or boundaries in a normalized block of instructions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BlockError {
+  #[error("unexpected closure binding")]
+  InvalidCapture,
+  #[error("instruction outside prototype")]
+  OutsidePrototype,
+  #[error("missing SETLIST data")]
+  MissingSetListData,
+  #[error("unknown child prototype or missing closure binding")]
+  InvalidClosure,
+  #[error("invalid jump")]
+  InvalidJump,
+  #[error("unknown instruction or branch into instruction data")]
+  InvalidInstruction,
+  #[error("branch into instruction data")]
+  SplitInstruction,
+}
+
 #[derive(Clone, Copy)]
 pub struct ClosureBindings<'a>(&'a [Word]);
 
 impl ClosureBindings<'_> {
-  pub fn iter(&self) -> impl Iterator<Item = Result<Capture, &'static str>> + '_ {
+  pub fn iter(&self) -> impl Iterator<Item = Result<Capture, BlockError>> + '_ {
     self.0.iter().map(|&word| match fields(word) {
       (Op::Move, _, index, ..) => Ok(Capture::Local(index)),
       (Op::GetUpval, _, index, ..) => Ok(Capture::Up(index)),
-      _ => Err("unexpected closure binding"),
+      _ => Err(BlockError::InvalidCapture),
     })
   }
 }
@@ -466,13 +486,13 @@ impl<'a> InstructionGraph<'a> {
     }
   }
 
-  pub fn lift(&self, pc: usize) -> Result<BlockInstruction<'a>, &'static str> {
-    let word = *self.code.get(pc).ok_or("instruction outside prototype")?;
+  pub fn lift(&self, pc: usize) -> Result<BlockInstruction<'a>, BlockError> {
+    let word = *self.code.get(pc).ok_or(BlockError::OutsidePrototype)?;
     let instruction = self.at(pc).ok_or_else(|| match fields(word) {
-      (Op::SetList, _, _, 0, _) => "missing SETLIST data",
-      (Op::Closure, ..) => "unknown child prototype or missing closure binding",
-      (Op::Jmp | Op::ForLoop | Op::ForPrep, ..) => "invalid jump",
-      _ => "unknown instruction or branch into instruction data",
+      (Op::SetList, _, _, 0, _) => BlockError::MissingSetListData,
+      (Op::Closure, ..) => BlockError::InvalidClosure,
+      (Op::Jmp | Op::ForLoop | Op::ForPrep, ..) => BlockError::InvalidJump,
+      _ => BlockError::InvalidInstruction,
     })?;
     Ok(BlockInstruction {
       pc,
@@ -486,7 +506,7 @@ impl<'a> InstructionGraph<'a> {
   pub fn lift_block(
     &self,
     range: Range<usize>,
-  ) -> impl Iterator<Item = Result<BlockInstruction<'a>, &'static str>> + '_ {
+  ) -> impl Iterator<Item = Result<BlockInstruction<'a>, BlockError>> + '_ {
     let mut pc = range.start;
     std::iter::from_fn(move || {
       if pc >= range.end {
@@ -495,7 +515,7 @@ impl<'a> InstructionGraph<'a> {
       let instruction = self.lift(pc).and_then(|instruction| {
         (instruction.end <= range.end)
           .then_some(instruction)
-          .ok_or("branch into instruction data")
+          .ok_or(BlockError::SplitInstruction)
       });
       pc = instruction
         .as_ref()

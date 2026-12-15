@@ -3,7 +3,7 @@ use super::{
 };
 use crate::bytecode::{InstructionGraph, NormalizedPrototype};
 use crate::func::Chunk;
-use anyhow::{Context, Result};
+use crate::TestResult;
 use deluac_vm::mlua::Lua;
 
 const REPEAT_EARLY_EXIT: &[u8] = br#"
@@ -49,25 +49,25 @@ const WHILE_COMPOUND_TEST: &[u8] = br#"
   return step
 "#;
 
-pub(super) fn compile(source: &[u8]) -> Result<Chunk> {
+pub(super) fn compile(source: &[u8]) -> TestResult<Chunk> {
   let lua = Lua::new();
   let bytes = lua.load(source).into_function()?.dump(true);
-  Chunk::decode(&bytes)
+  Ok(Chunk::decode(&bytes)?)
 }
 
-pub(super) fn blocks(chunk: &Chunk) -> Result<ControlFlowGraph> {
+pub(super) fn blocks(chunk: &Chunk) -> TestResult<ControlFlowGraph> {
   ControlFlowGraph::build(&InstructionGraph::for_code(
     &NormalizedPrototype::from_chunk(chunk)?.code,
   ))
-  .context("missing block graph")
+  .ok_or_else(|| "missing block graph".into())
 }
 
-fn repeat_regions(chunk: &Chunk) -> Result<Vec<RepeatRegion>> {
+fn repeat_regions(chunk: &Chunk) -> TestResult<Vec<RepeatRegion>> {
   Ok(repeat::recover(&LoopAnalysis::new(&blocks(chunk)?)).collect())
 }
 
 #[test]
-fn finds_the_post_test_and_early_exit_from_blocks_alone() -> Result<()> {
+fn finds_the_post_test_and_early_exit_from_blocks_alone() -> TestResult {
   let blocks = blocks(&compile(REPEAT_EARLY_EXIT)?)?;
   let analysis = LoopAnalysis::new(&blocks);
   let regions: Vec<_> = repeat::recover(&analysis).collect();
@@ -89,7 +89,7 @@ fn finds_the_post_test_and_early_exit_from_blocks_alone() -> Result<()> {
 }
 
 #[test]
-fn rejects_a_second_entry_into_the_repeat_body() -> Result<()> {
+fn rejects_a_second_entry_into_the_repeat_body() -> TestResult {
   let mut chunk = compile(REPEAT_EARLY_EXIT)?;
   let condition = repeat_regions(&chunk)?[0].condition.first_test() as u32;
   // Shift the original code by two words and give it a second entry at
@@ -103,7 +103,7 @@ fn rejects_a_second_entry_into_the_repeat_body() -> Result<()> {
 }
 
 #[test]
-fn rejects_a_closing_test_with_a_conditional_register_write() -> Result<()> {
+fn rejects_a_closing_test_with_a_conditional_register_write() -> TestResult {
   let mut chunk = compile(REPEAT_EARLY_EXIT)?;
   let test = repeat_regions(&chunk)?[0].condition.first_test();
   // TESTSET has the same two control-flow edges as the comparison it replaces.
@@ -114,31 +114,27 @@ fn rejects_a_closing_test_with_a_conditional_register_write() -> Result<()> {
 }
 
 #[test]
-fn compound_repeat_groups_back_edges_at_the_same_header() -> Result<()> {
+fn compound_repeat_groups_back_edges_at_the_same_header() -> TestResult {
   let chunk = compile(b"repeat Record() until First() and Second()")?;
   let blocks = blocks(&chunk)?;
   let analysis = LoopAnalysis::new(&blocks);
   assert_eq!(analysis.graph.blocks[0].predecessors.len(), 2);
   let span = analysis.spans.first().unwrap();
   assert_eq!(span.back_edges, 2);
-  let region = repeat::recover(&analysis)
-    .next()
-    .context("missing repeat")?;
+  let region = repeat::recover(&analysis).next().expect("missing repeat");
   assert!(matches!(region.condition, GuardExpr::Join(..)));
   Ok(())
 }
 
 #[test]
-fn compound_repeat_keeps_both_close_paths_and_its_break() -> Result<()> {
+fn compound_repeat_keeps_both_close_paths_and_its_break() -> TestResult {
   use crate::source::{reconstruct_with_optimization, OptimizationLevel};
   use deluac_vm::mlua::Function;
 
   let chunk = compile(REPEAT_COMPOUND_CAPTURE)?;
   let blocks = blocks(&chunk)?;
   let analysis = LoopAnalysis::new(&blocks);
-  let region = repeat::recover(&analysis)
-    .next()
-    .context("missing repeat")?;
+  let region = repeat::recover(&analysis).next().expect("missing repeat");
   assert!(matches!(region.condition, GuardExpr::Join(..)));
   assert!(matches!(region.exit, RepeatExit::Close { .. }));
   let lua = Lua::new();
@@ -186,7 +182,7 @@ fn compound_repeat_keeps_both_close_paths_and_its_break() -> Result<()> {
 }
 
 #[test]
-fn a_wide_guard_keeps_its_iteration_local_through_the_last_test() -> Result<()> {
+fn a_wide_guard_keeps_its_iteration_local_through_the_last_test() -> TestResult {
   use super::short_circuit::MAX_GUARD_TERMS;
   use crate::source::{reconstruct_with_optimization, OptimizationLevel};
   use deluac_vm::mlua::Function;
@@ -238,7 +234,7 @@ fn a_wide_guard_keeps_its_iteration_local_through_the_last_test() -> Result<()> 
 }
 
 #[test]
-fn repeat_source_preserves_the_break_and_the_single_call_per_iteration() -> Result<()> {
+fn repeat_source_preserves_the_break_and_the_single_call_per_iteration() -> TestResult {
   use crate::source::{reconstruct_with_optimization, OptimizationLevel};
 
   let chunk = compile(REPEAT_EARLY_EXIT)?;
@@ -267,7 +263,10 @@ fn repeat_source_preserves_the_break_and_the_single_call_per_iteration() -> Resu
       "#
         ))
         .exec()?;
-      let steps: usize = lua.load(&source).eval().with_context(|| source.clone())?;
+      let steps: usize = lua
+        .load(&source)
+        .eval()
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
       let trace: String = lua.load("return table.concat(trace, ':')").eval()?;
       assert_eq!(steps, expected_steps);
       assert_eq!(trace, expected_trace);
@@ -277,7 +276,7 @@ fn repeat_source_preserves_the_break_and_the_single_call_per_iteration() -> Resu
 }
 
 #[test]
-fn finds_the_pre_test_and_early_exit_from_blocks_alone() -> Result<()> {
+fn finds_the_pre_test_and_early_exit_from_blocks_alone() -> TestResult {
   let blocks = blocks(&compile(WHILE_EARLY_EXIT)?)?;
   let analysis = LoopAnalysis::new(&blocks);
   let regions: Vec<_> = while_loop::recover(&analysis).collect();
@@ -297,7 +296,7 @@ fn finds_the_pre_test_and_early_exit_from_blocks_alone() -> Result<()> {
 }
 
 #[test]
-fn rejects_a_while_body_with_a_second_entry() -> Result<()> {
+fn rejects_a_while_body_with_a_second_entry() -> TestResult {
   let mut chunk = compile(WHILE_EARLY_EXIT)?;
   let blocks = blocks(&chunk)?;
   let analysis = LoopAnalysis::new(&blocks);
@@ -314,7 +313,7 @@ fn rejects_a_while_body_with_a_second_entry() -> Result<()> {
 }
 
 #[test]
-fn rejects_an_entry_test_with_a_conditional_register_write() -> Result<()> {
+fn rejects_an_entry_test_with_a_conditional_register_write() -> TestResult {
   let mut chunk = compile(WHILE_EARLY_EXIT)?;
   let blocks = blocks(&chunk)?;
   let analysis = LoopAnalysis::new(&blocks);
@@ -332,7 +331,7 @@ fn rejects_an_entry_test_with_a_conditional_register_write() -> Result<()> {
 }
 
 #[test]
-fn finds_the_compound_while_condition_without_the_body_break() -> Result<()> {
+fn finds_the_compound_while_condition_without_the_body_break() -> TestResult {
   fn tests(guard: &GuardExpr, pcs: &mut Vec<usize>) {
     match guard {
       GuardExpr::Test { test, .. } => pcs.push(*test),
@@ -348,7 +347,7 @@ fn finds_the_compound_while_condition_without_the_body_break() -> Result<()> {
   let analysis = LoopAnalysis::new(&blocks);
   let region = while_loop::recover(&analysis)
     .next()
-    .context("missing while region")?;
+    .expect("missing while region");
   let mut operands = Vec::new();
   tests(&region.condition, &mut operands);
   assert_eq!(operands.len(), 4);
@@ -372,7 +371,7 @@ fn finds_the_compound_while_condition_without_the_body_break() -> Result<()> {
 }
 
 #[test]
-fn compound_while_preserves_short_circuit_and_break_traces() -> Result<()> {
+fn compound_while_preserves_short_circuit_and_break_traces() -> TestResult {
   use crate::source::{reconstruct_with_optimization, OptimizationLevel};
   use deluac_vm::mlua::Function;
 
@@ -428,7 +427,7 @@ fn compound_while_preserves_short_circuit_and_break_traces() -> Result<()> {
 }
 
 #[test]
-fn while_source_repeats_the_entry_test_and_stops_after_break() -> Result<()> {
+fn while_source_repeats_the_entry_test_and_stops_after_break() -> TestResult {
   use crate::source::{reconstruct_with_optimization, OptimizationLevel};
 
   let chunk = compile(WHILE_EARLY_EXIT)?;
@@ -466,7 +465,10 @@ fn while_source_repeats_the_entry_test_and_stops_after_break() -> Result<()> {
       "#
         ))
         .exec()?;
-      let steps: usize = lua.load(&source).eval().with_context(|| source.clone())?;
+      let steps: usize = lua
+        .load(&source)
+        .eval()
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
       let trace: String = lua.load("return table.concat(trace, ':')").eval()?;
       assert_eq!(steps, expected_steps);
       assert_eq!(trace, expected_trace);

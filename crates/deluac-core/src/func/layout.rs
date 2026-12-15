@@ -1,6 +1,6 @@
 //! The chunk header records the producer's scalar widths and number model.
 use super::{Reader, Writer, LUA};
-use anyhow::{bail, ensure, Context, Result};
+use crate::{Error, Result};
 
 const DATA: &[u8; 6] = b"\x19\x93\r\n\x1a\n";
 const CHECK_INTEGER: u64 = 0x5678;
@@ -126,15 +126,17 @@ impl LuaVersion {
   /// Identify a standard binary chunk from its signature, version and format.
   /// This works even for disabled dialects. It does not validate the rest of the chunk.
   pub fn detect(input: &[u8]) -> Result<Self> {
-    ensure!(input.starts_with(LUA), "missing Lua signature");
-    let header = input.get(4..6).context("truncated Lua header")?;
+    if !input.starts_with(LUA) {
+      return Err(Error::MissingSignature);
+    }
+    let header = input.get(4..6).ok_or(Error::TruncatedHeader)?;
     Ok(match (header[0], header[1]) {
       (0x51, 0) => Self::Lua51,
       (0x52, 0) => Self::Lua52,
       (0x53, 0) => Self::Lua53,
       (0x54, 0) => Self::Lua54,
       (0x55, 0) => Self::Lua55,
-      (version, format) => bail!("unsupported Lua version/format {version:02x}/{format}"),
+      (version, format) => return Err(Error::UnsupportedFormat { version, format }),
     })
   }
 
@@ -167,17 +169,12 @@ impl LuaVersion {
     Self::ENABLED.contains(&self)
   }
 
-  pub fn require_enabled(self) -> std::io::Result<()> {
+  pub fn require_enabled(self) -> Result<()> {
     if self.is_enabled() {
-      return Ok(());
+      Ok(())
+    } else {
+      Err(Error::VersionDisabled(self))
     }
-    Err(std::io::Error::new(
-      std::io::ErrorKind::Unsupported,
-      format!(
-        "Lua {self} support is disabled in this build. Rebuild with --features lua{:x}",
-        self as u8
-      ),
-    ))
   }
 
   pub(super) const fn format(self) -> ChunkFormat {
@@ -269,33 +266,38 @@ impl Layout {
   }
 
   fn validate(self, version: LuaVersion) -> Result<()> {
-    ensure!(
-      [2, 4, 8].contains(&self.int) && [2, 4, 8].contains(&self.size_t),
-      "unsupported int/size_t widths {}/{}",
-      self.int,
-      self.size_t
-    );
-    ensure!(
-      matches!(self.instruction, 4 | 8),
-      "unsupported instruction width {}",
-      self.instruction
-    );
-    ensure!(
-      matches!(self.number, 4 | 8) || self.integral && matches!(self.number, 1 | 2),
-      "unsupported number width {}",
-      self.number
-    );
-    match version.format().header {
-      Header::Flags | Header::FlagsWithTail => ensure!(
-        self.integer.is_none(),
-        "Lua {version} has no separate integer width"
-      ),
-      Header::NumericMarkers | Header::CompactMarkers | Header::InterleavedMarkers => ensure!(
-        !self.integral && matches!(self.integer, Some(4 | 8)),
-        "invalid Lua {version} numeric layout"
-      ),
+    if !matches!(self.int, 2 | 4 | 8) || !matches!(self.size_t, 2 | 4 | 8) {
+      return Err(Error::UnsupportedWidths {
+        int: self.int,
+        size_t: self.size_t,
+      });
     }
-    Ok(())
+    if !matches!(self.instruction, 4 | 8) {
+      return Err(Error::UnsupportedWidth {
+        field: "instruction",
+        width: self.instruction,
+      });
+    }
+    if !matches!(self.number, 4 | 8) && !(self.integral && matches!(self.number, 1 | 2)) {
+      return Err(Error::UnsupportedWidth {
+        field: "number",
+        width: self.number,
+      });
+    }
+    match version.format().header {
+      Header::Flags | Header::FlagsWithTail if self.integer.is_some() => {
+        Err(Error::UnexpectedIntegerWidth(version))
+      }
+      Header::NumericMarkers | Header::CompactMarkers | Header::InterleavedMarkers
+        if self.integral || !matches!(self.integer, Some(4 | 8)) =>
+      {
+        Err(Error::InvalidHeader {
+          version,
+          field: "numeric layout",
+        })
+      }
+      _ => Ok(()),
+    }
   }
 
   // Lua 5.5 interleaves widths and test values. Signed test integers
@@ -324,23 +326,33 @@ impl Layout {
 impl<'a> Reader<'a> {
   pub(super) fn from_header(input: &'a [u8]) -> Result<Self> {
     let version = LuaVersion::detect(input)?;
-    let h = input.get(4..12).context("truncated Lua header")?;
+    let h = input.get(4..12).ok_or(Error::TruncatedHeader)?;
     version.require_enabled()?;
     let header = version.format().header;
-    if !matches!(header, Header::Flags | Header::FlagsWithTail) {
-      ensure!(&h[2..] == DATA, "invalid Lua {version} header data");
+    if !matches!(header, Header::Flags | Header::FlagsWithTail) && &h[2..] != DATA {
+      return Err(Error::InvalidHeader {
+        version,
+        field: "header data",
+      });
     }
     let (layout, offset) = if header == Header::InterleavedMarkers {
-      let int = *input.get(12).context("missing int width")?;
-      ensure!(matches!(int, 2 | 4 | 8), "invalid Lua {version} int width");
+      let int = *input.get(12).ok_or(Error::MissingWidth("int"))?;
+      if !matches!(int, 2 | 4 | 8) {
+        return Err(Error::InvalidHeader {
+          version,
+          field: "int width",
+        });
+      }
       let instruction_pos = 13 + int as usize;
       let instruction = *input
         .get(instruction_pos)
-        .context("missing instruction width")?;
+        .ok_or(Error::MissingWidth("instruction"))?;
       let integer_pos = instruction_pos + 1 + instruction as usize;
-      let integer = *input.get(integer_pos).context("missing integer width")?;
+      let integer = *input
+        .get(integer_pos)
+        .ok_or(Error::MissingWidth("integer"))?;
       let number_pos = integer_pos + 1 + integer as usize;
-      let number = *input.get(number_pos).context("missing number width")?;
+      let number = *input.get(number_pos).ok_or(Error::MissingWidth("number"))?;
       (
         Layout {
           little_endian: input[13] == (-(CHECK_INTEGER as i64)) as u8,
@@ -361,7 +373,7 @@ impl<'a> Reader<'a> {
       };
       let sizes = input
         .get(12..offset)
-        .with_context(|| format!("truncated Lua {version} widths"))?;
+        .ok_or(Error::TruncatedWidths(version))?;
       // LUAC_INT has a nonzero low byte and a zero high byte at either
       // supported width. Validate its entire value below.
       (
@@ -377,7 +389,9 @@ impl<'a> Reader<'a> {
         offset,
       )
     } else {
-      ensure!(h[2] <= 1 && h[7] <= 1, "invalid Lua header flags");
+      if h[2] > 1 || h[7] > 1 {
+        return Err(Error::InvalidHeaderFlags);
+      }
       (
         Layout {
           little_endian: h[2] == 1,
@@ -399,28 +413,34 @@ impl<'a> Reader<'a> {
       layout,
       version,
     };
-    if header == Header::FlagsWithTail {
-      ensure!(
-        reader.take(DATA.len())? == DATA,
-        "invalid Lua {version} header tail"
-      );
+    if header == Header::FlagsWithTail && reader.take(DATA.len())? != DATA {
+      return Err(Error::InvalidHeader {
+        version,
+        field: "header tail",
+      });
     }
     if header == Header::InterleavedMarkers {
       for (width, value) in layout.markers() {
-        ensure!(
-          reader.byte()? == width && reader.unsigned(width)? == value,
-          "invalid Lua {version} numeric marker"
-        );
+        if reader.byte()? != width || reader.unsigned(width)? != value {
+          return Err(Error::InvalidHeader {
+            version,
+            field: "numeric marker",
+          });
+        }
       }
     } else if let Some(width) = layout.integer {
-      ensure!(
-        reader.unsigned(width)? == CHECK_INTEGER,
-        "invalid Lua {version} integer marker"
-      );
-      ensure!(
-        reader.unsigned(layout.number)? == layout.check_number(false),
-        "invalid Lua {version} number marker"
-      );
+      if reader.unsigned(width)? != CHECK_INTEGER {
+        return Err(Error::InvalidHeader {
+          version,
+          field: "integer marker",
+        });
+      }
+      if reader.unsigned(layout.number)? != layout.check_number(false) {
+        return Err(Error::InvalidHeader {
+          version,
+          field: "number marker",
+        });
+      }
     }
     Ok(reader)
   }

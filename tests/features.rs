@@ -115,6 +115,44 @@ fn empty_function(version: LuaVersion) -> Chunk {
 }
 
 #[test]
+fn invalid_register_ranges_keep_the_input_instruction_offset() {
+  use LuaVersion::*;
+  for &version in LuaVersion::ENABLED {
+    if !deluac_decompiler::supports(version) {
+      continue;
+    }
+    // LOADNIL R255 through R256 is impossible in either instruction format.
+    let load_nil = match version {
+      Lua51 => continue,
+      Lua52 | Lua53 => 4 | (255 << 6) | (1 << 23),
+      Lua54 | Lua55 => 8 | (255 << 7) | (1 << 16),
+    };
+    let mut chunk = empty_function(version);
+    chunk.main.code = vec![0, load_nil];
+    assert!(matches!(
+      render_source(&chunk, &mut Vec::new(), OptimizationLevel::Roundtrip),
+      Err(deluac_decompiler::Error::InvalidLoadNilRange { pc: 1 })
+    ));
+  }
+}
+
+#[test]
+fn invalid_table_sizes_point_to_the_instruction_before_its_payload() {
+  for (version, extra_arg) in [(LuaVersion::Lua54, 82), (LuaVersion::Lua55, 84)] {
+    if !deluac_decompiler::supports(version) {
+      continue;
+    }
+    let mut chunk = empty_function(version);
+    // NEWTABLE's B operand is in the first word, even with an EXTRAARG.
+    chunk.main.code = vec![0, 19 | (33 << 16), extra_arg];
+    assert!(matches!(
+      render_source(&chunk, &mut Vec::new(), OptimizationLevel::Roundtrip),
+      Err(deluac_decompiler::Error::InvalidHashSize { pc: 1 })
+    ));
+  }
+}
+
+#[test]
 fn feature_selection_applies_to_headers_and_constructed_chunks() -> Result<()> {
   let mut header = [0; 12];
   header[..4].copy_from_slice(LUA);
@@ -148,6 +186,7 @@ fn feature_selection_applies_to_headers_and_constructed_chunks() -> Result<()> {
         chunk.encode(chunk.layout).unwrap_err(),
         listing(&chunk, None, &mut output).unwrap_err(),
       ] {
+        assert!(matches!(error, deluac_core::Error::VersionDisabled(v) if v == version));
         assert!(error.to_string().contains(&message), "{error}");
       }
       assert!(output.is_empty());
@@ -161,6 +200,7 @@ fn feature_selection_applies_to_headers_and_constructed_chunks() -> Result<()> {
       render_source(&chunk, &mut output, OptimizationLevel::Roundtrip).unwrap_err(),
       reconstruct(&chunk, &mut output).unwrap_err(),
     ] {
+      assert!(matches!(error, deluac_decompiler::Error::VersionDisabled(v) if v == version));
       assert!(error.to_string().contains(&message), "{error}");
     }
     assert!(output.is_empty());

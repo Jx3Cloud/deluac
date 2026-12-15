@@ -1,4 +1,4 @@
-use super::{check_with_runner, compare_executable, run};
+use super::{check_with_runner, compare_executable, compile_stripped, run};
 use anyhow::{ensure, Context, Result};
 use deluac_core::Chunk;
 use deluac_decompiler::source::{render_source, solve_roundtrip, OptimizationLevel};
@@ -28,7 +28,7 @@ fn check_bytecode(sample: &str, exercise: &str, run: FixtureRunner) -> Result<()
   let lua = Lua::new();
   let original_bytes = lua.load(sample).into_function()?.dump(true);
   let original = Chunk::decode(&original_bytes)?;
-  let compile = |source: &[u8]| Chunk::decode(&lua.load(source).into_function()?.dump(true));
+  let compile = |source: &[u8]| compile_stripped(&lua, source);
   let mut source = Vec::new();
   render_source(&original, &mut source, OptimizationLevel::Roundtrip)?;
   let plain = compile(&source)?;

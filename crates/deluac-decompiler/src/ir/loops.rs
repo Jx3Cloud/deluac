@@ -1492,11 +1492,11 @@ mod tests {
   use crate::pass::Analyze;
   use crate::source::OptimizationLevel;
   use crate::structure::{AnalyzeLoopRegions, ControlFlowGraph};
-  use anyhow::Result;
+  use crate::TestResult;
   use deluac_vm::mlua::Lua;
 
   #[test]
-  fn raises_a_repeat_from_the_independent_pass_output() -> Result<()> {
+  fn raises_a_repeat_from_the_independent_pass_output() -> TestResult {
     let lua = Lua::new();
     let bytes = lua
       .load(
@@ -1525,7 +1525,7 @@ mod tests {
   }
 
   #[test]
-  fn raises_a_while_with_separate_setup_and_body_from_the_pass_output() -> Result<()> {
+  fn raises_a_while_with_separate_setup_and_body_from_the_pass_output() -> TestResult {
     let bytes = Lua::new()
       .load("while Ready() do Emit() end")
       .into_function()?
@@ -1548,7 +1548,7 @@ mod tests {
   }
 
   #[test]
-  fn raises_the_planned_compound_test_as_one_while_condition() -> Result<()> {
+  fn raises_the_planned_compound_test_as_one_while_condition() -> TestResult {
     let bytes = Lua::new()
       .load("while A() and B() or C() do Emit() end")
       .into_function()?

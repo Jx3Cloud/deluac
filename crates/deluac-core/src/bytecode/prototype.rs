@@ -1,7 +1,7 @@
 //! Signatures and the register code shared by graph and reference analysis.
 use super::{decode_words, Argument, Op, Word};
 use crate::func::{Function, LuaVersion};
-use anyhow::{bail, ensure, Result};
+use crate::{Error, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Signature {
@@ -40,7 +40,7 @@ impl Signature {
       | (LuaVersion::Lua52 | LuaVersion::Lua53 | LuaVersion::Lua54 | LuaVersion::Lua55, 1) => {
         Varargs::Variadic
       }
-      (version, flag) => bail!("invalid Lua {version} vararg flag {flag}"),
+      (version, flag) => return Err(Error::InvalidVarargFlag { version, flag }),
     };
     Ok(Self {
       upvalues,
@@ -86,10 +86,9 @@ pub struct NormalizedCode<'a> {
 
 impl<'a> NormalizedCode<'a> {
   pub fn lua51(f: &'a Function) -> Result<Self> {
-    ensure!(
-      f.version() == LuaVersion::Lua51,
-      "expected inline Lua 5.1 captures"
-    );
+    if f.version() != LuaVersion::Lua51 {
+      return Err(Error::ExpectedInlineCaptures);
+    }
     Ok(Self::new(f, decode_words(f)?))
   }
 

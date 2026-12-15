@@ -1,7 +1,7 @@
 //! Instruction formats for the Lua 5.1, 5.2 and 5.3 chunk readers.
 //! Only this module interprets the low six bits as an opcode number.
 use crate::func::{Constant, Function, LuaVersion};
-use anyhow::{ensure, Context, Result};
+use crate::{Error, Result};
 use Field::*;
 use Format::*;
 
@@ -460,20 +460,25 @@ pub fn decode_words(f: &Function) -> Result<Vec<Word>> {
     LuaVersion::Lua53 if cfg!(feature = "lua53") => &LUA53,
     version => {
       version.require_enabled()?;
-      anyhow::bail!("expected a six-bit opcode");
+      return Err(Error::ExpectedClassicOpcode);
     }
   };
   let decode = |pc, raw: u32| -> Result<Word> {
     let number = (raw & 63) as usize;
-    let op = table[number]
-      .with_context(|| format!("unexpected Lua {} opcode {number} at {pc}", f.version()))?;
+    let op = table[number].ok_or(Error::UnknownOpcode {
+      version: f.version(),
+      opcode: number,
+      pc,
+    })?;
     Ok(Word::from_data(op, raw >> 6))
   };
   let mut words = Vec::with_capacity(f.code.len());
   let mut input = f.code.iter().copied().enumerate();
   while let Some((pc, raw)) = input.next() {
     let word = decode(pc, raw)?;
-    ensure!(word.op != Op::ExtraArg, "unexpected EXTRAARG at {pc}");
+    if word.op == Op::ExtraArg {
+      return Err(Error::UnexpectedExtraArg { pc });
+    }
     words.push(word);
     if !word.has_extra() {
       continue;
@@ -481,12 +486,14 @@ pub fn decode_words(f: &Function) -> Result<Vec<Word>> {
     // In 5.1 an extended list offset occupies all 32 bits. In later
     // formats the producer determines whether Ax is an index or a count.
     if f.version() == LuaVersion::Lua51 {
-      let (_, data) = input.next().context("missing SETLIST block")?;
+      let (_, data) = input.next().ok_or(Error::MissingSetListBlock)?;
       words.push(Word::from_data(Op::Block, data));
     } else {
-      let (pc, raw) = input.next().context("missing EXTRAARG")?;
+      let (pc, raw) = input.next().ok_or(Error::MissingExtraArg)?;
       let mut payload = decode(pc, raw)?;
-      ensure!(payload.op == Op::ExtraArg, "expected EXTRAARG at {pc}");
+      if payload.op != Op::ExtraArg {
+        return Err(Error::ExpectedExtraArg { pc });
+      }
       if word.op == Op::LoadKx {
         payload.op = Op::ExtraConstant;
       }

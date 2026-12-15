@@ -11,9 +11,9 @@ include = ["/Cargo.toml", "/LICENSE", "/README.md", "/src/**"]
 
 [features]
 default = ["lua51"]
-lua51 = ["dep:anyhow", "dep:deluac-core", "deluac-core/lua51", "dep:mlua"]
+lua51 = ["dep:deluac-core", "deluac-core/lua51", "dep:mlua", "dep:thiserror"]
 
 [dependencies]
-anyhow = { workspace = true, optional = true }
 deluac-core = { workspace = true, optional = true }
 mlua = { version = "0.9.9", features = ["lua51", "vendored"], optional = true }
+thiserror = { workspace = true, optional = true }

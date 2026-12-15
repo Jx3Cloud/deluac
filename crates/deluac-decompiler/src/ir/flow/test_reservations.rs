@@ -85,12 +85,12 @@ mod tests {
   use super::*;
   use crate::func::Chunk;
   use crate::source::OptimizationLevel;
-  use anyhow::{Context, Result};
+  use crate::TestResult;
   use deluac_vm::mlua::Lua;
 
   // Three parameters, then the local at slot three. Calling emit with
   // the local still in scope starts a new frame in slot four.
-  fn at_first_test(body: &str) -> Result<Registers> {
+  fn at_first_test(body: &str) -> TestResult<Registers> {
     let bytes = Lua::new()
       .load(format!(
         "return function(t,emit,p) local r=t.item; {body} end"
@@ -104,12 +104,12 @@ mod tests {
       .graph
       .iter()
       .find(|(_, instruction)| matches!(instruction.operation, Operation::Test(_)))
-      .context("expected a test")?;
+      .expect("expected a test");
     Ok(AnalyzeTestReservations.analyze(&lift).at(pc))
   }
 
   #[test]
-  fn a_reservation_can_follow_a_long_path_on_either_arm() -> Result<()> {
+  fn a_reservation_can_follow_a_long_path_on_either_arm() -> TestResult {
     let stores = "t.field=p; ".repeat(80);
     for body in [
       format!("if r then {stores} emit(p) end"),
@@ -122,7 +122,7 @@ mod tests {
   }
 
   #[test]
-  fn staging_a_parallel_assignment_precedes_the_overwrite() -> Result<()> {
+  fn staging_a_parallel_assignment_precedes_the_overwrite() -> TestResult {
     // Lua prepares the first nil above r and then overwrites r.
     // Two consecutive assignments use one LOADNIL spanning both slots.
     assert!(at_first_test("if r then p,r=nil,nil; emit(p) end")?.contains(3));
@@ -131,7 +131,7 @@ mod tests {
   }
 
   #[test]
-  fn newer_writes_and_loop_back_edges_stop_the_search() -> Result<()> {
+  fn newer_writes_and_loop_back_edges_stop_the_search() -> TestResult {
     for body in [
       "if r then r=nil; emit(p) end",
       "while true do emit(p); if r then return end end",

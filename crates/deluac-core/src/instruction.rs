@@ -2,8 +2,7 @@
 #[cfg(any(feature = "lua54", feature = "lua55"))]
 use crate::bytecode::modern;
 use crate::bytecode::{wire_instructions, Op};
-use crate::{Chunk, Function};
-use anyhow::{ensure, Context, Result};
+use crate::{Chunk, Error, Function, Result};
 
 pub use crate::bytecode::Argument;
 
@@ -63,14 +62,13 @@ impl Function {
         let child = self
           .children
           .get(index)
-          .with_context(|| format!("unknown child prototype at {pc}"))?;
+          .ok_or(Error::UnknownChild { pc, index })?;
         if !self.version.has_bindings() {
           for _ in 0..child.signature[0] {
-            let (_, binding) = words.next().context("missing CLOSURE binding")?;
-            ensure!(
-              matches!(binding.opcode, Opcode::Classic(Op::Move | Op::GetUpval)),
-              "invalid CLOSURE binding at {end}"
-            );
+            let (_, binding) = words.next().ok_or(Error::MissingClosureBinding)?;
+            if !matches!(binding.opcode, Opcode::Classic(Op::Move | Op::GetUpval)) {
+              return Err(Error::InvalidClosureBinding { pc: end });
+            }
             end += 1;
           }
         }
@@ -117,10 +115,12 @@ impl Chunk {
     ) -> Result<()> {
       visit(path, function, environment)?;
       for (index, child) in function.children.iter().enumerate() {
-        ensure!(
-          child.version == function.version,
-          "mixed Lua prototype versions"
-        );
+        if child.version != function.version {
+          return Err(Error::MixedVersions {
+            parent: function.version,
+            child: child.version,
+          });
+        }
         path.push(index);
         walk(child, child.inherited_environment(environment), path, visit)?;
         path.pop();

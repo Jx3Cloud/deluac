@@ -8,7 +8,7 @@ use super::relocate::{emit_bindings, patch_jump};
 use super::{Arithmetic, Op, Operand, Word};
 use crate::dialect::SourceDialect;
 use crate::func::{Constant, Function, LuaVersion};
-use anyhow::{bail, ensure, Context, Result};
+use crate::{Error, Result};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -44,7 +44,12 @@ impl Immediates<'_, '_> {
 // The slow path records the original operator and operand order. In
 // particular x - 3 and x + (-3) have the same fast path, as do x << 3
 // and x >> (-3). Validate both paths before collapsing them.
-fn binary(ins: Instruction, mm: Instruction, literals: &mut Immediates<'_, '_>) -> Result<Word> {
+fn binary(
+  pc: usize,
+  ins: Instruction,
+  mm: Instruction,
+  literals: &mut Immediates<'_, '_>,
+) -> Result<Word> {
   use Arithmetic as A;
   let (event, operator) = match ins.op {
     AddI if mm.c == 7 => (7, A::Subtract),
@@ -61,31 +66,30 @@ fn binary(ins: Instruction, mm: Instruction, literals: &mut Immediates<'_, '_>) 
     ShrI if mm.c == 16 => (16, A::ShiftLeft),
     ShlI | Shl => (16, A::ShiftLeft),
     ShrI | Shr => (17, A::ShiftRight),
-    _ => bail!("expected binary operator"),
+    _ => return Err(Error::ExpectedBinaryOperator { pc }),
   };
-  ensure!(
-    mm.a == ins.b && mm.c == event,
-    "inconsistent arithmetic metamethod"
-  );
+  if mm.a != ins.b || mm.c != event {
+    return Err(Error::InconsistentMetamethod { pc });
+  }
   let right = match ins.op {
     AddI | ShlI | ShrI => {
       let negate = matches!((ins.op, mm.c), (AddI, 7) | (ShrI, 16));
       let immediate = mm.b as isize - 127;
-      ensure!(
-        mm.op == MmBinI && ins.c as isize - 127 == if negate { -immediate } else { immediate },
-        "inconsistent MMBINI"
-      );
+      if mm.op != MmBinI || ins.c as isize - 127 != if negate { -immediate } else { immediate } {
+        return Err(Error::InconsistentImmediateOperand { pc });
+      }
       constant(literals.slot(immediate, false))
     }
     AddK | SubK | MulK | ModK | PowK | DivK | IDivK | BandK | BorK | BxorK => {
-      ensure!(mm.op == MmBinK && mm.b == ins.c, "inconsistent MMBINK");
+      if mm.op != MmBinK || mm.b != ins.c {
+        return Err(Error::InconsistentConstantOperand { pc });
+      }
       constant(mm.b)
     }
     _ => {
-      ensure!(
-        mm.op == MmBin && mm.b == ins.c && !mm.k,
-        "inconsistent MMBIN"
-      );
+      if mm.op != MmBin || mm.b != ins.c || mm.k {
+        return Err(Error::InconsistentRegisterOperand { pc });
+      }
       mm.b
     }
   };
@@ -141,7 +145,7 @@ pub(super) fn normalize(
       starts[pc + 2] = Some(code.len());
       let restart = (pc + 3)
         .checked_add_signed(words[pc + 2].jump())
-        .context("invalid repeat back edge")?;
+        .ok_or(Error::InvalidRepeatEdge { pc: pc + 2 })?;
       jumps.push((code.len(), restart));
       let mut back = abc(Op::Jmp, 0, 0, 0);
       back.origin = super::WordOrigin::RepeatRestart;
@@ -185,7 +189,9 @@ pub(super) fn normalize(
         usize::from(op == FalseSkip),
       ),
       LoadNil => {
-        ensure!(a + b < 256, "invalid LOADNIL range");
+        if a + b >= 256 {
+          return Err(Error::InvalidLoadNilRange { pc });
+        }
         abc(Op::LoadNil, a, a + b, 0)
       }
       // A non-string key cannot use GETTABUP. When the compiler
@@ -230,38 +236,46 @@ pub(super) fn normalize(
       NewTable | SetList => {
         // Both opcodes extend C by concatenating the payload above it.
         // The low part grew from eight bits to ten in Lua 5.5.
+        let extended = op == NewTable || k;
         let mut size = c;
-        if op == NewTable || k {
-          pc += 1;
-          let high = words[pc].ax;
-          ensure!(k || high == 0, "unexpected nonzero NEWTABLE payload");
+        if extended {
+          let high = words[pc + 1].ax;
+          if !k && high != 0 {
+            return Err(Error::UnexpectedTablePayload { pc });
+          }
           let full = (high as u64) << if lua55 { 10 } else { 8 };
-          size += u32::try_from(full).context("table size overflow")? as usize;
+          size += u32::try_from(full).map_err(|_| Error::TableSizeOverflow { pc })? as usize;
         }
-        if op == SetList {
-          ensure!(size < u32::MAX as usize, "SETLIST index overflow");
+        let word = if op == SetList {
+          if size >= u32::MAX as usize {
+            return Err(Error::SetListOverflow { pc });
+          }
           abc(Op::SetList, a, b, size + 1)
         } else {
-          ensure!(b <= 32, "invalid NEWTABLE hash size");
+          if b > 32 {
+            return Err(Error::InvalidHashSize { pc });
+          }
           abc(Op::NewTable, a, size, b)
-        }
+        };
+        pc += usize::from(extended);
+        word
       }
       AddI | AddK | SubK | MulK | ModK | PowK | DivK | IDivK | BandK | BorK | BxorK | ShlI
       | ShrI | Add | Sub | Mul | Mod | Pow | Div | IDiv | Band | Bor | Bxor | Shl | Shr => {
+        let mm = *words.get(pc + 1).ok_or(Error::MissingMetamethod { pc })?;
+        let word = binary(pc, ins, mm, &mut literals)?;
         pc += 1;
-        binary(
-          ins,
-          *words.get(pc).context("missing arithmetic metamethod")?,
-          &mut literals,
-        )?
+        word
       }
-      MmBin | MmBinI | MmBinK => bail!("unpaired arithmetic metamethod at {pc}"),
+      MmBin | MmBinI | MmBinK => return Err(Error::UnpairedMetamethod { pc }),
       Unm => simple(Op::Unm),
       Bnot => simple(Op::Bnot),
       Not => simple(Op::Not),
       Len => simple(Op::Len),
       Concat => {
-        ensure!(b >= 2 && a + b <= 256, "invalid CONCAT range");
+        if b < 2 || a + b > 256 {
+          return Err(Error::InvalidConcatRange { pc });
+        }
         abc(Op::Concat, a, a, a + b - 1)
       }
       // Lua 5.5 reserves a CLOSE after a goto. The B marker means
@@ -304,10 +318,9 @@ pub(super) fn normalize(
         word
       }
       TForCall => {
-        ensure!(
-          words.get(pc + 1).is_some_and(|w| w.op == TForLoop),
-          "unpaired TFORCALL"
-        );
+        if words.get(pc + 1).is_none_or(|w| w.op != TForLoop) {
+          return Err(Error::UnpairedIteratorCall { pc });
+        }
         abc(Op::TForLoop, a, 0, c)
       }
       Closure => {
@@ -322,7 +335,7 @@ pub(super) fn normalize(
         pc += 1;
         continue;
       }
-      ExtraArg => bail!("unexpected EXTRAARG at {pc}"),
+      ExtraArg => return Err(deluac_core::Error::UnexpectedExtraArg { pc }.into()),
     };
     code.push(result);
     pc += 1;
@@ -333,7 +346,7 @@ pub(super) fn normalize(
       .get(dest)
       .copied()
       .flatten()
-      .context("jump outside code or into payload")?;
+      .ok_or(Error::InvalidJumpTarget { target: dest })?;
     patch_jump(&mut code, from, target)?;
   }
   Ok((code, starts))

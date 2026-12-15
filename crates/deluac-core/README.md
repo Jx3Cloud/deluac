@@ -14,7 +14,7 @@ cargo build --locked -p deluac-core --target wasm32-unknown-unknown
 ```rust
 use deluac_core::{Chunk, Layout, LuaVersion};
 
-fn inspect(bytes: &[u8], target: Layout) -> anyhow::Result<Vec<u8>> {
+fn inspect(bytes: &[u8], target: Layout) -> deluac_core::Result<Vec<u8>> {
     let version = LuaVersion::detect(bytes)?;
     let chunk = Chunk::decode(bytes)?;
     assert_eq!(chunk.version(), version);
@@ -28,6 +28,10 @@ fn inspect(bytes: &[u8], target: Layout) -> anyhow::Result<Vec<u8>> {
     chunk.encode(target)
 }
 ```
+
+Match `deluac_core::Error` to distinguish an unsupported format from a disabled
+dialect or an incompatible number model. `Error::Decode` includes the byte offset
+and the underlying error. Normalized graph operations return `bytecode::BlockError`.
 
 `Function::instructions` groups payloads with their opcode. `Chunk::walk_instructions`
 also visits nested functions. Program counters refer to the original words.
