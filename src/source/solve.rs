@@ -36,6 +36,33 @@ fn differing_functions(original: &Function, compiled: &Function) -> HashSet<Stri
   differences
 }
 
+// A child can execute the original instructions against different
+// upvalues when its parent's register allocation or CLOSEs change.
+// Replace a whole subtree at a time. Independent siblings can still
+// improve below a parent that already matches and stays unchanged.
+fn verified_changes(original: &Function, previous: &Function, candidate: &Function) -> bool {
+  fn same_tree(a: &Function, b: &Function) -> bool {
+    a.same_prototype_code(b)
+      && a
+        .children
+        .iter()
+        .zip(&b.children)
+        .all(|(a, b)| same_tree(a, b))
+  }
+  if !original.same_prototype_code(candidate) {
+    return same_tree(previous, candidate);
+  }
+  if !previous.same_prototype_code(candidate) {
+    return same_tree(original, candidate);
+  }
+  original
+    .children
+    .iter()
+    .zip(&previous.children)
+    .zip(&candidate.children)
+    .all(|((original, previous), candidate)| verified_changes(original, previous, candidate))
+}
+
 fn has_capture_scope(node: &Node<'_>, path: &str, differences: &HashSet<String>) -> bool {
   (differences.contains(path) && node.has_explicit_close)
     || node
@@ -95,22 +122,10 @@ pub fn solve_roundtrip_with_encoding(
   if !original.layout.same_number_model(result.compiled.layout) {
     return Ok(result);
   }
-  let differences = differing_functions(&original.main, &result.compiled.main);
-  if differences.is_empty() {
-    return Ok(result);
+  let mut search = Search::new(original, root, encoding, compile, result);
+  if search.differences.is_empty() {
+    return Ok(search.result);
   }
-  let mut search = Search {
-    original,
-    main: &main,
-    encoding,
-    compile,
-    result,
-    differences,
-    root,
-    lift_options: LiftAlternatives::new(),
-    selected: Vec::new(),
-    lifted_sources: HashSet::new(),
-  };
   search.run(initial.sites)?;
   search.try_assignment_windows(AssignmentWindowRecovery::StagedResults)?;
   search.try_assignment_windows(AssignmentWindowRecovery::Disabled)?;
@@ -155,10 +170,12 @@ fn render_selection(
 
 struct Search<'a, Compile> {
   original: &'a Chunk,
-  main: &'a crate::bytecode::NormalizedPrototype<'a>,
   encoding: LiteralEncoding,
   compile: Compile,
+  // Only verified changes can replace the source and its compiled chunk.
+  // A more speculative partial match can still guide the next trial.
   result: SolvedSource,
+  partial: Option<Vec<u8>>,
   differences: HashSet<String>,
   root: Node<'a>,
   lift_options: LiftAlternatives,
@@ -167,6 +184,31 @@ struct Search<'a, Compile> {
 }
 
 impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
+  fn new(
+    original: &'a Chunk,
+    root: Node<'a>,
+    encoding: LiteralEncoding,
+    compile: Compile,
+    result: SolvedSource,
+  ) -> Self {
+    Self {
+      original,
+      root,
+      encoding,
+      compile,
+      differences: differing_functions(&original.main, &result.compiled.main),
+      result,
+      partial: None,
+      lift_options: LiftAlternatives::new(),
+      selected: Vec::new(),
+      lifted_sources: HashSet::new(),
+    }
+  }
+
+  fn current_source(&self) -> &[u8] {
+    self.partial.as_deref().unwrap_or(&self.result.source)
+  }
+
   fn run(&mut self, mut sites: Vec<RenderSite>) -> Result<()> {
     // Try terminal assignments before searching renderer layouts. Keep the
     // prototype tree only when its exact matches improve.
@@ -177,9 +219,9 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
     if self.differences.is_empty() {
       return Ok(());
     }
-    let unselected_source = self.result.source.clone();
+    let unselected_source = self.current_source().to_vec();
     self.search_renderer(sites)?;
-    if self.main.language.goto_keyword && self.can_compile() && !self.differences.is_empty() {
+    if self.root.f.language.goto_keyword && self.can_compile() && !self.differences.is_empty() {
       let alternate = self.alternative_lift(|options| options.prefer_labels = true);
       self.try_full_lift(alternate, Some(&unselected_source))?;
     }
@@ -190,7 +232,7 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
 
   fn lift(&self, choices: &LiftAlternatives) -> Node<'a> {
     Node::lift_with_alternatives(
-      self.main,
+      self.root.f,
       OptimizationLevel::Roundtrip,
       Some((choices, "0")),
     )
@@ -213,7 +255,7 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
   // when the compiler reproduces every instruction and binding.
   fn try_lexical_goto_closes(&mut self) -> Result<()> {
     if self.can_compile()
-      && self.main.language.closing_variables
+      && self.root.f.language.closing_variables
       && !self.differences.is_empty()
       && has_capture_scope(&self.root, "0", &self.differences)
     {
@@ -236,7 +278,7 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
     source: Vec<u8>,
     accept: impl FnOnce(&HashSet<String>) -> bool,
   ) -> bool {
-    if !self.can_compile() || source == self.result.source {
+    if !self.can_compile() || source == self.current_source() {
       return false;
     }
     self.result.attempts += 1;
@@ -253,9 +295,20 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
     {
       return false;
     }
-    self.result.source = source;
-    self.result.compiled = compiled;
-    self.result.solved = next.is_empty();
+    if next.is_empty()
+      || verified_changes(
+        &self.original.main,
+        &self.result.compiled.main,
+        &compiled.main,
+      )
+    {
+      self.partial = None;
+      self.result.source = source;
+      self.result.compiled = compiled;
+      self.result.solved = next.is_empty();
+    } else {
+      self.partial = Some(source);
+    }
     self.differences = next;
     true
   }
@@ -309,7 +362,7 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
         trial.extend(choices.into_iter().map(|position| sites[position].clone()));
         let Rendered { source, .. } =
           render(self.original.layout, &self.root, &trial, self.encoding)?;
-        if source != self.result.source
+        if source != self.current_source()
           && seen.insert(source.clone())
           && self.try_source(source, Some(&prototype))
         {
@@ -457,7 +510,7 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
   ) -> Result<Option<Vec<RenderSite>>> {
     let Rendered { source, sites } =
       render(self.original.layout, alternate, &selected, self.encoding)?;
-    if source == self.result.source {
+    if source == self.current_source() {
       return Ok(None);
     }
     if self.lifted_sources.insert(source.clone()) && self.try_source(source, None) {
@@ -478,7 +531,7 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
       let mut trial = selected.clone();
       trial.push(choice.clone());
       let Rendered { source, .. } = render(self.original.layout, alternate, &trial, self.encoding)?;
-      if source != self.result.source
+      if source != self.current_source()
         && self.lifted_sources.insert(source.clone())
         && self.try_source(source, Some(choice.prototype()))
       {
@@ -611,33 +664,82 @@ mod tests {
   }
 
   #[test]
+  fn a_child_match_under_a_differing_parent_only_guides_the_search() -> Result<()> {
+    let lua = Lua::new();
+    let compile = |source: &[u8]| Chunk::decode(&lua.load(source).into_function()?.dump(true));
+    let goal = b"local n=2 return function() return n end";
+    let baseline = b"local n=3 return function() return n-1 end";
+    let child_only = b"local n=3 return function() return n end";
+    let original = compile(goal)?;
+    let main = original.main.for_lift()?;
+    let mut search = Search::new(
+      &original,
+      Node::lift(&main, OptimizationLevel::Roundtrip),
+      LiteralEncoding::new(&original.main, EncodingOptions::default()),
+      compile,
+      SolvedSource {
+        source: baseline.to_vec(),
+        compiled: compile(baseline)?,
+        attempts: 0,
+        solved: false,
+      },
+    );
+    assert_eq!(search.differences.len(), 2);
+    let parent_only = compile(b"local n=2 return function() return n-1 end")?;
+    assert!(!verified_changes(
+      &original.main,
+      &search.result.compiled.main,
+      &parent_only.main
+    ));
+
+    // Restoring the exact child alone would change the result from 2 to 3.
+    let value = |source: &[u8]| {
+      lua
+        .load(source)
+        .eval::<mlua::Function>()?
+        .call::<_, i32>(())
+    };
+    assert!(search.try_source(child_only.to_vec(), Some("0.0")));
+    assert_eq!(search.differences, HashSet::from(["0".to_owned()]));
+    assert_eq!(value(search.current_source())?, 3);
+    assert_eq!(value(&search.result.source)?, 2);
+    assert_eq!(search.result.source, baseline);
+    assert_eq!(
+      differing_functions(&original.main, &search.result.compiled.main).len(),
+      2
+    );
+    assert!(!search.result.solved);
+
+    assert!(search.try_source(goal.to_vec(), Some("0")));
+    assert_eq!(search.result.source, goal);
+    assert!(differing_functions(&original.main, &search.result.compiled.main).is_empty());
+    assert!(search.result.solved);
+    assert_eq!(search.result.attempts, 2);
+    Ok(())
+  }
+
+  #[test]
   fn rejected_candidates_count_toward_the_shared_compilation_budget() -> Result<()> {
     let lua = Lua::new();
-    let bytes = lua.load("return 1").into_function()?.dump(true);
-    let original = Chunk::decode(&bytes)?;
-    let compiled = Chunk::decode(&bytes)?;
+    let original = Chunk::decode(&lua.load("return 0").into_function()?.dump(true))?;
+    let compiled = Chunk::decode(&lua.load("return 1").into_function()?.dump(true))?;
     let calls = Cell::new(0);
     let main = original.main.for_lift()?;
-    let mut search = Search {
-      original: &original,
-      main: &main,
-      encoding: LiteralEncoding::new(&original.main, EncodingOptions::default()),
-      compile: |_: &[u8]| {
+    let mut search = Search::new(
+      &original,
+      Node::lift(&main, OptimizationLevel::Roundtrip),
+      LiteralEncoding::new(&original.main, EncodingOptions::default()),
+      |_: &[u8]| {
         calls.set(calls.get() + 1);
         anyhow::bail!("candidate did not compile")
       },
-      result: SolvedSource {
+      SolvedSource {
         source: b"return 1".to_vec(),
         compiled,
         attempts: COMPILATION_BUDGET - 1,
         solved: false,
       },
-      differences: HashSet::from(["0".to_owned()]),
-      root: Node::lift(&main, OptimizationLevel::Roundtrip),
-      lift_options: LiftAlternatives::new(),
-      selected: Vec::new(),
-      lifted_sources: HashSet::new(),
-    };
+    );
 
     assert!(!search.try_source(b"return 2".to_vec(), Some("0")));
     assert!(!search.try_source(b"return 3".to_vec(), None));

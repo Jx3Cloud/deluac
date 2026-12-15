@@ -249,18 +249,22 @@ impl Lift<'_> {
       {
         label.last_guarded_jump = Some(pc);
       }
-      has_transfer |= self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
+      has_transfer |= self.scope_exit(pc).is_some()
+        || self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
         || self.attempt.label_targets.is_some()
         || pc + 1 < latch && self.doubled_back_edge(pc, head);
     }
-    // Lua 5.5 can replace the reserved close with a real CLOSE before
-    // the goto. Its target is the loop's lexical CLOSE, not the latch.
-    // The closing instruction's implicit reads are local to this iteration.
-    if !backward && self.f.compiler.gotos == GotoMode::ReservedClose && head < latch {
+    // A goto can land at the loop's lexical CLOSE. Its implicit
+    // reads belong to this iteration, not the next. Lua 5.5 can
+    // additionally replace its reserved close with a physical one.
+    if !backward && head < latch {
       let target = latch - 1;
       if let Some((Op::Close, base, ..)) = self.ins(target) {
         if (head..target).any(|pc| {
-          self.plain_jump_target(pc) == Some(target) && self.transfer_close(pc) == Some(base)
+          self.plain_jump_target(pc) == Some(target)
+            && (self.scope_exit(pc).is_some()
+              || self.f.compiler.gotos == GotoMode::ReservedClose
+                && self.transfer_close(pc) == Some(base))
         }) {
           label = IterationLabel::new(
             target,
@@ -677,6 +681,71 @@ impl Lift<'_> {
       })
   }
 
+  fn labeled_loop_block(
+    &mut self,
+    body: Range<usize>,
+    depth: usize,
+    exit: usize,
+  ) -> Option<Vec<Stmt>> {
+    if self.optimization != OptimizationLevel::Roundtrip || self.all_captures == Registers::EMPTY {
+      return None;
+    }
+    let (target, after, base, at_join) = self
+      .capture_flow()
+      .transfers_in(body.clone(), exit)
+      .find_map(|(pc, scope)| {
+        let target = self.plain_jump_target(pc)?;
+        let after = target + usize::from(scope.physical_pc == target);
+        (target > pc
+          && after <= body.end
+          && self.active_iteration_label(target).is_none()
+          && !self.has_label(target))
+        .then_some((
+          target,
+          after,
+          scope.base,
+          target == scope.lexical_pc + 1 && self.transfer_close(pc) == Some(scope.base),
+        ))
+      })?;
+    let live = self.live_at(after) & Registers::below(base) & !self.attempt.hidden_slots;
+    self
+      .attempt
+      .iteration_labels
+      .push(IterationLabel::new(target, live));
+    let prefix = self.region(body.start, target, depth, Some(exit));
+    self.attempt.iteration_labels.pop();
+    let mut result = prefix?;
+    let transfer = result.iter().position(|stmt| {
+      Stmt::any_in(
+        std::slice::from_ref(stmt),
+        |stmt| matches!(stmt, Stmt::Goto { label, .. } if *label == target),
+      )
+    })?;
+    if at_join {
+      // Both paths close the same bindings immediately before the join.
+      result.push(Stmt::Label(target));
+    } else {
+      // A terminal label ends its block. Initializers whose values survive
+      // the label must stay in the surrounding loop, before the block.
+      let start = result[..transfer]
+        .iter()
+        .rposition(|stmt| {
+          stmt
+            .local_initializer()
+            .is_some_and(|slots| slots & live != Registers::EMPTY)
+        })
+        .map_or(0, |index| index + 1);
+      let block = result.split_off(start);
+      result.push(Stmt::Locals(
+        Registers::EMPTY,
+        block,
+        super::LocalScopeEnd::Label(target),
+      ));
+    }
+    result.extend(self.region(after, body.end, depth, Some(exit))?);
+    Some(result)
+  }
+
   fn iteration_label(&self, region: &IteratorRegion) -> Option<usize> {
     if self.optimization != OptimizationLevel::Roundtrip || !self.f.language.goto_keyword {
       return None;
@@ -812,7 +881,8 @@ impl Lift<'_> {
     }
     let mut body = self.try_lower(|lift| {
       lift
-        .iteration_with_continue(&region, first + count, depth)
+        .try_lower(|lift| lift.labeled_loop_block(region.body.clone(), depth, region.continuation))
+        .or_else(|| lift.iteration_with_continue(&region, first + count, depth))
         .or_else(|| lift.closed_iterator_body(&region, first + count, depth))
         .or_else(|| {
           lift.region(
@@ -1001,6 +1071,13 @@ impl Lift<'_> {
   }
 
   fn raise_while(&mut self, mut region: WhileRegion, depth: usize) -> Option<Stmt> {
+    // When the first test guards a goto followed by a break, it
+    // belongs to the body. Let the loop's latch determine its kind.
+    if self.test_threads_past_goto(region.body, region.break_target())
+      && self.scope_exit(region.body).is_some()
+    {
+      return None;
+    }
     let limit = self
       .iteration_local_before_break(&region)
       .map(|(guard, start, base)| {
@@ -1025,15 +1102,19 @@ impl Lift<'_> {
       }
     })?;
     let mut condition = self.condition_with_terms(first, condition, following);
-    let mut setup = self.complete_loop_range(region.entry, first, depth, region.continuation)?;
+    let mut setup = self.complete_loop_range(region.entry, first, depth, region.break_target())?;
     if has_free_break(&setup) {
       return None;
     }
     if let Some((yes, rest)) = self.while_else_break(&region, depth) {
       setup.push(Stmt::If(condition, yes, vec![Stmt::Break]));
       setup.extend(rest);
-      let scope =
-        self.conditional_scope(&mut setup, region.entry, region.latch, region.continuation);
+      let scope = self.conditional_scope(
+        &mut setup,
+        region.entry,
+        region.latch,
+        region.break_target(),
+      );
       return Some(Stmt::While(
         Vec::new(),
         Condition::synthetic(Expr::Bool(true)),
@@ -1042,18 +1123,19 @@ impl Lift<'_> {
       ));
     }
     let mut body =
-      self.complete_loop_range(region.body, region.latch, depth, region.continuation)?;
+      self.complete_loop_range(region.body, region.latch, depth, region.break_target())?;
     if let Some(limit) = limit {
       if let Some(Stmt::If(guard, ..)) = body.iter_mut().find(|s| !matches!(s, Stmt::Set(..))) {
         guards::reserve_condition_inputs(&mut guard.expr, limit);
       }
     }
-    let scope = self.conditional_scope(&mut body, region.entry, region.latch, region.continuation);
+    let scope =
+      self.conditional_scope(&mut body, region.entry, region.latch, region.break_target());
     // A close boundary can keep the condition's operand frame separate
     // from the locals captured in the rest of the iteration.
     if let Some(after) = region
       .after_entry_break
-      .or_else(|| self.entry_break_continuation(&body, region.continuation))
+      .or_else(|| self.entry_break_continuation(&body, region.break_target()))
       .filter(|_| scope.is_none())
     {
       self.fold_while_entry_break(
@@ -1061,7 +1143,7 @@ impl Lift<'_> {
         &mut condition,
         &mut body,
         region.body,
-        region.continuation,
+        region.break_target(),
         after,
       );
     }
@@ -1170,11 +1252,11 @@ impl Lift<'_> {
     let (join, yes) = self.terminal_else_break(
       region.body,
       region.latch,
-      region.continuation,
+      region.break_target(),
       depth + 1,
       |target| target,
     )?;
-    if let Some(rest) = self.complete_loop_range(join, region.latch, depth, region.continuation) {
+    if let Some(rest) = self.complete_loop_range(join, region.latch, depth, region.break_target()) {
       return Some((yes, rest));
     }
     self.attempt.restore(saved);
@@ -1188,6 +1270,11 @@ impl Lift<'_> {
     depth: usize,
     continuation: usize,
   ) -> Option<Vec<Stmt>> {
+    if let Some(body) =
+      self.try_lower(|lift| lift.labeled_loop_block(start..end, depth, continuation))
+    {
+      return Some(body);
+    }
     let RegionOutput {
       statements: body,
       continuation: after,

@@ -4,6 +4,7 @@ use crate::dialect::GotoMode;
 use crate::ir::{JumpSite, Lift, ScopeExit};
 use crate::registers::Registers;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 // An upvalue can outlive its lexical binding when a goto skips a CLOSE.
 // Retain the VM result. Only compute a second propagation when recovering
@@ -11,7 +12,100 @@ use std::collections::BTreeMap;
 pub(in crate::ir) struct CaptureFlow {
   vm_open: Vec<Registers>,
   lexical_open: Option<Vec<Registers>>,
-  exits: BTreeMap<usize, ScopeExit>,
+  exits: BTreeMap<usize, LoopTransfer>,
+}
+
+struct LoopTransfer {
+  latch: usize,
+  scope: ScopeExit,
+}
+
+// During the forward scan, a failed test can identify the end of an
+// arm, or simply skip the goto and enter the rest of a do block.
+struct CaptureSites {
+  last_capture: [Option<usize>; 256],
+  arm_closes: BTreeMap<usize, usize>,
+  skips: BTreeMap<usize, usize>,
+  closes: Vec<usize>,
+}
+
+impl CaptureSites {
+  fn new(lift: &Lift<'_>) -> Self {
+    // A CLOSE synthesized from a closing jump belongs to that edge.
+    // It cannot delimit the lexical scope of an unrelated transfer.
+    let closes = lift
+      .graph
+      .iter()
+      .filter_map(|(pc, step)| {
+        (matches!(step.operation, Operation::Close(_))
+          && !matches!(
+            lift.f.code.get(pc + 1).map(|w| w.origin),
+            Some(WordOrigin::ClosingJump { shared: false })
+          ))
+        .then_some(pc)
+      })
+      .collect();
+    Self {
+      last_capture: [None; 256],
+      arm_closes: BTreeMap::new(),
+      skips: BTreeMap::new(),
+      closes,
+    }
+  }
+
+  fn record_test(&mut self, lift: &Lift<'_>, pc: usize) {
+    let Some(target) = lift.plain_jump_target(pc) else {
+      return;
+    };
+    if lift.test_threads_past_goto(pc + 1, target) {
+      self.skips.insert(pc + 1, pc);
+    }
+    let Some(end) = lift.iteration_target(pc, target) else {
+      return;
+    };
+    if end > pc + 1 {
+      let last = end - 1;
+      if self.closes.binary_search(&last).is_ok() {
+        self.arm_closes.insert(last, pc);
+      } else if matches!(lift.ins(last), Some((Op::Jmp, ..))) {
+        self.skips.insert(last, pc);
+      }
+    }
+  }
+
+  // Return both the boundary and the range where the binding could
+  // have been captured. This distinguishes a conditional goto from
+  // an ordinary jump over an else arm with its own captured local.
+  fn lexical_close(
+    &self,
+    lift: &Lift<'_>,
+    pc: usize,
+    limit: usize,
+    head: usize,
+    iterator: bool,
+  ) -> Option<(usize, Range<usize>)> {
+    // A test that skips an arm also skips its lexical CLOSE, even
+    // when a break leaves the closing instruction unreachable.
+    if let Some((&close, &test)) = self.arm_closes.range(pc + 1..limit).next() {
+      return Some((close, head.max(test + 1)..pc));
+    }
+    // Skip a break's own CLOSE and jump. Its lexical CLOSE follows
+    // the jump even when no path can reach it.
+    let skip_break = lift.f.compiler.gotos == GotoMode::ReservedClose
+      && matches!(lift.ins(pc + 1), Some((Op::Close, ..)))
+      && lift.plain_jump_target(pc + 2).is_some_and(|to| to > limit);
+    let start = if skip_break { pc + 3 } else { pc + 1 };
+    let index = self.closes.partition_point(|&at| at < start);
+    let close = *self.closes.get(index).filter(|&&close| close < limit)?;
+    // An unconditional transfer to the iterator can directly precede
+    // the CLOSE, possibly separated by a jump over an else arm.
+    if iterator && close == lift.plain_jump_target(pc + 1).unwrap_or(pc + 1) {
+      return Some((close, head..pc));
+    }
+    // In a plain do block the capture must precede the test that
+    // jumps over the goto and continues in the same binding's scope.
+    Some((close, head..*self.skips.get(&pc)?))
+  }
 }
 
 impl CaptureFlow {
@@ -21,16 +115,18 @@ impl CaptureFlow {
     if lift.f.language.goto_keyword {
       // Track creation sites in code order. A back edge can carry a
       // capture into an earlier arm, even before that arm creates it.
-      let mut last_capture = [None; 256];
+      let mut sites = CaptureSites::new(lift);
       for (pc, step) in lift.graph.iter() {
         match step.operation {
           Operation::Closure { .. } | Operation::ToClose(_) => {
             for slot in step.flow.reads.iter() {
-              last_capture[slot] = Some(pc);
+              sites.last_capture[slot] = Some(pc);
             }
           }
           Operation::Jump => {
-            if let Some(scope) = lift.iteration_exit(pc, &vm_open, &last_capture) {
+            if pc > 0 && lift.f.code[pc - 1].op.is_test() {
+              sites.record_test(lift, pc);
+            } else if let Some(scope) = lift.iteration_exit(pc, &vm_open, &sites) {
               exits.insert(pc, scope);
             }
           }
@@ -40,17 +136,27 @@ impl CaptureFlow {
     }
     let lexical_open = exits
       .values()
-      .any(|s| s.escaped != Registers::EMPTY)
+      .any(|s| s.scope.escaped != Registers::EMPTY)
       .then(|| {
         lift
           .graph
-          .open_captures_with_jump_closes(|pc| exits.get(&pc).map(|s| s.base))
+          .open_captures_with_jump_closes(|pc| exits.get(&pc).map(|s| s.scope.base))
       });
     Self {
       vm_open,
       lexical_open,
       exits,
     }
+  }
+
+  pub(in crate::ir) fn transfers_in(
+    &self,
+    body: Range<usize>,
+    exit: usize,
+  ) -> impl Iterator<Item = (usize, ScopeExit)> + '_ {
+    self.exits.range(body).filter_map(move |(&pc, transfer)| {
+      (transfer.latch + 1 == exit).then_some((pc, transfer.scope))
+    })
   }
 
   pub(in crate::ir) fn exposes_frame(&self) -> bool {
@@ -77,7 +183,7 @@ impl Lift<'_> {
     if self.all_captures == Registers::EMPTY || !self.f.language.goto_keyword {
       return None;
     }
-    self.capture_flow().exits.get(&pc).copied()
+    self.capture_flow().exits.get(&pc).map(|s| s.scope)
   }
 
   pub(in crate::ir) fn jump_site(&self, pc: usize) -> JumpSite {
@@ -87,31 +193,44 @@ impl Lift<'_> {
     }
   }
 
+  // A failed test may jump straight to the exit of the break that
+  // follows the goto. Its fallthrough still consists of a single goto.
+  pub(in crate::ir) fn test_threads_past_goto(&self, fall: usize, target: usize) -> bool {
+    self.f.compiler.gotos == GotoMode::SeparateJump
+      && target > fall + 1
+      && self.plain_jump_target(fall + 1) == Some(target)
+  }
+
+  // A goto at the end of a while body can thread through the latch
+  // straight back to the loop header.
+  fn iteration_target(&self, pc: usize, target: usize) -> Option<usize> {
+    if target < pc {
+      self.loop_headers().get(&target).copied()
+    } else {
+      Some(target)
+    }
+  }
+
   // Both the transfer and the block it leaves can have a CLOSE. The
   // former runs on the jump path, the latter on the fallthrough path.
   fn iteration_exit(
     &self,
     pc: usize,
     open: &[Registers],
-    last_capture: &[Option<usize>; 256],
-  ) -> Option<ScopeExit> {
+    sites: &CaptureSites,
+  ) -> Option<LoopTransfer> {
     let target = self.plain_jump_target(pc)?;
-    if target <= pc + 1
-      || self.f.code[pc.checked_sub(1)?].op.is_test()
-      || self.f.code[pc].origin == WordOrigin::RepeatExit
-    {
+    if pc == 0 || self.f.code[pc].origin == WordOrigin::RepeatExit {
+      return None;
+    }
+    let limit = self.iteration_target(pc, target)?;
+    if limit <= pc + 1 {
       return None;
     }
     let close_at = |at| match self.ins(at)? {
       (Op::Close, base, ..) => Some(base),
       _ => None,
     };
-    // A jump over an else can separate the goto from the lexical CLOSE.
-    let close = self.plain_jump_target(pc + 1).unwrap_or(pc + 1);
-    if close <= pc || close >= target {
-      return None;
-    }
-    let base = close_at(close)?;
     let (physical_pc, mut level, mut step) = match self.f.compiler.gotos {
       GotoMode::SeparateJump => (target, close_at(target)?, target + 1),
       GotoMode::ReservedClose => (pc - 1, self.transfer_close(pc)?, target),
@@ -129,39 +248,53 @@ impl Lift<'_> {
       level = level.min(next);
       step += 1;
     }
-    let instruction = self.graph.at(step)?;
-    let layout = self.f.compiler.loops;
-    let (head, first) = match instruction.operation {
-      Operation::IteratorStep { base, results } => (
-        self.plain_jump_target(instruction.end)?,
-        base + layout.generic_index + results,
-      ),
-      Operation::ForStep(base) => (self.target(step)?, base + layout.numeric_index + 1),
-      _ => return None,
-    };
     let at = physical_pc.min(pc);
-    if head >= at {
+    let (&head, &latch) = self
+      .loop_headers()
+      .range(..at)
+      .rev()
+      .find(|&(_, &latch)| latch >= limit)?;
+    if target < pc && head != target {
       return None;
     }
-    // The first body slot is a lower bound. Earlier declarations can
-    // move a captured binding arbitrarily far above the loop controls.
+    let layout = self.f.compiler.loops;
+    let first = match self.graph.at(latch)?.operation {
+      Operation::ForStep(base) => base + layout.numeric_index + 1,
+      _ => match self.graph.at(latch - 1).map(|ins| &ins.operation) {
+        Some(Operation::IteratorStep { base, results }) => base + layout.generic_index + results,
+        _ => self.f.incoming_registers(),
+      },
+    };
+    let iterator = matches!(
+      self.graph.at(step)?.operation,
+      Operation::IteratorStep { .. } | Operation::ForStep(_)
+    );
+    let (lexical_pc, created) = sites.lexical_close(self, pc, limit, head, iterator)?;
+    let base = close_at(lexical_pc)?;
     let captures = open[at] & !Registers::below(base);
-    if captures == Registers::EMPTY
-      || !self.options.lexical_goto_closes
-        && (base < first
-          || !captures
-            .iter()
-            .any(|r| last_capture[r].is_some_and(|site| site >= head)))
+    if captures == Registers::EMPTY {
+      return None;
+    }
+    // The first body slot is a lower bound. An earlier iteration can
+    // carry an open capture into an arm before that arm creates it.
+    if !self.options.lexical_goto_closes
+      && (base < first
+        || !captures
+          .iter()
+          .any(|r| sites.last_capture[r].is_some_and(|site| created.contains(&site))))
     {
       return None;
     }
     let escaped = captures & Registers::below(level);
-    Some(ScopeExit {
-      lexical_pc: close,
-      physical_pc,
-      base,
-      closed: captures & !escaped,
-      escaped,
+    Some(LoopTransfer {
+      latch,
+      scope: ScopeExit {
+        lexical_pc,
+        physical_pc,
+        base,
+        closed: captures & !escaped,
+        escaped,
+      },
     })
   }
 }

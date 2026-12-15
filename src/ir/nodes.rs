@@ -91,6 +91,8 @@ pub(crate) enum LocalScopeEnd {
   Inferred,
   Shared,
   BeforeReuse,
+  // A goto can cross declarations only if the label ends this block.
+  Label(usize),
 }
 
 #[derive(Debug, PartialEq)]
@@ -223,6 +225,16 @@ pub(crate) enum Stmt {
 }
 
 impl Stmt {
+  pub(crate) fn closes_before_label(&self, target: usize) -> bool {
+    let Self::Locals(slots, inner, _) = self else {
+      return false;
+    };
+    Self::any_in(inner, |stmt| {
+      matches!(stmt, Self::Goto {label, site, ..}
+      if *label == target && site.scope.is_some_and(|s| s.bindings() & *slots != Registers::EMPTY))
+    })
+  }
+
   pub(super) fn any_in(body: &[Stmt], mut test: impl FnMut(&Stmt) -> bool) -> bool {
     fn walk(body: &[Stmt], test: &mut impl FnMut(&Stmt) -> bool) -> bool {
       body.iter().any(|stmt| {
@@ -372,7 +384,8 @@ pub(crate) fn bindings_reach_repeat_test(
   end: &LocalScopeEnd,
   base: usize,
 ) -> bool {
-  *end != LocalScopeEnd::BeforeReuse && slots & !Registers::below(base) == Registers::EMPTY
+  matches!(end, LocalScopeEnd::Inferred | LocalScopeEnd::Shared)
+    && slots & !Registers::below(base) == Registers::EMPTY
 }
 
 pub(super) fn retained_repeat_test_base(test: &Expr) -> Option<usize> {

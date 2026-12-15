@@ -5,7 +5,7 @@ use super::opcode::{decode_words, fields, jump_target, Op, Operand, Word, JUMP_B
 use crate::dialect::SourceDialect;
 use crate::func::{Function, UpvalueBinding};
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn jump_forward(skip: usize) -> Word {
   let mut word = Word::abc(Op::Jmp, 0, 0, 0);
@@ -35,16 +35,26 @@ struct RepeatRestart {
 
 fn repeat_restarts(words: &[Word]) -> BTreeMap<(usize, usize), RepeatRestart> {
   let mut groups = BTreeMap::new();
-  for (pc, &word) in words.iter().enumerate() {
+  let mut latches = BTreeSet::new();
+  for (pc, &word) in words.iter().enumerate().rev() {
     let (Op::JmpClose, level, ..) = fields(word) else {
       continue;
     };
-    if let Some(head) = jump_target(words, pc).filter(|&head| repeat_closes(words, pc, level, head))
-    {
+    let Some(head) = jump_target(words, pc).filter(|&head| head < pc) else {
+      continue;
+    };
+    // A conditional goto at the end of an arm can have the same
+    // two closes. A later unconditional latch already restarts that
+    // loop, so retain this jump as a transfer inside its body.
+    if level == 0 && !words[pc - 1].op.is_test() {
+      latches.insert(head);
+    } else if !latches.contains(&head) && repeat_closes(words, pc, level, head) {
       groups
         .entry((head, level))
-        .or_insert_with(RepeatRestart::default)
-        .last = pc;
+        .or_insert_with(|| RepeatRestart {
+          last: pc,
+          ..Default::default()
+        });
     }
   }
   groups
@@ -302,6 +312,17 @@ fn closing_arm_chain(
   (levels.len() == count).then(|| (begin..=penultimate).zip(levels).collect())
 }
 
+// A lexical close after an unconditional exit is unreachable from
+// the arm's fallthrough. Sharing it with the guard would erase the
+// transfer on the other edge (for example, a goto followed by break).
+fn skipped_close(words: &[Word], pc: usize, close: usize) -> bool {
+  pc > 0
+    && words[pc - 1].op.is_plain_test()
+    && close == pc + 2
+    && matches!(fields(words[pc + 1]), (Op::JmpClose, a, ..) if a > 0)
+    && jump_target(words, pc + 1).is_some_and(|target| target > close + 1)
+}
+
 fn arm_closes(
   f: &Function,
   words: &[Word],
@@ -405,7 +426,7 @@ fn arm_closes(
       active.pop();
     }
     if let Some(&(first, close)) = active.last() {
-      if first.is_some() || paired {
+      if (first.is_some() || paired) && !skipped_close(words, pc, close) {
         // An unconditional transfer immediately before the arm's
         // own close can skip it and share the iterator's outer close.
         let destination =
@@ -476,7 +497,18 @@ fn emit_close(
         && jump_target(words, from) == Some(target)
     })
   };
-  if target > pc + 1 && closes_at(target - 1) {
+  // A break out of a repeat must bypass the until test's own
+  // closing edges, even when the exit closes exactly the same slots.
+  let until_exit = || {
+    matches!(fields(words[target - 2]), (Op::JmpClose, level, ..) if level == a)
+      && jump_target(words, target - 2)
+        .is_some_and(|head| head <= pc && repeat_closes(words, target - 2, a, head))
+  };
+  if target > pc + 1
+    && closes_at(target - 1)
+    && !skipped_close(words, pc, target - 1)
+    && !until_exit()
+  {
     let double = closes_at(target - 2);
     // Adjacent closing jumps can delimit a branch, the loop body and
     // the iterator variables. A guard can bypass the narrower scope

@@ -954,7 +954,11 @@ impl<'selection> Render<'selection> {
       while let Some(Stmt::Locals(_, nested, _)) = last {
         last = nested.last();
       }
-      if matches!(last, Some(Stmt::Return { .. })) {
+      // Keep a block that closes a captured binding before the label.
+      // Flattening it would move the lexical CLOSE onto the goto path.
+      if body.last().is_some_and(|s| s.closes_before_label(label))
+        || matches!(last, Some(Stmt::Return { .. }))
+      {
         self.block_statements(body, n, s, id, level, true)?;
       } else {
         self.branch(body, n, s, id, level)?;
@@ -980,6 +984,9 @@ impl<'selection> Render<'selection> {
       {
         return self.iteration_body(prefix, n, s, id, level, Some(*pc));
       }
+    }
+    if let [Stmt::Locals(_, body, crate::ir::LocalScopeEnd::Label(target))] = b {
+      return self.iteration_body(body, n, s, id, level, Some(*target));
     }
     if let [statement @ Stmt::Locals(slots, body, end)] = b {
       // Moving declarations down to their first write can leave an
@@ -2107,7 +2114,14 @@ impl<'selection> Render<'selection> {
         let test = if let Some(base) = test_base {
           self.repeat_body(b, cond, *base, n, s, id, d + 1)?
         } else {
-          self.block(b, n, s, id, d + 1)?;
+          if matches!(
+            b.as_slice(),
+            [Stmt::Locals(_, _, crate::ir::LocalScopeEnd::Label(_))]
+          ) {
+            self.block_statements(b, n, s, id, d + 1, false)?;
+          } else {
+            self.block(b, n, s, id, d + 1)?;
+          }
           self.condition(cond, n, s, id, d)?
         };
         format!("until {test}")

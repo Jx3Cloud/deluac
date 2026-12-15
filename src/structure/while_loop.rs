@@ -11,9 +11,16 @@ pub(crate) struct WhileRegion {
   pub condition: GuardExpr,
   pub body: usize,
   pub latch: usize,
+  // A failed header can skip the close that a break runs after the latch.
   pub continuation: usize,
   pub threaded_back_edges: bool,
   pub after_entry_break: Option<usize>,
+}
+
+impl WhileRegion {
+  pub fn break_target(&self) -> usize {
+    self.latch + 1
+  }
 }
 
 pub(super) fn recover<'a>(
@@ -30,8 +37,8 @@ fn while_region(graph: &ControlFlowGraph, span: LoopSpan) -> Option<WhileRegion>
   let LoopSpan {
     header,
     latch,
-    continuation,
     back_edges,
+    ..
   } = span;
   let back_edge = &graph.blocks[latch];
   // A paired jump belongs to the closing test of a post-test loop.
@@ -53,13 +60,13 @@ fn while_region(graph: &ControlFlowGraph, span: LoopSpan) -> Option<WhileRegion>
     };
     reducer.push(next, jump, term, GuardExpr::join);
     if let Some((exit, condition)) = reducer.reduced() {
-      if exit == continuation {
-        last_guard = Some((condition.clone(), test, next));
+      if span.is_guard_exit(exit) {
+        last_guard = Some((condition.clone(), test, next, exit));
       }
     }
     current = next;
   }
-  let (condition, last_test, body) = last_guard?;
+  let (condition, last_test, body, continuation) = last_guard?;
   let after_entry_break = shared_break_continuation(graph, span, last_test, body);
   Some(WhileRegion {
     entry: graph.blocks[header].words.start,
@@ -131,7 +138,7 @@ fn guard_edges(
   let (_, next, target) = graph.test_pair(test)?;
   if next > span.latch
     || target <= next
-    || target > span.continuation
+    || target > span.continuation && !span.is_guard_exit(target)
     // Operand preparation can only be entered from earlier terms.
     || test != span.header
       && graph.blocks[test].predecessors.iter().any(|&pred| !(span.header..test).contains(&pred))

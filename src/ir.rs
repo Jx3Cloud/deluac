@@ -142,46 +142,46 @@ fn loop_break_closes<'a>(
   exits: &mut Vec<(usize, &'a mut Registers, &'a mut CloseKind)>,
   approaching: &impl Fn(usize) -> Registers,
 ) -> Registers {
-  let (body, lexical) = match body {
-    // A lexical close after a break delimits the arm's bindings even
-    // though execution takes the earlier close on the exit edge.
-    [prefix @ .., Stmt::Close {
-      slots, pc, kind, ..
-    }, Stmt::Break, last @ Stmt::Close { .. }] => {
-      exits.push((*pc, slots, kind));
-      (prefix, closed_slots(last))
-    }
-    // The compiler can share the physical close with the loop exit.
-    // The lexical close after the jump is unreachable in either case.
-    [prefix @ .., Stmt::Break, last @ Stmt::Close { .. }] => (prefix, closed_slots(last)),
-    [prefix @ .., Stmt::Close {
-      slots, pc, kind, ..
-    }, Stmt::Break] => {
-      exits.push((*pc, slots, kind));
-      (prefix, Registers::EMPTY)
-    }
-    _ => (body, Registers::EMPTY),
-  };
-  body.iter_mut().fold(lexical, |closed, stmt| {
-    closed
-      | match stmt {
-        Stmt::If(_, yes, no) => {
-          loop_break_closes(yes, exits, approaching) | loop_break_closes(no, exits, approaching)
-        }
-        Stmt::ElseIf(arms, tail) => arms
-          .iter_mut()
-          .fold(loop_break_closes(tail, exits, approaching), |m, (_, b)| {
-            m | loop_break_closes(b, exits, approaching)
-          }),
-        Stmt::Close {
-          slots, pc, kind, ..
-        } => {
+  let mut body = body.iter_mut().peekable();
+  let mut closed = Registers::EMPTY;
+  while let Some(stmt) = body.next() {
+    closed |= match stmt {
+      // A break can precede more declarations in a labeled block.
+      // Its physical close belongs to the exit edge. A close after
+      // the break still delimits the lexical bindings of the block.
+      Stmt::Close {
+        slots, pc, kind, ..
+      } => {
+        if matches!(body.peek(), Some(Stmt::Break)) {
+          exits.push((*pc, slots, kind));
+          Registers::EMPTY
+        } else {
           record_scope_close(slots, kind, approaching(*pc));
           *slots
         }
-        _ => closed_slots(stmt),
       }
-  })
+      Stmt::Break => match body.next_if(|s| matches!(s, Stmt::Close { .. })) {
+        Some(Stmt::Close { slots, kind, .. }) => {
+          if let CloseKind::Scope(lexical) = kind {
+            *lexical |= *slots;
+          }
+          *slots
+        }
+        _ => Registers::EMPTY,
+      },
+      Stmt::If(_, yes, no) => {
+        loop_break_closes(yes, exits, approaching) | loop_break_closes(no, exits, approaching)
+      }
+      Stmt::ElseIf(arms, tail) => arms
+        .iter_mut()
+        .fold(loop_break_closes(tail, exits, approaching), |m, (_, b)| {
+          m | loop_break_closes(b, exits, approaching)
+        }),
+      Stmt::Locals(_, body, LocalScopeEnd::Label(_)) => loop_break_closes(body, exits, approaching),
+      _ => closed_slots(stmt),
+    };
+  }
+  closed
 }
 
 fn record_scope_close(slots: &mut Registers, kind: &mut CloseKind, open: Registers) {
@@ -653,7 +653,10 @@ impl<'a> Lift<'a> {
       let local_exit = self.f.compiler.closes == CloseMode::Jump
         && first >= base
         && matches!(self.ins(pc+2), Some((Op::Close, local, ..)) if local==first);
-      (first == base || iterator_close || local_exit)
+      let closing_jump = self.f.code.get(pc + 1).is_some_and(|word| {
+        word.origin == crate::bytecode::WordOrigin::ClosingJump { shared: false }
+      });
+      (first == base || iterator_close || local_exit || closing_jump)
         && self
           .plain_jump_target(pc + 1)
           .is_some_and(|target| targets.contains(&target))

@@ -108,6 +108,102 @@ end
 print(f[1](), f[2](), f.last())"#
       .into(),
   );
+  // The test can skip a store, a break, or an entire declaration.
+  // Some labels end an inner block with more code in the same loop.
+  let each = "for i, v in ipairs({1, 2, 3}) do";
+  let nested = "for i, v in ipairs({1, 2, 3}) do\n  do";
+  // A read after the label keeps x in the loop's enclosing block.
+  let live = "for i, v in ipairs({1, 2, 3}) do\n  local x = v + 4\n  do";
+  let pretest = "local i = 0\nwhile i < 3 do\n  i = i + 1";
+  let posttest = "local i = 0\nrepeat\n  i = i + 1\n  do";
+  let guard = "if i < 3 then";
+  let flag = "local ok = i < 3\n    if ok then";
+  let transfer = "if n then goto step end";
+  let store = "if i == 2 then goto step end\n      f.missed = i";
+  let stop = "if n then goto step end\n      break";
+  let next = "local x = -1\n    ::step::";
+  let pair = "local x, y = -1, -2\n    ::step::";
+  let follow = "end\n  f.last = v\nend";
+  let check = "end\n  if i == 3 then break end\nend";
+  for (start, block, captured, jump, tail, finish) in [
+    (each, flag, "v", store, next, "end"),
+    (each, flag, "v", transfer, "::step::", "f.last = v\nend"),
+    (nested, guard, "v", stop, pair, check),
+    (nested, "do", "v", store, next, follow),
+    (live, guard, "v", store, next, "end\n  f.last = x\nend"),
+    (pretest, guard, "i", transfer, next, "end"),
+    (pretest, guard, "i", stop, next, "end"),
+    (pretest, guard, "i", stop, "::step::", "end"),
+    (posttest, guard, "i", store, next, "end\nuntil i == 3"),
+  ] {
+    // A Lua 5.4 closure may see the print function in the reused
+    // slot. Compare numeric values without printing VM addresses.
+    cases.push(format!(
+      r#"local f = {{}}
+{start}
+    {block}
+      local n = {captured}
+      f[i] = function() return n end
+      {jump}
+    end
+    {tail}
+  {finish}
+print(tonumber(f[1]()), tonumber(f[2]()), f.missed, f.last)"#
+    ));
+  }
+  // The first two iterations jump over the break. The last one
+  // closes both bindings before the store after the label can run.
+  cases.push(
+    r#"local f = {}
+local i = 0
+repeat
+  i = i + 1
+  local a = i + 4
+  f.old = function() return a end
+  do
+    do
+      local n = i
+      f[i] = function() return n end
+      if i < 3 then goto step end
+      break
+    end
+    local t = -1
+    ::step::
+  end
+  f.last = a
+until i == 3
+print(f[1](), f[2](), f[3](), f.old(), f.last)"#
+      .into(),
+  );
+  // An ordinary then arm can also jump over a closing break. There
+  // is no goto here and each closure must keep its own iteration.
+  for start in [each, pretest] {
+    cases.push(format!(
+      r#"local f = {{}}
+{start}
+  local n = i
+  f[i] = function() return n end
+  if i == 1 then f.hit = i else break end
+end
+print(f[1](), f[2](), f.hit)"#
+    ));
+  }
+  // Each arm creates a fresh capture in the same register. The
+  // closing jump at the end of the then arm skips the else.
+  cases.push(
+    r#"local f = {}
+for i = 1, 3 do
+  if i == 1 then
+    local n = i
+    f[i] = function() return n end
+  else
+    local m = -i
+    f[i] = function() return m end
+  end
+end
+print(f[1](), f[2](), f[3]())"#
+      .into(),
+  );
   cases
 }
 

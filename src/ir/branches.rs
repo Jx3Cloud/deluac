@@ -610,12 +610,22 @@ impl Lift<'_> {
       predicate,
     };
     let fall = test.fallthrough();
-    if jump <= end
-      && (jump == fall + 1 || jump == fall + 2 && matches!(self.ins(fall), Some((Op::Close, ..))))
+    // Keep a threaded break on the fallthrough path so the goto
+    // retains the enclosing block's lexical close.
+    let after = if fall + 1 < end
+      && self.test_threads_past_goto(fall, raw_jump)
+      && self.scope_exit(fall).is_some()
     {
-      if let Some(skip) = self.iteration_jump(jump - 1, bounds.loop_exit) {
+      fall + 1
+    } else {
+      jump
+    };
+    if after <= end
+      && (after == fall + 1 || after == fall + 2 && matches!(self.ins(fall), Some((Op::Close, ..))))
+    {
+      if let Some(skip) = self.iteration_jump(after - 1, bounds.loop_exit) {
         return Some(BranchStep::scoped(
-          jump,
+          after,
           Stmt::If(test.predicate, vec![skip], Vec::new()),
         ));
       }

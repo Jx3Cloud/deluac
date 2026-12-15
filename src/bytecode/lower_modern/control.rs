@@ -149,24 +149,6 @@ impl<'a> ControlFlow<'a> {
     if let Some(&join) = self.local_joins.get(&pc) {
       return Ok((Word::abc(Op::Jmp, 0, 0, 0), join));
     }
-    // Lua 5.4 emits a shared close immediately after the latch for
-    // breaks out of a while body. The failed entry test bypasses
-    // the close because none of those locals have been created yet.
-    if !self.lua55
-      && op == Jmp
-      && target >= pc + 4
-      && target <= words.len()
-      && words[target - 1].op == Close
-      && self.targets[target - 1]
-      && words[target - 2].op == Jmp
-      && words[target - 3].op == Close
-      && words[target - 3].a == words[target - 1].a
-      && (target - 1)
-        .checked_add_signed(words[target - 2].jump())
-        .is_some_and(|head| head <= pc)
-    {
-      target -= 1;
-    }
     // A 5.5 break out of a generic for closes the same registers
     // as the exit after TFORLOOP. Share that exit for loop analysis.
     if op == Jmp

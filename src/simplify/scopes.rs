@@ -548,9 +548,13 @@ fn trim_closes(
     let (stmt, following) = body[index..].split_first_mut().unwrap();
     let split = |arm: &mut [Stmt], open| separate_arm_close(arm, following.first(), open, on_break);
     match stmt {
-      Stmt::Close { slots, .. } => {
+      Stmt::Close { slots, kind, .. } => {
         *slots &= open;
-        open &= !*slots;
+        // A break closes its own exit edge. A jump to a later label can
+        // still carry the enclosing bindings across that break.
+        if !matches!(kind, CloseKind::Break(_)) {
+          open &= !*slots;
+        }
       }
       Stmt::Goto { site, .. } => {
         if let Some(scope) = site.scope {
@@ -582,9 +586,12 @@ fn trim_closes(
         scope_branch(tail, open, iteration, settings);
         open = joined | from_tail;
       }
-      Stmt::Locals(slots, nested, _) => {
+      Stmt::Locals(slots, nested, end) => {
         // A declaration can reuse a register whose outer binding is still open.
         let inner = trim_closes(nested, open & !*slots, after & !*slots, iteration, settings);
+        if matches!(end, LocalScopeEnd::Label(_)) {
+          scope_branch(nested, open, iteration, settings);
+        }
         open = (open & *slots) | (inner & !*slots);
       }
       Stmt::While(setup, test, b, Some(scope)) => {

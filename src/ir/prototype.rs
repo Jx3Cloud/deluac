@@ -183,10 +183,7 @@ impl<'a> Node<'a> {
     let entry_after_prefix = reservations::AnalyzeEntryNilAfterPrefix.analyze(&lift);
     if let Some(body) = &mut node.body {
       layout.simplify_body(&lift, body, cells, returned_local, entry_after_prefix);
-      if f.language.closing_variables
-        || options.prefer_labels
-        || lift.attempt.label_targets.is_some()
-      {
+      if f.language.goto_keyword {
         expose_labels(body, None);
       }
     }

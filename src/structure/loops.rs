@@ -11,6 +11,13 @@ pub(super) struct LoopSpan {
   pub latch: BlockId,
   pub continuation: BlockId,
   pub back_edges: usize,
+  after_break_close: Option<BlockId>,
+}
+
+impl LoopSpan {
+  pub(super) fn is_guard_exit(self, target: BlockId) -> bool {
+    target == self.continuation || Some(target) == self.after_break_close
+  }
 }
 
 pub(super) struct LoopAnalysis<'a> {
@@ -54,7 +61,25 @@ fn loop_spans(graph: &ControlFlowGraph, dominators: &Dominators) -> Vec<LoopSpan
       let Some(continuation) = graph.block_at(graph.blocks[latch].words.end) else {
         continue;
       };
+      // A while header can skip the CLOSE that a break takes after
+      // the latch. Keep both destinations and only accept a bypass
+      // when every entry to the close comes from this loop.
+      let exit = &graph.blocks[continuation];
+      let after_break_close = if exit.single_close
+        && graph.blocks[latch].plain_jump
+        && !graph.is_test_jump(latch)
+        && !exit.predecessors.is_empty()
+        && exit
+          .predecessors
+          .iter()
+          .all(|id| (header..=latch).contains(id))
+      {
+        exit.successors[0]
+      } else {
+        None
+      };
       let span = LoopSpan {
+        after_break_close,
         header,
         latch,
         continuation,
@@ -86,6 +111,7 @@ fn has_single_entry_and_continuation(
     single_entry
       && block.successors.into_iter().flatten().all(|next| {
         next == continuation
+          || (Some(next) == span.after_break_close && graph.is_test_jump(id))
           || (region.contains(&next) && (next != header || back_edges.binary_search(&id).is_ok()))
       })
   })

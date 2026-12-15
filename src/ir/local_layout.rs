@@ -944,7 +944,9 @@ impl Lift<'_> {
     if self.f.language.closing_variables
       && pc >= 2
       && matches!(self.ins(pc - 1), Some((Op::Jmp, ..)))
-      && self.target(pc - 1).is_some_and(|head| head < pc)
+      && self
+        .target(pc - 1)
+        .is_some_and(|head| self.loop_headers().get(&head) == Some(&(pc - 1)))
       && matches!(self.ins(pc-2),Some((Op::Close|Op::TForLoop,level,..)) if level==base)
     {
       return None;
