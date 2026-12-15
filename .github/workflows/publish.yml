@@ -1,0 +1,86 @@
+name: Publish to crates.io
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch: # Verification only, including when a tag is selected.
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'Jx3Cloud/deluac' && (github.event_name == 'workflow_dispatch' || github.event.created)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      checksum: ${{ steps.package.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release commit and version
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || {
+            echo "::error::The release commit must be on main."
+            exit 1
+          }
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "deluac") | .version')
+            [[ "$GITHUB_REF_NAME" == "v$version" ]] || {
+              echo "::error::Expected tag v$version for this Cargo.toml."
+              exit 1
+            }
+            test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
+          fi
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: cargo fmt --all --check
+      - run: cargo test --locked --all-targets
+      - run: cargo test --locked --no-default-features --features lua52,lua54,lua55 --test features
+      - run: bun test tests/corpus/run.test.ts tools/check-package.test.ts
+      - name: Build and audit the crate
+        id: package
+        run: |
+          cargo package --locked
+          checksum=$(bun tools/check-package.ts)
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+          printf 'Verified crate SHA-256\n\n    %s\n' "$checksum" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Match the verified archive before requesting credentials
+        env:
+          CHECKSUM: ${{ needs.verify.outputs.checksum }}
+        run: |
+          [[ "$CHECKSUM" =~ ^[0-9a-f]{64}$ ]]
+          cargo package --locked --no-verify
+          printf '%s  %s\n' "$CHECKSUM" "target/package/deluac-${GITHUB_REF_NAME#v}.crate" | sha256sum --check --strict
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      # The read-only job already built the crate. Keep build scripts out of this job.
+      - run: cargo publish --locked --registry crates-io --no-verify
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
