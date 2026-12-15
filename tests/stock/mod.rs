@@ -1057,8 +1057,8 @@ print(score({{1,2,3},{skip=true},{2,-1,3}}))"#,
     ),
   ];
   // A forward goto can skip its block's close before the iterator label.
-  // Only use this lexical boundary when the compiler confirms the result.
-  let checked_scope = r#"local function collect(items,check)
+  // The captured slot immediately follows the iterator variables.
+  let skipped_close = r#"local function collect(items,check)
   local found={}
   for _,item in ipairs(items) do
     if item.skip then goto done end
@@ -1222,6 +1222,8 @@ print(collect({-1,3,1,4}))"#;
         repeat_label,
         restart,
         restart_iteration,
+        skipped_close,
+        computed_key,
         adjacent_scopes,
         goto_before_break,
       ]
@@ -1230,7 +1232,7 @@ print(collect({-1,3,1,4}))"#;
     .chain(reuse)
     .chain(extra.iter().copied())
     .map(|(code, exact)| (code, exact, false))
-    .chain([checked_scope, computed_key, shared_entry].map(|code| (code, true, true)));
+    .chain([(shared_entry, true, true)]);
   for (code, exact, needs_solver) in programs {
     fs::write(&source, code)?;
     for stripped in [false, true] {

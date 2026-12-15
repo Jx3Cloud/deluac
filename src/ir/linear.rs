@@ -356,7 +356,7 @@ impl Lift<'_> {
     let binding = AnalyzeStoredBinding { pc, end };
     let stored_binding = binding.analyze((self, body));
     let assigned_call = self.assigned_call_result_before_store(pc, store);
-    let ordered_value = AnalyzeStoredValueOrder {
+    let ordered_operand = AnalyzeStoredValueOrder {
       start,
       store_pc: pc,
       value_start,
@@ -366,14 +366,18 @@ impl Lift<'_> {
     let statement = match store {
       Store::UpvalueField { index, key, value } => {
         let key = match key {
-          Operand::Register(r) if stored_binding == Some(r) || retain_key => Expr::RetainedLocal(r),
+          Operand::Register(r)
+            if stored_binding == Some(r) || ordered_operand == Some(r) || retain_key =>
+          {
+            Expr::RetainedLocal(r)
+          }
           _ => super::rk(key.encoded()),
         };
         let value = match value {
           Operand::Register(r)
             if stored_binding == Some(r)
               || assigned_call == Some(r)
-              || ordered_value == Some(r) =>
+              || ordered_operand == Some(r) =>
           {
             Expr::RetainedLocal(r)
           }
@@ -386,7 +390,7 @@ impl Lift<'_> {
         source: a,
       } => {
         let value =
-          if stored_binding == Some(a) || assigned_call == Some(a) || ordered_value == Some(a) {
+          if stored_binding == Some(a) || assigned_call == Some(a) || ordered_operand == Some(a) {
             Expr::RetainedLocal(a)
           } else {
             Reg(a)
@@ -398,7 +402,7 @@ impl Lift<'_> {
         source: a,
       } => {
         let value =
-          if stored_binding == Some(a) || assigned_call == Some(a) || ordered_value == Some(a) {
+          if stored_binding == Some(a) || assigned_call == Some(a) || ordered_operand == Some(a) {
             Expr::RetainedLocal(a)
           } else {
             Reg(a)
@@ -521,7 +525,7 @@ impl Lift<'_> {
             && self.local_arithmetic_reassignment(pc - 1) == Some(c)
           || stored_binding == Some(c)
           || assigned_call == Some(c)
-          || ordered_value == Some(c)
+          || ordered_operand == Some(c)
           || self.retain_field_read_before_next_store(pc, a, c)
           || pc.checked_sub(1).is_some_and(|arithmetic| {
             matches!(

@@ -1,7 +1,8 @@
 //! Select loop headers and exit tests independently of Lua text generation.
 
 use super::{fits_expression, guard, LayoutChoice};
-use crate::ir::{binary, invert_guard, ConditionalScope, Expr, Stmt};
+use crate::dialect::BreakMode;
+use crate::ir::{binary, invert_guard, Condition, ConditionalScope, Expr, Node, Stmt};
 use crate::pass::Plan;
 use crate::registers::Registers;
 use std::borrow::Cow;
@@ -22,6 +23,18 @@ pub(super) enum While<'a> {
 pub(super) enum ExitTest<'a> {
   ContinueWhen(&'a Expr),
   BreakWhen(Expr),
+}
+
+// On a compiler with a separate break jump, two tests branching
+// to the same exit must belong to the loop header.
+pub(super) fn shared_header_exit(node: &Node<'_>, header: &Condition, body: &[Stmt]) -> bool {
+  let Some(Stmt::If(next, ..)) = body.first() else {
+    return false;
+  };
+  node.f.compiler.breaks == BreakMode::SeparateJump
+    && header
+      .jump_target(&node.f.code)
+      .is_some_and(|exit| next.jump_target(&node.f.code) == Some(exit))
 }
 
 pub(super) struct PlanWhile<'stmt, 'context> {

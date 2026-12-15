@@ -547,31 +547,29 @@ mod tests {
   #[test]
   fn a_layout_site_selects_the_same_statement_in_an_independent_lift() -> Result<()> {
     let lua = Lua::new();
-    // Give each prototype the same signed-zero choice, independent of
-    // whether the guard already has an exact rendering.
+    // Both prototypes have the same choice of where to bind the
+    // receiver. Selecting one site must leave the other untouched.
     let bytes = lua
       .load(
         r#"
-      function Select(source, text)
-        if source == nil then return -0.0 end
-        local result = false
-        if not source or not text or text == "" then
-          result = true
-        else
-          result = Lookup(source, text)
-        end
-        return result
+    function Select(receiver, key)
+      local target = receiver:get()
+      target.value = key
+      while true do
+        local ok
+        key, ok = fetch(key)
+        if ok then return key end
       end
-      function Other(source, text)
-        if source == nil then return -0.0 end
-        local result = false
-        if not source or not text or text == "" then
-          result = true
-        else
-          result = Lookup(source, text)
-        end
-        return result
+    end
+    function Other(receiver, key)
+      local target = receiver:get()
+      target.value = key
+      while true do
+        local ok
+        key, ok = fetch(key)
+        if ok then return key end
       end
+    end
     "#,
       )
       .into_function()?

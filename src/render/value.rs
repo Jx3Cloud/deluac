@@ -182,23 +182,3 @@ pub(super) fn is_negative_zero(layout: Layout, value: &Constant) -> bool {
       (4, Constant::Number(0x8000_0000)) | (8, Constant::Number(0x8000_0000_0000_0000))
     )
 }
-
-pub(super) fn signed_zero_literal(
-  n: &Node,
-  body: &[Stmt],
-  layout: Layout,
-  choose: impl FnOnce(&Stmt, LayoutChoice) -> bool,
-) -> bool {
-  let Some(first) = body.first() else {
-    return false;
-  };
-  // Stock Lua 5.1 interns both signs of zero as one literal. When both are
-  // present the negative value must still be produced at runtime.
-  !n.f.constants.contains(&Constant::Number(0))
-    && n
-      .f
-      .constants
-      .iter()
-      .any(|value| is_negative_zero(layout, value))
-    && choose(first, LayoutChoice::SignedZeroLiteral)
-}

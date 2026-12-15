@@ -338,6 +338,37 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // Exercise both kinds of early exit, successful and exceptional cleanup,
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
+  // A captured local can stay open when the goto bypasses the arm's
+  // CLOSE. Escaping closures observe writes by subsequent iterations.
+  // Compare with each release's own VM because their close edges differ.
+  (
+    r#"local function walk(rows, save)
+  local names, results = {}, {}
+  for _, row in ipairs(rows) do
+    if row.ignore then goto step end
+    if row.mark then
+      local seen
+      save(function(value)
+        if value then seen = value end
+        return seen
+      end, row.mark)
+      if seen then goto step end
+    end
+    if row.stop then goto step end
+    local name = row.name
+    if name then names[name]=true end
+    ::step::
+  end
+  return names, results
+end
+local log={}
+local names=walk({{mark="one"}, {mark="two"}, {name="last"}},function(read,value)
+  log[#log+1]=read
+  read(value)
+end)
+print(log[1](), log[2](), names.last)"#,
+    true,
+  ),
   // The false edge skips the goto and the jump over the else.
   (
     r##"local function find(items)

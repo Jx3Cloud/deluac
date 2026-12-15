@@ -99,10 +99,14 @@ pub(super) fn false_fallback(value: &Expr) -> Option<Expr> {
   ))
 }
 
-pub(super) fn shared_return(stmt: &Stmt) -> Option<(Expr, &[Stmt])> {
+pub(super) fn shared_return(stmt: &Stmt, choose: impl FnOnce() -> bool) -> Option<(Expr, &[Stmt])> {
   // Every branch either returns the same values, falls through, or tests
   // another condition. Rebuild only paths that can test each operand once.
-  fn exit_condition(body: &[Stmt], exit: &[Stmt], depth: usize) -> Option<Expr> {
+  fn exit_condition(
+    body: &[Stmt],
+    is_exit: &mut impl FnMut(&[Stmt]) -> bool,
+    depth: usize,
+  ) -> Option<Expr> {
     if depth == 0 {
       return None;
     }
@@ -111,27 +115,27 @@ pub(super) fn shared_return(stmt: &Stmt) -> Option<(Expr, &[Stmt])> {
     };
     let negate = || invert_guard(test.expr.clone());
     match (yes.as_slice(), no.as_slice()) {
-      (yes, []) if yes == exit => Some(test.expr.clone()),
-      ([], no) if no == exit => Some(negate()),
+      (yes, []) if is_exit(yes) => Some(test.expr.clone()),
+      ([], no) if is_exit(no) => Some(negate()),
       (yes, []) => Some(binary(
         "and",
         test.expr.clone(),
-        exit_condition(yes, exit, depth - 1)?,
+        exit_condition(yes, is_exit, depth - 1)?,
       )),
       ([], no) => Some(binary(
         "and",
         negate(),
-        exit_condition(no, exit, depth - 1)?,
+        exit_condition(no, is_exit, depth - 1)?,
       )),
-      (yes, no) if yes == exit => Some(binary(
+      (yes, no) if is_exit(yes) => Some(binary(
         "or",
         test.expr.clone(),
-        exit_condition(no, exit, depth - 1)?,
+        exit_condition(no, is_exit, depth - 1)?,
       )),
-      (yes, no) if no == exit => Some(binary(
+      (yes, no) if is_exit(no) => Some(binary(
         "or",
         negate(),
-        exit_condition(yes, exit, depth - 1)?,
+        exit_condition(yes, is_exit, depth - 1)?,
       )),
       _ => None,
     }
@@ -147,7 +151,30 @@ pub(super) fn shared_return(stmt: &Stmt) -> Option<(Expr, &[Stmt])> {
     }
     _ => return None,
   };
-  let test = binary("or", prefix, exit_condition(nested, exit, 32)?);
+  // Structural equality ignores instruction positions. Only exits
+  // with the same original RETURN prove a shared destination.
+  fn return_end(body: &[Stmt]) -> Option<usize> {
+    let [Stmt::Return {
+      site: Some(site), ..
+    }] = body
+    else {
+      return None;
+    };
+    Some(site.range().end)
+  }
+  let end = return_end(exit);
+  let mut shared = end.is_some();
+  let mut is_exit = |candidate: &[Stmt]| {
+    if candidate != exit {
+      return false;
+    }
+    shared &= return_end(candidate) == end;
+    true
+  };
+  let test = binary("or", prefix, exit_condition(nested, &mut is_exit, 32)?);
+  if !shared && !choose() {
+    return None;
+  }
   fits_expression(&test).then_some((test, exit))
 }
 

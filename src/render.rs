@@ -410,9 +410,12 @@ impl<'selection> Render<'selection> {
       ),
       planned_initializers: Vec::new(),
       nested_closes,
-      // Only the 5.1 compiler needs a workaround for interning both
-      // signs of zero together. Lua 5.3 can emit UNM for -0.0.
-      signed_zero_literal: !f.compiler.merges_signed_zero,
+      // Lua 5.1 interns both signs of zero under one key. A
+      // negative literal is safe when there is no positive zero in
+      // the same constant table. Preserve both signs for chunks
+      // produced by compilers that can store them separately.
+      signed_zero_literal: !f.compiler.merges_signed_zero
+        || !f.constants.contains(&Constant::Number(0)),
     }
   }
   fn line(&mut self, indent: usize, s: &str) {
@@ -688,12 +691,6 @@ impl<'selection> Render<'selection> {
       self.line(level, "global *");
     }
     let mut scope = s.clone();
-    if self.choices.is_some() && n.f.compiler.merges_signed_zero {
-      scope.signed_zero_literal =
-        value::signed_zero_literal(n, body, self.layout, |stmt, choice| {
-          self.choose(stmt, choice).is_some()
-        });
-    }
     for (i, name) in s.regs.iter().enumerate() {
       if let Some(cell) = s.cells.get(&i) {
         let initial = if s.locals.contains(i) {
@@ -1393,6 +1390,8 @@ impl<'selection> Render<'selection> {
         register_count: s.regs.len(),
       }
       .plan(|choice| self.choose(stmt, choice).is_some())
+    } else if self.optimization == OptimizationLevel::Roundtrip {
+      conditional::shared_return_plan(stmt, || false)
     } else {
       None
     };
@@ -2115,10 +2114,11 @@ impl<'selection> Render<'selection> {
         format!("until {test}")
       }
       Stmt::While(setup, condition, body, scope) => {
-        let choose = self
-          .choices
-          .is_some()
-          .then_some(|choice| self.choose(stmt, choice).is_some());
+        let shared_exit = self.optimization == OptimizationLevel::Roundtrip
+          && setup.is_empty()
+          && loops::shared_header_exit(n, condition, body);
+        let choose = (shared_exit || self.choices.is_some())
+          .then_some(|choice| shared_exit || self.choose(stmt, choice).is_some());
         let plan = loops::PlanWhile {
           setup,
           condition,

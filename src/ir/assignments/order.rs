@@ -182,19 +182,23 @@ impl AnalyzeStoredValueOrder {
   // call's operands. A lower upvalue index first used in those operands
   // proves the result was stored separately, even across argument branches.
   fn call_before_receiver(&self, lift: &Lift<'_>, store: Store) -> Option<usize> {
-    let Store::UpvalueField {
-      index,
-      value: Operand::Register(source),
-      ..
-    } = store
-    else {
+    let Store::UpvalueField { index, key, value } = store else {
       return None;
     };
     let call = self.store_pc.checked_sub(1)?;
+    let (Op::Call, source, _, 2, _) = lift.ins(call)? else {
+      return None;
+    };
     let refs = &lift.first_references().upvalues;
-    if refs.get(index) != Some(&self.store_pc)
-      || !matches!(lift.ins(call), Some((Op::Call, base, _, 2, _)) if base == source)
-    {
+    if refs.get(index) != Some(&self.store_pc) {
+      return None;
+    }
+    // For a computed key the receiver must precede even the lookup
+    // of the callee. Follow the key back through field and method reads.
+    if key == Operand::Register(source) {
+      return self.ordered_operand(lift, source, &refs[..index], false);
+    }
+    if value != Operand::Register(source) {
       return None;
     }
     let first = (self.start..call)
@@ -331,6 +335,18 @@ impl Analyze<(&Lift<'_>, Store, &[Stmt])> for AnalyzeStoredValueOrder {
       }
     }
 
+    self.ordered_operand(lift, base, preceding, separate_target)
+  }
+}
+
+impl AnalyzeStoredValueOrder {
+  fn ordered_operand(
+    &self,
+    lift: &Lift<'_>,
+    base: usize,
+    preceding: &[usize],
+    separate_target: bool,
+  ) -> Option<usize> {
     // Walk back over the value's dependencies for a straight-line producer.
     let mut needed = slot(base);
     for at in (self.start..self.store_pc).rev() {

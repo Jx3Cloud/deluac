@@ -473,55 +473,72 @@ fn keeps_expression_setup(
 }
 
 fn keeps_branch_slot(r: &usize, value: &Expr, next: &Stmt, settings: &Simplification<'_>) -> bool {
-  let Simplification {
-    cells,
-    try_register_lifetimes,
-    ..
-  } = *settings;
-  let keep_unused_initializers = settings.optimization == OptimizationLevel::Roundtrip;
-  // A branch can reuse a temporary above the guard's local
-  // after writing a call result back into an outer local.
+  let Stmt::If(test, yes, no) = next else {
+    return false;
+  };
+  if settings.optimization != OptimizationLevel::Roundtrip || !test.reads().contains(*r) {
+    return false;
+  }
+  let cells = settings.cells;
+  let direct = choice_tests_register(test, *r);
+  let arms = [yes, no];
+  // A field read can be the last use of a local before a branch
+  // overwrites lower locals. The iterator frame still starts above it.
+  if matches!(value, Field(..)) && direct {
+    return arms.into_iter().any(|arm| {
+      arm
+        .iter()
+        .find(|stmt| !uses_only_lower_registers(stmt, *r, cells))
+        .is_some_and(|stmt| {
+          matches!(stmt, Stmt::For(..) | Stmt::Each(..)) && uses_next_slot(stmt, *r)
+        })
+    });
+  }
   let guard_local = matches!(
     value,
     Call(..) | Method(..) | Unary(UnaryOp::Length, _) | Binary("and" | "or", ..)
   ) || value.is_boolean();
-  let before_branch_slot = keep_unused_initializers
-    && (guard_local || value.arithmetic_operands().is_some())
-    && matches!(next, Stmt::If(test, yes, no) if test.reads().contains(*r)
-    && [yes, no].into_iter().any(|arm| arm.first().is_some_and(|stmt| {
-      matches!(stmt, Stmt::Set(to, _) if matches!(to.as_slice(), [Reg(dst)] if *dst == *r + 1))
-        || uses_next_slot(stmt, *r)
-        || (matches!(value, Call(..) | Method(..))
-          && choice_tests_register(test, *r)
-          && branch_updates_outer_local_before_call_results(arm, *r))
-    })));
+  // A branch can reuse a temporary above the guard's local
+  // after writing a call result back into an outer local.
+  let before_branch_slot = (guard_local || value.arithmetic_operands().is_some())
+    && arms.into_iter().any(|arm| {
+      arm.first().is_some_and(|stmt| {
+        matches!(stmt, Stmt::Set(to, _) if matches!(to.as_slice(), [Reg(dst)] if *dst == *r + 1))
+          || uses_next_slot(stmt, *r)
+          || (matches!(value, Call(..) | Method(..))
+            && direct
+            && branch_updates_outer_local_before_call_results(arm, *r))
+      })
+    });
   // Field stores can precede a call without declaring a local.
   // Use the original call base to keep the guard's slot reserved.
-  let before_branch_call = keep_unused_initializers
-    && (guard_local || matches!(value, RetainedLocal(_)))
-    && matches!(next, Stmt::If(test, yes, no) if test.reads().contains(*r)
-    && [yes, no].into_iter().any(|arm| {
+  let before_branch_call = (guard_local || matches!(value, RetainedLocal(_)))
+    && arms.into_iter().any(|arm| {
       let first = arm.iter().find(|stmt| !matches!(stmt, Stmt::Set(to, _)
         if to.iter().all(|target| matches!(target, Field(..)))
           && !stmt.free_registers().contains(*r)));
       matches!(first, Some(Stmt::Call { base, .. }) if *base == *r + 1)
         || matches!(value, RetainedLocal(_))
           && matches!(first, Some(Stmt::Return { site: Some(ReturnSite { base, .. }), .. }) if *base == *r + 1)
-    }));
-  // Two direct operands can be the results of adjacent calls.
-  // The first allocating expression in the arm distinguishes them
-  // from calls made as part of the comparison itself.
-  let compares_registers = keep_unused_initializers
-    && matches!(value, Call(..) | Method(..))
-    && matches!(next, Stmt::If(test, ..) if matches!(first_test(test),
-      Binary(_, left, right, _) if matches!((left.as_ref(), right.as_ref()), (Reg(_), Reg(_)))));
-  let before_branch_allocation = (try_register_lifetimes || compares_registers)
-    && guard_local
-    && matches!(next, Stmt::If(test, yes, no) if choice_tests_register(test, *r)
-    && [yes, no].into_iter().any(|arm| {
-      branch_allocates_at(arm, *r + 1, cells)
-    }));
-  before_branch_slot || before_branch_call || before_branch_allocation
+    });
+  // A comparison can consume the results of adjacent calls or a
+  // short-circuit expression. The first allocation in an arm tells
+  // us whether the tested slot still held a declared local.
+  let compared_result = match (value, first_test(test)) {
+    (Call(..) | Method(..), Binary(_, left, right, _)) => {
+      matches!((left.as_ref(), right.as_ref()), (Reg(_), Reg(_)))
+    }
+    (Binary("and" | "or", ..), Binary(..)) => true,
+    _ => false,
+  };
+  before_branch_slot
+    || before_branch_call
+    || (settings.try_register_lifetimes || compared_result)
+      && guard_local
+      && direct
+      && arms
+        .into_iter()
+        .any(|arm| branch_allocates_at(arm, *r + 1, cells))
 }
 
 fn keeps_slot_for_following_use(
@@ -543,12 +560,14 @@ fn keeps_slot_for_following_use(
     && match (next, following.last()) {
       (Stmt::If(test, yes, no), Some((stmt, _))) if test.reads().contains(*r) => {
         let adjacent_call = matches!(stmt, Stmt::Call { base, .. } if *base == *r + 1);
+        let adjacent_store = matches!(value, Call(..) | Method(..))
+          && matches!(stmt, Stmt::Set(to, from) if to.temporary_base(from) == Some(*r + 1));
         let adjacent_results = matches!(value, Call(..) | Method(..))
           && matches!(stmt, Stmt::Set(to, from)
             if matches!(from.as_slice(), [Call(..) | Method(..)])
               && to.len() > 1 && to.iter().enumerate().all(|(offset, target)|
                 matches!(target, Reg(dst) if *dst == *r + 1 + offset)));
-        let updates_outer_local = (adjacent_call || adjacent_results)
+        let updates_outer_local = (adjacent_call || adjacent_results || adjacent_store)
           && [yes, no].into_iter().any(|arm| {
             matches!(arm.as_slice(), [Stmt::Set(to, from)]
             if matches!((to.as_slice(), from.as_slice()),

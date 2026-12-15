@@ -242,6 +242,7 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip
       || !self
         .prepared_value_base(pc + 1, end)
+        .or_else(|| self.closure_frame_base(pc + 1, end))
         .is_some_and(|base| base > table)
       || self.captured_at(pc).contains(table)
     {

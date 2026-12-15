@@ -359,6 +359,17 @@ impl<'a> Lift<'a> {
           *first = (*first).min(pc);
         }
       }
+      // Normalizing an access through _ENV to GETGLOBAL or SETGLOBAL
+      // hides its upvalue operand, but it still fixes capture order.
+      if let Some(first) = self.f.environment.and_then(|index| upvalues.get_mut(index)) {
+        let earlier = (*first).min(self.f.code.len());
+        if let Some(pc) = self.f.code[..earlier]
+          .iter()
+          .position(|word| matches!(word.op, Op::GetGlobal | Op::SetGlobal))
+        {
+          *first = pc;
+        }
+      }
       let overflow = self
         .f
         .constant_pool()

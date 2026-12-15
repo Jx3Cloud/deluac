@@ -62,8 +62,10 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> bool> PlanPass<Choose>
         forward.then_some((test, yes, no))
       }
     });
-    let returned = guard::shared_return(stmt).filter(|_| choose(LayoutChoice::SharedReturn));
-    if let Some((test, yes, no)) = returned.map(|(test, yes)| (test, yes, &[][..])).or(shared) {
+    if let Some(plan) = shared_return_plan(stmt, || choose(LayoutChoice::SharedReturn)) {
+      return Some(plan);
+    }
+    if let Some((test, yes, no)) = shared {
       return Some(Plan::Arms {
         arms: vec![(Cow::Owned(test), yes)],
         otherwise: no,
@@ -80,6 +82,14 @@ impl<'stmt, Choose: FnMut(LayoutChoice) -> bool> PlanPass<Choose>
       otherwise: exit,
     })
   }
+}
+
+pub(super) fn shared_return_plan(stmt: &Stmt, choose: impl FnOnce() -> bool) -> Option<Plan<'_>> {
+  let (test, exit) = guard::shared_return(stmt, choose)?;
+  Some(Plan::Arms {
+    arms: vec![(Cow::Owned(test), exit)],
+    otherwise: &[],
+  })
 }
 
 fn continuation_plan<'a>(

@@ -1619,4 +1619,82 @@ local function add(i)
 end
 add(2)
 print(t[3])"#,
+  // Both comparisons branch to one loop exit. The second materializes a boolean.
+  r#"local function scan(flags, start, last)
+  local yes = flags[start] == true
+  local i = start + 1
+  while i < last and (flags[i] == true) == yes do
+    i = i + 1
+  end
+  return i
+end
+local flags = {true, true, false, false, true}
+print(scan(flags,1,6), scan(flags,3,6), scan(flags,5,6))"#,
+  // The store after the guard still allocates its receiver above the call result.
+  r#"local cache={}
+local function set(k,v,validate)
+  local value = v or k
+  local ok = pcall(validate, value)
+  if not ok then value = nil end
+  cache[k] = value
+  return value
+end
+print(set("x", 1, function() end),set("y", nil, error))"#,
+  // The iterator starts above the tested local even after a write to a lower slot.
+  r#"local function select_index(t, get, ref)
+  local pos = ref.i
+  local line = get(t, pos)[1]
+  if line ~= ref.value then
+    pos = nil
+    for i, value in ipairs(t) do
+      if value == ref.value then pos = i end
+    end
+  end
+  return pos
+end
+local function get(t, i) return {t[i]} end
+print(select_index({5,6},get,{i=1,value=6}))"#,
+  // The next closure still allocates above the table used for the first store.
+  r#"local f = {}
+local m = {}
+function m.foo() end
+function f.read() return f end
+print(f.read() == f)"#,
+  // The alternatives share a single return. Preserve short-circuit evaluation.
+  r#"local function apply(skip, record, now)
+  local found = record()
+  if skip or found and now() - (found.start or 0) < 3 then return end
+  print("applied")
+end
+local function read() return {start=2} end
+apply(true,read,error)
+apply(false,read,function() return 5 end)"#,
+  // Equal return values can also come from separate instructions.
+  r#"local function select_value(a, b, c)
+  if a then return "same" end
+  if b then
+    if c then return "same" end
+  end
+  return "rest"
+end
+print(select_value(true), select_value(false,true,true), select_value(false,true,false))"#,
+  // A guarded call keeps its result below the callback in the nested else arm.
+  r#"local pending = {}
+local function open_all(names,open,close)
+  local count = 0
+  for _,name in ipairs(names) do
+    local h = open()
+    local t = {h=h}
+    local code = h and h:start(name, function(v) t.x = v end)
+    if code == 0 then
+      pending[name] = t
+      count = count + 1
+    elseif h then
+      close(h)
+    end
+  end
+  return count
+end
+local function open() return { start = function(self, name, done) done(name) return 0 end } end
+print(open_all({"test"},open,error))"#,
 ];

@@ -148,7 +148,6 @@ pub(super) enum LayoutChoice {
   ReturnLocal,
   ReturnedArray,
   ReturningLoop,
-  SignedZeroLiteral,
   RetainGuardOperand(usize, usize, bool, usize),
   ContinueGuard(bool, usize),
   ContinueGuardThroughLoop(bool, usize),

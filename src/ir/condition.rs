@@ -1,6 +1,7 @@
 //! Keep the test that consumed a value attached to its branch as operands fold.
 use super::write::WriteOrigin;
 use super::{binary, Expr, Lift, Stmt, UnaryOp};
+use crate::bytecode::{jump_target, Op, Word};
 use crate::registers::{slot, Registers};
 use std::ops::Range;
 
@@ -151,6 +152,14 @@ impl Condition {
         .last()
         .map_or(site.setup.end, |term| term.setup.end),
     )
+  }
+
+  pub(crate) fn jump_target(&self, code: &[Word]) -> Option<usize> {
+    let jump = self.last_test()? + 1;
+    if code.get(jump)?.op != Op::Jmp {
+      return None;
+    }
+    jump_target(code, jump)
   }
 
   pub(super) fn mark_explicit_skip(&mut self, pc: usize) {

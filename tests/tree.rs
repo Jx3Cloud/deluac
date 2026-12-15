@@ -616,8 +616,8 @@ fn solver_preserves_receiver_scope_and_parallel_evaluation() -> Result<()> {
   fs::create_dir(&input)?;
   let chunk = input.join("receivers.luac");
   let lua = Lua::new();
-  // The receiver layouts should now match directly. A final signed
-  // zero keeps the CLI search and its per-prototype report exercised.
+  // The final receiver crosses a loop boundary. Keep the CLI search
+  // and its per-prototype report exercised on that ambiguous lifetime.
   let original = lua
     .load(
       r#"
@@ -667,9 +667,14 @@ fn solver_preserves_receiver_scope_and_parallel_evaluation() -> Result<()> {
       receiver[row.slot] = row.value
       callback(row, row.slot)
     end
-    function ReadZero(negative)
-      if negative then return -0.0 end
-      return 0
+    function Store(receiver, key)
+      local target = receiver:get()
+      target.value = key
+      while true do
+        local ok
+        key, ok = fetch(key)
+        if ok then return key end
+      end
     end
   "#,
     )

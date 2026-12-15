@@ -100,16 +100,8 @@ scan({{key="a"},{key="z"}})"#,
   )
 }
 
-fn check_solved_roundtrip(sample: &str, exercise: &str) -> Result<()> {
-  check_solver_result(sample, exercise, true)
-}
-
 fn check_without_search(sample: &str, exercise: &str) -> Result<()> {
   check_executable_roundtrip(sample)?;
-  check_solver_result(sample, exercise, false)
-}
-
-fn check_solver_result(sample: &str, exercise: &str, expect_search: bool) -> Result<()> {
   check(sample, exercise, &[])?;
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
@@ -118,8 +110,8 @@ fn check_solver_result(sample: &str, exercise: &str, expect_search: bool) -> Res
     Chunk::decode(&lua.load(source).into_function()?.dump(true))
   })?;
   let source = String::from_utf8(result.source)?;
-  assert_eq!(result.solved, expect_search, "{source}");
-  assert_eq!(result.attempts > 0, expect_search, "{source}");
+  assert!(!result.solved, "{source}");
+  assert_eq!(result.attempts, 0, "{source}");
   compare_executable(&chunk.main, &result.compiled.main, &source);
   assert_eq!(run(&original, exercise)?, run(source.as_bytes(), exercise)?);
   Ok(())
@@ -1751,7 +1743,7 @@ fn solver_compiles_each_rendered_guard_once() -> Result<()> {
   let lua = Lua::new();
   let sample = r#"
     function Select(source, text)
-      if source == nil then return -0.0 end
+      if source then Lookup(source).value = text end
       local result = false
       if not source or not text or text == "" then
         result = true
@@ -1760,14 +1752,19 @@ fn solver_compiles_each_rendered_guard_once() -> Result<()> {
       end
       return result
     end
-    function Fallback(value)
-      if value then return value end
-      return -0.0
+    function Store(receiver, key)
+      local target = receiver:get()
+      target.value = key
+      while true do
+        local ok
+        key, ok = fetch(key)
+        if ok then return key end
+      end
     end
   "#;
   let mut chunk = Chunk::decode(&lua.load(sample).into_function()?.dump(true))?;
-  // Exhaust the alternatives for the first guard. The signed zero in
-  // each prototype still requires a choice when the guard is exact.
+  // Exhaust the alternatives for the first guard's receiver while
+  // the receiver in the second prototype needs a separate binding.
   chunk.main.children[0]
     .constants
     .push(Constant::String(b"unused constant".to_vec()));
@@ -2514,7 +2511,7 @@ fn keeps_the_receiver_and_table_locals_after_a_field_store() -> Result<()> {
 }
 
 #[test]
-fn solver_preserves_the_original_signed_zero_constant() -> Result<()> {
+fn preserves_the_original_signed_zero_constant_without_search() -> Result<()> {
   let sample = r#"
     function ReadZero(negative)
       if negative then return -0.0 end
@@ -2526,7 +2523,7 @@ fn solver_preserves_the_original_signed_zero_constant() -> Result<()> {
     assert(first < 0 and first == second)
     return tostring(first)
   "#;
-  check_solved_roundtrip(sample, exercise)?;
+  check_without_search(sample, exercise)?;
 
   // A chunk loaded from another producer can carry both zero constants.
   let lua = Lua::new();
@@ -11742,11 +11739,11 @@ fn recovers_setters_with_locals_live_after_the_store_without_search() -> Result<
 #[test]
 fn keeps_verified_source_when_an_earlier_prototype_cannot_roundtrip() -> Result<()> {
   let lua = Lua::new();
-  // Signed zero gives the solver a layout choice in both the unsatisfiable
-  // prototype and a later one, independently of boolean simplification.
+  // A receiver inside a guard and one before a loop give the solver
+  // independent layout choices in different prototypes.
   let sample = r#"
     function First(receiver, key)
-      if not receiver then return -0.0 end
+      if key then Probe().value = receiver end
       Check(receiver)
       return not not (receiver.cache[key] or receiver.parent and receiver.parent:Find(key))
     end
@@ -11758,9 +11755,14 @@ fn keeps_verified_source_when_an_earlier_prototype_cannot_roundtrip() -> Result<
       receiver[row.slot] = row.value
       callback(row, row.slot)
     end
-    function ReadZero(negative)
-      if negative then return -0.0 end
-      return 0
+    function Store(receiver, key)
+      local target = receiver:get()
+      target.value = key
+      while true do
+        local ok
+        key, ok = fetch(key)
+        if ok then return key end
+      end
     end
     function Done()
       return true

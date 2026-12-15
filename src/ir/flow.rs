@@ -203,11 +203,26 @@ impl Lift<'_> {
     self.target(pc).filter(|&head| head <= pc)
   }
 
-  // A forward goto can skip its own block's CLOSE and target a higher
-  // CLOSE at an iterator's terminal label. The open VM upvalue can then
-  // reach the next iteration. Try the lexical boundary only during a
-  // compiler-checked scope search, leaving the normal dataflow intact.
-  pub(super) fn skipped_iteration_close(&self, pc: usize) -> Option<usize> {
+  // In Lua 5.4 a forward goto can bypass a block's own CLOSE
+  // and reach a higher CLOSE at the iterator's terminal label.
+  // Keep the block boundary for layout. The generated goto still
+  // skips the close, so an escaped closure observes the next iteration.
+  pub(super) fn iteration_scope_exits(&self, allow_ambiguous: bool) -> BTreeMap<usize, usize> {
+    self
+      .graph
+      .iter()
+      .filter_map(|(pc, instruction)| {
+        if !matches!(instruction.operation, Operation::Jump) {
+          return None;
+        }
+        self
+          .skipped_iteration_close(pc, allow_ambiguous)
+          .map(|base| (pc, base))
+      })
+      .collect()
+  }
+
+  fn skipped_iteration_close(&self, pc: usize, allow_ambiguous: bool) -> Option<usize> {
     let label = self.plain_jump_target(pc)?;
     if label <= pc + 1 || self.plain_jump_target(pc.checked_sub(1)?) != Some(pc + 1) {
       return None;
@@ -218,7 +233,27 @@ impl Lift<'_> {
     let (Op::Close, outer, ..) = self.ins(label)? else {
       return None;
     };
-    (inner < outer && matches!(self.ins(label + 1), Some((Op::ForLoop | Op::TForLoop, ..))))
+    if inner >= outer {
+      return None;
+    }
+    let step = self.graph.lift(label + 1).ok()?;
+    if allow_ambiguous
+      && matches!(
+        step.operation,
+        Operation::ForStep(_) | Operation::IteratorStep { .. }
+      )
+    {
+      return Some(inner);
+    }
+    // The first body slot follows the hidden controls and iterator
+    // variables. Require a capture of that slot in this very loop.
+    // Other close levels need a compiler-checked reconstruction.
+    let Operation::IteratorStep { base, results } = step.operation else {
+      return None;
+    };
+    let first_local = base + self.f.compiler.loops.generic_index + results;
+    let head = self.plain_jump_target(step.end)?;
+    (inner == first_local && head < pc && self.graph.captures_in(head..pc).contains(inner))
       .then_some(inner)
   }
 

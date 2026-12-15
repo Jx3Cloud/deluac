@@ -125,6 +125,22 @@ impl<'a> Node<'a> {
         _ => {}
       }
     }
+    let lexical_closes = if f.language.closing_variables
+      && has_explicit_close
+      && lift.all_captures != Registers::EMPTY
+      && (options.lexical_goto_closes
+        || f.compiler.gotos == crate::dialect::GotoMode::SeparateJump && !has_closing_local)
+    {
+      lift.iteration_scope_exits(options.lexical_goto_closes)
+    } else {
+      Default::default()
+    };
+    // A skipped close exposes the register layout to the next iteration.
+    // Even readability optimizations must preserve this function's slots.
+    if !lexical_closes.is_empty() {
+      lift.optimization = OptimizationLevel::Roundtrip;
+    }
+    let optimization = lift.optimization;
     let incoming = f.incoming_registers();
     let layout = PrototypeLayout {
       incoming,
@@ -139,11 +155,11 @@ impl<'a> Node<'a> {
     // generated cell introduces an earlier table read. If one is needed,
     // repeat lowering with those substitutions disabled.
     let recover = |lift: &mut Lift<'_>| {
-      if options.lexical_goto_closes && f.language.closing_variables && has_explicit_close {
+      if !lexical_closes.is_empty() {
         lift.open_at.get_or_init(|| {
           lift
             .graph
-            .open_captures_with_jump_closes(|pc| lift.skipped_iteration_close(pc))
+            .open_captures_with_jump_closes(|pc| lexical_closes.get(&pc).copied())
         });
       }
       let mut body = recover_function_body(lift, options.prefer_labels)?;
