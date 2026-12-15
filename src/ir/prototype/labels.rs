@@ -17,10 +17,27 @@ pub(super) fn candidates(
   prefer_labels: bool,
 ) -> Vec<BTreeSet<usize>> {
   let uncaptured = lift.all_captures == Registers::EMPTY;
-  if !prefer_labels && !shared && (!uncaptured || !lift.f.code.iter().any(|i| i.op == Op::Jmp)) {
-    return Vec::new();
+  if !prefer_labels && !shared {
+    // For captured functions, retry a structured lift only if two
+    // jumps could hide an arm with no incoming edges.
+    let candidate = if uncaptured {
+      lift.f.code.iter().any(|i| i.op == Op::Jmp)
+    } else {
+      lift
+        .f
+        .code
+        .windows(2)
+        .any(|pair| pair[0].op == Op::Jmp && pair[1].op == Op::Jmp)
+    };
+    if !candidate {
+      return Vec::new();
+    }
   }
-  let (mut labels, missed_transfer) = explicit_labels(lift, structured);
+  let ExplicitLabels {
+    targets: mut labels,
+    missed_transfer,
+    skipped,
+  } = explicit_labels(lift, structured);
   // A reserved forward jump can skip a whole block, including its
   // lexical CLOSE. Following just the reachable path loses that block.
   if shared && lift.f.compiler.gotos == GotoMode::ReservedClose {
@@ -42,6 +59,10 @@ pub(super) fn candidates(
   }
   if prefer_labels {
     labels.extend(forward_labels(lift));
+    return vec![labels];
+  }
+  // A plain structured lift can silently discard the skipped block.
+  if skipped {
     return vec![labels];
   }
   let Some(body) = structured else {
@@ -225,7 +246,14 @@ fn forward_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
   incoming.into_keys().collect()
 }
 
-fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> (BTreeSet<usize>, bool) {
+struct ExplicitLabels {
+  targets: BTreeSet<usize>,
+  missed_transfer: bool,
+  skipped: bool,
+}
+
+fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
+  let mut skipped = false;
   let mut marked = BTreeSet::new();
   let mut labels = lift
     .loop_regions
@@ -238,7 +266,13 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> (BTreeSet<usize>, 
     .collect::<BTreeSet<_>>();
   for (pc, instruction) in lift.graph.iter() {
     if matches!(instruction.operation, Operation::Jump) {
-      labels.extend(lift.skipped_arm_exit(pc));
+      if let Some((entry, exit)) = lift.skipped_arm(pc) {
+        labels.insert(entry);
+        if lift.f.compiler.gotos == GotoMode::DirectBranch {
+          labels.insert(exit);
+        }
+        skipped = true;
+      }
     }
     // A test skipping only CLOSE and JMP can select an early exit
     // to a return. Lua 5.5 uses a real close in place of the reserved
@@ -271,6 +305,22 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> (BTreeSet<usize>, 
     {
       continue;
     }
+    // A structured loop can close locals when it restarts. An unrelated
+    // goto elsewhere in the function must not turn that latch into a
+    // label and move its captures outside the iteration.
+    if lift.transfer_close(pc).is_some()
+      && lift.loop_regions.get(&target).is_some_and(|regions| {
+        regions.iter().any(|region| match region {
+          LoopRegion::Repeat(r) => {
+            matches!(r.exit, crate::structure::RepeatExit::Close { latch, .. } if latch == pc)
+          }
+          LoopRegion::While(r) => r.latch == pc,
+          _ => false,
+        })
+      })
+    {
+      continue;
+    }
     let reserved = lift.f.code[pc].origin == WordOrigin::ReservedClose;
     if reserved || lift.transfer_close(pc).is_some() {
       marked.insert(target);
@@ -300,7 +350,11 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> (BTreeSet<usize>, 
       marked.is_empty()
     });
   }
-  (labels, !marked.is_empty())
+  ExplicitLabels {
+    targets: labels,
+    missed_transfer: !marked.is_empty(),
+    skipped,
+  }
 }
 
 // A shared tail can put a label inside a sibling branch, or omit

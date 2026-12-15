@@ -1,13 +1,5 @@
 [
   {
-    "prototypes": [
-      "main","main.0","main.1","main.2","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.12",
-      "main.13","main.14","main.15"
-    ],
-    "counts": {"signature":15,"instructions":4,"constants":2,"child_count":2},
-    "samples": ["closure.lua"]
-  },
-  {
     "prototypes": ["main","main.0","main.1","main.2","main.2.0","main.2.1","main.2.2","main.3"],
     "counts": {"signature":8,"instructions":8,"constants":8,"child_count":4},
     "samples": ["goto.lua"]

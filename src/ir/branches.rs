@@ -92,11 +92,21 @@ impl LiftedTest {
 }
 
 impl Lift<'_> {
-  pub(super) fn skipped_arm_exit(&self, pc: usize) -> Option<usize> {
-    if self.f.compiler.gotos != GotoMode::DirectBranch {
-      return None;
+  // In 5.2 and 5.3 the test itself branches to the label and
+  // the following instruction skips the arm. A reserved jump in
+  // 5.5 goes to the label after the test has skipped the arm.
+  pub(super) fn skipped_arm(&self, pc: usize) -> Option<(usize, usize)> {
+    let (taken, other) = self.blocks.as_ref()?.skipped_arm_targets(pc)?;
+    match self.f.compiler.gotos {
+      GotoMode::DirectBranch if taken < other => Some((taken, other)),
+      GotoMode::ReservedClose
+        if other < taken
+          && self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose =>
+      {
+        Some((other, taken))
+      }
+      _ => None,
     }
-    self.blocks.as_ref()?.skipped_arm_exit(pc)
   }
 
   fn iteration_jump(&self, pc: usize, loop_exit: Option<usize>) -> Option<Stmt> {
@@ -117,7 +127,7 @@ impl Lift<'_> {
             || self.f.code[pc - 1].op != Op::Jmp
             || self.plain_jump_target(pc - 1) == Some(pc + 1)
             || self.has_label(pc + 1)
-            || self.skipped_arm_exit(pc).is_some()))
+            || self.skipped_arm(pc).is_some()))
     {
       return Some(Stmt::Goto {
         label: target,
@@ -667,7 +677,14 @@ impl Lift<'_> {
       && Some(end) == loop_exit
       && self.f.compiler.closes == CloseMode::Jump
       && matches!((self.ins(last + 1), self.ins(end)), (Some((Op::Jmp, level, ..)), Some((Op::Close, base, ..))) if level == base + 1);
-    if (jump > end || raw_jump < first && jump != end)
+    // A direct branch can share its test with the first goto of a
+    // then arm. Keep both jumps and any unreachable code between them
+    // and their destinations.
+    if (jump > end
+      || raw_jump < first && jump != end
+      || self
+        .skipped_arm(fall)
+        .is_some_and(|(_, exit)| self.has_label(exit)))
       && self.attempt.label_targets.is_some()
       && self.f.compiler.breaks == BreakMode::DirectBranch
     {

@@ -41,16 +41,33 @@ struct Render<'a> {
   choices: Option<RenderChoices<'a>>,
 }
 
-// Lua 5.2 and 5.3 can patch both closing jumps to the same level.
-// Check the exact end of this suffix before introducing a do block.
-// Another arm may use the same register for an unrelated binding.
-fn shared_close_boundary(n: &Node<'_>, body: &[Stmt], slots: Registers) -> bool {
-  if n.f.compiler.closes != crate::dialect::CloseMode::Jump {
-    return false;
-  }
-  let Some(Stmt::Locals(_, nested, _)) = body.last() else {
+// Suffix declarations can end at the same lexical close. When
+// consecutive closes end different scopes, a nested block is needed
+// even if the last declaration before it is not itself captured.
+fn separate_close_boundary(
+  n: &Node<'_>,
+  body: &[Stmt],
+  slots: Registers,
+  nested_closes: Registers,
+  shared: bool,
+) -> bool {
+  let Some(Stmt::Locals(inner_slots, nested, _)) = body.last() else {
     return false;
   };
+  let captured = n.captured & slots != Registers::EMPTY;
+  let inner = !shared && *inner_slots & nested_closes != Registers::EMPTY;
+  if captured && inner {
+    return true;
+  }
+  // Lua 5.2 and 5.3 can patch two closing jumps to the same level.
+  let patched = n.f.compiler.closes == crate::dialect::CloseMode::Jump
+    && captured
+    && slots & nested_closes != Registers::EMPTY;
+  if !inner && !patched {
+    return false;
+  }
+  // Use the final store's actual location. Another block can reuse
+  // the same slots, so a function-wide set of levels is insufficient.
   let mut last = nested.last();
   while let Some(Stmt::Locals(_, inner, _)) = last {
     last = inner.last();
@@ -64,11 +81,17 @@ fn shared_close_boundary(n: &Node<'_>, body: &[Stmt], slots: Registers) -> bool 
   let Some([a, b]) = n.f.code.get(range.end..range.end + 2) else {
     return false;
   };
-  let (op, base, ..) = crate::bytecode::fields(*a);
-  op == Op::Close
-    && slots.contains(base)
-    && b.op == Op::Close
-    && crate::bytecode::fields(*b).1 == base
+  let (Op::Close, first, ..) = crate::bytecode::fields(*a) else {
+    return false;
+  };
+  let (Op::Close, second, ..) = crate::bytecode::fields(*b) else {
+    return false;
+  };
+  patched && first == second && slots.contains(first)
+    || inner
+      && first > second
+      && inner_slots.contains(first)
+      && slots & !Registers::below(second) != Registers::EMPTY
 }
 
 struct Materialization<'a> {
@@ -1045,12 +1068,13 @@ impl<'selection> Render<'selection> {
       if rest.len() != body.len() {
         // Suffix locals share the same end unless the original compiler
         // emitted distinct closes for nested captures.
-        if n.captured & *slots != Registers::EMPTY
-          && (*end != crate::ir::LocalScopeEnd::Shared
-            && matches!(rest.last(), Some(Stmt::Locals(next, ..)) if *next & s.nested_closes != Registers::EMPTY)
-            || *slots & s.nested_closes != Registers::EMPTY
-              && shared_close_boundary(n, rest, *slots))
-        {
+        if separate_close_boundary(
+          n,
+          rest,
+          *slots,
+          s.nested_closes,
+          *end == crate::ir::LocalScopeEnd::Shared,
+        ) {
           self.block_statements(rest, n, &inner, id, level, false)?;
           return Ok(());
         }
@@ -1213,6 +1237,28 @@ impl<'selection> Render<'selection> {
     id: &str,
     level: usize,
   ) -> Result<()> {
+    // Direct-branch compilers can fold an initial break into the test
+    // and drop the jump over the else. A separate break arm still has
+    // both transfers, so give the break its own block.
+    if n.f.compiler.breaks == BreakMode::DirectBranch
+      && n.optimization == OptimizationLevel::Roundtrip
+      && matches!(
+        b,
+        [Stmt::Break]
+          | [
+            Stmt::Close {
+              kind: crate::ir::CloseKind::Break(_),
+              ..
+            },
+            Stmt::Break
+          ]
+      )
+    {
+      self.line(level, "do");
+      self.branch(b, n, s, id, level + 1)?;
+      self.line(level, "end");
+      return Ok(());
+    }
     if self.choices.is_some() {
       if let Some(plan) = assignment::before_else(b, s.cell_registers(), |stmt, choice| {
         self.choose(stmt, choice).is_some()

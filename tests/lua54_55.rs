@@ -339,6 +339,20 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
   (
+    r#"local left, right
+do
+  local x,y=11,7
+  local temp=3
+  left = function() return y+x end
+  do
+    local x = 13
+    right = function() return x-y end
+  end
+end
+print(left(), right())"#,
+    true,
+  ),
+  (
     r#"local i, t, j = 1, {}, 3
 local function fill() i, t[i], t[j], t[i+j] = 7, i, j, 12 end
 fill()

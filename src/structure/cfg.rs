@@ -221,20 +221,22 @@ impl ControlFlowGraph {
     })
   }
 
-  // A test can jump into an arm while its fallthrough jumps past
-  // that arm. A block without predecessors between the two identifies
-  // code retained after an unconditional transfer.
-  pub fn skipped_arm_exit(&self, pc: usize) -> Option<usize> {
+  // A test followed by an unconditional jump can skip a block
+  // retained between the jump and both destinations. Return the
+  // test's destination followed by the other jump's destination.
+  pub fn skipped_arm_targets(&self, pc: usize) -> Option<(usize, usize)> {
     let test = self.paired_test_block_at(pc.checked_sub(2)?)?;
-    let (_, fall, arm) = self.test_pair(test)?;
+    let (_, fall, taken) = self.test_pair(test)?;
     let jump = &self.blocks[fall];
-    let exit = jump.successors[0]?;
+    let other = jump.successors[0]?;
     (jump.plain_jump
       && jump.terminator == pc
-      && fall + 1 < arm
-      && arm < exit
+      && fall + 1 < taken.min(other)
       && self.blocks[fall + 1].predecessors.is_empty())
-    .then_some(self.blocks[exit].words.start)
+    .then_some((
+      self.blocks[taken].words.start,
+      self.blocks[other].words.start,
+    ))
   }
 
   /// Three unconditional jumps visit blocks in the order A, C, B, D

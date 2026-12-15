@@ -5,14 +5,6 @@
     "samples": ["api.lua","utf8.lua"]
   },
   {
-    "prototypes": [
-      "main","main.1","main.2","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11","main.11.0",
-      "main.11.0.0","main.12","main.13","main.14","main.15","main.16","main.17"
-    ],
-    "counts": {"signature":18,"instructions":6,"constants":1,"child_count":5},
-    "samples": ["closure.lua"]
-  },
-  {
     "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9"],
     "counts": {"signature":11,"instructions":11,"constants":10,"child_count":10},
     "samples": ["files.lua"]

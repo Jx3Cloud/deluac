@@ -223,6 +223,78 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   let recovered = dir.path().join("recovered.lua");
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
+    // Skipping the exit still leaves separate lexical closes for
+    // the visible iteration variable and the body-local capture.
+    (
+      r#"local data = {9}
+local f
+for i = 1,#data do
+  local x = data[i]
+  f = function() return i,x end
+  break
+end
+print(f())"#,
+      true,
+    ),
+    (
+      r#"local function save(n)
+  local saved
+  while true do
+    local current = n
+    saved = function() return current end
+    if n == 1 then do break end
+    elseif n == 0 then return "empty"
+    else n = n - 1 end
+  end
+  return saved()
+end
+print(save(0), save(3))"#,
+      true,
+    ),
+    (
+      r#"local result = 0
+for i = 1, 4 do
+  if i == 1 then
+    result = 1
+  elseif i == 2 then
+    goto use
+    error("miss")
+    ::use::
+    result = result * 2
+  else
+    result = result + 4
+  end
+end
+print(result)"#,
+      true,
+    ),
+    // Labels are needed in the second loop. They must not replace
+    // the first loop's two closing paths with a backward goto.
+    (
+      r#"local values={}
+local i=1
+repeat
+  local j=i
+  values[i]=function() i=j+1 return j end
+until i == 4 or values[i]() ~= j
+print(i,values[2]())
+local t = {}
+for i=1,3 do
+  local temp
+  goto init
+  ::save:: t[i] = temp
+  goto done
+  print("unused")
+  ::init::
+  local x = i
+  temp = function() return x end
+  goto save
+  print("skip")
+  ::done::
+end
+print(t[1](),t[3]())"#,
+      true,
+    ),
     (
       r#"local seen = ""
 local function log(x)

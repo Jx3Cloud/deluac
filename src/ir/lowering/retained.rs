@@ -14,6 +14,64 @@ pub(in crate::ir) struct RetainDeadBlock {
   pub loop_exit: Option<usize>,
 }
 
+impl RetainDeadBlock {
+  // A break may jump past separate lexical closes for the locals of
+  // the body and the iterator itself. Assign each capture to the first
+  // close that would have released it on the normal path.
+  fn retain_break_closes(&self, lift: &Lift<'_>, body: &mut Vec<Stmt>) -> Option<()> {
+    let start = self.next;
+    let end = self.end;
+    let (outer, closed) = match body.as_slice() {
+      [.., Stmt::Close {
+        pc, base, slots, ..
+      }, Stmt::Break]
+        if *pc + 2 == start =>
+      {
+        (*base, *slots)
+      }
+      [.., Stmt::Break] if lift.f.language.closing_variables => {
+        let exit = lift.plain_jump_target(start.checked_sub(1)?)?;
+        let (Op::Close, outer, ..) = lift.ins(exit)? else {
+          return None;
+        };
+        (outer, Registers::ALL)
+      }
+      _ => return None,
+    };
+    // Validate the whole suffix before modifying the recovered block.
+    let mut limit = usize::MAX;
+    for pc in start..end {
+      let (Op::Close, base, ..) = lift.ins(pc)? else {
+        return None;
+      };
+      if base < outer || base >= limit {
+        return None;
+      }
+      limit = base;
+    }
+    let live = lift.live_at(end);
+    let mut pending = crate::simplify::captures(body) & closed & !Registers::below(limit);
+    if pending == Registers::EMPTY {
+      return None;
+    }
+    for pc in start..end {
+      let base = lift.ins(pc).unwrap().1;
+      let slots = pending & !Registers::below(base);
+      pending &= !slots;
+      if slots != Registers::EMPTY {
+        body.push(Stmt::Close {
+          slots,
+          pc,
+          base,
+          live_after: live & !slots,
+          kind: CloseKind::Scope(slots),
+        });
+      }
+    }
+    Some(())
+  }
+}
+
 impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
   type Output = ();
 
@@ -49,6 +107,9 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
       && matches!(body.last(), Some(Stmt::Return { .. } | Stmt::Break))
       && !lift.has_edge((0..next).chain(end..lift.f.code.len()), next..end)
     {
+      if self.retain_break_closes(lift, body).is_some() {
+        return;
+      }
       let threaded = lift.threaded_arm_join(end, loop_exit);
       let mut statements_end = end;
       while statements_end > next
@@ -61,51 +122,6 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
         let close = statements_end - 1;
         if close == next && statements_end == end {
           let base = lift.ins(close).unwrap().1;
-          // The break leaves the whole loop. The skipped CLOSE still
-          // identifies the narrower lifetime of locals captured in this arm.
-          if let [.., Stmt::Close {
-            pc,
-            base: outer,
-            slots,
-            ..
-          }, Stmt::Break] = body.as_slice()
-          {
-            if *pc + 2 == close && *outer <= base {
-              let bindings = *slots & crate::simplify::captures(body) & !Registers::below(base);
-              if bindings != Registers::EMPTY {
-                body.push(Stmt::Close {
-                  slots: bindings,
-                  pc: close,
-                  base,
-                  live_after: lift.live_at(end),
-                  kind: CloseKind::Scope(bindings),
-                });
-                return;
-              }
-            }
-          }
-          // Lua 5.4 can jump straight to the generic loop's shared
-          // close. The skipped lexical close still identifies the
-          // declarations inside this break arm.
-          if lift.f.language.closing_variables
-            && matches!(body.last(), Some(Stmt::Break))
-            && next > 0
-            && lift.plain_jump_target(next - 1).is_some_and(
-              |exit| matches!(lift.ins(exit),Some((Op::Close,outer,..)) if outer<=base),
-            )
-          {
-            let slots = crate::simplify::captures(body) & !Registers::below(base);
-            if slots != Registers::EMPTY {
-              body.push(Stmt::Close {
-                slots,
-                pc: close,
-                base,
-                live_after: lift.live_at(end) & !slots,
-                kind: CloseKind::Scope(slots),
-              });
-              return;
-            }
-          }
           if matches!(body.last(), Some(Stmt::Return { .. })) {
             let captures = crate::simplify::captures(body);
             let live_after = lift.live_at(end);

@@ -212,10 +212,15 @@ pub(super) fn simplify_children(
         };
         // Captures created by the body can already be open on a back edge.
         let body_pins = pins | captures(b) | local.lexical;
+        // The iterator analysis proves that these later capture slots
+        // are dead at entry and exit. Keep them available for operands
+        // even when the enclosing block conservatively marks them live.
+        let on_break = live & !local.reusable;
+
         simplify_capture_scope(
           b,
           across,
-          live,
+          on_break,
           body_pins,
           local.lexical & !pins,
           Live::EMPTY,
