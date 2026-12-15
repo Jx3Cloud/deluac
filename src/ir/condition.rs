@@ -5,7 +5,7 @@ use crate::bytecode::{jump_target, Op, Word};
 use crate::registers::{slot, Registers};
 use std::ops::Range;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests;
 
 #[derive(Clone, Debug)]

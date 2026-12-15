@@ -4,7 +4,7 @@ use crate::bytecode::Word;
 use crate::registers::{slot, Registers};
 use std::ops::{Deref, Range};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

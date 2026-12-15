@@ -11,10 +11,12 @@ pub(super) use encoding::LiteralEncoding;
 
 pub use crate::ir::compare::{compare_ir, IrComparison};
 pub use encoding::{legacy_path_alternative, EncodingOptions, OutputEncoding, StringEncoding};
-pub use metadata::{write_verified_source, BUNDLED_COMPILER};
+pub use metadata::write_verified_source;
+#[cfg(feature = "lua51")]
+pub use metadata::BUNDLED_COMPILER;
 pub use solve::{solve_roundtrip, solve_roundtrip_with_encoding, SolvedSource};
 
-use crate::func::{Chunk, Constant, Layout, LuaVersion};
+use crate::func::{Chunk, Constant, Layout};
 use crate::listing::literal;
 use anyhow::Result;
 use std::io::Write;
@@ -37,14 +39,15 @@ pub fn reconstruct_with_optimization(
   out: &mut impl Write,
   optimization: OptimizationLevel,
 ) -> Result<()> {
-  if chunk.version() != LuaVersion::Lua51 {
-    return write_unverified_source(chunk, out, optimization, EncodingOptions::default());
+  #[cfg(feature = "lua51")]
+  if chunk.version() == crate::func::LuaVersion::Lua51 {
+    let lua = mlua::Lua::new();
+    return reconstruct_with_compiler(chunk, out, optimization, BUNDLED_COMPILER, |source| {
+      let compiled = lua.load(source).into_function()?.dump(true);
+      Chunk::decode(&compiled)
+    });
   }
-  let lua = mlua::Lua::new();
-  reconstruct_with_compiler(chunk, out, optimization, BUNDLED_COMPILER, |source| {
-    let compiled = lua.load(source).into_function()?.dump(true);
-    Chunk::decode(&compiled)
-  })
+  write_unverified_source(chunk, out, optimization, EncodingOptions::default())
 }
 
 /// Emit a reconstructed chunk when a matching compiler is unavailable.

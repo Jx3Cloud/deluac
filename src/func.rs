@@ -66,7 +66,8 @@ impl Function {
   /// Compare executable instructions while allowing a differing suffix that
   /// control flow cannot reach. Callers must also compare Lua number models.
   pub fn differs_only_after_last_reachable_instruction(&self, other: &Self) -> bool {
-    self.version == other.version
+    self.version.is_enabled()
+      && self.version == other.version
       && self.signature == other.signature
       && self.bindings == other.bindings
       && self.upvalue_kinds == other.upvalue_kinds
@@ -500,7 +501,7 @@ impl Writer {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests {
   use super::*;
   use crate::listing::listing;

@@ -5,11 +5,22 @@ use std::ops::Range;
 
 mod block;
 mod effects;
+#[cfg(any(feature = "lua54", feature = "lua55"))]
 mod lower_modern;
+#[cfg(any(feature = "lua54", feature = "lua55"))]
 mod modern;
+#[cfg(any(feature = "lua52", feature = "lua53"))]
 mod normalize;
 mod opcode;
 mod prototype;
+#[cfg(any(
+  feature = "lua52",
+  feature = "lua53",
+  feature = "lua54",
+  feature = "lua55"
+))]
+mod relocate;
+#[cfg(any(feature = "lua54", feature = "lua55"))]
 mod temporaries;
 pub(crate) use block::{
   Arity, BlockInstruction, Capture, ClosureBindings, Comparison, Exit, ListBatch, Operation,
@@ -23,7 +34,7 @@ pub(crate) use prototype::{NormalizedCode, NormalizedPrototype, Varargs};
 
 pub(crate) const FIELDS_PER_SETLIST: usize = 50;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests;
 
 /// Instruction starts are keyed by their normalized word offsets. Extra words

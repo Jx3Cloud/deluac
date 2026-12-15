@@ -3,10 +3,10 @@
 //! each input header and probes a default program at most once per run.
 use anyhow::{ensure, Context, Result};
 use clap::{builder::PossibleValue, ValueEnum};
-use deluac::{
-  func::{Chunk, Function, LuaVersion},
-  source::BUNDLED_COMPILER,
-};
+use deluac::func::{Chunk, Function, LuaVersion};
+#[cfg(feature = "lua51")]
+use deluac::source::BUNDLED_COMPILER;
+#[cfg(feature = "lua51")]
 use mlua::Lua;
 use std::{
   cell::OnceCell,
@@ -17,7 +17,19 @@ use std::{
 
 #[derive(Clone, Copy, Debug)]
 enum Program {
+  #[cfg(feature = "lua51")]
   Bundled,
+  // A build with no dialects has no registered programs.
+  #[cfg_attr(
+    not(any(
+      feature = "lua51",
+      feature = "lua52",
+      feature = "lua53",
+      feature = "lua54",
+      feature = "lua55"
+    )),
+    allow(dead_code)
+  )]
   External(&'static str),
 }
 
@@ -29,31 +41,37 @@ pub(super) struct CompilerVersion {
 }
 
 const RELEASES: &[CompilerVersion] = &[
+  #[cfg(feature = "lua51")]
   CompilerVersion {
     release: "5.1.2",
     program: Program::External("luac5.1.2"),
     default_for: None,
   },
+  #[cfg(feature = "lua51")]
   CompilerVersion {
     release: "5.1.5",
     program: Program::Bundled,
     default_for: Some(LuaVersion::Lua51),
   },
+  #[cfg(feature = "lua52")]
   CompilerVersion {
     release: "5.2.4",
     program: Program::External("luac5.2"),
     default_for: Some(LuaVersion::Lua52),
   },
+  #[cfg(feature = "lua53")]
   CompilerVersion {
     release: "5.3.6",
     program: Program::External("luac5.3"),
     default_for: Some(LuaVersion::Lua53),
   },
+  #[cfg(feature = "lua54")]
   CompilerVersion {
     release: "5.4.9",
     program: Program::External("luac5.4"),
     default_for: Some(LuaVersion::Lua54),
   },
+  #[cfg(feature = "lua55")]
   CompilerVersion {
     release: "5.5.1",
     program: Program::External("luac5.5"),
@@ -74,6 +92,7 @@ impl ValueEnum for CompilerVersion {
 impl Program {
   fn open(self, requested: Option<CompilerVersion>) -> Result<Compiler> {
     match self {
+      #[cfg(feature = "lua51")]
       Self::Bundled => Ok(Compiler {
         version: LuaVersion::Lua51,
         label: BUNDLED_COMPILER.to_owned(),
@@ -161,6 +180,7 @@ pub(super) struct Compiler {
 }
 
 enum Backend {
+  #[cfg(feature = "lua51")]
   Bundled(Lua),
   External(Luac),
 }
@@ -208,6 +228,7 @@ impl Compiler {
 
   pub(super) fn compile(&self, source: &[u8], name: &Path) -> Result<Chunk> {
     match &self.backend {
+      #[cfg(feature = "lua51")]
       Backend::Bundled(lua) => {
         let bytes = lua
           .load(source)
@@ -327,12 +348,15 @@ mod tests {
         .iter()
         .filter(|target| target.default_for == Some(version))
         .collect();
-      assert_eq!(defaults.len(), 1);
-      assert!(defaults[0].release.starts_with(&format!("{version}.")));
+      assert_eq!(defaults.len(), usize::from(version.is_enabled()));
+      if let Some(default) = defaults.first() {
+        assert!(default.release.starts_with(&format!("{version}.")));
+      }
     }
     for target in RELEASES {
       let selected = CompilerVersion::from_str(target.release, false).unwrap();
       assert_eq!(selected.release, target.release);
+      #[cfg(feature = "lua51")]
       if matches!(target.program, Program::Bundled) {
         assert_eq!(
           BUNDLED_COMPILER,
@@ -363,6 +387,7 @@ mod tests {
     }
   }
 
+  #[cfg(feature = "lua51")]
   #[test]
   fn automatic_selection_lazily_reuses_only_the_requested_dialect() -> Result<()> {
     let chunk = Chunk::decode(&Lua::new().load("return 1").into_function()?.dump(true))?;

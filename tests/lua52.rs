@@ -1,3 +1,5 @@
+#![cfg(feature = "lua52")]
+
 mod stock;
 
 use anyhow::Result;
@@ -58,6 +60,7 @@ fn stripped_bindings_and_layout_roundtrip() -> Result<()> {
   assert!(source.contains("Reconstructed Lua 5.2"));
   assert!(source.contains("return print("));
   assert!(!source.contains("local _ENV"));
+  #[cfg(feature = "lua51")]
   assert!(deluac::vm::adapt_bytecode(&mlua::Lua::new(), EXAMPLE).is_err());
   Ok(())
 }
@@ -160,14 +163,17 @@ fn verification_requires_the_input_dialect() -> Result<()> {
   let path = dir.path().join("example.luac");
   fs::write(&path, EXAMPLE)?;
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
-  let result = command()
-    .args(["--roundtrip", "--lua-version", "5.1.5"])
-    .arg(&path)
-    .output()?;
-  assert!(!result.status.success());
-  let row: serde_json::Value = serde_json::from_slice(&result.stdout)?;
-  assert_eq!(row["status"], "error");
-  assert!(row["error"].as_str().unwrap().contains("Lua 5.2 chunk"));
+  #[cfg(feature = "lua51")]
+  {
+    let result = command()
+      .args(["--roundtrip", "--lua-version", "5.1.5"])
+      .arg(&path)
+      .output()?;
+    assert!(!result.status.success());
+    let row: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(row["status"], "error");
+    assert!(row["error"].as_str().unwrap().contains("Lua 5.2 chunk"));
+  }
   let result = command()
     .env("PATH", dir.path())
     .arg("--source")
@@ -202,10 +208,13 @@ fn compiler_release_selection_and_exported_names() -> Result<()> {
       .arg(&input)
       .output()
   };
-  let bad = command("5.1.2")?;
-  assert!(!bad.status.success());
-  assert!(String::from_utf8_lossy(&bad.stderr).contains("expected Lua 5.1.2"));
-  assert!(!export.exists());
+  #[cfg(feature = "lua51")]
+  {
+    let bad = command("5.1.2")?;
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("expected Lua 5.1.2"));
+    assert!(!export.exists());
+  }
   let ok = command("5.2.4")?;
   assert!(ok.status.success());
   let chunk = Chunk::decode(&fs::read(export.join("sample.luac"))?)?;

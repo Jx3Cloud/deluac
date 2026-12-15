@@ -1,7 +1,6 @@
 //! The analysis input. Only the bytecode front end constructs these.
 //! Constants, names and capture descriptors borrow the decoded chunk.
 //! Expanded instructions and local lifetimes use the same new word offsets.
-use super::normalize::normalize;
 use super::{decode_words, Argument, Op, Word};
 use crate::dialect::{CompilerProfile, SourceDialect};
 use crate::func::{Constant, Function, LuaVersion, UpvalueBinding};
@@ -95,11 +94,15 @@ impl<'a> NormalizedCode<'a> {
       f.version() == LuaVersion::Lua51,
       "expected inline Lua 5.1 captures"
     );
-    Ok(Self {
-      words: decode_words(f)?,
+    Ok(Self::new(f, decode_words(f)?))
+  }
+
+  fn new(f: &'a Function, words: Vec<Word>) -> Self {
+    Self {
+      words,
       children: &f.children,
       compiler: CompilerProfile::for_version(f.version()),
-    })
+    }
   }
 
   pub(super) fn capture_count(&self, child: usize) -> Option<usize> {
@@ -151,6 +154,7 @@ impl Function {
   }
 
   pub(crate) fn for_lift_with_number(&self, number: u8) -> Result<NormalizedPrototype<'_>> {
+    self.version().require_enabled()?;
     let language = SourceDialect::for_version(self.version());
     NormalizedPrototype::build(
       self,
@@ -169,32 +173,32 @@ impl<'a> NormalizedPrototype<'a> {
     number: u8,
   ) -> Result<Self> {
     let signature = Signature::decode(f)?;
-    let compiler = CompilerProfile::for_version(f.version());
-    let mut constants = Cow::Borrowed(f.constants.as_slice());
-    let (mut code, mut starts) = match f.version() {
-      LuaVersion::Lua51 => (NormalizedCode::lua51(f)?, Vec::new()),
-      _ => {
-        let (words, starts) = match f.version() {
-          LuaVersion::Lua54 | LuaVersion::Lua55 => {
-            super::lower_modern::normalize(f, language, environment, number, &mut constants)?
-          }
-          _ => normalize(f, language, environment)?,
-        };
-        (
-          NormalizedCode {
-            words,
-            children: &f.children,
-            compiler,
-          },
-          starts,
-        )
+    let constants = Cow::Borrowed(f.constants.as_slice());
+    let (code, starts, constants) = match f.version() {
+      #[cfg(any(feature = "lua52", feature = "lua53"))]
+      LuaVersion::Lua52 | LuaVersion::Lua53 => {
+        let (words, starts) = super::normalize::normalize(f, language, environment)?;
+        (NormalizedCode::new(f, words), starts, constants)
       }
+      #[cfg(any(feature = "lua54", feature = "lua55"))]
+      LuaVersion::Lua54 | LuaVersion::Lua55 => {
+        let mut constants = constants;
+        let (words, mut starts) =
+          super::lower_modern::normalize(f, language, environment, number, &mut constants)?;
+        let mut code = NormalizedCode::new(f, words);
+        if code.compiler.computed_upvalue_keys {
+          let incoming =
+            usize::from(signature.parameters) + usize::from(signature.varargs.has_vararg_slot());
+          super::temporaries::fold_temporary_slots(&mut code, &mut starts, incoming)?;
+        }
+        (code, starts, constants)
+      }
+      _ => (
+        NormalizedCode::lua51(f)?,
+        Vec::<Option<usize>>::new(),
+        constants,
+      ),
     };
-    if compiler.computed_upvalue_keys {
-      let incoming =
-        usize::from(signature.parameters) + usize::from(signature.varargs.has_vararg_slot());
-      super::temporaries::fold_temporary_slots(&mut code, &mut starts, incoming)?;
-    }
     let remap = |offset: u64| {
       starts
         .get(offset as usize)
@@ -227,7 +231,7 @@ impl<'a> NormalizedPrototype<'a> {
       .collect::<Result<_>>()?;
     Ok(Self {
       number,
-      compiler,
+      compiler: code.compiler,
       language,
       environment,
       signature,

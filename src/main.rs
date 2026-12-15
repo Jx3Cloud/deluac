@@ -12,9 +12,9 @@ use deluac::{func::Chunk, listing::listing};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
-/// Disassemble a Lua 5.1 through 5.5 chunk or reconstruct source from local scripts.
+/// Disassemble Lua bytecode or reconstruct source from local scripts.
 #[derive(Parser)]
-#[command(version)]
+#[command(version, after_help = enabled_versions())]
 #[command(group(clap::ArgGroup::new("reconstruction").args(["source", "roundtrip"])))]
 struct Args {
   /// Compiled chunk, or a directory of extracted files.
@@ -71,6 +71,16 @@ struct Args {
     requires = "reconstruction"
   )]
   output_encoding: OutputEncoding,
+}
+
+fn enabled_versions() -> String {
+  let versions = deluac::func::LuaVersion::ENABLED;
+  if versions.is_empty() {
+    return "No Lua versions enabled. Rebuild with a version feature such as --features lua54."
+      .into();
+  }
+  let names = versions.iter().map(ToString::to_string).collect::<Vec<_>>();
+  format!("Enabled Lua versions: {}", names.join(", "))
 }
 
 fn main() -> Result<()> {

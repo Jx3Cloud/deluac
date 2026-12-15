@@ -4,6 +4,7 @@ use super::{compare_ir, OptimizationLevel};
 use crate::func::{Chunk, Function};
 use std::io::{self, Write};
 
+#[cfg(feature = "lua51")]
 pub const BUNDLED_COMPILER: &str = "Lua 5.1.5 (bundled)";
 
 pub(super) fn write_header(
@@ -11,6 +12,7 @@ pub(super) fn write_header(
   optimization: OptimizationLevel,
   out: &mut impl Write,
 ) -> io::Result<()> {
+  original.version().require_enabled()?;
   let layout = original.layout;
   let endian = if layout.little_endian {
     "little"
@@ -98,7 +100,7 @@ fn first_bytecode_difference(a: &Function, b: &Function, path: String) -> Option
     .find_map(|(i, (a, b))| first_bytecode_difference(a, b, format!("{path}.{i}")))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests {
   use super::*;
   use anyhow::Result;

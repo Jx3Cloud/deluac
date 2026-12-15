@@ -1,3 +1,5 @@
+#![cfg(feature = "lua51")]
+
 use anyhow::{Context, Result};
 use deluac::func::{Chunk, Constant, Function, Layout};
 use deluac::source::{

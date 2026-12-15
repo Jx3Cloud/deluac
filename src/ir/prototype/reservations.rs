@@ -575,7 +575,7 @@ fn copied_result_sites(lift: &Lift<'_>, reserved: Registers) -> Vec<usize> {
   sites
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests {
   use super::*;
   use crate::func::Chunk;

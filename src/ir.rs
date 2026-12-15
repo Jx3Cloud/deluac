@@ -277,7 +277,7 @@ struct Lift<'a> {
   lowering: std::cell::OnceCell<std::rc::Rc<LoweringSchedule<'a>>>,
 }
 impl<'a> Lift<'a> {
-  #[cfg(test)]
+  #[cfg(all(test, feature = "lua51"))]
   fn new(f: &'a NormalizedPrototype<'a>, optimization: OptimizationLevel) -> Self {
     Self::with_options(f, optimization, LiftOptions::default())
   }

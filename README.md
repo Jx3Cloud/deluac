@@ -19,18 +19,33 @@ Generated local names get an underscore prefix where the renderer can verify tha
 
 Each reconstructed chunk starts with a Lua comment that records the original binary layout and the optimization level. When a compiler is available, the comment names it and reports executable bytecode equality and both indexed and resolved IR equality. Differences name the first affected prototype. Add `--solve` to try alternate layouts before reporting the emitted result.
 
+### Choosing Lua versions at build time
+
+Cargo enables `lua51`, `lua52`, `lua53`, `lua54` and `lua55` by default. Features are additive. To build for a subset, disable the defaults and select one or more versions.
+
+```sh
+cargo build --release --no-default-features --features lua54
+cargo install --path . --locked --no-default-features --features lua52,lua54,lua55
+```
+
+Only `lua51` pulls in `mlua`, the bundled Lua 5.1.5 compiler and the C toolchain requirement. It also enables verification with an external Lua 5.1.2 compiler. Both releases share the same chunk format.
+
+`deluac --help` lists the enabled versions and verification releases. A disabled chunk reports the feature needed to read it. With no features enabled the crate builds and accepts no Lua chunks.
+
+Library users can set `default-features = false` and `features = ["lua54"]` on the `deluac` dependency. All `func::LuaVersion` variants remain available. Use `LuaVersion::ENABLED` to list the supported dialects or `version.is_enabled()` to check one. The `vm` module and `source::BUNDLED_COMPILER` require `lua51`.
+
 ### Selecting the verification compiler
 
 The CLI detects the Lua version from each chunk, including in mixed directories. The header omits the patch release. For exact comparisons, select the release that produced the input.
 
-| CLI option | Compiler used without `--luac` |
-| --- | --- |
-| `--lua-version 5.1.2` | `luac5.1.2` on `PATH` |
-| `--lua-version 5.1.5` | Bundled compiler, the default for Lua 5.1 |
-| `--lua-version 5.2.4` | `luac5.2` on `PATH`, also the default program for Lua 5.2 |
-| `--lua-version 5.3.6` | `luac5.3` on `PATH`, also the default program for Lua 5.3 |
-| `--lua-version 5.4.9` | `luac5.4` on `PATH`, also the default program for Lua 5.4 |
-| `--lua-version 5.5.1` | `luac5.5` on `PATH`, also the default program for Lua 5.5 |
+| Cargo feature | CLI option | Compiler used without `--luac` |
+| --- | --- | --- |
+| `lua51` | `--lua-version 5.1.2` | `luac5.1.2` on `PATH` |
+| `lua51` | `--lua-version 5.1.5` | Bundled compiler, the default for Lua 5.1 |
+| `lua52` | `--lua-version 5.2.4` | `luac5.2` on `PATH`, also the default program for Lua 5.2 |
+| `lua53` | `--lua-version 5.3.6` | `luac5.3` on `PATH`, also the default program for Lua 5.3 |
+| `lua54` | `--lua-version 5.4.9` | `luac5.4` on `PATH`, also the default program for Lua 5.4 |
+| `lua55` | `--lua-version 5.5.1` | `luac5.5` on `PATH`, also the default program for Lua 5.5 |
 
 Use `--luac PROGRAM` to supply a compiler path. The CLI checks its output against the input dialect and checks its reported release when you specify `--lua-version`. If automatic selection cannot find the external compiler, `--source` still emits source in the input dialect with a verification warning. Both `--solve` and `--roundtrip` require a matching compiler.
 

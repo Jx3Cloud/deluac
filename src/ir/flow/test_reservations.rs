@@ -80,7 +80,7 @@ fn preceding_slot(first: usize) -> Registers {
   first.checked_sub(1).map_or(Registers::EMPTY, slot)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests {
   use super::*;
   use crate::func::Chunk;

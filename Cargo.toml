@@ -11,11 +11,19 @@ keywords = ["lua", "bytecode", "disassembler", "luac", "decompiler"]
 categories = ["command-line-utilities", "development-tools"]
 include = ["/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md", "/PASSES.md", "/src/**"]
 
+[features]
+default = ["lua51", "lua52", "lua53", "lua54", "lua55"]
+lua51 = ["dep:mlua"]
+lua52 = []
+lua53 = []
+lua54 = []
+lua55 = []
+
 [dependencies]
 clap = { version = "4.3.19", features = ["derive"] }
 anyhow = "1"
 encoding_rs = "0.8"
-mlua = { version = "0.9.9", features = ["lua51", "vendored"] }
+mlua = { version = "0.9.9", features = ["lua51", "vendored"], optional = true }
 serde_json = "1"
 tempfile = "3"
 

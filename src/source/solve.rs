@@ -542,7 +542,7 @@ impl<'a, Compile: FnMut(&[u8]) -> Result<Chunk>> Search<'a, Compile> {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests {
   use super::*;
   use mlua::Lua;

@@ -1,3 +1,5 @@
+#![cfg(feature = "lua51")]
+
 use anyhow::Result;
 use deluac::func::{Chunk, Layout};
 use deluac::source::{compare_ir, OptimizationLevel};
@@ -530,6 +532,7 @@ fn roundtrip_explains_boolean_conversion_bytecode() -> Result<()> {
   Ok(())
 }
 
+#[cfg(all(feature = "lua52", feature = "lua53"))]
 #[test]
 fn missing_compilers_only_skip_verification_for_their_own_dialect() -> Result<()> {
   use deluac::func::{LuaVersion, UpvalueBinding};

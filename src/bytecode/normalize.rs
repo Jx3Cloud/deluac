@@ -2,6 +2,7 @@
 //! analysis passes. Serialization, listings and exact comparisons always use
 //! the original words and prototype bindings.
 use super::opcode::{decode_words, fields, jump_target, Op, Operand, Word, JUMP_BIAS};
+use super::relocate::{emit_bindings, patch_jump};
 use crate::dialect::SourceDialect;
 use crate::func::{Function, UpvalueBinding};
 use anyhow::{bail, ensure, Context, Result};
@@ -58,13 +59,6 @@ fn repeat_restarts(words: &[Word]) -> BTreeMap<(usize, usize), RepeatRestart> {
     }
   }
   groups
-}
-
-pub(super) fn patch_jump(code: &mut [Word], at: usize, target: usize) -> Result<()> {
-  let bx = target as i64 - at as i64 - 1 + JUMP_BIAS as i64;
-  let bx = i32::try_from(bx).context("expanded jump out of range")?;
-  code[at].set_bx(bx as u32 as usize);
-  Ok(())
 }
 
 // Only instructions that start a value in a register can establish
@@ -745,21 +739,4 @@ pub(super) fn normalize(
     patch_jump(&mut code, at, target)?;
   }
   Ok((code, starts))
-}
-
-pub(super) fn emit_bindings(f: &Function, bx: usize, code: &mut Vec<Word>) -> Result<()> {
-  let child = f.children.get(bx).context("unknown Lua child prototype")?;
-  for binding in child
-    .bindings
-    .as_deref()
-    .context("missing closure bindings")?
-  {
-    let (op, index) = match *binding {
-      UpvalueBinding::Stack(r) if r < f.signature[3] => (Op::Move, r),
-      UpvalueBinding::Outer(i) if i < f.signature[0] => (Op::GetUpval, i),
-      _ => bail!("invalid closure binding"),
-    };
-    code.push(Word::abc(op, 0, usize::from(index), 0));
-  }
-  Ok(())
 }

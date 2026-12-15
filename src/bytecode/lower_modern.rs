@@ -4,7 +4,7 @@
 mod control;
 
 use super::modern::{decode, Instruction, Opcode::*};
-use super::normalize::{emit_bindings, patch_jump};
+use super::relocate::{emit_bindings, patch_jump};
 use super::{Arithmetic, Op, Operand, Word};
 use crate::dialect::SourceDialect;
 use crate::func::{Constant, Function, LuaVersion};

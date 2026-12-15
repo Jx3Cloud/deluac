@@ -27,11 +27,13 @@ The [test reservation analysis](src/ir/flow/test_reservations.rs) follows forwar
 
 ## Lua dialects
 
+The [Cargo features](README.md#choosing-lua-versions-at-build-time) select which bytecode dialects the reader, writer and lifter accept. `LuaVersion::ENABLED` lists them. Every build retains the known version markers so the reader can identify a disabled dialect before parsing its layout. The analysis and source passes share the same IR across feature combinations.
+
 The [chunk format](src/func/layout.rs) describes the header, source name, main upvalue count, capture descriptors and constant tags. The [constant reader and writer](src/func/constants.rs) preserve integer and float values, short and long string tags, and raw floating-point bits. Lua 5.4 and 5.5 use opposite stop bits for [variable-length integers](src/func/compact.rs). Both compress line numbers into signed deltas and absolute entries. Lua 5.5 also uses aligned arrays, shared strings across the prototype tree and variable-length signed integer constants.
 
 The [Lua 5.1–5.3 opcode table](src/bytecode/opcode.rs) and [Lua 5.4–5.5 instruction decoder](src/bytecode/modern.rs) assign operand roles for listings, reference comparisons and first-use analysis. On the wire, Lua 5.4 and 5.5 use a seven-bit opcode, a separate flag and several signed operand formats. Lua 5.5 changes the B and C widths for `NEWTABLE` and `SETLIST`. Payloads belong to their producers, including `EXTRAARG` after `NEWTABLE`.
 
-[`Function::for_lift`](src/bytecode/prototype.rs) builds a `NormalizedPrototype` tree for the instruction graph and the lifter. [Normalization](src/bytecode/normalize.rs) expands closure captures and closing jumps, translates generic loops and extended operands, and remaps jump destinations and local lifetimes. Listings, serialization and exact comparisons keep the original words and offsets.
+[`Function::for_lift`](src/bytecode/prototype.rs) builds a `NormalizedPrototype` tree for the instruction graph and the lifter. [Lua 5.2 and 5.3 normalization](src/bytecode/normalize.rs) expands closing jumps and translates generic loops and extended operands. Lua 5.2 through 5.5 share the code that [expands closure captures and updates jump destinations](src/bytecode/relocate.rs). Local lifetimes follow the new instruction offsets. Listings, serialization and exact comparisons keep the original words and offsets.
 
 The [Lua 5.4 and 5.5 translation](src/bytecode/lower_modern.rs) pairs each arithmetic operation with its metamethod instruction. The event and operand order recover subtraction, shifts and swapped literals even when the fast path uses a different operation. The translated prototype borrows the constant pool until it needs to append an immediate. Analyses of constant allocation see only the original pool. After the first 256 constants, a direct field store can still intern a nil or boolean while emitting a literal load. Lua 5.5 can also use a separate key, receiver copy and lookup for a method whose name no longer fits in `SELF`. [Temporary slot recovery](src/bytecode/temporaries.rs) combines a table load with an index operation or a concatenation with its final copy when the scratch slot is dead and the second instruction has no other entry. A computed key can occupy its receiver's slot if both temporaries die at the lookup and neither is captured.
 
@@ -67,11 +69,11 @@ The [instruction graph](src/bytecode/block.rs) uses a shared set of arithmetic o
 
 ### Adding a dialect or a compiler release
 
-1. For a new binary version, define its marker and [chunk format](src/func/layout.rs). Test reading and writing independently compiled chunks, including stripped and unstripped functions with captures.
+1. For a new binary version, add a [Cargo feature](Cargo.toml) and register the version in `LuaVersion::ENABLED`. Define its marker and [chunk format](src/func/layout.rs). Test reading and writing independently compiled chunks, including stripped and unstripped functions with captures.
 2. Add the wire encodings and operand roles to the [opcode table](src/bytecode/opcode.rs). Translate differences in instruction sequences at [normalization](src/bytecode/normalize.rs). Preserve each real operation's effects and control-flow edges in the [instruction graph](src/bytecode.rs).
 3. Describe compiler and source behavior in the [profiles](src/dialect.rs). Keep a shared IR rule when it follows from the recovered reads, writes, control flow or captures. If a difference survives lifting, carry that fact into rendering and test its effect with the corresponding VM.
-4. Register an explicit verification release in [the CLI](src/compiler.rs) and set its default dialect only if it should be selected automatically. The CLI checks the probe chunk's header and checks the banner for an explicit release. The [source corpus runner](tests/corpus/run.ts) associates each release with an external compiler and its baselines.
-5. Run the stock-VM examples and the [corpus matrix](README.md#regression-corpus) across the existing targets as well as the new one. Compare listing and source output alongside bytecode equality. For a patch release that shares an existing dialect, add only the release and tests for its observed differences.
+4. Register an explicit verification release under the corresponding dialect feature in [the CLI](src/compiler.rs) and set its default dialect only if it should be selected automatically. The CLI checks the probe chunk's header and checks the banner for an explicit release. The [source corpus runner](tests/corpus/run.ts) associates each release with an external compiler and its baselines.
+5. Run the [feature tests](tests/features.rs) with the new dialect alone and with it disabled. Run the stock-VM examples and the [corpus matrix](README.md#regression-corpus) across the existing targets as well as the new one. Compare listing and source output alongside bytecode equality. For a patch release that shares an existing dialect, add only the release and tests for its observed differences.
 
 ## Lowering schedule
 
@@ -95,7 +97,7 @@ After substitution, a register still read by the condition remains bound. The [s
 
 | Analysis | Fact produced | Implementation |
 | --- | --- | --- |
-| Instruction decoding and payload boundaries | Typed operations and instruction extents. Closure bindings and extended list offsets belong to their producing instruction. | [Instruction graph](src/bytecode.rs#L31) |
+| Instruction decoding and payload boundaries | Typed operations and instruction extents. Closure bindings and extended list offsets belong to their producing instruction. | [Instruction graph](src/bytecode.rs#L42) |
 | Register effects | Reads and successor-specific writes. `TESTSET` copies its source only on the corresponding edge. | [Instruction effects](src/bytecode/effects.rs) |
 | Basic blocks | Block ranges, terminators, predecessors, and successors, including paired tests and jumps. | [Control-flow graph](src/structure/cfg.rs#L71) |
 | Dominance | For each reachable block, which blocks every path from entry must traverse to reach it. Loop recovery uses dominance to check back edges. | [Dominators](src/structure/dominators.rs#L11) |
@@ -242,9 +244,9 @@ The renderer's planners consume the structured IR and the registers declared in 
 
 ## Regression examples
 
-- **Nil assignment.** The [initial nil fixture](tests/corpus/fixtures/initial_nil.lua) exercises omitted `LOADNIL`, captured slots, and multiple results. [Generated nil declarations](tests/roundtrip.rs#L5261) exercise explicit groups and register reuse.
+- **Nil assignment.** The [initial nil fixture](tests/corpus/fixtures/initial_nil.lua) exercises omitted `LOADNIL`, captured slots, and multiple results. [Generated nil declarations](tests/roundtrip.rs#L5263) exercise explicit groups and register reuse.
 - **Short-circuiting.** The [grouped guards fixture](tests/corpus/fixtures/grouped_guards.lua) checks evaluation order in truth tests. The [value choices fixture](tests/corpus/fixtures/value_choices.lua) checks which operand is returned and how many values reach the caller. The [group liveness regression](src/ir/value_group.rs#L856) checks that a live slot from an earlier operand prevents the larger rewrite.
-- **Parallel assignment.** [Generated indexed assignments](tests/roundtrip.rs#L4429) check conflicting receiver and key operands. [Generated call and vararg assignments](tests/roundtrip.rs#L15641) check result arity.
+- **Parallel assignment.** [Generated indexed assignments](tests/roundtrip.rs#L4431) check conflicting receiver and key operands. [Generated call and vararg assignments](tests/roundtrip.rs#L15643) check result arity.
 - **Shared fallbacks.** The [short-circuit fixture](tests/corpus/fixtures/short_circuit_fallbacks.lua) records operand evaluation and return counts. The [round-trip tests](tests/roundtrip.rs) compare 960 cases with shared or separately compiled fallbacks.
 - **Guard operands.** The [guard register fixture](tests/corpus/fixtures/guard_registers.lua) exercises captured locals on either side of a branch, copies before indexed writes, and concatenations that reuse earlier registers.
 - **Loop bindings.** The [loop binding fixture](tests/corpus/fixtures/loop_bindings.lua) covers an assignment before a loop back edge, a local used by an `until` comparison, and closures captured before and after a write.

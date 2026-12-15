@@ -39,6 +39,8 @@ macro_rules! opcodes {
       $($math:ident $mnemonic:literal [$a51:tt, $a52:tt, $a53:tt] $symbol:literal;)+
     }
   ) => {
+    // Shared analysis handles every operation even when a build omits its producer.
+    #[cfg_attr(not(any(feature = "lua54", feature = "lua55")), allow(dead_code))]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum Op {
       $($op,)+
@@ -200,6 +202,12 @@ impl Op {
   }
 
   // Instructions that can start a value after a conditional close.
+  #[cfg(any(
+    feature = "lua52",
+    feature = "lua53",
+    feature = "lua54",
+    feature = "lua55"
+  ))]
   pub(super) fn starts_value(self) -> bool {
     self.is_plain_load()
       || self.is_operator()
@@ -260,6 +268,7 @@ impl Operand {
 
 // Even unused fields participate in exact reference comparisons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(feature = "lua54", feature = "lua55")), allow(dead_code))]
 pub(crate) enum Argument {
   Register(usize),
   Constant(usize),
@@ -292,6 +301,7 @@ pub(crate) const JUMP_BIAS: isize = 131_071;
 
 /// Facts from the original instructions that normalized operands do not encode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(any(feature = "lua54", feature = "lua55")), allow(dead_code))]
 pub(crate) enum WordOrigin {
   #[default]
   Ordinary,
@@ -342,6 +352,7 @@ impl Word {
     }
   }
 
+  #[cfg(any(feature = "lua54", feature = "lua55"))]
   pub(super) fn with_origin(mut self, origin: WordOrigin) -> Self {
     self.origin = origin;
     self
@@ -362,6 +373,12 @@ impl Word {
     Self::abx(op, (data & 255) as usize, (data >> 8) as usize)
   }
 
+  #[cfg(any(
+    feature = "lua52",
+    feature = "lua53",
+    feature = "lua54",
+    feature = "lua55"
+  ))]
   pub(super) fn set_bx(&mut self, bx: usize) {
     self.b = (bx >> 9) as u32;
     self.c = (bx & 511) as u32;
@@ -414,7 +431,9 @@ pub(crate) struct WireInstruction {
 /// Listings and reference comparisons must use original PCs, before
 /// expanding closure bindings or folding multi-word operations.
 pub(crate) fn wire_instructions(f: &Function) -> Result<Vec<WireInstruction>> {
+  #[cfg(any(feature = "lua54", feature = "lua55"))]
   if matches!(f.version(), LuaVersion::Lua54 | LuaVersion::Lua55) {
+    f.version().require_enabled()?;
     return super::modern::describe(f);
   }
   Ok(
@@ -436,10 +455,13 @@ pub(crate) fn decode_words(f: &Function) -> Result<Vec<Word>> {
   const LUA52: [Option<Op>; 64] = Op::table(LuaVersion::Lua52);
   const LUA53: [Option<Op>; 64] = Op::table(LuaVersion::Lua53);
   let table = match f.version() {
-    LuaVersion::Lua51 => &LUA51,
-    LuaVersion::Lua52 => &LUA52,
-    LuaVersion::Lua53 => &LUA53,
-    LuaVersion::Lua54 | LuaVersion::Lua55 => anyhow::bail!("expected a six-bit opcode"),
+    LuaVersion::Lua51 if cfg!(feature = "lua51") => &LUA51,
+    LuaVersion::Lua52 if cfg!(feature = "lua52") => &LUA52,
+    LuaVersion::Lua53 if cfg!(feature = "lua53") => &LUA53,
+    version => {
+      version.require_enabled()?;
+      anyhow::bail!("expected a six-bit opcode");
+    }
   };
   let decode = |pc, raw: u32| -> Result<Word> {
     let number = (raw & 63) as usize;

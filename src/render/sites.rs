@@ -4,7 +4,7 @@ use crate::ir::{Node, Stmt};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests;
 
 pub(crate) struct RenderSelection<'a> {

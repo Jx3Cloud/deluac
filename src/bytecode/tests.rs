@@ -1,5 +1,5 @@
 use super::{fields, Arity, Capture, Exit, InstructionGraph, Op, Operation, Values};
-use crate::func::{Chunk, Constant, Function, Layout, LuaVersion, UpvalueBinding};
+use crate::func::{Chunk, LuaVersion};
 use anyhow::Result;
 use mlua::Lua;
 
@@ -221,9 +221,10 @@ fn close_accepts_an_empty_suffix_but_cannot_start_past_the_frame() -> Result<()>
   Ok(())
 }
 
+#[cfg(feature = "lua54")]
 #[test]
 fn an_escaping_loop_capture_only_pins_the_owning_function() -> Result<()> {
-  use super::normalize::patch_jump;
+  use super::relocate::patch_jump;
   use super::Word;
   use crate::dialect::{CompilerProfile, SourceDialect};
   use crate::ir::Node;
@@ -364,8 +365,10 @@ fn structured_and_fallback_sources_execute_the_same_block_operations() -> Result
   Ok(())
 }
 
+#[cfg(feature = "lua53")]
 #[test]
 fn normalization_keeps_the_original_pc_space_and_capture_descriptors() -> Result<()> {
+  use crate::func::{Constant, Function, Layout, UpvalueBinding};
   // Lua 5.3: local n = ...; local function f() return print(n) end; return f
   let mut main = Function {
     version: LuaVersion::Lua53,
@@ -461,6 +464,9 @@ fn vararg_declaration_and_implicit_argument_slots_are_independent() -> Result<()
     (LuaVersion::Lua53, 1, 0, 0),
     (LuaVersion::Lua53, 2, 0, 0),
   ] {
+    if !version.is_enabled() {
+      continue;
+    }
     let f = &mut chunk.main;
     f.version = version;
     f.code.clear();
@@ -484,6 +490,9 @@ fn data_words_are_decoded_in_their_producers_context() -> Result<()> {
   assert_eq!(words[1].op, Op::Block);
   assert_eq!(words[1].extra(), Some(u32::MAX as usize));
   for (version, setlist, extra) in [(LuaVersion::Lua52, 36, 39), (LuaVersion::Lua53, 43, 46)] {
+    if !version.is_enabled() {
+      continue;
+    }
     f.version = version;
     f.signature = [0, 0, 0, 2];
     f.bindings = Some(vec![]);

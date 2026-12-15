@@ -175,7 +175,7 @@ impl<'code> Analyze<&Lift<'code>> for AnalyzeLoweringSchedule {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests {
   use super::super::{LowerRegion, RegionInput};
   use super::*;

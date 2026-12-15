@@ -1,5 +1,5 @@
 //! Collapse short-lived operand slots when the result has a distinct destination.
-use super::normalize::patch_jump;
+use super::relocate::patch_jump;
 use super::{fields, jump_target, Exit, InstructionGraph, NormalizedCode, Op, Operation, Word};
 use crate::registers::Registers;
 use anyhow::{Context, Result};

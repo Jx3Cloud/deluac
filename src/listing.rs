@@ -77,6 +77,7 @@ pub(crate) fn literal(k: &Constant, layout: Layout) -> String {
 }
 
 pub fn listing(chunk: &Chunk, line: Option<u64>, out: &mut impl Write) -> Result<()> {
+  chunk.version().require_enabled()?;
   writeln!(out, "Lua {} {:?}", chunk.version(), chunk.layout)?;
   let mut found = false;
   fn visit(

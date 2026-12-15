@@ -1,3 +1,5 @@
+#![cfg(feature = "lua53")]
+
 mod stock;
 
 use anyhow::Result;
@@ -74,6 +76,7 @@ fn stock_chunk_preserves_numeric_subtypes_opcodes_and_captures() -> Result<()> {
   ] {
     assert!(source.contains(op), "{source}");
   }
+  #[cfg(feature = "lua51")]
   assert!(deluac::vm::adapt_bytecode(&mlua::Lua::new(), EXAMPLE).is_err());
   Ok(())
 }
@@ -310,14 +313,17 @@ fn compiler_release_selection_and_exported_layout() -> Result<()> {
       .arg(&compiler);
     cmd
   };
-  let bad = command("5.2.4")
-    .arg("--recompiled-dir")
-    .arg(&export)
-    .arg(&input)
-    .output()?;
-  assert!(!bad.status.success());
-  assert!(String::from_utf8_lossy(&bad.stderr).contains("expected Lua 5.2.4"));
-  assert!(!export.exists());
+  #[cfg(feature = "lua52")]
+  {
+    let bad = command("5.2.4")
+      .arg("--recompiled-dir")
+      .arg(&export)
+      .arg(&input)
+      .output()?;
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("expected Lua 5.2.4"));
+    assert!(!export.exists());
+  }
   let report = stock::checked(
     command("5.3.6")
       .arg("--recompiled-dir")
@@ -373,14 +379,17 @@ fn verification_requires_a_compatible_compiler() -> Result<()> {
     .output()?;
   assert!(!solve.status.success());
   assert!(String::from_utf8(solve.stderr)?.contains("luac5.3"));
-  let wrong = command()
-    .args(["--roundtrip", "--lua-version", "5.1.5"])
-    .arg(&input)
-    .output()?;
-  assert!(!wrong.status.success());
-  let row: serde_json::Value = serde_json::from_slice(&wrong.stdout)?;
-  assert_eq!(row["status"], "error");
-  assert!(row["error"].as_str().unwrap().contains("Lua 5.3 chunk"));
+  #[cfg(feature = "lua51")]
+  {
+    let wrong = command()
+      .args(["--roundtrip", "--lua-version", "5.1.5"])
+      .arg(&input)
+      .output()?;
+    assert!(!wrong.status.success());
+    let row: serde_json::Value = serde_json::from_slice(&wrong.stdout)?;
+    assert_eq!(row["status"], "error");
+    assert!(row["error"].as_str().unwrap().contains("Lua 5.3 chunk"));
+  }
   Ok(())
 }
 

@@ -123,6 +123,38 @@ pub(super) enum StringLayout {
 }
 
 impl LuaVersion {
+  /// Bytecode dialects supported by this build, in version order.
+  pub const ENABLED: &'static [Self] = &[
+    #[cfg(feature = "lua51")]
+    Self::Lua51,
+    #[cfg(feature = "lua52")]
+    Self::Lua52,
+    #[cfg(feature = "lua53")]
+    Self::Lua53,
+    #[cfg(feature = "lua54")]
+    Self::Lua54,
+    #[cfg(feature = "lua55")]
+    Self::Lua55,
+  ];
+
+  /// Whether this build supports the dialect. All enum variants are always available.
+  pub fn is_enabled(self) -> bool {
+    Self::ENABLED.contains(&self)
+  }
+
+  pub(crate) fn require_enabled(self) -> std::io::Result<()> {
+    if self.is_enabled() {
+      return Ok(());
+    }
+    Err(std::io::Error::new(
+      std::io::ErrorKind::Unsupported,
+      format!(
+        "Lua {self} support is disabled in this build. Rebuild with --features lua{:x}",
+        self as u8
+      ),
+    ))
+  }
+
   pub(super) const fn format(self) -> ChunkFormat {
     match self {
       Self::Lua51 => ChunkFormat {
@@ -275,6 +307,7 @@ impl<'a> Reader<'a> {
       (0x55, 0) => LuaVersion::Lua55,
       _ => bail!("unsupported Lua version/format {:02x}/{}", h[0], h[1]),
     };
+    version.require_enabled()?;
     let header = version.format().header;
     if !matches!(header, Header::Flags | Header::FlagsWithTail) {
       ensure!(&h[2..] == DATA, "invalid Lua {version} header data");
@@ -377,6 +410,7 @@ impl<'a> Reader<'a> {
 
 impl Writer {
   pub(super) fn with_header(layout: Layout, version: LuaVersion) -> Result<Self> {
+    version.require_enabled()?;
     layout.validate(version)?;
     let mut writer = Self {
       data: LUA.to_vec(),

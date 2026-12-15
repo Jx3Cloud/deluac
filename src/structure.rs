@@ -1,18 +1,18 @@
 //! Recover regions from basic-block control flow.
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod branch_tests;
 mod branches;
 mod cfg;
 mod dominators;
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod iterator_tests;
 mod iterators;
 mod loops;
 mod repeat;
 pub(crate) mod short_circuit;
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod value_tests;
 mod values;
 mod while_loop;

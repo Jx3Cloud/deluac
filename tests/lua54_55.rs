@@ -1,3 +1,5 @@
+#![cfg(any(feature = "lua54", feature = "lua55"))]
+
 mod stock;
 
 use anyhow::Result;
@@ -12,6 +14,7 @@ use std::process::Command;
 // return function(x)
 //   return n - x, 3 << x, x >> -2, x / 1.25, -1234567890123
 // end
+#[cfg(feature = "lua54")]
 const LUA54: &[u8] = b"\
 \x1b\x4c\x75\x61\x54\x00\x19\x93\x0d\x0a\x1a\x0a\x04\x08\x08\x78\
 \x56\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x28\x77\x40\x01\
@@ -29,6 +32,7 @@ const LUA54: &[u8] = b"\
 // return function(...args)
 //   return result, args[1], args.n, 3 << args[2], -1234567890123, ...
 // end
+#[cfg(feature = "lua55")]
 const LUA55: &[u8] = b"\
 \x1b\x4c\x75\x61\x55\x00\x19\x93\x0d\x0a\x1a\x0a\x04\x88\xa9\xff\
 \xff\x04\x78\x56\x34\x12\x08\x88\xa9\xff\xff\xff\xff\xff\xff\x08\
@@ -43,6 +47,13 @@ const LUA55: &[u8] = b"\
 \x03\x04\x00\x01\x04\x02\x6e\x00\x03\xc7\xee\x9f\xd8\x93\x15\x01\
 \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
 
+const EXAMPLES: &[(&[u8], LuaVersion)] = &[
+  #[cfg(feature = "lua54")]
+  (LUA54, LuaVersion::Lua54),
+  #[cfg(feature = "lua55")]
+  (LUA55, LuaVersion::Lua55),
+];
+
 fn render(chunk: &Chunk) -> Result<String> {
   let mut source = Vec::new();
   render_source(chunk, &mut source, OptimizationLevel::Roundtrip)?;
@@ -51,18 +62,12 @@ fn render(chunk: &Chunk) -> Result<String> {
 
 #[test]
 fn stock_chunks_keep_operands_and_capture_kinds() -> Result<()> {
-  for (bytes, version, ops) in [
-    (
-      LUA54,
-      LuaVersion::Lua54,
-      &["SHLI", "SHRI", "MMBIN", "MMBINI", "MMBINK"][..],
-    ),
-    (
-      LUA55,
-      LuaVersion::Lua55,
-      &["ERRNNIL", "GETVARG", "SHLI", "VARARGPREP", "VARARG"][..],
-    ),
-  ] {
+  for &(bytes, version) in EXAMPLES {
+    let ops = if version == LuaVersion::Lua54 {
+      ["SHLI", "SHRI", "MMBIN", "MMBINI", "MMBINK"]
+    } else {
+      ["ERRNNIL", "GETVARG", "SHLI", "VARARGPREP", "VARARG"]
+    };
     let chunk = Chunk::decode(bytes)?;
     assert_eq!(chunk.version(), version);
     assert_eq!(Layout::parse(bytes)?, chunk.layout);
@@ -75,7 +80,7 @@ fn stock_chunks_keep_operands_and_capture_kinds() -> Result<()> {
     listing(&chunk, None, &mut listing_text)?;
     let text = String::from_utf8(listing_text)?;
     for name in ops {
-      assert!(text.split_whitespace().any(|op| op == *name), "{text}");
+      assert!(text.split_whitespace().any(|op| op == name), "{text}");
     }
     let source = render(&chunk)?;
     assert!(
@@ -111,6 +116,7 @@ fn stock_chunks_keep_operands_and_capture_kinds() -> Result<()> {
     let mut changed = Chunk::decode(bytes)?;
     changed.main.children[0].upvalue_kinds[0] ^= 1;
     assert!(!chunk.matches_after_resolving_references(&changed));
+    #[cfg(feature = "lua51")]
     assert!(deluac::vm::adapt_bytecode(&mlua::Lua::new(), bytes).is_err());
   }
   Ok(())
@@ -118,7 +124,7 @@ fn stock_chunks_keep_operands_and_capture_kinds() -> Result<()> {
 
 #[test]
 fn modern_layouts_transcode_constants_and_compressed_debug_information() -> Result<()> {
-  for bytes in [LUA54, LUA55] {
+  for &(bytes, _) in EXAMPLES {
     for width in [4, 8] {
       let mut chunk = Chunk::decode(bytes)?;
       let source = Layout {
@@ -180,7 +186,7 @@ fn modern_layouts_transcode_constants_and_compressed_debug_information() -> Resu
 
 #[test]
 fn long_line_tables_keep_periodic_and_explicit_anchors() -> Result<()> {
-  for bytes in [LUA54, LUA55] {
+  for &(bytes, _) in EXAMPLES {
     let mut chunk = Chunk::decode(bytes)?;
     let f = &mut chunk.main;
     f.code.resize(300, 0);
@@ -202,7 +208,12 @@ fn long_line_tables_keep_periodic_and_explicit_anchors() -> Result<()> {
 
 #[test]
 fn malformed_headers_counts_and_instruction_pairs_are_rejected() -> Result<()> {
-  for (bytes, header, extra) in [(LUA54, 31, 82), (LUA55, 40, 84)] {
+  for &(bytes, version) in EXAMPLES {
+    let (header, extra, continuation) = if version == LuaVersion::Lua54 {
+      (31, 82, 127)
+    } else {
+      (40, 84, 255)
+    };
     for end in 0..bytes.len() {
       assert!(Chunk::decode(&bytes[..end]).is_err(), "truncated at {end}");
     }
@@ -215,10 +226,7 @@ fn malformed_headers_counts_and_instruction_pairs_are_rejected() -> Result<()> {
       );
     }
     let mut invalid = bytes.to_vec();
-    invalid.splice(
-      header + 1..header + 2,
-      [if bytes == LUA54 { 127 } else { 255 }; 11],
-    );
+    invalid.splice(header + 1..header + 2, [continuation; 11]);
     assert!(Chunk::decode(&invalid).is_err());
     let mut chunk = Chunk::decode(bytes)?;
     for words in [
@@ -245,13 +253,16 @@ fn malformed_headers_counts_and_instruction_pairs_are_rejected() -> Result<()> {
     chunk.main.upvalue_kinds.clear();
     assert!(chunk.encode(chunk.layout).is_err());
   }
-  let mut invalid = LUA55.to_vec();
-  invalid[47] = 1;
-  assert!(Chunk::decode(&invalid).is_err());
-  let mut invalid = LUA55.to_vec();
-  let repeated = invalid.windows(4).position(|w| w == [3, 4, 0, 1]).unwrap();
-  invalid[repeated + 3] = 127;
-  assert!(Chunk::decode(&invalid).is_err());
+  #[cfg(feature = "lua55")]
+  {
+    let mut invalid = LUA55.to_vec();
+    invalid[47] = 1;
+    assert!(Chunk::decode(&invalid).is_err());
+    let mut invalid = LUA55.to_vec();
+    let repeated = invalid.windows(4).position(|w| w == [3, 4, 0, 1]).unwrap();
+    invalid[repeated + 3] = 127;
+    assert!(Chunk::decode(&invalid).is_err());
+  }
   Ok(())
 }
 
@@ -259,7 +270,7 @@ fn malformed_headers_counts_and_instruction_pairs_are_rejected() -> Result<()> {
 fn the_chunk_selects_the_dialect_even_without_a_compiler() -> Result<()> {
   let dir = tempfile::tempdir()?;
   let path = dir.path().join("example.luac");
-  for (bytes, dialect) in [(LUA54, "5.4"), (LUA55, "5.5")] {
+  for &(bytes, dialect) in EXAMPLES {
     fs::write(&path, bytes)?;
     let run = |args: &[&str]| {
       Command::new(env!("CARGO_BIN_EXE_deluac"))
@@ -275,18 +286,22 @@ fn the_chunk_selects_the_dialect_even_without_a_compiler() -> Result<()> {
     let solve = run(&["--source", "--solve"])?;
     assert!(!solve.status.success());
     assert!(String::from_utf8(solve.stderr)?.contains(&format!("luac{dialect}")));
-    let mismatched = run(&["--roundtrip", "--lua-version", "5.1.5"])?;
-    assert!(!mismatched.status.success());
-    let row: serde_json::Value = serde_json::from_slice(&mismatched.stdout)?;
-    assert_eq!(row["status"], "error");
-    assert!(row["error"]
-      .as_str()
-      .unwrap()
-      .contains(&format!("Lua {dialect} chunk")));
+    #[cfg(feature = "lua51")]
+    {
+      let mismatched = run(&["--roundtrip", "--lua-version", "5.1.5"])?;
+      assert!(!mismatched.status.success());
+      let row: serde_json::Value = serde_json::from_slice(&mismatched.stdout)?;
+      assert_eq!(row["status"], "error");
+      assert!(row["error"]
+        .as_str()
+        .unwrap()
+        .contains(&format!("Lua {dialect} chunk")));
+    }
   }
   Ok(())
 }
 
+#[cfg(all(feature = "lua54", feature = "lua55"))]
 #[test]
 #[ignore = "requires both luac5.4 and luac5.5 on PATH"]
 fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()> {
@@ -1431,12 +1446,14 @@ print(advance({n=1}, nil, "n"))"#,
   stock::check(release, &cases)
 }
 
+#[cfg(feature = "lua54")]
 #[test]
 #[ignore = "requires stock Lua 5.4.9 and luac5.4"]
 fn lua54_compiler_and_vm_preserve_scope_and_expression_order() -> Result<()> {
   check_modern("5.4.9", MODERN)
 }
 
+#[cfg(feature = "lua55")]
 #[test]
 #[ignore = "requires stock Lua 5.5.1 and luac5.5"]
 fn lua55_compiler_and_vm_preserve_globals_and_vararg_tables() -> Result<()> {

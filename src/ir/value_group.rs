@@ -793,7 +793,7 @@ impl ValueGroup {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lua51"))]
 mod tests {
   use super::*;
   use crate::bytecode::{Arity, Operation};
