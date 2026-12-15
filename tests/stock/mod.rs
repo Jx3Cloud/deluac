@@ -1114,13 +1114,26 @@ print(scan({-1, -2, 8}, true, 4))"#;
   until not key
 end
 print(lookup(function() return "ok", 3 end))"#;
+  // A backward goto restarts the initializer without hoisting it.
+  let restart = r#"local function skip(text)
+  local pos = 1
+  ::again::
+  local ch = text:sub(pos, pos)
+  if ch == "" then return nil end
+  if ch == " " or ch == "-" then
+    pos = pos + 1
+    goto again
+  end
+  return text:sub(pos)
+end
+print(skip("- a"))"#;
   let reuse = reuse::CASES.iter().map(|&program| (program, true));
   let programs = cases
     .into_iter()
     .chain(reuse)
     .chain(extra.iter().copied())
     .map(|(code, exact)| (code, exact, false))
-    .chain([checked_scope, while_label, repeat_label].map(|code| (code, true, true)));
+    .chain([checked_scope, while_label, repeat_label, restart].map(|code| (code, true, true)));
   for (code, exact, needs_solver) in programs {
     fs::write(&source, code)?;
     for stripped in [false, true] {

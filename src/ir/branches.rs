@@ -1017,17 +1017,14 @@ impl Lift<'_> {
           let scope = lift.conditional_scope(&mut inner, head, dest - 1, dest);
           let mut condition = test.predicate;
           if scope.is_none() && lift.optimization == OptimizationLevel::Roundtrip {
-            if let Some(next) = lift.next_guard_test(fall, dest - 1).filter(|&at| {
-              lift.plain_jump_target(at + 1) == Some(at + 3)
-                && lift.plain_jump_target(at + 2) == Some(dest)
-            }) {
+            if let Some(after) = lift.entry_break_continuation(&inner, dest) {
               lift.fold_while_entry_break(
                 &mut setup,
                 &mut condition,
                 &mut inner,
                 fall,
                 dest,
-                next + 3,
+                after,
               );
             }
           }

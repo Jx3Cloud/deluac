@@ -1382,4 +1382,113 @@ print(blend(1, 2, function(n) return n + 1 end))"#,
   return element
 end
 print(previous({3, 5}, true, 0))"#,
+  // Both outcomes of a guard reach the last list operand.
+  r#"local function parse(a, b)
+  return {tonumber(a) or 0, (b == "" or b == "-") and nil or tonumber(b)}
+end
+local t = parse("3", "4")
+print(t[1], t[2])"#,
+  // A numeric literal must keep the explicit unary minus on its local.
+  r#"local x = 0.0
+x = -x
+print(1 / x)"#,
+  // The comparison is materialized below the call and its concatenation.
+  r#"local function wrap(options, format)
+  local wide = options.format ~= "single"
+  local result = format("[" .. (wide and "many" or "one") .. "]")
+  return result .. "!"
+end
+print(wrap({}, string.upper))"#,
+  // A length assignment consumes a local below the next call.
+  r#"local function measure(left, right, parse)
+  local count = 0
+  local first = parse(left .. right)
+  count = #first
+  left = parse(left .. right .. "!")
+  return count, left
+end
+print(measure("ab", "cd", string.upper))"#,
+  // SELF reserves the next frame before the arithmetic expression is folded.
+  r#"local function offset(obj, total, scale)
+  local step = obj:size() / scale
+  local delta = math.ceil(step) - step
+  total = total + delta
+  local width = obj:size() - math.ceil(step)
+  return width + total
+end
+print(offset({size = function() return 10 end}, 0, 4))"#,
+  // The early exit of a repeat can be threaded past the enclosing else.
+  r#"local function take(s)
+  local token
+  if s then
+    repeat
+      token = s:sub(1,1)
+    until token == "" or ("yx"):find(token, 1, true)
+  else
+    token = "."
+  end
+  return token
+end
+print(take("x"))"#,
+  // A compound break shares the first test with the while header.
+  r#"local function consume(s, pos)
+  local n = 0
+  while true do
+    local i = s:match("()%w", pos)
+    local stop = s:match("%d+()", i) or s:match("%a+()", i)
+    if not stop or (i > 1 and i == pos) then break end
+    n = n + 1
+    pos = stop
+  end
+  return n
+end
+print(consume("1a", 1))"#,
+  // Each loop clears the final result of its own multi-assignment.
+  r#"local function strip(s)
+  while true do
+    local n
+    s, n = string.gsub(s, "^a", "")
+    if n == 0 then break end
+  end
+  while true do
+    local n
+    s, n = string.gsub(s, "^b", "")
+    if n == 0 then break end
+  end
+  return s
+end
+print(strip("aabbc"))"#,
+  // The until condition reads a slot captured later by an independent closure.
+  r#"local function index(t, target)
+  local count = #t
+  local i = 1
+  repeat
+    local item = t[i]
+    i = i + 1
+  until item == target or count < i
+  if count < i then return nil end
+  local result = {}
+  return function() return result, i end
+end
+local found = index({1,2,3}, 1)
+local _, n = found()
+print(n)"#,
+  // An early break separates two loops that share a header.
+  r#"local function read(next_item, emit)
+  local item
+  local n = 0
+  while true do
+    while true do
+      item = next_item()
+      if item then break end
+      n = n + 1
+      emit(n)
+      if n > 5 then error("exhausted") end
+    end
+    if item == 1 then break end
+    n = n + 1
+  end
+  return n
+end
+print(read(function() return 1 end, print))"#,
 ];

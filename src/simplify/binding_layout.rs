@@ -78,6 +78,14 @@ pub(super) fn keeps_consumed_binding(
       }
     }
     if let Some((Reg(dst), consumer)) = single_store(next) {
+      // Substituting a numeric literal would let the compiler fold
+      // an explicit negation, including the sign change of zero.
+      if dst == r
+        && matches!(value, K(k) if settings.constants.get(*k).is_some_and(|c| c.is_number()))
+        && matches!(consumer, Unary(UnaryOp::Minus, operand) if matches!(operand.as_ref(), Reg(input) if input == r))
+      {
+        return true;
+      }
       // A literal fallback was materialized before a second test
       // on the result. Combining both choices elides the first join.
       if dst == r
@@ -334,8 +342,17 @@ fn keeps_expression_setup(
   // A standalone call already reserves its arguments above the
   // callee. A value read below that frame is a separate binding.
   let before_argument = keep_unused_initializers
-    && matches!(next, Stmt::Call { base, expression }
-      if *base == *r + 1 && expression.reads().contains(*r));
+    && match next {
+      Stmt::Call { base, expression } => *base == *r + 1 && expression.reads().contains(*r),
+      // A materialized boolean below an allocated call frame must
+      // also keep its slot if the call initializes the next local.
+      _ => {
+        value.is_boolean()
+          && matches!(single_store(next),
+        Some((Reg(dst), call @ (Call(..) | Method(..))))
+          if *dst == *r + 1 && call.frame_base() == Some(*dst) && call.reads().contains(*r))
+      }
+    };
   // CONCAT stages the whole operand list above the active locals.
   // A choice already below the first operand must keep its own slot,
   // even when a later operand tests that result only once.
@@ -706,8 +723,15 @@ fn retained_across_update(r: usize, value: &Expr, next: &Stmt, following: &[(Stm
   if *dst >= r {
     return false;
   }
-  let adjacent = operand_frame_base(later) == Some(r + 1);
+  let adjacent = operand_frame_base(later) == Some(r + 1) || following_call_at(following, r + 1);
   match expr {
+    // Taking a length can be the last read of a call result whose
+    // slot is still occupied when the next call starts.
+    Unary(UnaryOp::Length, input) => {
+      adjacent
+        && matches!(value, Call(.., base) | Method(.., base) if *base == r)
+        && matches!(input.as_ref(), Reg(slot) if *slot == r)
+    }
     // The first test selects another computed operand before the
     // fallback. A direct TESTSET into the destination needs no local.
     Binary("and" | "or", left, ..) => {

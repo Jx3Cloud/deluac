@@ -315,9 +315,46 @@ impl Lift<'_> {
     Some(())
   }
 
+  // Lua versions that emit a separate jump for break can still jump
+  // straight from an early until test to the exit. A fallback lift of
+  // the latch sees that edge as an if/break. Rejoin it with the final
+  // test only when the intervening instructions supply its operands.
+  fn repeat_exit_guard(
+    &self,
+    body: &[Stmt],
+    condition: &Condition,
+    head: usize,
+    exit: usize,
+  ) -> Option<(usize, Condition)> {
+    if self.optimization != OptimizationLevel::Roundtrip
+      || self.f.compiler.breaks != crate::dialect::BreakMode::SeparateJump
+    {
+      return None;
+    }
+    let index = body.iter().rposition(|s| !matches!(s, Stmt::Set(..)))?;
+    let Stmt::If(guard, yes, no) = &body[index] else {
+      return None;
+    };
+    if !matches!(yes.as_slice(), [Stmt::Break])
+      || !no.is_empty()
+      || !self
+        .exit_targets(exit)
+        .contains(&self.plain_jump_target(guard.last_test()? + 1)?)
+    {
+      return None;
+    }
+    let tail = self.choice_arm(head, exit).fold_guard_setup(
+      &body[index + 1..],
+      condition,
+      self.live_at(head) | self.live_at(exit),
+      crate::simplify::captures(body),
+    )?;
+    Some((index, guard.clone().or(tail)))
+  }
+
   fn lift_repeat_latch(&mut self, head: usize, latch: usize, depth: usize) -> Option<Stmt> {
     let exit = latch + 1;
-    let condition = self.condition(latch - 1, self.predicate(latch - 1)?);
+    let mut condition = self.condition(latch - 1, self.predicate(latch - 1)?);
     let RegionOutput {
       statements: mut body,
       continuation: after,
@@ -345,6 +382,10 @@ impl Lift<'_> {
       loop_exit: Some(exit),
     }
     .apply((self, &mut body));
+    if let Some((index, combined)) = self.repeat_exit_guard(&body, &condition, head, exit) {
+      body.truncate(index);
+      condition = combined;
+    }
     self.label_repeat_test(&mut body, latch - 1);
     let scope = self.conditional_scope(&mut body, head, latch - 1, exit);
     let base = retained_repeat_test_base(&condition);
@@ -469,10 +510,9 @@ impl Lift<'_> {
     None
   }
 
-  // Two nested while loops can have the same header. The break at
-  // the end of the inner body and an earlier exit must both reach
-  // the instruction following the inner back edge. Ordinary jumps
-  // at the end of an if arm can also go straight back to the header.
+  // Two nested while loops can have the same header. An exit from
+  // the inner loop must reach the word after its latch. Require a
+  // second exit there or a test that skips a dedicated break jump.
   fn shared_header_latch(&self, head: usize, end: usize) -> Option<usize> {
     if self.unconditional_back_edge(end) != Some(head) {
       return None;
@@ -480,8 +520,14 @@ impl Lift<'_> {
     (head + 2..end).rev().find(|&pc| {
       let exit = pc + 1;
       self.unconditional_back_edge(pc) == Some(head)
-        && self.plain_jump_target(pc - 1) == Some(exit)
         && self.has_edge(head..pc - 1, exit..exit + 1)
+        && (self.plain_jump_target(pc - 1) == Some(exit)
+          || self.f.compiler.breaks == crate::dialect::BreakMode::SeparateJump
+            && (head + 2..pc - 1).any(|at| {
+              self.plain_jump_target(at) == Some(exit)
+                && self.plain_jump_target(at - 1) == Some(at + 1)
+                && self.f.code[at - 2].op.is_test()
+            }))
         && !self.has_edge(head..pc, exit + 1..self.f.code.len())
         && !self.has_external_entry(head, exit)
     })
@@ -947,7 +993,11 @@ impl Lift<'_> {
     let scope = self.conditional_scope(&mut body, region.entry, region.latch, region.continuation);
     // A close boundary can keep the condition's operand frame separate
     // from the locals captured in the rest of the iteration.
-    if let Some(after) = region.after_entry_break.filter(|_| scope.is_none()) {
+    if let Some(after) = region
+      .after_entry_break
+      .or_else(|| self.entry_break_continuation(&body, region.continuation))
+      .filter(|_| scope.is_none())
+    {
       self.fold_while_entry_break(
         &mut setup,
         &mut condition,
@@ -1002,6 +1052,20 @@ impl Lift<'_> {
       return None;
     }
     Some(((**header).clone(), start, dst + 1))
+  }
+
+  // A compound guard can skip over one explicit break from several
+  // tests. The last paired jump identifies where the body resumes.
+  pub(super) fn entry_break_continuation(&self, body: &[Stmt], exit: usize) -> Option<usize> {
+    let Stmt::If(test, yes, no) = body.iter().find(|s| !matches!(s, Stmt::Set(..)))? else {
+      return None;
+    };
+    let last = test.last_test()?;
+    (matches!(yes.as_slice(), [Stmt::Break])
+      && no.is_empty()
+      && self.plain_jump_target(last + 1) == Some(last + 3)
+      && self.plain_jump_target(last + 2) == Some(exit))
+    .then_some(last + 3)
   }
 
   pub(super) fn fold_while_entry_break(

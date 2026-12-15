@@ -195,12 +195,46 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldNilFallbackGuard {
     let Stmt::If(test, yes, no) = statement else {
       return false;
     };
-    if !yes.is_empty() || !no.is_empty() {
+    if !no.is_empty() {
       return false;
     }
     let Some(consumer) = suffix.consumer() else {
       return false;
     };
+    // Earlier list operands remain in their original slots until
+    // SETLIST. A single-result call in the next slot may have a
+    // short-circuit prefix whose true and false exits both reach it.
+    if let Stmt::List(owner, _, values) = consumer.statement {
+      let Some((last, prefix)) = values.split_last_mut() else {
+        return false;
+      };
+      if !matches!(last, Call(.., base) | Method(.., base) if *base == *owner + 1 + prefix.len())
+        || !prefix
+          .iter()
+          .zip(*owner + 1..)
+          .all(|(value, slot)| matches!(value, Reg(r) if *r == slot))
+      {
+        return false;
+      }
+      let mut condition = test.expr.clone();
+      let mut nested = yes.as_slice();
+      while let [Stmt::If(inner, left, right)] = nested {
+        if !right.is_empty() {
+          return false;
+        }
+        condition = binary("and", condition, inner.expr.clone());
+        nested = left;
+      }
+      if !nested.is_empty() {
+        return false;
+      }
+      let fallback = std::mem::replace(last, Nil);
+      *last = binary("or", binary("and", condition, Nil), fallback);
+      return true;
+    }
+    if !yes.is_empty() {
+      return false;
+    }
     let value = match consumer.statement {
       // The prefix operands of a concatenation can be loaded before
       // the guard. Keep their evaluation order and wrap just the next

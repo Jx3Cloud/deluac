@@ -373,15 +373,25 @@ pub(super) fn loop_branch_reserves_guard(
     && choice_tests_register(test, guard + 1)
 }
 
-// Method preparation can still contain the receiver copy before SELF is folded.
+// Method preparation can still contain the receiver copy before SELF
+// is folded. The call may already be the left operand of a calculation.
+fn staged_method(value: &Expr, receiver: usize) -> bool {
+  let first = match value {
+    Binary(_, left, ..) => left.as_ref(),
+    _ => value,
+  };
+  matches!(first, Call(callee, args, base)
+    if *base + 1 == receiver
+      && matches!(callee.as_ref(), Field(table, _) if matches!(table.as_ref(), Reg(saved) if *saved == receiver))
+      && matches!(args.first(), Some(Reg(saved)) if *saved == receiver))
+}
+
 pub(super) fn following_call_at(following: &[(Stmt, Live)], slot: usize) -> bool {
   match following {
     [.., (Stmt::Set(to, from), _), (Stmt::Set(copy, _), _)]
       if matches!((to.as_slice(), from.as_slice(), copy.as_slice()),
-        ([Reg(base)], [Call(callee, args, _)], [Reg(receiver)])
-          if *base == slot && *receiver == slot + 1
-            && matches!(&**callee, Field(table, _) if matches!(&**table, Reg(saved) if saved == receiver))
-            && matches!(args.first(), Some(Reg(saved)) if saved == receiver)) =>
+        ([Reg(base)], [value], [Reg(receiver)])
+          if *base == slot && *receiver == slot + 1 && staged_method(value, *receiver)) =>
     {
       true
     }

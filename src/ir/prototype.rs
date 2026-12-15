@@ -199,7 +199,7 @@ impl<'a> Node<'a> {
     let entry_after_prefix = reservations::AnalyzeEntryNilAfterPrefix.analyze(&lift);
     if let Some(body) = &mut node.body {
       layout.simplify_body(&lift, body, cells, returned_local, entry_after_prefix);
-      if f.language.closing_variables {
+      if f.language.closing_variables || options.prefer_labels {
         expose_labels(body, None);
       }
     }
@@ -362,13 +362,17 @@ fn expose_labels(body: &mut Vec<Stmt>, repeat_test: Option<usize>) {
       _ => {}
     }
   }
-  if in_test {
-    return;
-  }
-  if let Some(Stmt::Locals(_, inner, _)) = body.last_mut() {
-    if matches!(inner.last(), Some(Stmt::Label(_))) {
-      let label = inner.pop().unwrap();
-      body.push(label);
+  // A block before another statement can also have absorbed the
+  // label. Move it immediately after its inferred declarations.
+  for index in (0..len).rev() {
+    if in_test && index + 1 == len {
+      continue;
+    }
+    if let Stmt::Locals(_, inner, _) = &mut body[index] {
+      if matches!(inner.last(), Some(Stmt::Label(_))) {
+        let label = inner.pop().unwrap();
+        body.insert(index + 1, label);
+      }
     }
   }
 }
@@ -424,8 +428,12 @@ fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<Fun
     lift.loop_regions = AnalyzeLoopRegions.analyze(&blocks);
     lift.blocks = Some(blocks);
   }
-  if let Some(body) = LowerFunction.apply(lift) {
-    return Some(body);
+  // Even a complete structured lift can turn an explicit backward
+  // transfer into a loop that changes the lifetime of its first local.
+  // Let the solver compare a labeled form in this case too.
+  let direct = LowerFunction.apply(lift);
+  if !prefer_labels && direct.is_some() {
+    return direct;
   }
   // Sharing a tail can repeat work. Bound that pass and keep the
   // reservations of a failed attempt out of the next one.
@@ -437,7 +445,7 @@ fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<Fun
     lift.entry_assignment_base = None;
     LowerFunction.apply(lift)
   };
-  let structured = retry(lift, shared, None);
+  let structured = direct.or_else(|| retry(lift, shared, None));
   if !f.language.goto_keyword
     || lift.optimization != OptimizationLevel::Roundtrip
     || lift.graph_budget == Some(0)

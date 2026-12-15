@@ -29,6 +29,13 @@ pub(crate) fn captures_reusing_branch_slots(
         nested_uses |= used;
       }
       Stmt::Set(targets, values) => {
+        // A fresh group of nil locals can be captured later while
+        // an earlier branch used the same slots for private calls.
+        if targets.len() > 1 && matches!(values.as_slice(), [Expr::Nil]) {
+          if let Some(slots) = statement.local_initializer() {
+            reused |= slots & nested_uses & captured & !occupied;
+          }
+        }
         if let [Expr::Call(_, _, base) | Expr::Method(_, _, _, base) | Expr::Table { base, .. }] =
           values.as_slice()
         {

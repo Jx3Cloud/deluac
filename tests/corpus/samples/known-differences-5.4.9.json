@@ -37,28 +37,10 @@
     ]
   },
   {
-    "prototypes": ["main.2"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "banana.nvim/lua/banana/nml/render/flex.lua",
-      "markview.nvim/lua/markview/renderers/markdown.lua"
-    ]
-  },
-  {
     "prototypes": ["main.9"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "banana.nvim/lua/banana/wikigen/gendoc.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.5"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "bintrees/bintrees/rbtree.lua",
-      "lazydev.nvim/lua/lazydev/workspace.lua",
-      "orgmode/lua/orgmode/agenda/types/agenda.lua",
-      "rainbow-delimiters.nvim/lua/rainbow-delimiters/strategy/local/legacy.lua"
     ]
   },
   {
@@ -85,8 +67,7 @@
     "samples": [
       "djot/djot/filter.lua",
       "grug-far.nvim/lua/grug-far/actions/close.lua",
-      "lua-language-server/script/core/diagnostics/circle-doc-class.lua",
-      "pegasus/src/pegasus/request.lua"
+      "lua-language-server/script/core/diagnostics/circle-doc-class.lua"
     ]
   },
   {
@@ -103,6 +84,10 @@
   {
     "prototypes": ["main.23","main.23.0","main.23.1","main.23.2"],
     "counts": {"signature":4,"instructions":1,"constants":0,"child_count":0},
+    "solved": {
+      "prototypes": [],
+      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
+    },
     "samples": [
       "graphql/graphql/rules.lua"
     ]
@@ -140,15 +125,12 @@
     ]
   },
   {
-    "prototypes": ["main","main.0","main.1","main.2","main.2.0"],
-    "counts": {"signature":5,"instructions":5,"constants":5,"child_count":2},
-    "samples": [
-      "java-tools.nvim/lua/java-tools/tools/ssr/editor.lua"
-    ]
-  },
-  {
     "prototypes": ["main.2.0"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "solved": {
+      "prototypes": [],
+      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
+    },
     "samples": [
       "kong/kong/db/iteration.lua"
     ]
@@ -168,15 +150,16 @@
     "prototypes": ["main.8"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "lapis/lapis/config.lua",
-      "template-text/src/template-text.lua"
+      "lapis/lapis/config.lua"
     ]
   },
   {
-    "prototypes": ["main.9.0"],
+    "prototypes": ["main.5"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
-      "lua-c3class/c3class.lua"
+      "lazydev.nvim/lua/lazydev/workspace.lua",
+      "orgmode/lua/orgmode/agenda/types/agenda.lua",
+      "rainbow-delimiters.nvim/lua/rainbow-delimiters/strategy/local/legacy.lua"
     ]
   },
   {
@@ -249,6 +232,10 @@
   {
     "prototypes": ["main.6"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "solved": {
+      "prototypes": [],
+      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
+    },
     "samples": [
       "lua-resty-session/lib/resty/session/utils.lua"
     ]
@@ -291,20 +278,6 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "org.nvim/lua/org/babel/evaluate.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.40"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/babel/langs.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.19"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/export/csl/render/number.lua"
     ]
   },
   {
@@ -352,6 +325,17 @@
     },
     "samples": [
       "plenary.nvim/lua/plenary/profile/p.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.8"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "solved": {
+      "prototypes": [],
+      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
+    },
+    "samples": [
+      "template-text/src/template-text.lua"
     ]
   },
   {

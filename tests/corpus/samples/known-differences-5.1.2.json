@@ -18,13 +18,6 @@
     ]
   },
   {
-    "prototypes": ["main.29"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "cyan/build/cyan/fs/path.lua"
-    ]
-  },
-  {
     "prototypes": ["main.0.0"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -43,13 +36,6 @@
     ]
   },
   {
-    "prototypes": ["main.4.3"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "java-tools.nvim/lua/java-tools/tools/spring/openapi/yaml/decode.lua"
-    ]
-  },
-  {
     "prototypes": ["main.16"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
@@ -61,46 +47,6 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "lua-language-server/script/json-edit.lua"
-    ]
-  },
-  {
-    "prototypes": ["main"],
-    "counts": {"signature":0,"instructions":1,"constants":1,"child_count":0},
-    "samples": [
-      "lunajson/src/lunajson/decoder.lua"
-    ]
-  },
-  {
-    "prototypes": ["main","main.2","main.2.22"],
-    "counts": {"signature":0,"instructions":3,"constants":2,"child_count":0},
-    "samples": [
-      "lunajson/src/lunajson/sax.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.24"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/babel/blocks.lua",
-      "org.nvim/lua/org/table/formula.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.3.0"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": [
-      "org.nvim/lua/org/clock/resolve.lua"
-    ]
-  },
-  {
-    "prototypes": ["main.19"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "solved": {
-      "prototypes": [],
-      "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
-    },
-    "samples": [
-      "org.nvim/lua/org/export/csl/render/number.lua"
     ]
   },
   {
@@ -133,6 +79,13 @@
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
     "samples": [
       "org.nvim/lua/org/table/calc_vec.lua"
+    ]
+  },
+  {
+    "prototypes": ["main.24"],
+    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
+    "samples": [
+      "org.nvim/lua/org/table/formula.lua"
     ]
   },
   {

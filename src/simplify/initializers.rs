@@ -41,7 +41,16 @@ struct SuffixFacts {
 
 impl SuffixFacts {
   fn analyze(body: &[Stmt], nested_nil_slots: Live) -> Vec<Self> {
-    let mut facts = Self::default();
+    Self::with_live_out(body, nested_nil_slots, Live::EMPTY)
+  }
+
+  fn with_live_out(body: &[Stmt], nested_nil_slots: Live, live: Live) -> Vec<Self> {
+    let mut facts = Self {
+      used: live,
+      surviving_values: live,
+      live,
+      ..Self::default()
+    };
     body
       .iter()
       .rev()
@@ -412,7 +421,16 @@ fn scope_statement(
       if reservations.keep_nil_declarations && base.is_none() {
         *base = test.temporary_base();
       }
-      scope_repeat(body, test, base, live, reservations)
+      // A later initializer can reuse the tested slot for a closure.
+      // Its capture does not extend backwards across the repeat loop.
+      let mut local = reservations;
+      if reservations.keep_nil_declarations && reservations.captured != Live::EMPTY {
+        if let Some(slots) = body.first().and_then(Stmt::local_initializer) {
+          let occupied = live | reservations.entry | after.surviving_values | super::captures(body);
+          local.captured &= !(slots & test.reads() & !occupied);
+        }
+      }
+      scope_repeat(body, test, base, live, local)
     }
     _ => {}
   }
@@ -851,6 +869,21 @@ fn scope_while(
   after: SuffixFacts,
   reservations: ScopeReservations<'_>,
 ) {
+  // A while header can include statements leading up to a break.
+  // Scope its nested branches before counting the registers that
+  // actually reach the test or survive into the rest of the body.
+  let branch = |stmt: &Stmt| matches!(stmt, Stmt::If(..) | Stmt::ElseIf(..));
+  if setup.iter().any(branch) {
+    let outputs = test.reads() | before(body, after.live, after.live);
+    let suffix = SuffixFacts::with_live_out(setup, reservations.nil & !reservations.entry, outputs);
+    let mut seen = earlier;
+    for (stmt, after) in setup.iter_mut().zip(suffix.into_iter().rev()) {
+      if branch(stmt) {
+        scope_statement(stmt, seen, after, reservations);
+      }
+      seen |= stmt.free_registers();
+    }
+  }
   let inputs = setup.iter().fold(test.reads(), |inputs, statement| {
     inputs | statement.free_registers()
   });
@@ -879,6 +912,21 @@ fn scope_while(
             && assigns_call_results(no, *slots)
         })
         .unwrap_or_default()
+    }
+    // A local can be cleared, receive the suffix of a multi-result
+    // call and supply the break test. The call starts above the local
+    // even if the previous loop used the same register.
+    [statement @ Stmt::Set(_, values), Stmt::Set(targets, from)]
+      if reservations.keep_nil_declarations && matches!(values.as_slice(), [Nil]) =>
+    {
+      statement.local_initializer().filter(|slots| {
+        *slots & test.reads() != Live::EMPTY
+          && *slots & (reservations.entry | after.live | reservations.captured) == Live::EMPTY
+          && matches!(from.as_slice(), [Spread(call)] if call.frame_base() == slots.iter().last().map(|r| r + 1))
+          && targets.len() >= slots.count()
+          && targets.as_slice()[targets.len() - slots.count()..].iter().zip(slots.iter())
+            .all(|(target, slot)| matches!(target, RetainedLocal(dst) if *dst == slot))
+      }).unwrap_or_default()
     }
     [statement] if reservations.keep_nil_declarations => statement
       .call_initializer()
