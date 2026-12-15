@@ -15,6 +15,7 @@ use std::ops::Range;
 pub(super) struct ScopeExits<'a> {
   pub steps: Vec<Step<'a>>,
   pub exits: Vec<Range<usize>>,
+  pub enclosing: Option<usize>,
 }
 
 pub(super) enum LocalBlock<'a> {
@@ -149,6 +150,18 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
       .plan((&mut pending, |_| false))
     });
     let mut plan = select_exits(steps, n, outer, LayoutChoice::ShortenScope, choose);
+    // A final CLOSE can surround several disjoint scopes. Use only
+    // declarations that survive those inner exits to find its start.
+    if let (Some(block), Some(base)) = (&mut plan, n.return_scope) {
+      if let Some(start) = enclosing_return_scope(block, base, outer) {
+        if block.exits.last().is_some_and(|exit| start < exit.end) {
+          block.enclosing = Some(start);
+        } else {
+          block.exits.push(start..block.steps.len());
+        }
+        return (entry, plan);
+      }
+    }
     // A shortened block may be followed by another local whose scope
     // also ends before the implicit return. Its register is free at
     // that return even if no subsequent instruction reuses it.
@@ -164,6 +177,27 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
     }
     (entry, plan)
   }
+}
+
+fn enclosing_return_scope(
+  plan: &ScopeExits<'_>,
+  base: usize,
+  mut bound: Registers,
+) -> Option<usize> {
+  let mut at = 0;
+  let mut exits = plan.exits.iter().peekable();
+  while let Some(step) = plan.steps.get(at) {
+    if let Some(exit) = exits.next_if(|exit| exit.start == at) {
+      at = exit.end;
+      continue;
+    }
+    if step.bindings.contains(base) {
+      return (bound == Registers::below(base)).then_some(at);
+    }
+    bound |= step.bindings;
+    at += 1;
+  }
+  None
 }
 
 fn select_exits<'a>(
@@ -251,7 +285,11 @@ fn select_exits<'a>(
       },
     );
   }
-  (!exits.is_empty()).then_some(ScopeExits { steps, exits })
+  (!exits.is_empty()).then_some(ScopeExits {
+    steps,
+    exits,
+    enclosing: None,
+  })
 }
 
 pub(super) fn local_initializers(

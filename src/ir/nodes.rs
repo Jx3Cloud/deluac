@@ -413,6 +413,8 @@ pub(crate) struct Node<'a> {
   pub captured: Registers,
   pub(super) test_reservations: super::flow::TestReservations,
   pub has_explicit_close: bool,
+  // Register level of a lexical block ending after the explicit return.
+  pub return_scope: Option<usize>,
   pub entry_locals: Registers,
   pub parameter_names: Vec<Option<&'a str>>,
   // A local in this function must leave these global accesses visible in

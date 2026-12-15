@@ -1,7 +1,7 @@
 //! Lift a function and its children, then recover lexical scope and entry locals.
 
 use super::attempt::LabelPlan;
-use super::lowering::FunctionOutput;
+use super::lowering::{FunctionEnd, FunctionOutput};
 use super::{
   closed_slots, global_name, names, AssignmentWindowRecovery, Expr, Lift, LocalScopeEnd, Node, Stmt,
 };
@@ -170,9 +170,9 @@ impl<'a> Node<'a> {
       recovered = recover_function_body(&mut lift, &layout, has_explicit_close, possible_cells);
     }
     let optimization = layout.optimization;
-    let (mut body, retained_suffix, cells) = match recovered {
-      Some((body, cells)) => (Some(body.statements), body.retained_suffix, cells),
-      None => (None, false, Registers::EMPTY),
+    let (mut body, end, cells) = match recovered {
+      Some((body, cells)) => (Some(body.statements), body.end, cells),
+      None => (None, FunctionEnd::Implicit, Registers::EMPTY),
     };
     if (has_closing_local || cells != Registers::EMPTY)
       && f.language.closing_variables
@@ -200,6 +200,10 @@ impl<'a> Node<'a> {
         Default::default()
       },
       has_explicit_close,
+      return_scope: match end {
+        FunctionEnd::ClosingBlock(base) => Some(base),
+        _ => None,
+      },
       entry_locals: Registers::EMPTY,
       parameter_names,
       globals,
@@ -230,7 +234,7 @@ impl<'a> Node<'a> {
         node.body = None;
         node.cells = Registers::EMPTY;
         node.entry_locals = Registers::EMPTY;
-      } else if !retained_suffix {
+      } else if matches!(end, FunctionEnd::Implicit) {
         trim_implicit_return(f, body, optimization);
         if optimization == OptimizationLevel::Roundtrip {
           // Captured parameters remain in scope when entry locals end.

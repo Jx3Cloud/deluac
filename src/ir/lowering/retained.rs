@@ -181,7 +181,15 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
 
 pub(in crate::ir) struct FunctionOutput {
   pub statements: Vec<Stmt>,
-  pub retained_suffix: bool,
+  pub end: FunctionEnd,
+}
+
+pub(in crate::ir) enum FunctionEnd {
+  Implicit,
+  Retained,
+  // An unreachable CLOSE followed by a return at the same register
+  // level encloses all the scopes that preceded the explicit return.
+  ClosingBlock(usize),
 }
 
 pub(in crate::ir) struct LowerFunction;
@@ -210,7 +218,7 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
     {
       return Some(FunctionOutput {
         statements: body,
-        retained_suffix: false,
+        end: FunctionEnd::Implicit,
       });
     }
 
@@ -221,6 +229,23 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
       if let Some((Op::Close, base, ..)) = lift.ins(next) {
         let slots = crate::simplify::captures(&body) & !Registers::below(base);
         if slots != Registers::EMPTY {
+          // Lua 5.4+ records the same level on the implicit RETURN.
+          // Leave the body flat until we can place the enclosing block
+          // around the shorter lifetimes recovered during simplification.
+          // A merged declaration across that level still needs the
+          // close pass to split its lower and upper bindings first.
+          if lift.f.final_local_count() == Some(base)
+            && !body.iter().any(|stmt| {
+              stmt.local_initializer().is_some_and(|bindings| {
+                bindings.contains(base) && bindings & Registers::below(base) != Registers::EMPTY
+              })
+            })
+          {
+            return Some(FunctionOutput {
+              statements: body,
+              end: FunctionEnd::ClosingBlock(base),
+            });
+          }
           body.push(Stmt::Close {
             slots,
             pc: next,
@@ -230,7 +255,7 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
           });
           return Some(FunctionOutput {
             statements: body,
-            retained_suffix: true,
+            end: FunctionEnd::Retained,
           });
         }
       }
@@ -248,12 +273,12 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
       body.extend(suffix);
       return Some(FunctionOutput {
         statements: body,
-        retained_suffix: true,
+        end: FunctionEnd::Retained,
       });
     }
     Some(FunctionOutput {
       statements: body,
-      retained_suffix: false,
+      end: FunctionEnd::Implicit,
     })
   }
 }

@@ -338,6 +338,43 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // Exercise both kinds of early exit, successful and exceptional cleanup,
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
+  // The final close surrounds two shorter frames. Each starts with
+  // a closure in the same slot later captured by finish.
+  (
+    r#"local result = 11
+do
+  local n = 3
+  local function read() return n end
+  if read() then local seed = 1 print(seed) end
+  do
+    local function first() return 2 end
+    local ok, v = pcall(first)
+    print(ok, v)
+  end
+  do
+    local function second() return 5 end
+    local ok, v = pcall(second)
+    print(ok, v)
+  end
+  local x, y, z = 3, 6, 7
+  local function finish() return x, z, n end
+  print(finish())
+  return result
+end"#,
+    true,
+  ),
+  // One LOADNIL initializes locals on opposite sides of the boundary.
+  (
+    r#"local shared
+do
+  local current
+  current = function() return current end
+  shared = current
+  print(shared() == current)
+  return current
+end"#,
+    true,
+  ),
   (
     r#"local left, right
 do
@@ -1363,6 +1400,21 @@ print(early, late, last)"#
   );
   cases.extend([
     (wide_globals.as_str(), true),
+    // A checked field lookup is the computed left operand.
+    (
+      r#"local function apply(box)
+  local total = 4
+  do
+    local _ENV = box
+    global score = 2
+    local amount = 6
+    total = score + amount
+  end
+  print(box.score, total)
+end
+apply({})"#,
+      true,
+    ),
     // The first goto skips the declaration. Only the second closes
     // the binding, and a separate CLOSE marks the end of its scope.
     (

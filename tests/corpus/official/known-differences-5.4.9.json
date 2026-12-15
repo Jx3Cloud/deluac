@@ -1,14 +1,5 @@
 [
   {
-    "prototypes": [
-      "main","main.34","main.35","main.37","main.39","main.40","main.41","main.43","main.44","main.45","main.46","main.47",
-      "main.48","main.49","main.50","main.51","main.52","main.53","main.54","main.59","main.60","main.61","main.62",
-      "main.63","main.65"
-    ],
-    "counts": {"signature":25,"instructions":1,"constants":0,"child_count":0},
-    "samples": ["locals.lua"]
-  },
-  {
     "prototypes": ["main","main.10","main.11"],
     "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
     "samples": ["math.lua"]

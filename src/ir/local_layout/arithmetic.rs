@@ -59,27 +59,46 @@ impl Analyze<(&Lift<'_>, usize, usize)> for AnalyzeArithmeticOperandBinding {
       start: self.start.max(self.pc.saturating_sub(16)),
       consumer: self.pc,
     };
+    let Some(producer) = setup.analyze((lift, operand)) else {
+      return false;
+    };
+    // A computed left operand is evaluated before the right one. A
+    // literal already in the next lower slot must therefore be a local.
+    // A literal on the left, on the other hand, can be loaded late.
+    if producer.only_higher_loads
+      && matches!(
+        producer.instruction.operation,
+        Operation::Load {
+          value: RegisterValue::Constant(_),
+          ..
+        }
+      )
+      && matches!(lift.graph.arithmetic(self.pc), Some((_, left, right))
+        if right == operand && left == operand + 1)
+      && matches!(lift.graph.at(self.pc - 1).map(|i| i.operation), Some(Operation::Load {
+        destination, value: RegisterValue::Arithmetic { .. } | RegisterValue::Field { .. }
+      }) if destination == operand + 1)
+      && !lift.has_external_entry(producer.instruction.pc, self.pc + 1)
+    {
+      return true;
+    }
     if target == operand {
       // A second update can have its own setup, including calls.
       // Look through it to the preceding write to this same local.
-      return setup.analyze((lift, operand)).is_some_and(|producer| {
-        let previous = producer.instruction.pc;
-        // A lower local can be read directly by the arithmetic instruction.
-        // Copying it below the other operand's setup allocates a new binding.
-        let copied = matches!(producer.instruction.operation,
-          Operation::Load { value: RegisterValue::Copy(from), .. } if from < operand)
-          && !producer.read_during_setup
-          && matches!(lift.graph.arithmetic(self.pc), Some((_,left,right)) if left == operand && right == operand + 1);
-        (copied || lift.local_arithmetic_reassignment(previous) == Some(operand))
-          && !lift.has_external_entry(previous, self.pc + 1)
-      });
+      let previous = producer.instruction.pc;
+      // A lower local can be read directly by the arithmetic instruction.
+      // Copying it below the other operand's setup allocates a new binding.
+      let copied = matches!(producer.instruction.operation,
+        Operation::Load { value: RegisterValue::Copy(from), .. } if from < operand)
+        && !producer.read_during_setup
+        && matches!(lift.graph.arithmetic(self.pc), Some((_, left, right))
+          if left == operand && right == operand + 1);
+      return (copied || lift.local_arithmetic_reassignment(previous) == Some(operand))
+        && !lift.has_external_entry(previous, self.pc + 1);
     }
-    let Some(producer) = setup
-      .analyze((lift, operand))
-      .filter(|p| p.only_higher_loads)
-    else {
+    if !producer.only_higher_loads {
       return false;
-    };
+    }
     let next = self.pc + 1;
     match producer.instruction.operation {
       Operation::Call {

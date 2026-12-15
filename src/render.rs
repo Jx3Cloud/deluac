@@ -824,7 +824,8 @@ impl<'selection> Render<'selection> {
         && n.optimization == OptimizationLevel::Roundtrip
         && plan.slots != Registers::EMPTY
         && final_frame == Some(declared)
-        && crate::simplify::captures(&body[index..]) & !declared == Registers::EMPTY
+        && (n.return_scope.is_some()
+          || crate::simplify::captures(&body[index..]) & !declared == Registers::EMPTY)
       {
         self.line(level, "do");
         level += 1;
@@ -1118,18 +1119,34 @@ impl<'selection> Render<'selection> {
     id: &str,
     level: usize,
   ) -> Result<()> {
-    let lifetime::ScopeExits { steps, exits } = plan;
+    let lifetime::ScopeExits {
+      steps,
+      exits,
+      mut enclosing,
+    } = plan;
     let mut scope = s.clone();
     let mut start = 0;
+    let mut depth = level;
     for exit in exits {
-      self.write_scope_steps(&steps[start..exit.start], n, &mut scope, id, level, true)?;
-      self.line(level, "do");
+      if let Some(at) = enclosing.filter(|&i| i <= exit.start) {
+        self.write_scope_steps(&steps[start..at], n, &mut scope, id, depth, true)?;
+        self.line(depth, "do");
+        depth += 1;
+        start = at;
+        enclosing = None;
+      }
+      self.write_scope_steps(&steps[start..exit.start], n, &mut scope, id, depth, true)?;
+      self.line(depth, "do");
       let mut inner = scope.clone();
       start = exit.end;
-      self.write_scope_steps(&steps[exit], n, &mut inner, id, level + 1, false)?;
+      self.write_scope_steps(&steps[exit], n, &mut inner, id, depth + 1, false)?;
+      self.line(depth, "end");
+    }
+    self.write_scope_steps(&steps[start..], n, &mut scope, id, depth, false)?;
+    if depth > level {
       self.line(level, "end");
     }
-    self.write_scope_steps(&steps[start..], n, &mut scope, id, level, false)
+    Ok(())
   }
 
   fn write_scope_steps(

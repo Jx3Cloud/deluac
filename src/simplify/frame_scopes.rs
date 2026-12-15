@@ -19,12 +19,13 @@ pub(super) struct RecoverFrameScopes {
 pub(crate) struct RecoverCapturedFrameScopes {
   pub incoming: Live,
   pub captured: Live,
+  pub fresh_closures: bool,
 }
 
-struct PlanFrameScopes {
+struct PlanFrameScopes<'a> {
   occupied: Live,
   roundtrip: bool,
-  captured_reuse: Option<Live>,
+  captured_reuse: Option<&'a RecoverCapturedFrameScopes>,
 }
 
 #[derive(Clone, Copy)]
@@ -162,7 +163,7 @@ fn initial_liveness(body: &[Stmt]) -> Vec<Live> {
     .collect()
 }
 
-impl Plan<&[Stmt]> for PlanFrameScopes {
+impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
   type Output = Vec<FrameScopeExit>;
 
   fn plan(&self, body: &[Stmt]) -> Self::Output {
@@ -247,10 +248,18 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
       }
       // NEWTABLE reserves a fresh slot. Calls also start above all
       // active locals when their results stay in the callee's slots.
-      // Neither allocation extends an older binding across the reuse.
+      // When separating captured frames, a CLOSURE that must open
+      // a fresh slot also starts a new binding. Lua 5.1 can instead
+      // write it directly to an existing local.
       let reserved = if self.roundtrip {
         statement
           .table_destination()
+          .or_else(|| {
+            self
+              .captured_reuse
+              .filter(|info| info.fresh_closures)
+              .and_then(|_| statement.closure_initializer())
+          })
           .map(slot)
           .or_else(|| statement.call_initializer())
           .map_or(occupied, |slots| occupied & !slots)
@@ -326,7 +335,7 @@ fn guarded_operand_frame(statement: &Stmt) -> Option<usize> {
   (test.reads() & !Live::below(base) == Live::EMPTY).then_some(base)
 }
 
-impl PlanFrameScopes {
+impl PlanFrameScopes<'_> {
   fn exit(
     &self,
     body: &[Stmt],
@@ -348,11 +357,11 @@ impl PlanFrameScopes {
     let [Stmt::Set(_, values), uses @ ..] = &body[span.clone()] else {
       return None;
     };
-    if let Some(captured) = self.captured_reuse {
+    if let Some(info) = self.captured_reuse {
       // A freshly allocated closure or table can capture its own slot.
       // Release the previous frame before reserving that binding.
       let initializes_table =
-        captured.contains(base) && body[end].table_destination() == Some(base);
+        info.captured.contains(base) && body[end].table_destination() == Some(base);
       let stores_closure = stored_closure_frame_base(&body[end]) == Some(base);
       let closure_binding = body[end].closure_initializer() == Some(base);
       let table = matches!(values.as_slice(), [Expr::Table { .. }]);
@@ -544,7 +553,7 @@ impl Transform<&mut Vec<Stmt>> for RecoverCapturedFrameScopes {
     let exits = PlanFrameScopes {
       occupied: self.incoming,
       roundtrip: true,
-      captured_reuse: Some(self.captured),
+      captured_reuse: Some(self),
     }
     .plan(body.as_slice());
     apply_exits(body, exits, LocalScopeEnd::BeforeReuse);

@@ -1748,6 +1748,15 @@ fn analyze_close_scope(
         }
       }
     }
+    // A group initialized in one instruction can be unrelated to
+    // the slots later closed together. A new frame through those
+    // slots requires reconstructing the separate declarations.
+    if settings.optimization == OptimizationLevel::Roundtrip
+      && slots.count() > 1
+      && !initializers[latest + 1..].iter().all(preserves)
+    {
+      return None;
+    }
     Some(latest)
       .filter(|&start| {
         // The field lookup and receiver copy come from one SELF.

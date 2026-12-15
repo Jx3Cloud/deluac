@@ -458,6 +458,7 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       RecoverCapturedFrameScopes {
         incoming: incoming | nil.implicit,
         captured: outer & lift.all_captures,
+        fresh_closures: lift.f.compiler.closure_target == crate::dialect::ClosureTarget::FreshSlot,
       }
       .apply(body);
     }

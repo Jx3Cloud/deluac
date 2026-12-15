@@ -21,7 +21,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use transfer::LowerControlTransfer;
 
-pub(super) use retained::{FunctionOutput, LowerFunction, LowerRetainedRange, RetainDeadBlock};
+pub(super) use retained::{
+  FunctionEnd, FunctionOutput, LowerFunction, LowerRetainedRange, RetainDeadBlock,
+};
 pub(super) use schedule::LoweringSchedule;
 
 pub(super) struct RegionBounds {

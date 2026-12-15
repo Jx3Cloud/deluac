@@ -1,6 +1,37 @@
 //! The same operand lifetimes occur on every supported Lua dialect.
 
 pub const CASES: &[&str] = &[
+  // The lower right operand predates the calculation on the left.
+  r#"local x, y = 3, 5
+y = (x + 8) + y
+print(x, y)"#,
+  // A literal on the left can be loaded after the computed right side.
+  r#"local function scale(x)
+  return 1 - 2*x
+end
+print(scale(3))"#,
+  // The captures reuse two slots previously filled by one call.
+  r#"do
+  local i, j = pcall(tonumber, "9")
+  print(i, j)
+end
+do
+  local first = false
+  local second = {}
+  local function change()
+    first = true
+    second[1] = 4
+  end
+  change()
+  print(first, second[1])
+end
+print(7)"#,
+  // Lua 5.1 can replace a captured function directly in its local.
+  r#"local f = function() return 4 end
+local read = function() return f() end
+print(read())
+f = function() return 5 end
+print(read())"#,
   // A conditional argument follows a group of copied call results.
   r#"local function inputs() return 5, 6 end
 local function fold(p, q) return p + q, p end
