@@ -64,7 +64,7 @@ impl Transform<LoopEntryInput<'_, '_>> for LiftLoopEntry {
       }
     }
     let latch = lift.loop_headers().get(&head).copied();
-    if !waiting_for_open_values && lift.graph_budget.is_some() {
+    if !waiting_for_open_values && lift.attempt.graph_budget.is_some() {
       // A for loop and an inner while can share their first instruction.
       // The header map stores the outer latch, beyond this body's range.
       let latch = if latch.is_some_and(|outer| outer >= end)
@@ -106,7 +106,7 @@ impl Transform<(&mut Lift<'_>, LoopRegion, usize)> for LiftLoopRegion {
   type Output = Option<Stmt>;
 
   fn apply(&self, (lift, region, depth): (&mut Lift<'_>, LoopRegion, usize)) -> Self::Output {
-    lift.try_lift_loop(|lift| match region {
+    lift.try_lower(|lift| match region {
       LoopRegion::Iterator(region) => lift.raise_iterator(region, depth),
       LoopRegion::Repeat(region) => lift.raise_repeat(region, depth),
       LoopRegion::While(region) => lift.with_while_label(region.entry, region.latch, |lift| {
@@ -229,7 +229,7 @@ impl Lift<'_> {
     // An early back edge that closes a register range without captures
     // crosses declarations on its way to a label before the loop test.
     // A forward goto to the foot of the loop would omit that close.
-    let mut label = IterationLabel::new(head, self.live_at(head) & !self.hidden_slots);
+    let mut label = IterationLabel::new(head, self.live_at(head) & !self.attempt.hidden_slots);
     let mut backward = false;
     let mut has_transfer = false;
     for pc in head..latch {
@@ -250,7 +250,7 @@ impl Lift<'_> {
         label.last_guarded_jump = Some(pc);
       }
       has_transfer |= self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
-        || self.label_targets.is_some()
+        || self.attempt.label_targets.is_some()
         || pc + 1 < latch && self.doubled_back_edge(pc, head);
     }
     // Lua 5.5 can replace the reserved close with a real CLOSE before
@@ -264,7 +264,7 @@ impl Lift<'_> {
         }) {
           label = IterationLabel::new(
             target,
-            self.live_at(target) & Registers::below(base) & !self.hidden_slots,
+            self.live_at(target) & Registers::below(base) & !self.attempt.hidden_slots,
           );
           has_transfer = true;
         }
@@ -273,9 +273,9 @@ impl Lift<'_> {
     if !backward && !has_transfer && label.last_guarded_jump.is_none() {
       return lift(self);
     }
-    self.iteration_labels.push(label);
+    self.attempt.iteration_labels.push(label);
     let result = lift(self);
-    self.iteration_labels.pop();
+    self.attempt.iteration_labels.pop();
     let mut statement = result?;
     let Stmt::While(setup, _, body, _) = &mut statement else {
       return None;
@@ -527,7 +527,7 @@ impl Lift<'_> {
       return Some(repeat);
     }
     if let Some(latch) = self.retained_while_latch(entry, end) {
-      if let Some(stmt) = self.try_lift_loop(|lift| {
+      if let Some(stmt) = self.try_lower(|lift| {
         lift.with_while_label(entry, latch, |lift| {
           lift.lift_while_latch(entry, latch, depth)
         })
@@ -536,7 +536,7 @@ impl Lift<'_> {
       }
     }
     if let Some(latch) = self.shared_header_latch(entry, end) {
-      if let Some(stmt) = self.try_lift_loop(|lift| {
+      if let Some(stmt) = self.try_lower(|lift| {
         lift.with_while_label(entry, latch, |lift| {
           lift.lift_while_latch(entry, latch, depth)
         })
@@ -714,9 +714,10 @@ impl Lift<'_> {
       let skips_close = pc >= region.body.start + 2
         && matches!(self.ins(pc - 1), Some((Op::Close, ..)))
         && self.plain_jump_target(pc - 2) == Some(pc + 1);
-      (self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
+      (self.scope_exit(pc).is_some()
+        || self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
         || self.f.language.closing_variables && (separate || skips_close)
-        || self.label_targets.is_some()
+        || self.attempt.label_targets.is_some()
           && target > pc + 1
           && (self.f.compiler.gotos.can_omit_close()
             || pc > region.body.start && matches!(self.ins(pc - 1), Some((Op::Close, ..)))))
@@ -785,30 +786,31 @@ impl Lift<'_> {
     // The index, limit and step (or iterator, state and control) are
     // hidden throughout this body, including nested loops. Restore the
     // outer frame even when the proposed loop fails to lift.
-    let outer = self.hidden_slots;
-    self.hidden_slots |= range(region.base, first);
+    let outer = self.attempt.hidden_slots;
+    self.attempt.hidden_slots |= range(region.base, first);
     if let Some(target) = region.external_label {
       if !self.has_label(target) {
-        self.hidden_slots = outer;
+        self.attempt.hidden_slots = outer;
         return None;
       }
-      self.iteration_labels.push(IterationLabel::new(
+      self.attempt.iteration_labels.push(IterationLabel::new(
         target,
-        self.live_at(target) & !self.hidden_slots,
+        self.live_at(target) & !self.attempt.hidden_slots,
       ));
     }
     let mut label = self.iteration_label(&region);
     if let Some(at) = label {
       self
+        .attempt
         .iteration_labels
         // The next iterator step reads every enclosing control frame.
         // Those hidden slots are never source-level locals.
         .push(IterationLabel::new(
           at,
-          self.live_at(at) & Registers::below(region.base) & !self.hidden_slots,
+          self.live_at(at) & Registers::below(region.base) & !self.attempt.hidden_slots,
         ));
     }
-    let mut body = self.try_lift_loop(|lift| {
+    let mut body = self.try_lower(|lift| {
       lift
         .iteration_with_continue(&region, first + count, depth)
         .or_else(|| lift.closed_iterator_body(&region, first + count, depth))
@@ -822,7 +824,7 @@ impl Lift<'_> {
         })
     });
     if label.is_some() {
-      self.iteration_labels.pop();
+      self.attempt.iteration_labels.pop();
       // Without a reserved close, an empty elseif can have the same
       // pair of jumps. Retry as a normal branch if the label cannot lift.
       if body.is_none() && self.f.compiler.gotos.can_omit_close() {
@@ -836,9 +838,9 @@ impl Lift<'_> {
       }
     }
     if region.external_label.is_some() {
-      self.iteration_labels.pop();
+      self.attempt.iteration_labels.pop();
     }
-    self.hidden_slots = outer;
+    self.attempt.hidden_slots = outer;
     let mut body = body?;
     if self.optimization == OptimizationLevel::Roundtrip {
       if let Some(reserved) =
@@ -917,21 +919,6 @@ impl Lift<'_> {
     })
   }
 
-  fn try_lift_loop<T>(&mut self, raise: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
-    let saved_budget = self.graph_budget;
-    let saved_nils = std::mem::take(&mut self.assignment_nils);
-    let saved_base = self.entry_assignment_base;
-    let statement = raise(self);
-    if statement.is_some() {
-      self.assignment_nils.extend(saved_nils);
-    } else {
-      self.graph_budget = saved_budget;
-      self.assignment_nils = saved_nils;
-      self.entry_assignment_base = saved_base;
-    }
-    statement
-  }
-
   // A goto immediately before 'until' targets the first operand of
   // the test, which lies just outside the lowered body range.
   fn label_repeat_test(&self, body: &mut Vec<Stmt>, pc: usize) {
@@ -957,8 +944,7 @@ impl Lift<'_> {
     // Choose a suffix whose producers can all move into its predicate.
     for operand in start.max(first.saturating_sub(MAX_GUARD_SETUP))..=first {
       if self.graph.at(operand).is_some() {
-        if let Some(stmt) = self.try_lift_loop(|lift| lift.raise_repeat_at(&region, operand, depth))
-        {
+        if let Some(stmt) = self.try_lower(|lift| lift.raise_repeat_at(&region, operand, depth)) {
           return Some(stmt);
         }
       }
@@ -1180,7 +1166,7 @@ impl Lift<'_> {
     }
     // A retained else break identifies an if in the loop body, even
     // when the failed entry test jumps straight to the enclosing exit.
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     let (join, yes) = self.terminal_else_break(
       region.body,
       region.latch,
@@ -1191,7 +1177,7 @@ impl Lift<'_> {
     if let Some(rest) = self.complete_loop_range(join, region.latch, depth, region.continuation) {
       return Some((yes, rest));
     }
-    self.graph_budget = budget;
+    self.attempt.restore(saved);
     None
   }
 
@@ -1271,7 +1257,7 @@ impl Lift<'_> {
       ));
     }
     for start in after..latch {
-      let budget = self.graph_budget;
+      let saved = self.attempt.checkpoint();
       let recovered = self
         .repeat_condition(start, head, latch, depth + 1)
         .and_then(|(condition, base)| {
@@ -1291,7 +1277,7 @@ impl Lift<'_> {
       if recovered.is_some() {
         return recovered;
       }
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     None
   }

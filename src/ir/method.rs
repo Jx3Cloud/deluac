@@ -88,13 +88,13 @@ impl Plan<MethodCallInput<'_, '_>> for PlanMethodCall {
   type Output = Option<GroupedMethodCall>;
 
   fn plan(&self, mut input: MethodCallInput<'_, '_>) -> Self::Output {
-    let budget = input.lift.graph_budget;
+    let saved = input.lift.attempt.checkpoint();
     let group = self.group_captured(&mut input).or_else(|| {
-      input.lift.graph_budget = budget;
+      input.lift.attempt.restore(saved);
       arguments::PlanBranchedMethod.plan(&mut input)
     });
     if group.is_none() {
-      input.lift.graph_budget = budget;
+      input.lift.attempt.restore(saved);
     }
     group
   }

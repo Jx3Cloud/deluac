@@ -62,7 +62,7 @@ impl Lift<'_> {
   // If no address identifies the omitted target, choose a binding
   // below the frame, excluding pending addresses and destinations.
   fn unchanged_target(&self, start: usize, end: usize, base: usize) -> Option<UnchangedTarget> {
-    let mut eligible = Registers::below(base) & !self.hidden_slots;
+    let mut eligible = Registers::below(base) & !self.attempt.hidden_slots;
     let mut addresses = Registers::EMPTY;
     let mut pc = start;
     loop {

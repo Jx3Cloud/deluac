@@ -44,7 +44,7 @@ pub(super) fn candidates(
   // targets first, then the ambiguous forward jumps. When captures
   // would need heap cells the solver must compare the alternatives.
   let mut plans = Vec::new();
-  if lift.possible_cells == Registers::EMPTY {
+  if lift.attempt.possible_cells == Registers::EMPTY {
     plans.push(labels.clone());
   }
   if uncaptured {

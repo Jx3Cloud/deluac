@@ -118,7 +118,7 @@ pub fn render_source_with_encoding(
   let main = chunk.main.for_lift_with_number(chunk.layout.number)?;
   let root = crate::ir::Node::lift(&main, optimization);
   let encoding = LiteralEncoding::new(&chunk.main, encoding);
-  crate::render::write_node(chunk.layout, &root, out, optimization, encoding, None).map(|_| ())
+  crate::render::write_node(chunk.layout, &root, out, encoding, None).map(|_| ())
 }
 
 pub(super) fn lua_literal(k: &Constant, layout: Layout, encoding: LiteralEncoding) -> String {

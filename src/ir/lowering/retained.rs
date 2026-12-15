@@ -24,6 +24,26 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
       depth,
       loop_exit,
     } = *self;
+    // An unconditional goto can leave the only lexical CLOSE of this
+    // arm unreachable. Keep the scope boundary without executing a close.
+    if let Some(Stmt::Goto { site, live, .. }) = body.last() {
+      if let Some(scope) = site
+        .scope
+        .filter(|s| s.lexical_pc == next && next + 1 == end)
+      {
+        let bindings = scope.bindings() & crate::simplify::captures(body);
+        if bindings != Registers::EMPTY {
+          body.push(Stmt::Close {
+            slots: Registers::EMPTY,
+            pc: next,
+            base: scope.base,
+            live_after: *live,
+            kind: CloseKind::Scope(bindings),
+          });
+        }
+      }
+      return;
+    }
     if lift.optimization == OptimizationLevel::Roundtrip
       && next < end
       && matches!(body.last(), Some(Stmt::Return { .. } | Stmt::Break))
@@ -127,7 +147,7 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
         }
         statements_end -= 1;
       }
-      let budget = lift.graph_budget;
+      let saved = lift.attempt.checkpoint();
       if let Some(suffix) = LowerRetainedRange.apply(RegionInput {
         lift,
         start: next,
@@ -137,7 +157,7 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
       }) {
         body.extend(suffix);
       } else {
-        lift.graph_budget = budget;
+        lift.attempt.restore(saved);
       }
     }
   }
@@ -238,6 +258,7 @@ impl Transform<RegionInput<'_, '_>> for LowerRetainedRange {
     } = input;
     let mut body = Vec::new();
     while start < end {
+      let saved = lift.attempt.checkpoint();
       let RegionOutput {
         statements,
         continuation: next,
@@ -249,10 +270,11 @@ impl Transform<RegionInput<'_, '_>> for LowerRetainedRange {
         loop_exit,
       }) {
         Some(region) => region,
-        None if lift.graph_budget.is_none() => {
+        None if lift.attempt.graph_budget.is_none() => {
           // A dead block can still contain a branch threaded directly
           // to its enclosing loop's latch.
-          lift.graph_budget = Some(256 + 8 * (end - start));
+          lift.attempt.restore(saved);
+          lift.attempt.graph_budget = Some(256 + 8 * (end - start));
           let lifted = LowerRegion.apply(RegionInput {
             lift,
             start,
@@ -260,7 +282,7 @@ impl Transform<RegionInput<'_, '_>> for LowerRetainedRange {
             depth,
             loop_exit,
           });
-          lift.graph_budget = None;
+          lift.attempt.graph_budget = None;
           lifted?
         }
         None => return None,

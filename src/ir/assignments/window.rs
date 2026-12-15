@@ -74,7 +74,8 @@ impl Plan<(&[Stmt], &StatementOrigins, AssignmentOperandWindow)>
       end,
       reused_base,
     } = *self;
-    let include_prepared = lift.assignment_windows == AssignmentWindowRecovery::PreparedOperands;
+    let include_prepared =
+      lift.options.assignment_windows == AssignmentWindowRecovery::PreparedOperands;
     let staged = window.staged_results.len();
     if staged < 2 && !include_prepared {
       return None;

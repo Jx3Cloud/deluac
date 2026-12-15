@@ -338,6 +338,27 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // Exercise both kinds of early exit, successful and exceptional cleanup,
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
+  // A to-be-closed local can be above the block's first slot. Its
+  // close follows the label close, and must run on both paths.
+  (
+    r#"local function acquire(i)
+  return setmetatable({i}, {__close = function(t) print("close", t[1]) end})
+end
+local f = {}
+for i, v in ipairs({1, 2, 3}) do
+  local enabled = v < 3
+  local handle <close> = acquire(i)
+  if enabled then
+    local n = v
+    f[i] = function() return n end
+    if i == 2 then goto step end
+  end
+  local x = -1
+  ::step::
+end
+print(f[1](), f[2]())"#,
+    true,
+  ),
   // A captured local can stay open when the goto bypasses the arm's
   // CLOSE. Escaping closures observe writes by subsequent iterations.
   // Compare with each release's own VM because their close edges differ.

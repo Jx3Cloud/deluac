@@ -618,7 +618,7 @@ impl Analyze<(&Lift<'_>, BlockInstruction<'_>)> for AnalyzeGuardLocal {
     let reserves_slot = closure
       || iterator
       || lift.assignment_reuse_base(join, self.end, false) == Some(next)
-      || (!lift.iteration_labels.is_empty()
+      || (!lift.attempt.iteration_labels.is_empty()
         && (AnalyzeFrameFrontier {
           reserved: register,
           end: self.end,
@@ -1005,7 +1005,7 @@ impl Lift<'_> {
       slots: closes,
       pc,
       base,
-      live_after: self.live_at(next),
+      live_after: self.live_after_close(pc, next, base),
       kind,
     })
   }

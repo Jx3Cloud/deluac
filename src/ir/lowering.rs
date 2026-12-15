@@ -76,7 +76,7 @@ impl Analyze<(&Lift<'_>, usize, usize, usize, Option<usize>)> for AnalyzeRegionB
     &self,
     (lift, start, end, depth, loop_exit): (&Lift<'_>, usize, usize, usize, Option<usize>),
   ) -> Self::Facts {
-    let graph_exit = loop_exit.filter(|_| lift.graph_budget.is_some());
+    let graph_exit = loop_exit.filter(|_| lift.attempt.graph_budget.is_some());
     let back_edge = loop_exit.and_then(|exit| {
       let latch = exit.checked_sub(1)?;
       let head = lift.unconditional_back_edge(latch)?;
@@ -333,7 +333,7 @@ impl RegionState {
 }
 
 fn spend_step(lift: &mut Lift<'_>) -> Option<()> {
-  if let Some(remaining) = &mut lift.graph_budget {
+  if let Some(remaining) = &mut lift.attempt.graph_budget {
     *remaining = remaining.checked_sub(1)?;
   }
   Some(())

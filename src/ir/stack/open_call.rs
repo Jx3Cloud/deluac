@@ -41,7 +41,7 @@ impl Plan<CallFrameInput<'_, '_>> for PlanOpenCallFrame {
           *register,
           value,
           captured,
-          lift.possible_cells,
+          lift.attempt.possible_cells,
         )
       {
         return None;

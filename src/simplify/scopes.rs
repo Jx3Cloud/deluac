@@ -552,6 +552,13 @@ fn trim_closes(
         *slots &= open;
         open &= !*slots;
       }
+      Stmt::Goto { site, .. } => {
+        if let Some(scope) = site.scope {
+          // The jump never falls through. Even a slot that stays open
+          // in the VM no longer names this binding in the source.
+          open &= !scope.bindings();
+        }
+      }
       Stmt::If(test, yes, no) => {
         open |= expression_captures(test);
         split(yes, open);
@@ -1637,10 +1644,10 @@ fn analyze_close_scope(
   // Earlier operands can reuse the same register before the binding starts.
   let initializers = &prefix[..capture];
   let single = || {
-    // TBC belongs to the declaration itself. When its initializer is
-    // already folded, there is no earlier write to search for.
+    // TBC belongs to the declaration itself. Its slot can be above
+    // the CLOSE base if an ordinary local starts the same block.
     if matches!(&prefix[capture], Stmt::Set(lhs, _)
-      if lhs.closing_slot() == Some(*base) && slots == bit(*base))
+      if lhs.closing_slot().is_some_and(|r| r >= *base && slots == bit(r)))
       && prefix[capture].local_initializer() == Some(slots)
     {
       return Some((capture, vec![slots]));

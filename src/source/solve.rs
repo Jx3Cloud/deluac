@@ -144,7 +144,6 @@ fn render_selection(
     layout,
     root,
     &mut source,
-    OptimizationLevel::Roundtrip,
     encoding,
     Some(RenderSelection {
       sites: selected,

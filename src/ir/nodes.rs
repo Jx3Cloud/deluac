@@ -103,6 +103,37 @@ pub(crate) enum CloseKind {
   ReturnJoin,
 }
 
+// The block's lexical CLOSE can be skipped. A jump can close the
+// bindings itself, land on a shared CLOSE, or keep some of them open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScopeExit {
+  pub lexical_pc: usize,
+  pub physical_pc: usize,
+  pub base: usize,
+  pub closed: Registers,
+  pub escaped: Registers,
+}
+
+impl ScopeExit {
+  pub fn bindings(self) -> Registers {
+    self.closed | self.escaped
+  }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct JumpSite {
+  pub pc: usize,
+  pub scope: Option<ScopeExit>,
+}
+
+// As for return sites, the instruction offsets are local to one lift.
+impl PartialEq for JumpSite {
+  fn eq(&self, other: &Self) -> bool {
+    let effect = |site: &Self| site.scope.map(|s| (s.base, s.closed, s.escaped));
+    effect(self) == effect(other)
+  }
+}
+
 // A return or tail call owns the last instruction in this range.
 // Expand it only over producers absorbed by this particular exit.
 #[derive(Debug)]
@@ -162,6 +193,7 @@ pub(crate) enum Stmt {
   Goto {
     label: usize,
     live: Registers,
+    site: JumpSite,
   },
   // Retains a branch that contains no executable statements.
   Empty,
@@ -355,6 +387,9 @@ pub(super) fn retained_repeat_test_base(test: &Expr) -> Option<usize> {
 
 pub(crate) struct Node<'a> {
   pub f: &'a NormalizedPrototype<'a>,
+  // A jump that leaves a capture open can make the register layout
+  // observable. Rendering must follow the same policy as this lift.
+  pub optimization: crate::source::OptimizationLevel,
   pub body: Option<Vec<Stmt>>,
   pub children: Vec<Node<'a>>,
   pub cells: Registers,

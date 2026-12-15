@@ -205,6 +205,68 @@ fn records_conditional_writes_and_open_call_windows() -> Result<()> {
 }
 
 #[test]
+fn close_accepts_an_empty_suffix_but_cannot_start_past_the_frame() -> Result<()> {
+  let chunk = compile(b"return")?;
+  let mut main = chunk.main.for_lift()?;
+  let stack = usize::from(main.signature.stack);
+  for (op, base, valid) in [
+    (Op::Close, stack, true),
+    (Op::Close, stack + 1, false),
+    (Op::Tbc, stack, false),
+  ] {
+    main.code.words[0] = super::Word::abc(op, base, 0, 0);
+    let graph = InstructionGraph::new(&main);
+    assert_eq!(graph.lift(0).unwrap().has_structured_operands(&main), valid);
+  }
+  Ok(())
+}
+
+#[test]
+fn an_escaping_loop_capture_only_pins_the_owning_function() -> Result<()> {
+  use super::normalize::patch_jump;
+  use super::Word;
+  use crate::dialect::{CompilerProfile, SourceDialect};
+  use crate::ir::Node;
+  use crate::source::OptimizationLevel::{Readable, Roundtrip};
+
+  // Use the bundled compiler to supply the normalized loop and closure.
+  // Insert the 5.4 shape `goto step; end; [local value = i] ::step::`
+  // at the end of the arm. The label's CLOSE is at the next free slot.
+  let chunk = compile(b"local f = {} for i=1,3 do if i<3 then local n=i f[i]=function() return n end end end return f")?;
+  for (extra_local, expected) in [(false, Readable), (true, Roundtrip)] {
+    let mut main = chunk.main.for_lift()?;
+    main.compiler = CompilerProfile::for_version(LuaVersion::Lua54);
+    main.code.compiler = main.compiler;
+    main.language = SourceDialect::for_version(LuaVersion::Lua54);
+    let code = &mut main.code.words;
+    let prep = code.iter().position(|w| w.op == Op::ForPrep).unwrap();
+    let jump = code.iter().position(|w| w.op == Op::Close).unwrap();
+    let base = fields(code[jump]).1;
+    code.insert(jump, Word::abc(Op::Jmp, 0, 0, 0));
+    let tail = jump + 2;
+    if extra_local {
+      code.insert(tail, Word::abc(Op::Move, base, base - 1, 0));
+    }
+    let label = tail + usize::from(extra_local);
+    code.insert(
+      label,
+      Word::abc(Op::Close, base + usize::from(extra_local), 0, 0),
+    );
+    let step = label + 1;
+    patch_jump(code, prep, step)?;
+    patch_jump(code, prep + 2, tail)?;
+    patch_jump(code, jump, label)?;
+    patch_jump(code, step, prep + 1)?;
+
+    let node = Node::lift(&main, Readable);
+    assert_eq!(node.optimization, expected);
+    assert_eq!(node.children[0].optimization, Readable);
+    assert!(node.body.is_some());
+  }
+  Ok(())
+}
+
+#[test]
 fn generic_iterator_writes_results_on_both_edges() -> Result<()> {
   let chunk = compile(b"for key, value in Iterator() do Save(key, value) end")?;
   let main = chunk.main.for_lift()?;
@@ -279,14 +341,7 @@ fn structured_and_fallback_sources_execute_the_same_block_operations() -> Result
   assert!(root.body.is_some());
   let encoding = crate::source::LiteralEncoding::new(&chunk.main, Default::default());
   let mut structured = Vec::new();
-  crate::render::write_node(
-    chunk.layout,
-    &root,
-    &mut structured,
-    OptimizationLevel::Roundtrip,
-    encoding,
-    None,
-  )?;
+  crate::render::write_node(chunk.layout, &root, &mut structured, encoding, None)?;
 
   fn use_blocks(node: &mut Node<'_>) {
     node.body = None;
@@ -294,14 +349,7 @@ fn structured_and_fallback_sources_execute_the_same_block_operations() -> Result
   }
   use_blocks(&mut root);
   let mut fallback = Vec::new();
-  crate::render::write_node(
-    chunk.layout,
-    &root,
-    &mut fallback,
-    OptimizationLevel::Roundtrip,
-    encoding,
-    None,
-  )?;
+  crate::render::write_node(chunk.layout, &root, &mut fallback, encoding, None)?;
 
   for source in [sample.as_slice(), &structured, &fallback] {
     let lua = Lua::new();

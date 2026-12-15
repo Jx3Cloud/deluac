@@ -133,7 +133,9 @@ pub(super) fn normalize(
       starts[pc + 3] = Some(code.len());
       code.push(close);
       jumps.push((code.len(), pc + 4));
-      code.push(abc(Op::Jmp, 0, 0, 0));
+      let mut exit = abc(Op::Jmp, 0, 0, 0);
+      exit.origin = super::WordOrigin::RepeatExit;
+      code.push(exit);
       starts[pc + 1] = Some(code.len());
       code.push(close);
       starts[pc + 2] = Some(code.len());

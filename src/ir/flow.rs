@@ -1,17 +1,30 @@
 //! Register capture, liveness, and allocation along normalized control-flow edges.
+mod captures;
 mod test_reservations;
 use super::Lift;
 use crate::bytecode::{fields, Exit, InstructionFlow, Op, Operation};
 use crate::pass::Analyze;
 use crate::registers::{range, slot, Registers};
+pub(super) use captures::CaptureFlow;
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) use test_reservations::{AnalyzeTestReservations, TestReservations};
 
-pub(super) struct RegisterLiveness(Vec<Registers>);
+// CLOSE reads an open upvalue, not necessarily the current value of
+// that register on every path into the instruction. Keep those reads
+// separate so an incoming edge can supply its own set of open slots.
+pub(super) struct RegisterLiveness {
+  values: Vec<Registers>,
+  closes: Vec<Registers>,
+}
 
 impl RegisterLiveness {
   pub fn at(&self, pc: usize) -> Registers {
-    self.0.get(pc).copied().unwrap_or(Registers::ALL)
+    self.on_entry(pc, Registers::ALL)
+  }
+
+  fn on_entry(&self, pc: usize, open: Registers) -> Registers {
+    let values = self.values.get(pc).copied().unwrap_or(Registers::ALL);
+    values | (self.closes.get(pc).copied().unwrap_or_default() & open)
   }
 }
 
@@ -203,69 +216,6 @@ impl Lift<'_> {
     self.target(pc).filter(|&head| head <= pc)
   }
 
-  // In Lua 5.4 a forward goto can bypass a block's own CLOSE
-  // and reach a higher CLOSE at the iterator's terminal label.
-  // Keep the block boundary for layout. The generated goto still
-  // skips the close, so an escaped closure observes the next iteration.
-  pub(super) fn iteration_scope_exits(&self, allow_ambiguous: bool) -> BTreeMap<usize, usize> {
-    self
-      .graph
-      .iter()
-      .filter_map(|(pc, instruction)| {
-        if !matches!(instruction.operation, Operation::Jump) {
-          return None;
-        }
-        self
-          .skipped_iteration_close(pc, allow_ambiguous)
-          .map(|base| (pc, base))
-      })
-      .collect()
-  }
-
-  fn skipped_iteration_close(&self, pc: usize, allow_ambiguous: bool) -> Option<usize> {
-    let label = self.plain_jump_target(pc)?;
-    if label <= pc + 1 || self.plain_jump_target(pc.checked_sub(1)?) != Some(pc + 1) {
-      return None;
-    }
-    let (Op::Close, inner, ..) = self.ins(pc + 1)? else {
-      return None;
-    };
-    let (Op::Close, outer, ..) = self.ins(label)? else {
-      return None;
-    };
-    if inner >= outer {
-      return None;
-    }
-    let step = self.graph.lift(label + 1).ok()?;
-    if allow_ambiguous
-      && matches!(
-        step.operation,
-        Operation::ForStep(_) | Operation::IteratorStep { .. }
-      )
-    {
-      return Some(inner);
-    }
-    // The first body slot follows the hidden controls and iterator
-    // variables. Require a capture of that slot in this very loop.
-    // Other close levels need a compiler-checked reconstruction.
-    let Operation::IteratorStep { base, results } = step.operation else {
-      return None;
-    };
-    let first_local = base + self.f.compiler.loops.generic_index + results;
-    let head = self.plain_jump_target(step.end)?;
-    (inner == first_local && head < pc && self.graph.captures_in(head..pc).contains(inner))
-      .then_some(inner)
-  }
-
-  // Propagate each local capture from its CLOSURE until CLOSE or return.
-  // A capture created later can already be open here on a loop back edge.
-  pub(super) fn captured_at(&self, pc: usize) -> Registers {
-    if self.all_captures == Registers::EMPTY {
-      return Registers::EMPTY;
-    }
-    self.open_at.get_or_init(|| self.graph.open_captures())[pc]
-  }
-
   // Prove each scratch slot is overwritten or the function returns before a
   // read. Open captures can observe changes outside the instruction stream.
   pub(super) fn dead_on_edges(&self, test: usize, slots: Registers) -> bool {
@@ -287,6 +237,11 @@ impl Lift<'_> {
 
   pub(super) fn live_at(&self, pc: usize) -> Registers {
     self.register_liveness().at(pc)
+  }
+
+  pub(super) fn live_after_close(&self, pc: usize, next: usize, base: usize) -> Registers {
+    let open = self.captured_at(pc) & Registers::below(base);
+    self.register_liveness().on_entry(next, open)
   }
 
   pub(super) fn live_subset(&self, pc: usize, slots: Registers) -> Registers {
@@ -884,14 +839,20 @@ impl Lift<'_> {
   }
 
   fn instruction_flow(&self, pc: usize) -> Option<InstructionFlow> {
-    let mut flow = self.graph.at(pc)?.flow;
-    let (op, base, ..) = self.ins(pc)?;
-    if op == Op::Close {
+    let mut flow = self.value_flow(pc)?;
+    if let (Op::Close, base, ..) = self.ins(pc)? {
       flow.reads |= self.captured_at(pc) & range(base, 256);
-    } else if op == Op::Closure {
+    }
+    Some(flow)
+  }
+
+  fn value_flow(&self, pc: usize) -> Option<InstructionFlow> {
+    let step = self.graph.at(pc)?;
+    let mut flow = step.flow;
+    if let Operation::Closure { target, .. } = step.operation {
       // A recursive function captures the location of its destination,
       // but the new closure replaces its previous value before use.
-      flow.reads &= !slot(base);
+      flow.reads &= !slot(target);
     }
     Some(flow)
   }
@@ -904,30 +865,66 @@ impl Analyze<&Lift<'_>> for AnalyzeRegisterLiveness {
     // A closing jump can be shared by a path that never created the
     // upvalue. Ordinary reads cross that join on both paths, but a read
     // by CLOSE only travels back through an open capture.
-    let mut live = lift.graph.live_registers(|pc| {
-      let mut flow = lift.instruction_flow(pc)?;
-      if lift.ins(pc)?.0 == Op::Close {
-        flow.reads = Registers::EMPTY;
-      }
-      Some(flow)
-    });
-    if lift.all_captures != Registers::EMPTY && lift.f.code.iter().any(|w| w.op == Op::Close) {
-      let closes = lift.graph.live_registers(|pc| {
-        let mut flow = lift.instruction_flow(pc)?;
-        if lift.ins(pc)?.0 != Op::Close {
-          flow.reads = Registers::EMPTY;
-        }
-        // The closure itself reads its new bindings in the ordinary
-        // analysis. A recursive declaration replaces its own slot.
-        for (_, writes) in flow.successors.iter_mut().flatten() {
-          *writes |= !lift.captured_at(pc);
-        }
-        Some(flow)
-      });
-      for (values, captured) in live.iter_mut().zip(closes) {
-        *values |= captured;
-      }
-    }
-    RegisterLiveness(live)
+    let values = lift.graph.live_registers(|pc| lift.value_flow(pc));
+    let closes =
+      if lift.all_captures != Registers::EMPTY && lift.f.code.iter().any(|w| w.op == Op::Close) {
+        lift.graph.live_registers(|pc| {
+          let step = lift.graph.at(pc)?;
+          let mut flow = step.flow;
+          let mut open = lift.captured_at(pc);
+          flow.reads = if let Operation::Close(base) = step.operation {
+            let reads = open & !Registers::below(base);
+            open &= Registers::below(base);
+            reads
+          } else {
+            Registers::EMPTY
+          };
+          // The closure itself reads its new bindings in the ordinary
+          // analysis. A recursive declaration replaces its own slot.
+          for (_, writes) in flow.successors.iter_mut().flatten() {
+            *writes |= !open;
+          }
+          Some(flow)
+        })
+      } else {
+        Vec::new()
+      };
+    RegisterLiveness { values, closes }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::func::Chunk;
+  use crate::source::OptimizationLevel;
+  use anyhow::Result;
+  use mlua::Lua;
+
+  #[test]
+  fn shared_close_reads_only_the_capturing_edge() -> Result<()> {
+    let bytes = Lua::new()
+      .load("local f; do local x = ...; if x then f = function() return x end end end; return f")
+      .into_function()?
+      .dump(true);
+    let chunk = Chunk::decode(&bytes)?;
+    let main = chunk.main.for_lift()?;
+    let lift = Lift::new(&main, OptimizationLevel::Roundtrip);
+    let pc = |op| main.code.iter().position(|w| w.op == op).unwrap();
+    let close = pc(Op::Close);
+    let skip = pc(Op::Jmp);
+    assert_eq!(lift.target(skip), Some(close));
+    // RETURN reads f on both paths. Only the closure needs x, and
+    // the jump skips the instruction that would have opened it.
+    let f = slot(0);
+    let x = slot(1);
+    assert_eq!(lift.live_at(close), f | x);
+    assert_eq!(lift.live_at(skip), f);
+    assert_eq!(lift.live_at(pc(Op::Closure)), x);
+    assert_eq!(
+      lift.register_liveness().on_entry(close, Registers::EMPTY),
+      f
+    );
+    Ok(())
   }
 }

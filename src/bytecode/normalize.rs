@@ -146,6 +146,13 @@ fn record_captures(f: &Function, child: usize, pc: usize, captures: &mut [Option
   }
 }
 
+fn is_iterator_step(words: &[Word], pc: usize) -> bool {
+  matches!(
+    words.get(pc).map(|w| w.op),
+    Some(Op::ForLoop | Op::TForCall)
+  )
+}
+
 // A loop closing its variables and its body can have two JMPs with the
 // same close level. Track the first body slot separately, so an earlier
 // guard can skip a narrower scope nested inside the loop.
@@ -399,7 +406,15 @@ fn arm_closes(
     }
     if let Some(&(first, close)) = active.last() {
       if first.is_some() || paired {
-        shared.insert(pc, ArmExit::Jump(close));
+        // An unconditional transfer immediately before the arm's
+        // own close can skip it and share the iterator's outer close.
+        let destination =
+          if !paired && close == pc + 1 && target > close + 1 && is_iterator_step(words, target) {
+            target - 1
+          } else {
+            close
+          };
+        shared.insert(pc, ArmExit::Jump(destination));
       }
     }
     if let Some(&(first, inner)) = nested.get(&pc) {
@@ -485,6 +500,17 @@ fn emit_close(
           code.push(Word::abc(Op::Close, base, 0, 0));
           return Ok(None);
         }
+        // A captured body local initialized before a guard needs its
+        // own scope outside the arm. Otherwise the extra jump before
+        // the arm and iterator closes can be an explicit transfer.
+        if nested
+          && pc == inner
+          && scope.initialized.is_some_and(|init| {
+            init < pc && !(init + 1..pc).any(|at| !standalone(at) && closes_at(at))
+          })
+        {
+          return Ok(Some(target - 1));
+        }
         if pc >= inner {
           code.push(Word::abc(Op::Close, scope.inner_base, 0, 0));
           return Ok(None);
@@ -497,7 +523,10 @@ fn emit_close(
       // second jump closes the enclosing block.
       if pc == target - 2 {
         code.push(Word::abc(Op::Close, a - 1, 0, 0));
-        return Ok(None);
+        // A transfer to the next iteration can skip the block's own
+        // closing jump even when there is no intervening code. Keep
+        // that edge distinct from two consecutive fallthrough closes.
+        return Ok(is_iterator_step(words, target).then_some(target));
       }
       return Ok(Some(target - 1));
     }
@@ -650,7 +679,13 @@ pub(super) fn normalize(
           _ => (op, a),
         };
         jumps.push((code.len(), target));
-        code.push(Word::abc(jump, base, 0, 0));
+        let mut branch = Word::abc(jump, base, 0, 0);
+        if op == Op::JmpClose && a > 0 {
+          branch.origin = super::WordOrigin::ClosingJump {
+            shared: starts[pc] == Some(code.len()),
+          };
+        }
+        code.push(branch);
       }
       Op::TForCall => {
         ensure!(

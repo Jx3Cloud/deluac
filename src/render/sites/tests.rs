@@ -32,7 +32,6 @@ fn node_choices(chunk: &Chunk, node: &Node) -> Result<Vec<LayoutChoice>> {
     chunk.layout,
     node,
     &mut source,
-    OptimizationLevel::Roundtrip,
     LiteralEncoding::new(&chunk.main, Default::default()),
     Some(RenderSelection {
       sites: &[],

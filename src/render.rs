@@ -32,7 +32,6 @@ pub(crate) use sites::{RenderSelection, RenderSite};
 
 struct Render<'a> {
   layout: Layout,
-  optimization: OptimizationLevel,
   encoding: LiteralEncoding,
   out: String,
   helpers: bool,
@@ -338,7 +337,7 @@ impl<'selection> Render<'selection> {
     // Flag 7 means the Lua 5.1 compiler supplied the compatibility
     // table. Using ... in the body would disable that binding and
     // force the decompiler to build a replacement table at runtime.
-    let native_arg = native_arg_binding(node, self.optimization);
+    let native_arg = native_arg_binding(node);
     let mut generated_names = Registers::EMPTY;
     let regs: Vec<_> = (0..f.signature.stack as usize)
       .map(|r| {
@@ -701,7 +700,7 @@ impl<'selection> Render<'selection> {
         self.line(level, &format!("local {cell} = {{{initial}}}"));
       }
     }
-    let entry = if self.choices.is_some() || self.optimization == OptimizationLevel::Roundtrip {
+    let entry = if self.choices.is_some() || n.optimization == OptimizationLevel::Roundtrip {
       let (entry, exits) = lifetime::PlanPrototypeEntry {
         body,
         node: n,
@@ -752,7 +751,7 @@ impl<'selection> Render<'selection> {
       }
       let needed = stmt.free_registers() & !declared;
       let plan = if self.choices.is_some()
-        || self.optimization == OptimizationLevel::Roundtrip
+        || n.optimization == OptimizationLevel::Roundtrip
           && needed != Registers::EMPTY
           && lifetime::has_block_locals(stmt)
       {
@@ -771,7 +770,7 @@ impl<'selection> Render<'selection> {
       // The outer block no longer owns these slots at its implicit
       // return. Recreate the scope for the final staged assignments.
       if level == outer_level
-        && self.optimization == OptimizationLevel::Roundtrip
+        && n.optimization == OptimizationLevel::Roundtrip
         && plan.slots != Registers::EMPTY
         && final_frame == Some(declared)
         && crate::simplify::captures(&body[index..]) & !declared == Registers::EMPTY
@@ -985,13 +984,13 @@ impl<'selection> Render<'selection> {
     if let [statement @ Stmt::Locals(slots, body, end)] = b {
       // Moving declarations down to their first write can leave an
       // empty wrapper. Its suffix still shares the branch's closing edge.
-      if *slots == Registers::EMPTY && self.optimization == OptimizationLevel::Roundtrip {
+      if *slots == Registers::EMPTY && n.optimization == OptimizationLevel::Roundtrip {
         return self.branch(body, n, s, id, level);
       }
       let mut body = body.as_slice();
       let deferred;
       let mut scope = s;
-      if self.choices.is_some() || self.optimization == OptimizationLevel::Roundtrip {
+      if self.choices.is_some() || n.optimization == OptimizationLevel::Roundtrip {
         let plan = lifetime::PlanLocalBlock {
           statement,
           node: n,
@@ -1021,7 +1020,7 @@ impl<'selection> Render<'selection> {
           None => {}
         }
       }
-      if self.optimization == OptimizationLevel::Roundtrip {
+      if n.optimization == OptimizationLevel::Roundtrip {
         if let Some(index) = lifetime::deferred_initializer(body, *slots) {
           deferred = self.block_statements(&body[..index], n, s, id, level, true)?;
           scope = &deferred;
@@ -1284,7 +1283,7 @@ impl<'selection> Render<'selection> {
     if let Expr::Unary(UnaryOp::Not, value) = e {
       // Lua folds 'not <literal>' before allocating its tested operand.
       // A neutral alternative keeps the literal's load and jump sense.
-      if self.optimization == OptimizationLevel::Roundtrip
+      if n.optimization == OptimizationLevel::Roundtrip
         && !jump_on_truth
         && matches!(value.as_ref(), Expr::K(index) if n.f.constants.get(*index).is_some_and(Constant::is_truthy_literal))
       {
@@ -1390,7 +1389,7 @@ impl<'selection> Render<'selection> {
         register_count: s.regs.len(),
       }
       .plan(|choice| self.choose(stmt, choice).is_some())
-    } else if self.optimization == OptimizationLevel::Roundtrip {
+    } else if n.optimization == OptimizationLevel::Roundtrip {
       conditional::shared_return_plan(stmt, || false)
     } else {
       None
@@ -1946,7 +1945,7 @@ impl<'selection> Render<'selection> {
         }
         // A marked arithmetic result has a known temporary, so the
         // assignment planner can emit its scope even without a search.
-        let staged = self.optimization == OptimizationLevel::Roundtrip
+        let staged = n.optimization == OptimizationLevel::Roundtrip
           && !local
           && matches!(lhs.as_slice(), [Reg(_)])
           && matches!(rhs.as_slice(), [Binary(op, _, _, Some(_))] if arithmetic_opcode(op).is_some());
@@ -2039,7 +2038,7 @@ impl<'selection> Render<'selection> {
       }
       Stmt::Return { values, .. } => {
         let frame = s.register_frame();
-        if self.optimization == OptimizationLevel::Roundtrip {
+        if n.optimization == OptimizationLevel::Roundtrip {
           if let Some(plan) = value::assigned_boolean(stmt, n, &frame) {
             return self.write_return_plan(plan, n, s, id, d);
           }
@@ -2114,7 +2113,7 @@ impl<'selection> Render<'selection> {
         format!("until {test}")
       }
       Stmt::While(setup, condition, body, scope) => {
-        let shared_exit = self.optimization == OptimizationLevel::Roundtrip
+        let shared_exit = n.optimization == OptimizationLevel::Roundtrip
           && setup.is_empty()
           && loops::shared_header_exit(n, condition, body);
         let choose = (shared_exit || self.choices.is_some())
@@ -2235,8 +2234,8 @@ fn compatibility_arg(n: &Node) -> bool {
   n.f.language.implicit_arg && n.f.signature.varargs.is_variadic()
 }
 
-fn native_arg_binding(n: &Node, optimization: OptimizationLevel) -> bool {
-  optimization == OptimizationLevel::Roundtrip && n.f.signature.varargs.creates_arg()
+fn native_arg_binding(n: &Node) -> bool {
+  n.optimization == OptimizationLevel::Roundtrip && n.f.signature.varargs.creates_arg()
 }
 
 const RESERVED: &[&str] = &[
@@ -2514,13 +2513,11 @@ pub(super) fn write_node(
   layout: Layout,
   root: &Node,
   out: &mut impl Write,
-  optimization: OptimizationLevel,
   encoding: LiteralEncoding,
   selected: Option<RenderSelection<'_>>,
 ) -> Result<Vec<RenderSite>> {
   let mut r = Render {
     layout,
-    optimization,
     encoding,
     out: String::new(),
     helpers: false,
@@ -2544,8 +2541,7 @@ pub(super) fn write_node(
         }
       })
       .collect::<Vec<_>>();
-    let wrapper =
-      r.helpers || root.f.signature.parameters > 0 || native_arg_binding(root, optimization);
+    let wrapper = r.helpers || root.f.signature.parameters > 0 || native_arg_binding(root);
     let scope = r.scope(
       root,
       up.iter().cloned().map(Binding::Value).collect(),

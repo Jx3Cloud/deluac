@@ -282,7 +282,7 @@ impl Lift<'_> {
     }
     // Earlier true edges can go straight to the destination of
     // the last jump, either a break or an empty arm's exit.
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     let condition = self
       .join_guard_terms(
         test,
@@ -294,7 +294,7 @@ impl Lift<'_> {
       )
       .filter(|(last, _)| last + 2 == jump && self.plain_jump_target(last + 1) == Some(next_arm));
     if condition.is_none() {
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     condition
   }
@@ -617,7 +617,7 @@ impl Lift<'_> {
     if let Some((begin, _)) = self.released_comparison_setup(test) {
       if begin >= start && body.len() >= test - begin && !self.enters_span_after_start(begin, test)
       {
-        let budget = self.graph_budget;
+        let saved = self.attempt.checkpoint();
         if let Some((folded, written)) = self.inline_operand(begin, test, condition.clone(), depth)
         {
           if self.dead_on_edges(test, written) {
@@ -626,7 +626,7 @@ impl Lift<'_> {
             return Some(());
           }
         }
-        self.graph_budget = budget;
+        self.attempt.restore(saved);
       }
     }
     if self
@@ -638,7 +638,7 @@ impl Lift<'_> {
     if self.released_comparison_operand(test).is_some() {
       let prior = test.checked_sub(1)?;
       if prior >= start && !body.is_empty() && !self.has_external_entry(prior, test + 1) {
-        let budget = self.graph_budget;
+        let saved = self.attempt.checkpoint();
         if let Some((value, written)) = self.inline_operand(prior, test, condition.clone(), depth) {
           if self.dead_on_edges(test, written) {
             *condition = value;
@@ -646,7 +646,7 @@ impl Lift<'_> {
             return Some(());
           }
         }
-        self.graph_budget = budget;
+        self.attempt.restore(saved);
       }
     }
     let prev = test.checked_sub(1)?;
@@ -734,7 +734,7 @@ impl Lift<'_> {
           result,
           value,
           self.captured_at(test),
-          self.possible_cells,
+          self.attempt.possible_cells,
         ) {
           return None;
         }
@@ -814,11 +814,11 @@ impl Lift<'_> {
     {
       return None;
     }
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     let folded = self.inline_operand(begin, test, condition.clone(), depth);
     let Some((expression, _)) = folded.filter(|(_, written)| self.dead_on_edges(test, *written))
     else {
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
       return None;
     };
     *condition = expression;
@@ -1969,11 +1969,11 @@ impl Lift<'_> {
           continue;
         }
       }
-      let budget = self.graph_budget;
+      let saved = self.attempt.checkpoint();
       if let Some(body) = self.region(start, then_end, depth, Some(exit)) {
         return Some((after, body));
       }
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     None
   }
@@ -1996,10 +1996,10 @@ impl Lift<'_> {
     {
       return None;
     }
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     let body = self.region(start, last, depth, Some(exit));
     if body.is_none() {
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     body
   }
@@ -2143,7 +2143,7 @@ impl Lift<'_> {
         *r,
         value,
         captured,
-        self.possible_cells,
+        self.attempt.possible_cells,
       ) {
         return None;
       }

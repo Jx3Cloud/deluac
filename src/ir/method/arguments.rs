@@ -235,7 +235,7 @@ fn inline_argument(
       *slot,
       value,
       captured,
-      lift.possible_cells,
+      lift.attempt.possible_cells,
       inert,
     ) {
       return None;

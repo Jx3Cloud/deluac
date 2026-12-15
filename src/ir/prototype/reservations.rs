@@ -302,7 +302,7 @@ impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
     } = *self;
     let prefix = comparison_prefix(lift);
     let entry_base = if prefix == 0 {
-      lift.entry_assignment_base
+      lift.attempt.entry_assignment_base
     } else {
       None
     };
@@ -320,6 +320,8 @@ impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
         .iter()
         .fold(entry, |missing, stmt| missing & !stmt.free_registers())
     };
+    let assignment_nils: std::collections::HashSet<_> =
+      lift.attempt.assignment_nils.iter().copied().collect();
     let mut result = NilReservations {
       implicit: entry,
       explicit: Registers::EMPTY,
@@ -331,7 +333,7 @@ impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
       };
       match instruction.operation {
         Operation::Clear { first, last } => {
-          if lift.assignment_nils.contains(&pc)
+          if assignment_nils.contains(&pc)
             || AnalyzeNilOperands.analyze((lift, pc, first..=last))
             || nil_passed_to_consumer(lift, instruction.end, first, last)
           {

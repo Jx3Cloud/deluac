@@ -1,6 +1,6 @@
 //! Lift a function and its children, then recover lexical scope and entry locals.
 
-use super::lowering::{FunctionOutput, LowerFunction};
+use super::lowering::FunctionOutput;
 use super::{
   closed_slots, global_name, names, AssignmentWindowRecovery, Expr, Lift, LocalScopeEnd, Node, Stmt,
 };
@@ -103,8 +103,7 @@ impl<'a> Node<'a> {
       .and_then(|(enabled, path)| enabled.get(path))
       .copied()
       .unwrap_or_default();
-    let mut lift = Lift::new(f, optimization);
-    lift.assignment_windows = options.assignment_windows;
+    let mut lift = Lift::with_options(f, optimization, options);
     let mut possible_cells = Registers::EMPTY;
     let mut has_explicit_close = false;
     let mut has_tests = false;
@@ -125,19 +124,13 @@ impl<'a> Node<'a> {
         _ => {}
       }
     }
-    let lexical_closes = if f.language.closing_variables
-      && has_explicit_close
-      && lift.all_captures != Registers::EMPTY
-      && (options.lexical_goto_closes
-        || f.compiler.gotos == crate::dialect::GotoMode::SeparateJump && !has_closing_local)
-    {
-      lift.iteration_scope_exits(options.lexical_goto_closes)
-    } else {
-      Default::default()
-    };
     // A skipped close exposes the register layout to the next iteration.
     // Even readability optimizations must preserve this function's slots.
-    if !lexical_closes.is_empty() {
+    if f.language.goto_keyword
+      && has_explicit_close
+      && lift.all_captures != Registers::EMPTY
+      && lift.capture_flow().exposes_frame()
+    {
       lift.optimization = OptimizationLevel::Roundtrip;
     }
     let optimization = lift.optimization;
@@ -149,34 +142,7 @@ impl<'a> Node<'a> {
       capture_scopes: options.capture_scopes,
       register_lifetimes: options.register_lifetimes,
     };
-    // A CLOSE can often be represented by a lexical block. In that
-    // case captured operands still use native registers, which Lua reads
-    // after evaluating the other operand of a binary operation. Only a
-    // generated cell introduces an earlier table read. If one is needed,
-    // repeat lowering with those substitutions disabled.
-    let recover = |lift: &mut Lift<'_>| {
-      if !lexical_closes.is_empty() {
-        lift.open_at.get_or_init(|| {
-          lift
-            .graph
-            .open_captures_with_jump_closes(|pc| lexical_closes.get(&pc).copied())
-        });
-      }
-      let mut body = recover_function_body(lift, options.prefer_labels)?;
-      let cells = layout.prepare_captures(lift, &mut body.statements, has_explicit_close);
-      Some((body, cells))
-    };
-    let mut recovered = recover(&mut lift);
-    if possible_cells != Registers::EMPTY
-      && recovered
-        .as_ref()
-        .is_none_or(|(_, cells)| *cells != Registers::EMPTY)
-    {
-      lift = Lift::new(f, optimization);
-      lift.assignment_windows = options.assignment_windows;
-      lift.possible_cells = possible_cells;
-      recovered = recover(&mut lift);
-    }
+    let recovered = recover_function_body(&mut lift, &layout, has_explicit_close, possible_cells);
     let (mut body, retained_suffix, cells) = match recovered {
       Some((body, cells)) => (Some(body.statements), body.retained_suffix, cells),
       None => (None, false, Registers::EMPTY),
@@ -196,6 +162,7 @@ impl<'a> Node<'a> {
       .unwrap_or_default();
     let mut node = Self {
       f,
+      optimization,
       body,
       children,
       cells,
@@ -216,7 +183,10 @@ impl<'a> Node<'a> {
     let entry_after_prefix = reservations::AnalyzeEntryNilAfterPrefix.analyze(&lift);
     if let Some(body) = &mut node.body {
       layout.simplify_body(&lift, body, cells, returned_local, entry_after_prefix);
-      if f.language.closing_variables || options.prefer_labels || lift.label_targets.is_some() {
+      if f.language.closing_variables
+        || options.prefer_labels
+        || lift.attempt.label_targets.is_some()
+      {
         expose_labels(body, None);
       }
     }
@@ -273,6 +243,7 @@ impl<'a> Node<'a> {
         .iter()
         .all(|stmt| !stmt.free_registers().contains(parameters));
     let first_write = lift
+      .attempt
       .entry_assignment_base
       .or(entry_after_prefix)
       .or_else(|| self.f.initial_write_base(0))
@@ -429,7 +400,12 @@ fn entry_closure_base(lift: &Lift<'_>) -> Option<usize> {
   }
 }
 
-fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<FunctionOutput> {
+fn recover_function_body(
+  lift: &mut Lift<'_>,
+  layout: &PrototypeLayout,
+  has_explicit_close: bool,
+  possible_cells: Registers,
+) -> Option<(FunctionOutput, Registers)> {
   let f = lift.f;
   if f.incoming_registers() > usize::from(f.signature.stack) || f.signature.parameters > 200 {
     return None;
@@ -462,22 +438,35 @@ fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<Fun
     lift.loop_regions = AnalyzeLoopRegions.analyze(&blocks);
     lift.blocks = Some(blocks);
   }
-  let direct = LowerFunction.apply(lift);
-  let needs_sharing = direct.is_none();
-  // Sharing a tail can repeat work. Bound that pass and keep the
-  // reservations of a failed attempt out of the next one.
-  let shared = Some(256 + 8 * f.code.len());
-  let retry = |lift: &mut Lift<'_>, budget, labels| {
-    lift.graph_budget = budget;
-    lift.label_targets = labels;
-    lift.assignment_nils.clear();
-    lift.entry_assignment_base = None;
-    LowerFunction.apply(lift)
+  // A lexical block preserves the VM's operand evaluation order. A
+  // generated cell can introduce an earlier table read. Only then do
+  // we need to repeat lowering with those substitutions disabled.
+  let recover = |lift: &mut Lift<'_>, cells| {
+    let mut body = lower_body(lift, cells)?;
+    let cells = layout.prepare_captures(lift, &mut body.statements, has_explicit_close);
+    Some((body, cells))
   };
-  let structured = direct.or_else(|| retry(lift, shared, None));
+  let native = recover(lift, Registers::EMPTY);
+  if possible_cells != Registers::EMPTY
+    && native
+      .as_ref()
+      .is_none_or(|(_, cells)| *cells != Registers::EMPTY)
+  {
+    return recover(lift, possible_cells);
+  }
+  native
+}
+
+fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<FunctionOutput> {
+  let f = lift.f;
+  let direct = lift.lower_function(possible_cells, None, None);
+  let needs_sharing = direct.is_none();
+  // Sharing a tail can repeat work. Bound that pass.
+  let shared = Some(256 + 8 * f.code.len());
+  let structured = direct.or_else(|| lift.lower_function(possible_cells, shared, None));
   if !f.language.goto_keyword
     || lift.optimization != OptimizationLevel::Roundtrip
-    || lift.graph_budget == Some(0)
+    || lift.attempt.graph_budget == Some(0)
   {
     return structured;
   }
@@ -485,32 +474,23 @@ fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<Fun
     lift,
     structured.as_ref().map(|b| b.statements.as_slice()),
     needs_sharing,
-    prefer_labels,
+    lift.options.prefer_labels,
   );
   if candidates.is_empty() {
     return structured;
   }
-  let saved = (
-    std::mem::take(&mut lift.assignment_nils),
-    lift.entry_assignment_base,
-    lift.graph_budget,
-  );
+  let saved = std::mem::take(&mut lift.attempt);
   for targets in candidates {
-    if let Some(body) = retry(lift, None, Some(targets)) {
+    if let Some(body) = lift.lower_function(possible_cells, None, Some(targets)) {
       return Some(body);
     }
   }
   if structured.is_some() {
-    (
-      lift.assignment_nils,
-      lift.entry_assignment_base,
-      lift.graph_budget,
-    ) = saved;
-    lift.label_targets = None;
+    lift.attempt = saved;
     return structured;
   }
-  let targets = lift.label_targets.take();
-  retry(lift, shared, targets)
+  let targets = lift.attempt.label_targets.take();
+  lift.lower_function(possible_cells, shared, targets)
 }
 
 struct PrototypeLayout {
@@ -650,6 +630,7 @@ impl PrototypeLayout {
     // can be changed indirectly. The legacy vararg table and recovered
     // entry bindings keep their own names.
     let mut entry = lift
+      .attempt
       .entry_assignment_base
       .or(entry_after_prefix)
       .map_or(Registers::EMPTY, |end| range(incoming, end));

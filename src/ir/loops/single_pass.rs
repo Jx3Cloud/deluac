@@ -58,7 +58,7 @@ impl Lift<'_> {
     depth: usize,
   ) -> Option<(Stmt, usize)> {
     let latch = self.literal_repeat_latch(entry, end)?;
-    let stmt = self.try_lift_loop(|lift| {
+    let stmt = self.try_lower(|lift| {
       let body = lift.complete_loop_range(entry, latch - 2, depth + 1, latch + 1)?;
       lift.captured_repeat(body, entry..latch - 2, latch + 1)
     })?;
@@ -113,7 +113,7 @@ impl Lift<'_> {
     {
       return None;
     }
-    let repeated = self.try_lift_loop(|lift| {
+    let repeated = self.try_lower(|lift| {
       // A terminal break can leave the final flag update unreachable.
       // It still belongs to the repeat and affects its closing jump.
       let body = super::LowerRetainedRange.apply(super::RegionInput {
@@ -207,7 +207,7 @@ impl Lift<'_> {
       }
       close
     };
-    self.try_lift_loop(|lift| {
+    self.try_lower(|lift| {
       let mut all = lift.complete_loop_range(start, entry, depth, region.continuation)?;
       let mut body = lift.complete_loop_range(entry, close, depth + 1, exit)?;
       if !has_free_break(&body) {

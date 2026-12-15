@@ -1,6 +1,7 @@
 //! Lift register instructions into expressions, statements and single-entry regions.
 //! Registers remain explicit until the value/liveness pass can eliminate them.
 mod assignments;
+mod attempt;
 mod branches;
 pub(crate) mod compare;
 mod condition;
@@ -28,14 +29,14 @@ pub(crate) use write::LocalAttribute;
 pub(crate) use crate::bytecode::Capture;
 pub(crate) use assignments::{AssignmentWindowRecovery, UnchangedTarget};
 pub(crate) use condition::Condition;
-use flow::RegisterLiveness;
+use flow::{CaptureFlow, RegisterLiveness};
 pub(crate) use guards::invert_guard;
 use lowering::{LowerRegion, LoweringSchedule, RegionInput, RegionOutput, RetainDeadBlock};
 pub(super) use nodes::bindings_reach_repeat_test;
 use nodes::retained_repeat_test_base;
 pub(crate) use nodes::{
-  CloseKind, ConditionalScope, Expr, IterationCaptures, LocalScopeEnd, Node, ReturnSite, Stmt,
-  UnaryOp,
+  CloseKind, ConditionalScope, Expr, IterationCaptures, JumpSite, LocalScopeEnd, Node, ReturnSite,
+  ScopeExit, Stmt, UnaryOp,
 };
 use prototype::entry_method_setup;
 pub(crate) use prototype::{LiftAlternatives, LiftOptions};
@@ -49,7 +50,7 @@ use crate::pass::Transform;
 use crate::registers::Registers;
 use crate::source::OptimizationLevel;
 use crate::structure::{ControlFlowGraph, LoopRegion};
-use std::collections::HashSet;
+use attempt::LoweringAttempt;
 
 pub(super) fn closed_slots(stmt: &Stmt) -> Registers {
   explicit_closes(stmt, false)
@@ -185,8 +186,14 @@ fn loop_break_closes<'a>(
 
 fn record_scope_close(slots: &mut Registers, kind: &mut CloseKind, open: Registers) {
   let physical = *slots & open;
-  if physical == Registers::EMPTY && !matches!(kind, CloseKind::ReturnJoin) {
-    *kind = CloseKind::Scope(*slots);
+  if physical == Registers::EMPTY {
+    // An unreachable close can already carry the lexical bindings of
+    // a preceding goto. Recomputing VM reachability must preserve them.
+    match kind {
+      CloseKind::Scope(lexical) => *lexical |= *slots,
+      CloseKind::Break(_) => *kind = CloseKind::Scope(*slots),
+      CloseKind::ReturnJoin => {}
+    }
   }
   *slots = physical;
 }
@@ -243,10 +250,11 @@ impl IterationLabel {
     }
   }
 
-  fn transfer(self) -> Stmt {
+  fn transfer(self, site: JumpSite) -> Stmt {
     Stmt::Goto {
       label: self.target,
       live: self.live,
+      site,
     }
   }
 }
@@ -256,54 +264,45 @@ struct Lift<'a> {
   graph: InstructionGraph<'a>,
   blocks: Option<ControlFlowGraph>,
   optimization: OptimizationLevel,
-  assignment_windows: AssignmentWindowRecovery,
+  options: LiftOptions,
+  attempt: LoweringAttempt,
   all_captures: Registers,
-  possible_cells: Registers,
-  // Compiler-reserved argument and iterator slots are unavailable as
-  // source-level bindings even while their values are live.
-  hidden_slots: Registers,
-  iteration_labels: Vec<IterationLabel>,
-  // Only populated on the pass that admits explicit jumps between blocks.
-  label_targets: Option<std::collections::BTreeSet<usize>>,
-  open_at: std::cell::OnceCell<Vec<Registers>>,
+  captures: std::cell::OnceCell<CaptureFlow>,
   loop_headers: std::cell::OnceCell<std::collections::BTreeMap<usize, usize>>,
   loop_regions: std::collections::BTreeMap<usize, Vec<LoopRegion>>,
   next_control: std::cell::OnceCell<Vec<usize>>,
   store_runs: std::cell::OnceCell<frames::StoreRuns>,
   register_liveness: std::cell::OnceCell<RegisterLiveness>,
   first_references: std::cell::OnceCell<FirstReferences>,
-  assignment_nils: HashSet<usize>,
-  entry_assignment_base: Option<usize>,
-  graph_budget: Option<usize>,
   lowering: std::cell::OnceCell<std::rc::Rc<LoweringSchedule<'a>>>,
 }
 impl<'a> Lift<'a> {
+  #[cfg(test)]
   fn new(f: &'a NormalizedPrototype<'a>, optimization: OptimizationLevel) -> Self {
+    Self::with_options(f, optimization, LiftOptions::default())
+  }
+
+  fn with_options(
+    f: &'a NormalizedPrototype<'a>,
+    optimization: OptimizationLevel,
+    options: LiftOptions,
+  ) -> Self {
     let graph = InstructionGraph::new(f);
     Self {
       f,
-      possible_cells: Registers::EMPTY,
-      iteration_labels: Vec::new(),
-      label_targets: None,
-      hidden_slots: crate::registers::range(
-        usize::from(f.signature.parameters),
-        f.argument_slots(),
-      ),
+      attempt: LoweringAttempt::new(f),
       all_captures: graph.captures_in(0..f.code.len()),
       graph,
       blocks: None,
       optimization,
-      assignment_windows: AssignmentWindowRecovery::default(),
-      open_at: std::cell::OnceCell::new(),
+      options,
+      captures: std::cell::OnceCell::new(),
       loop_headers: std::cell::OnceCell::new(),
       loop_regions: std::collections::BTreeMap::new(),
       next_control: std::cell::OnceCell::new(),
       store_runs: std::cell::OnceCell::new(),
       register_liveness: std::cell::OnceCell::new(),
       first_references: std::cell::OnceCell::new(),
-      assignment_nils: HashSet::new(),
-      entry_assignment_base: None,
-      graph_budget: None,
       lowering: std::cell::OnceCell::new(),
     }
   }
@@ -320,7 +319,7 @@ impl<'a> Lift<'a> {
   }
   fn tracks_assignment_operands(&self) -> bool {
     self.optimization == OptimizationLevel::Roundtrip
-      || self.assignment_windows != AssignmentWindowRecovery::Disabled
+      || self.options.assignment_windows != AssignmentWindowRecovery::Disabled
   }
   // Lua 5.3.3 through 5.3.6 intern nil and boolean RK operands even after
   // the first 256 constants. A direct store would then use LOADK.
@@ -497,6 +496,7 @@ impl<'a> Lift<'a> {
   }
   fn active_iteration_label(&self, target: usize) -> Option<IterationLabel> {
     self
+      .attempt
       .iteration_labels
       .iter()
       .rev()
@@ -505,6 +505,7 @@ impl<'a> Lift<'a> {
   }
   fn has_label(&self, pc: usize) -> bool {
     self
+      .attempt
       .label_targets
       .as_ref()
       .is_some_and(|labels| labels.contains(&pc))
@@ -515,6 +516,15 @@ impl<'a> Lift<'a> {
     instruction.exit.jump()
   }
   fn push_statement(&self, body: &mut Vec<Stmt>, mut statement: Stmt, next: usize, end: usize) {
+    // A physical CLOSE emitted for a goto belongs to the jump, not to a
+    // second lexical block ending before it. Keep the fallthrough CLOSE.
+    if let Stmt::Goto { site, .. } = &statement {
+      if site.scope.is_some_and(|s| s.physical_pc + 1 == site.pc)
+        && matches!(body.last(), Some(Stmt::Close { pc, .. }) if *pc + 1 == site.pc)
+      {
+        body.pop();
+      }
+    }
     if self.optimization == OptimizationLevel::Roundtrip {
       guards::bindings::RetainGuardBindings {
         lift: self,
@@ -597,7 +607,7 @@ impl<'a> Lift<'a> {
     }
     let after = exit + usize::from(captures.shared_close != Registers::EMPTY);
     captures.live_at_exit = self.live_at(after);
-    let targets = if self.graph_budget.is_some() {
+    let targets = if self.attempt.graph_budget.is_some() {
       self.exit_targets(exit)
     } else {
       vec![exit]
@@ -804,7 +814,7 @@ impl<'a> Lift<'a> {
     if skips_suffix {
       // An elseif with an always-true condition still ends with a jump
       // over the subsequent arms, which Lua keeps in the prototype.
-      let budget = self.graph_budget;
+      let saved = self.attempt.checkpoint();
       if let Some(tail) = self.else_region(next + 1, join, depth + 1, loop_exit) {
         return Some(vec![Stmt::If(
           Condition::synthetic(literal.unwrap_or(Expr::Bool(true))),
@@ -812,7 +822,7 @@ impl<'a> Lift<'a> {
           tail,
         )]);
       }
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     } else if let Some(literal) = literal {
       return Some(vec![Stmt::If(
         Condition::synthetic(literal),

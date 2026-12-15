@@ -379,8 +379,10 @@ impl BlockInstruction<'_> {
         receiver,
         key,
       } => register(destination + 1) && register(receiver) && operand(key),
+      // CLOSE names the start of a suffix. At a terminal label that
+      // suffix can be empty, even when the preceding slot is captured.
+      Operation::Close(base) => base <= usize::from(function.signature.stack),
       Operation::NewTable { target, .. }
-      | Operation::Close(target)
       | Operation::ToClose(target)
       | Operation::CheckGlobal(target, _)
       | Operation::Closure { target, .. } => register(target),

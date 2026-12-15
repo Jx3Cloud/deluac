@@ -208,7 +208,7 @@ impl Lift<'_> {
       .and_then(&plan)
       .or_else(|| self.staged_length_copy(pc, end, body, origins))
       .or_else(|| {
-        if self.assignment_windows == AssignmentWindowRecovery::Disabled {
+        if self.options.assignment_windows == AssignmentWindowRecovery::Disabled {
           return None;
         }
         let window = AnalyzeAssignmentOperandWindow.analyze((&*self, pc, next))?;
@@ -551,14 +551,17 @@ impl
     // LOADNIL writes absorbed into assignment operands no longer reserve
     // locals for sibling regions or later iterations.
     let origin = rewrite.group.origin;
-    lift.assignment_nils.extend(
-      (origin.instruction..rewrite.group.continuation).filter(|&pc| {
-        lift
-          .graph
-          .lift(pc)
-          .is_ok_and(|ins| matches!(ins.operation, Operation::Clear { .. }))
-      }),
-    );
+    lift
+      .attempt
+      .assignment_nils
+      .extend(
+        (origin.instruction..rewrite.group.continuation).filter(|&pc| {
+          lift
+            .graph
+            .lift(pc)
+            .is_ok_and(|ins| matches!(ins.operation, Operation::Clear { .. }))
+        }),
+      );
     body.truncate(origin.statement);
     if lift.optimization == OptimizationLevel::Roundtrip
       && matches!(rewrite.statement, Stmt::Set(..))
@@ -578,7 +581,7 @@ impl
     body.push(rewrite.statement);
     origins.complete_assignment(origin.statement);
     if origin.instruction == 0 {
-      lift.entry_assignment_base = Some(rewrite.base);
+      lift.attempt.entry_assignment_base = Some(rewrite.base);
     }
   }
 }

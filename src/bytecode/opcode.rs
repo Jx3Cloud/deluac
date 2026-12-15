@@ -298,8 +298,13 @@ pub(crate) enum WordOrigin {
   /// Lua 5.5 reserves a CLOSE after a goto or break, even when no
   /// upvalues are open. Structured jumps do not have this placeholder.
   ReservedClose,
+  /// Lua 5.2/5.3 encoded the close on the transfer. Normalization
+  /// either emitted a preceding CLOSE or shared one at its destination.
+  ClosingJump { shared: bool },
   /// A repeat back edge identified before normalizing its closing jumps.
   RepeatRestart,
+  /// The paired exit synthesized when separating the two repeat closes.
+  RepeatExit,
   /// TFORPREP installs the fourth iterator result as a closing value.
   PrepareIterator(u8),
   /// GETUPVAL used this register before GETTABLE. Redirecting a computed

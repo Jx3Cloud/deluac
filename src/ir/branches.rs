@@ -93,7 +93,7 @@ impl LiftedTest {
 
 impl Lift<'_> {
   fn iteration_jump(&self, pc: usize, loop_exit: Option<usize>) -> Option<Stmt> {
-    if self.iteration_labels.is_empty() && self.label_targets.is_none() {
+    if self.attempt.iteration_labels.is_empty() && self.attempt.label_targets.is_none() {
       return None;
     }
     let target = self.plain_jump_target(pc)?;
@@ -110,10 +110,15 @@ impl Lift<'_> {
     {
       return Some(Stmt::Goto {
         label: target,
-        live: self.live_at(target) & !self.hidden_slots,
+        live: self.live_at(target) & !self.attempt.hidden_slots,
+        site: self.jump_site(pc),
       });
     }
     let label = self.active_iteration_label(target)?;
+    let site = self.jump_site(pc);
+    if site.scope.is_some() {
+      return Some(label.transfer(site));
+    }
     // A nested loop's break and a goto in its body can share an exit.
     // In Lua 5.4 only the goto has a separate jump after the test.
     let guarded_goto = self.f.compiler.gotos == GotoMode::SeparateJump
@@ -145,7 +150,7 @@ impl Lift<'_> {
     // A transfer across nested loops needs no close when the
     // destination preserves all captured locals. A second consecutive
     // jump can still be an explicit transfer if the first exits the loop.
-    let unmarked = self.label_targets.is_some()
+    let unmarked = self.attempt.label_targets.is_some()
       && (pc == 0
         || self.f.code[pc - 1].op != Op::Jmp
         || loop_exit.is_some_and(|exit| self.plain_jump_target(pc - 1) == Some(exit)))
@@ -160,7 +165,7 @@ impl Lift<'_> {
       && self.plain_jump_target(pc + 1).is_none()
       && self.transfer_close(pc).is_none();
     if marked || closes || separate || unmarked || threaded || self.doubled_back_edge(pc, target) {
-      return Some(label.transfer());
+      return Some(label.transfer(site));
     }
     None
   }
@@ -219,7 +224,7 @@ impl Lift<'_> {
       }
       return Some(JumpStep::End);
     }
-    (self.graph_budget.is_some() && pc < target && target < bounds.end)
+    (self.attempt.graph_budget.is_some() && pc < target && target < bounds.end)
       .then_some(JumpStep::Forward(target))
   }
 
@@ -244,7 +249,7 @@ impl Lift<'_> {
     {
       return None;
     }
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     let lifted = (|| {
       let (right, _) = self.inline_guard_operand(pc + 1, test, bounds.depth)?;
       let arm = self.region(body, join, bounds.depth + 1, bounds.loop_exit)?;
@@ -255,7 +260,7 @@ impl Lift<'_> {
       ))
     })();
     if lifted.is_none() {
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     lifted
   }
@@ -288,7 +293,7 @@ impl Lift<'_> {
       return None;
     }
     heads.push(otherwise);
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     let depth = bounds.depth + 1;
     let loop_exit = bounds.loop_exit;
     let result = (|| {
@@ -309,7 +314,7 @@ impl Lift<'_> {
       Some((Stmt::ElseIf(arms, tail), join))
     })();
     if result.is_none() {
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     result
   }
@@ -334,7 +339,7 @@ impl Lift<'_> {
         && !self.cuts_loop(pc, after)
     })?;
     // Lua can thread a constant arm's skip through the enclosing join.
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     let frame_start = self
       .prepared_value_base(pc + 1, after)
       .or_else(|| {
@@ -372,7 +377,7 @@ impl Lift<'_> {
       (finish == pc && !taken.is_empty()).then_some((at, outer, taken))
     });
     if split.is_none() {
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     let owns_prefix = frame_start == Some(start) || split.is_some();
     let taken_start = split.as_ref().map_or(start, |(at, ..)| *at);
@@ -406,7 +411,7 @@ impl Lift<'_> {
       // A lone loop exit can belong to a preceding guard.
       !arm.is_empty() && !matches!(arm.as_slice(), [Stmt::Break] if !body.is_empty())
     }) else {
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
       return None;
     };
     if !owns_prefix && prefix_condition.is_none() {
@@ -467,7 +472,7 @@ impl Lift<'_> {
     {
       return None;
     }
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     let lifted = (|| {
       let test = if setup.is_empty() {
         test.expr.clone()
@@ -484,7 +489,7 @@ impl Lift<'_> {
       (!otherwise.is_empty()).then_some((test, otherwise, join))
     })();
     if lifted.is_none() {
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     lifted
   }
@@ -517,16 +522,16 @@ impl Lift<'_> {
       return Some(branch);
     }
     let is_test_set = matches!(instruction.operation, Operation::TestSet(_));
-    if self.graph_budget.is_some() && !is_test_set {
+    if self.attempt.graph_budget.is_some() && !is_test_set {
       if let Some((join, chain)) = self.elseif_chain(first, end, depth, loop_exit) {
         return Some(BranchStep::plain(join, chain));
       }
     }
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     if let Some((join, value)) = self.guarded_nil_value(first, end, depth) {
       return Some(BranchStep::value(join, value));
     }
-    self.graph_budget = budget;
+    self.attempt.restore(saved);
     let value_end = self
       .plain_jump_target(first + 1)
       .filter(|&target| {
@@ -581,7 +586,7 @@ impl Lift<'_> {
     // Two consecutive gotos can end an arm and its enclosing test.
     // A failed test is threaded to the second destination. End the arm
     // before the second transfer so both labels stay in the outer scope.
-    if let Some(at) = self.label_targets.as_ref().and_then(|labels| {
+    if let Some(at) = self.attempt.label_targets.as_ref().and_then(|labels| {
       labels.iter().copied().find(|&at| {
         at > last + 3
           && at < raw_jump
@@ -636,7 +641,7 @@ impl Lift<'_> {
       && self.f.compiler.closes == CloseMode::Jump
       && matches!((self.ins(last + 1), self.ins(end)), (Some((Op::Jmp, level, ..)), Some((Op::Close, base, ..))) if level == base + 1);
     if (jump > end || raw_jump < first && jump != end)
-      && self.label_targets.is_some()
+      && self.attempt.label_targets.is_some()
       && self.f.compiler.breaks == BreakMode::DirectBranch
     {
       if let Some(skip) = self.iteration_jump(last + 1, loop_exit) {
@@ -697,21 +702,21 @@ impl Lift<'_> {
         ));
       }
     }
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     if let Some(value) = self.rejoined_value(&test, bounds, body) {
       return Some(value);
     }
-    self.graph_budget = budget;
+    self.attempt.restore(saved);
     if let Some(value) = self.guarded_update(first, last, jump, depth, &test.predicate) {
       return Some(BranchStep::plain(jump, value));
     }
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     if let Some((join, value)) =
       self.guarded_boolean_tail(first, fall, raw_jump, end, depth, &test.predicate)
     {
       return Some(BranchStep::value(join, value));
     }
-    self.graph_budget = budget;
+    self.attempt.restore(saved);
     if let Some((join, value)) = self.boolean_value(first, fall, jump, end, &test.predicate) {
       return Some(BranchStep::value(join, value));
     }
@@ -736,7 +741,8 @@ impl Lift<'_> {
     {
       return None;
     }
-    let mut region = self.analyze_branch(test..=test, bounds, self.graph_budget.is_some())?;
+    let mut region =
+      self.analyze_branch(test..=test, bounds, self.attempt.graph_budget.is_some())?;
     if region.on_jump_copy.is_some() || !region.then_arm.contains(&body_start) {
       return None;
     }
@@ -747,7 +753,7 @@ impl Lift<'_> {
       binary("and", predicate, Expr::Bool(true)),
       Expr::Bool(false),
     );
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     let lifted = LiftBranchRegion.apply(BranchInput {
       condition: self.condition(test, condition),
       lift: self,
@@ -757,7 +763,7 @@ impl Lift<'_> {
       retain_copy_source: false,
     });
     if lifted.is_none() {
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     lifted.map(|(statement, join)| BranchStep::scoped(join, statement))
   }
@@ -804,7 +810,7 @@ impl Lift<'_> {
         binary("and", expr, Expr::Bool(false))
       }
     });
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     let lifted = LiftBranchRegion.apply(BranchInput {
       condition,
       lift: self,
@@ -819,7 +825,7 @@ impl Lift<'_> {
       retain_copy_source: false,
     });
     if lifted.is_none() {
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     lifted.map(|(statement, join)| BranchStep::scoped(join, statement))
   }
@@ -933,7 +939,7 @@ impl Lift<'_> {
         }
       }
     }
-    let budget = self.graph_budget;
+    let saved = self.attempt.checkpoint();
     if self
       .inline_guard_before_capture(
         test.first,
@@ -944,7 +950,7 @@ impl Lift<'_> {
       )
       .is_none()
     {
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     // A jump over an else can be threaded through the arm's final
     // break or goto. The reserved CLOSE belongs only to the latter.
@@ -958,14 +964,14 @@ impl Lift<'_> {
         .plain_jump_target(end - 1)
         .is_some_and(|target| self.plain_jump_target(test.jump - 1) == Some(target))
     {
-      let budget = self.graph_budget;
+      let saved = self.attempt.checkpoint();
       if let Some((yes, no)) = self.else_arms(fall, test.jump, end - 1, depth, loop_exit) {
         return Some(BranchStep::scoped(
           end - 1,
           Stmt::If(test.predicate, yes, no),
         ));
       }
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     // An explicit goto or break belongs inside the taken arm.
     // Preserve it even if both arms could share the following statements.
@@ -980,7 +986,7 @@ impl Lift<'_> {
           && self.iteration_jump(test.jump - 1, loop_exit).is_some())
       && !self.has_external_entry(fall, test.jump)
     {
-      let budget = self.graph_budget;
+      let saved = self.attempt.checkpoint();
       if let Some(arm) = LowerRegion
         .apply(RegionInput {
           lift: self,
@@ -996,12 +1002,12 @@ impl Lift<'_> {
           Stmt::If(test.predicate, arm.statements, Vec::new()),
         ));
       }
-      self.graph_budget = budget;
+      self.attempt.restore(saved);
     }
     // A marked goto in the arm already has its own exit. Duplicating
     // the following statements in both arms would bypass that label.
-    let allow_shared = self.graph_budget.is_some()
-      && (self.iteration_labels.is_empty()
+    let allow_shared = self.attempt.graph_budget.is_some()
+      && (self.attempt.iteration_labels.is_empty()
         || !(fall..test.jump).any(|pc| {
           self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
             && self.iteration_jump(pc, loop_exit).is_some()
@@ -1092,11 +1098,11 @@ impl Lift<'_> {
       }
       Some(exit) if exit == dest && Some(exit) != loop_exit => {
         // A jump to the next instruction can encode an explicit empty else.
-        let budget = self.graph_budget;
+        let saved = self.attempt.checkpoint();
         if let Some((yes, no)) = self.else_arms(fall, dest, exit, depth, loop_exit) {
           Stmt::If(test.predicate, yes, no)
         } else {
-          self.graph_budget = budget;
+          self.attempt.restore(saved);
           Stmt::If(
             test.predicate,
             self.region(fall, dest, depth, loop_exit)?,
@@ -1215,7 +1221,7 @@ impl Lift<'_> {
     }
 
     let condition = self.condition(pc, condition);
-    let allow_shared = self.graph_budget.is_some();
+    let allow_shared = self.attempt.graph_budget.is_some();
     if jump == raw_jump {
       if let Some(region) = self.analyze_branch(pc..=pc, bounds, allow_shared) {
         return LiftBranchRegion.apply(BranchInput {

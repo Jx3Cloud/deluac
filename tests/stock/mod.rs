@@ -21,6 +21,96 @@ fn execute(program: &Path, file: &Path) -> Result<Vec<u8>> {
   checked(Command::new(program).arg(file))
 }
 
+// Moving a capture or the label by one slot can change which values
+// the next iterator call can overwrite. The goto may carry its own
+// close, share a close with fallthrough, or bypass the binding's close.
+fn iteration_capture_cases() -> Vec<String> {
+  let mut cases = Vec::new();
+  for guard in ["if v < 3 then", "local check = v < 3\n  if check then"] {
+    for tail in ["", "local x = -1", "local x, y = -1, -2"] {
+      for transfer in ["if n then goto step end", "goto step"] {
+        cases.push(format!(
+          r#"local f = {{}}
+for i, v in ipairs({{1, 2, 3}}) do
+  {guard}
+    local n = v
+    f[i] = function() return n end
+    {transfer}
+  end
+  {tail}
+  ::step::
+end
+print(f[1](), f[2]())"#
+        ));
+      }
+    }
+  }
+  // A single transfer can close one captured slot and leave another
+  // open. Include a numeric loop, where the latch is a single word.
+  for tail in ["", "local x = -1", "local x, y = -1, -2"] {
+    cases.push(format!(
+      r#"local f = {{}}
+for i = 1, 3 do
+  if i < 3 then
+    local m, n = i, i + 10
+    f[i] = function() return m, n end
+    if n then f.last = i goto step end
+  end
+  {tail}
+  ::step::
+end
+print(f[1](), f[2]())"#
+    ));
+  }
+  // Both the loop variable and the arm's local escape through a
+  // closure. The iterator has its own close after the terminal label.
+  cases.push(
+    r#"local f = {}
+for i, v in ipairs({3, 5, 7}) do
+  if i < 3 then
+    local n = v
+    f[i] = function() return n, i end
+    goto step
+  end
+  ::step::
+end
+print(f[1](), f[2]())"#
+      .into(),
+  );
+  // The same closing jumps can end three real lexical scopes when a
+  // captured binding was already initialized outside the guarded arm.
+  cases.push(
+    r#"local f = {}
+for i, v in ipairs({3, 5, 7}) do
+  local k = v + 1
+  if i < 3 then
+    f.seen = true
+    local n = v - 1
+    f[i] = function() return i, n, k end
+  end
+end
+print(f[1](), f[2]())"#
+      .into(),
+  );
+  // Two closures capture different bindings allocated to the same slot.
+  cases.push(
+    r#"local f = {}
+for i, v in ipairs({1, 2, 3}) do
+  if v < 3 then
+    local n = v
+    f[i] = function() return n end
+    goto step
+  end
+  local q = i + 6
+  f.last = function() return q end
+  ::step::
+end
+print(f[1](), f[2](), f.last())"#
+      .into(),
+  );
+  cases
+}
+
 pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   let (version, _) = release
     .rsplit_once('.')
@@ -1214,8 +1304,10 @@ print(scan(function() n=n+1 return n-2, n end, function() return n < 5 end))"#;
 end
 print(collect({-1,3,1,4}))"#;
   let reuse = reuse::CASES.iter().map(|&program| (program, true));
+  let iteration_captures = iteration_capture_cases();
   let programs = cases
     .into_iter()
+    .chain(iteration_captures.iter().map(|code| (code.as_str(), true)))
     .chain(
       [
         while_label,

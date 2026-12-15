@@ -151,7 +151,7 @@ impl Plan<&mut Lift<'_>> for PlanLoopBreakGuard<'_> {
   fn plan(&self, lift: &mut Lift<'_>) -> Self::Output {
     let edges = AnalyzeBreakEdges.analyze((&*lift, self))?;
     let initial = lift.branch_predicate(self.first)?;
-    let budget = lift.graph_budget;
+    let saved = lift.attempt.checkpoint();
     let condition = lift.join_guard_terms(
       self.first,
       edges.break_jump,
@@ -177,7 +177,7 @@ impl Plan<&mut Lift<'_>> for PlanLoopBreakGuard<'_> {
           self.bounds.depth + 1,
           self.bounds.loop_exit,
         ) else {
-          lift.graph_budget = budget;
+          lift.attempt.restore(saved);
           return None;
         };
         (end, arm)
@@ -187,11 +187,13 @@ impl Plan<&mut Lift<'_>> for PlanLoopBreakGuard<'_> {
       let transfer = if self.bounds.loop_exit == Some(edges.exit) {
         Stmt::Break
       } else {
-        lift.active_iteration_label(edges.exit)?.transfer()
+        lift
+          .active_iteration_label(edges.exit)?
+          .transfer(lift.jump_site(edges.break_jump))
       };
       return Some((join, Stmt::If(condition, vec![transfer], otherwise)));
     }
-    lift.graph_budget = budget;
+    lift.attempt.restore(saved);
     None
   }
 }
