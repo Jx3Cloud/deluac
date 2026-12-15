@@ -7,22 +7,24 @@ use crate::registers::Registers;
 use crate::structure::AnalyzeValueRegion;
 use std::ops::Range;
 
-pub(super) struct AnalyzeBooleanCallArgument {
+pub(super) struct AnalyzeBooleanOperand {
   pub stop: usize,
 }
 
-impl Analyze<(&Lift<'_>, usize)> for AnalyzeBooleanCallArgument {
+impl Analyze<(&Lift<'_>, usize)> for AnalyzeBooleanOperand {
   type Facts = Option<usize>;
 
   fn analyze(&self, (lift, test): (&Lift<'_>, usize)) -> Self::Facts {
-    let call = test + 4;
-    if call + 1 >= self.stop {
+    // Both branches load a boolean in the same slot. Resume at the
+    // consumer so the enclosing guard still sees the comparison or call.
+    let consumer_pc = test + 4;
+    if consumer_pc >= self.stop {
       return None;
     }
     let jump = lift.graph.lift(test + 1).ok()?;
     let skipped = lift.graph.lift(test + 2).ok()?;
     let taken = lift.graph.lift(test + 3).ok()?;
-    let consumer = lift.graph.lift(call).ok()?;
+    let consumer = lift.graph.lift(consumer_pc).ok()?;
     let (
       Operation::Load {
         destination,
@@ -32,6 +34,11 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeBooleanCallArgument {
         destination: other,
         value: RegisterValue::Boolean(right),
       },
+    ) = (skipped.operation, taken.operation)
+    else {
+      return None;
+    };
+    let consumed = match consumer.operation {
       Operation::Call {
         arguments: Values {
           first,
@@ -39,22 +46,22 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeBooleanCallArgument {
         },
         results: Arity::Fixed(1),
         ..
-      },
-    ) = (skipped.operation, taken.operation, consumer.operation)
-    else {
-      return None;
+      } => consumer_pc + 1 < self.stop && (first..first + count).contains(&destination),
+      Operation::Test(Test::Compare { .. }) => {
+        lift.graph.at(consumer_pc)?.flow.reads.contains(destination)
+          && lift.dead_on_edges(consumer_pc, crate::registers::slot(destination))
+      }
+      _ => false,
     };
-    // Both test edges select a literal for the same call argument. The
-    // call still needs to be lifted with its setup in the enclosing term.
     (matches!(jump.operation, Operation::Jump)
       && jump.exit == Exit::Jump(taken.pc)
-      && skipped.exit == Exit::Jump(call)
+      && skipped.exit == Exit::Jump(consumer_pc)
       && taken.exit == Exit::Next
       && destination == other
       && left != right
-      && (first..first + count).contains(&destination)
-      && !lift.has_external_entry(test, call))
-    .then_some(call)
+      && consumed
+      && !lift.has_external_entry(test, consumer_pc))
+    .then_some(consumer_pc)
   }
 }
 

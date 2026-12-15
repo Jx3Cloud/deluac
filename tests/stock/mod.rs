@@ -1076,13 +1076,51 @@ print(score({{1,2,3},{skip=true},{2,-1,3}}))"#,
 end
 local t=collect({{kind="a"},{kind="d"},{name="y"}},function(item,f) f() end)
 print(t.Y)"#;
+  // An early jump to a while header can come from a trailing label.
+  let while_label = r#"local function scan(list, keep, limit)
+  local n, i = 0, 1
+  while i <= #list do
+    local x = list[i]
+    if x < 0 then
+      if x == -1 and keep then
+        if n >= limit then break end
+        n = n + 1
+        i = i + 1
+        goto again
+      end
+      break
+    end
+    n = n + x
+    i = i + 1
+    ::again::
+  end
+  return n
+end
+print(scan({-1, -2, 8}, true, 4))"#;
+  // A forward label at the until test stays in scope with the tested key.
+  let repeat_label = r#"local function lookup(next_item, accept)
+  repeat
+    local key, value = next_item()
+    if key == "retry" then
+      if accept(value) then goto again end
+      return -1
+    end
+    if key == "wait" then
+      accept(value)
+      goto again
+    end
+    do return value end
+    ::again::
+  until not key
+end
+print(lookup(function() return "ok", 3 end))"#;
   let reuse = reuse::CASES.iter().map(|&program| (program, true));
   let programs = cases
     .into_iter()
     .chain(reuse)
     .chain(extra.iter().copied())
     .map(|(code, exact)| (code, exact, false))
-    .chain([(checked_scope, true, true)]);
+    .chain([checked_scope, while_label, repeat_label].map(|code| (code, true, true)));
   for (code, exact, needs_solver) in programs {
     fs::write(&source, code)?;
     for stripped in [false, true] {

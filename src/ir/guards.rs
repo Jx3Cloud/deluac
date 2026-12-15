@@ -2004,8 +2004,8 @@ impl Lift<'_> {
     while pc < stop {
       let (op, dst, _, _, prototype) = self.ins(pc)?;
       if op.is_test() {
-        if let Some(call) = (operands::AnalyzeBooleanCallArgument { stop }).analyze((self, pc)) {
-          pc = call;
+        if let Some(consumer) = (operands::AnalyzeBooleanOperand { stop }).analyze((self, pc)) {
+          pc = consumer;
           continue;
         }
         if let Some(consumer) = (operands::AnalyzeChoiceOperand { stop }).analyze((self, pc)) {

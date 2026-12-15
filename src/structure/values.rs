@@ -73,19 +73,16 @@ struct BooleanTail {
   continuation: usize,
 }
 
-impl BooleanTail {
-  fn mark_literal_edges(&self, terms: &mut [ValueTerm]) -> Option<()> {
-    let join = self.continuation;
-    let mut used = false;
-    for term in terms {
-      // A comparison and several earlier tests can all target this pair.
-      if (join - 2..join).contains(&term.taken) {
-        term.literal_on_jump = Some(term.taken + 1 == join);
-      }
-      used |= term.true_operand.is_some() || term.literal_on_jump.is_some();
+fn mark_literal_edges(join: usize, terms: &mut [ValueTerm]) -> bool {
+  let mut used = false;
+  for term in terms {
+    // A comparison and several earlier tests can all target this pair.
+    if (join - 2..join).contains(&term.taken) {
+      term.literal_on_jump = Some(term.taken + 1 == join);
     }
-    used.then_some(())
+    used |= term.true_operand.is_some() || term.literal_on_jump.is_some();
   }
+  used
 }
 
 pub(crate) struct AnalyzeValueRegion<'graph, 'code> {
@@ -166,13 +163,19 @@ impl Analyze<Range<usize>> for AnalyzeValueRegion<'_, '_> {
       // as a TESTSET edge or a preceding jump to a literal.
       if let Some(result) = self.comparison_result(test_pc, join) {
         let selected = tail.as_ref().map(|tail| tail.result).or_else(|| {
-          terms
-            .iter()
-            .find(|term| term.taken == join)?
-            .test
-            .copied_slot()
+          // TEST can keep an operand that the term itself produced.
+          // A bare register test may instead guard a separate assignment.
+          let term = terms.iter().find(|term| term.taken == join)?;
+          if term.setup.is_empty() {
+            term.test.copied_slot()
+          } else {
+            term.test.result_on_jump()
+          }
         });
         if selected == Some(result) {
+          // Early comparisons can jump to the final literal pair even
+          // when another edge keeps its result and skips both loads.
+          mark_literal_edges(join, &mut terms);
           break true;
         }
       }
@@ -190,7 +193,7 @@ impl Analyze<Range<usize>> for AnalyzeValueRegion<'_, '_> {
       if join != tail.continuation {
         return None;
       }
-      tail.mark_literal_edges(&mut terms)?;
+      mark_literal_edges(join, &mut terms).then_some(())?;
       (tail.result, tail.fallback_end)
     } else {
       let term = terms.iter().find(|term| term.taken == join)?;
@@ -300,6 +303,8 @@ impl AnalyzeValueRegion<'_, '_> {
       let instruction = self.instructions.lift(pc).ok()?;
       if setup.advance(instruction, self.instructions.at(pc)?.flow) {
         pc = instruction.end;
+      } else if let Some(store) = self.conditional_record(pc, join, setup.fresh_constructors) {
+        pc = store;
       } else if let Some(operand_end) = self.nested_operand_end(pc, join) {
         // A nested operand can branch. A pending constructor may have
         // escaped on one of those paths.
@@ -310,6 +315,48 @@ impl AnalyzeValueRegion<'_, '_> {
       }
     }
     (pc == join).then_some(pc)
+  }
+
+  // A short-circuit operand in a record field belongs to the constructor
+  // until its branches rejoin at the store. None of the intermediate
+  // instructions may expose or replace a pending table.
+  fn conditional_record(&self, mut pc: usize, end: usize, fresh: Registers) -> Option<usize> {
+    let table = fresh.iter().last()?;
+    let start = pc;
+    let mut join = start;
+    while pc < end {
+      let instruction = self.instructions.lift(pc).ok()?;
+      if let Operation::Store(Store::Field {
+        table: receiver,
+        value: Operand::Register(value),
+        ..
+      }) = instruction.operation
+      {
+        return (join > start && pc == join && receiver == table && value > table).then_some(pc);
+      }
+      let flow = self.instructions.at(pc)?.flow;
+      if flow.reads & fresh != Registers::EMPTY
+        || flow
+          .successors
+          .into_iter()
+          .flatten()
+          .any(|(_, writes)| writes & fresh != Registers::EMPTY)
+      {
+        return None;
+      }
+      if let Some((_, taken, skipped)) = self.test_edges(pc) {
+        if taken <= skipped || taken >= end {
+          return None;
+        }
+        join = join.max(taken);
+        pc = skipped;
+      } else if instruction.value_destination()? > table {
+        pc = instruction.end;
+      } else {
+        return None;
+      }
+    }
+    None
   }
 
   // A choice can compute a call argument or an index inside the

@@ -196,10 +196,12 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
     );
     // An in-place choice jumps to the end of the arm. An explicit if
     // threads its jump through the next jump or closes locals itself.
-    let direct_arm_join = single_test_in_place
-      && !region.has_boolean_tail
+    let direct_arm_join = region.terms.last().is_some_and(|term| {
+      term.taken == join
+        && matches!(term.test, ValueTest::Register { source, on_jump_copy: None, .. } if source == dst)
+    }) && !region.has_boolean_tail
       && lift.optimization == OptimizationLevel::Roundtrip
-      && (join == end
+      && ((join == end || join + 1 == end)
         && lift
           .plain_jump_target(join)
           .is_some_and(|after| after > join + 1 || after <= first)

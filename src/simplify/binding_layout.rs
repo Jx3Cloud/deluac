@@ -567,7 +567,13 @@ fn keeps_slot_for_following_use(
           && matches!(from.as_slice(),[Nil | RetainedInitializer(_)]))
           && choice_tests_register(test, *r)
           && uses_only_lower_registers(next, *r + 1, cells);
+        // A returning guard can be the final read of a local. The next
+        // computed result still starts one slot above that local.
+        let before_result = returning_guard
+          && value.arithmetic_operands().is_some()
+          && matches!(stmt, Stmt::Set(to,from) if matches!((to.as_slice(),from.as_slice()),([Reg(slot)],[Field(_,_) | Binary(_,_,_,_)]) if *slot==*r+1));
         updates_outer_local
+          || before_result
           || before_declaration
           || before_later_return
           || matches!(value, Call(..) | Method(..))

@@ -33,6 +33,17 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
       prefix,
     } = *plan;
     let exit = bounds.loop_exit?;
+    // In 'if a then if b then break end ... goto label end break',
+    // a failed test of a is threaded to the final break. Combining a
+    // and b would lose the jump following the goto.
+    if bounds.end >= first + 4
+      && lift.f.code[bounds.end - 1].jump_kind == crate::bytecode::JumpKind::ReservedClose
+      && lift.plain_jump_target(bounds.end - 1) == Some(exit)
+      && lift.f.code[bounds.end - 2].jump_kind == crate::bytecode::JumpKind::ReservedClose
+      && lift.plain_jump_target(bounds.end - 2) != Some(exit)
+    {
+      return None;
+    }
     // In (a and b) or c the first jump can lead to c. Require a
     // short-circuit edge to the loop exit before the final break.
     let target = bounds.target(lift.target(first + 1)?);

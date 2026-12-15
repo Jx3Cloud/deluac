@@ -15,7 +15,7 @@ use crate::registers::{range, slot, Registers};
 use crate::simplify::{PropagateInitialNil, RecoverCloseScopes, ScopeTerminalCaptures};
 use crate::source::OptimizationLevel;
 use crate::structure::{AnalyzeLoopRegions, ControlFlowGraph, LoopRegion};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use Expr::Reg;
 
 mod reservations;
@@ -200,7 +200,7 @@ impl<'a> Node<'a> {
     if let Some(body) = &mut node.body {
       layout.simplify_body(&lift, body, cells, returned_local, entry_after_prefix);
       if f.language.closing_variables {
-        expose_labels(body);
+        expose_labels(body, None);
       }
     }
     if let Some(body) = &node.body {
@@ -336,25 +336,34 @@ impl<'a> Node<'a> {
 
 // Inferred local scopes can absorb a trailing label. A branch from
 // before those declarations must still be able to reach the label.
-fn expose_labels(body: &mut Vec<Stmt>) {
-  for stmt in body.iter_mut() {
+fn expose_labels(body: &mut Vec<Stmt>, repeat_test: Option<usize>) {
+  // A repeat's trailing bindings can include the until test. Leave its
+  // label inside those bindings so the condition reads the same locals.
+  let in_test = matches!(body.last(), Some(Stmt::Locals(slots, _, end))
+    if repeat_test.is_some_and(|base| super::bindings_reach_repeat_test(*slots, end, base)));
+  let len = body.len();
+  for (index, stmt) in body.iter_mut().enumerate() {
     match stmt {
-      Stmt::Locals(_, b, _)
-      | Stmt::For(_, _, b, _)
-      | Stmt::Each(_, _, _, b, _)
-      | Stmt::Repeat(b, ..) => expose_labels(b),
+      Stmt::Locals(_, b, _) if in_test && index + 1 == len => expose_labels(b, repeat_test),
+      Stmt::Locals(_, b, _) | Stmt::For(_, _, b, _) | Stmt::Each(_, _, _, b, _) => {
+        expose_labels(b, None)
+      }
+      Stmt::Repeat(b, _, _, base) => expose_labels(b, *base),
       Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => {
-        expose_labels(a);
-        expose_labels(b);
+        expose_labels(a, None);
+        expose_labels(b, None);
       }
       Stmt::ElseIf(arms, tail) => {
         for (_, b) in arms {
-          expose_labels(b);
+          expose_labels(b, None);
         }
-        expose_labels(tail);
+        expose_labels(tail, None);
       }
       _ => {}
     }
+  }
+  if in_test {
+    return;
   }
   if let Some(Stmt::Locals(_, inner, _)) = body.last_mut() {
     if matches!(inner.last(), Some(Stmt::Label(_))) {
@@ -451,7 +460,13 @@ fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<Fun
     lift.entry_assignment_base,
     lift.graph_budget,
   );
-  let labels = explicit_labels(lift);
+  let mut labels = explicit_labels(lift);
+  if prefer_labels {
+    // Forward transfers can have exactly the same encoding as a skip
+    // over an else arm. Only try them when the solver can recompile
+    // the alternative and compare the entire function.
+    labels.extend(forward_labels(lift));
+  }
   if let Some(body) = retry(lift, None, Some(labels.clone())) {
     return Some(body);
   }
@@ -465,6 +480,48 @@ fn recover_function_body(lift: &mut Lift<'_>, prefer_labels: bool) -> Option<Fun
     return structured;
   }
   retry(lift, shared, Some(labels))
+}
+
+// A shared destination and crossing edges (a < b < target(a) < target(b))
+// can force a structured lift to duplicate a tail. Look for a standalone
+// jump among the predecessors. A reserved CLOSE identifies an explicit
+// transfer even if the other incoming edges are nested.
+fn forward_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
+  #[derive(Default)]
+  struct Incoming {
+    count: usize,
+    standalone: bool,
+    crossing_or_marked: bool,
+  }
+  let mut incoming = BTreeMap::<usize, Incoming>::new();
+  for (pc, _) in lift.graph.iter() {
+    let Some(target) = lift.plain_jump_target(pc) else {
+      continue;
+    };
+    if target <= pc + 1 || target >= lift.f.code.len() {
+      continue;
+    }
+    let marked = lift.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose;
+    let crossing = incoming.range(pc + 1..target).next().is_some();
+    let edges = incoming.entry(target).or_default();
+    edges.count += 1;
+    edges.standalone |= pc > 0
+      && !lift.f.code[pc - 1].op.is_test()
+      && (marked
+        || lift.f.code[pc - 1].op != Op::Jmp
+        || lift.plain_jump_target(pc - 1) == Some(pc + 1));
+    edges.crossing_or_marked |= marked || crossing;
+  }
+  incoming.retain(|target, edges| {
+    edges.count > 1
+      && edges.standalone
+      && edges.crossing_or_marked
+      && !matches!(
+        lift.ins(*target),
+        Some((Op::ForLoop | Op::TForLoop | Op::TForCall | Op::Close, ..))
+      )
+  });
+  incoming.into_keys().collect()
 }
 
 fn explicit_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
@@ -484,6 +541,15 @@ fn explicit_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
     let Some(target) = lift.unconditional_back_edge(pc) else {
       continue;
     };
+    // An earlier jump to a while header can name the label at the
+    // foot of the body. Let the loop provide it, keeping its latch.
+    if lift
+      .loop_headers()
+      .get(&target)
+      .is_some_and(|&latch| pc < latch && lift.unconditional_back_edge(latch) == Some(target))
+    {
+      continue;
+    }
     if pc > 0 && matches!(lift.ins(pc - 1), Some((Op::Close, ..)))
       || lift.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
       || lift

@@ -96,7 +96,10 @@ impl Lift<'_> {
       return None;
     }
     let target = self.plain_jump_target(pc)?;
-    if target < pc && self.has_label(target) {
+    let marked = self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose;
+    if self.has_label(target)
+      && (target < pc || self.f.compiler.breaks == BreakMode::DirectBranch || marked)
+    {
       return Some(Stmt::Goto {
         label: target,
         live: self.live_at(target) & !self.hidden_slots,
@@ -110,7 +113,6 @@ impl Lift<'_> {
     if loop_exit.is_some_and(|exit| self.exit_targets(exit).contains(&target)) {
       return None;
     }
-    let marked = self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose;
     let closes = pc > 0
       && matches!(self.ins(pc - 1), Some((Op::Close, ..)))
       && !(pc >= 3 && self.f.code[pc - 3].op == Op::TForLoop);
@@ -553,6 +555,24 @@ impl Lift<'_> {
       None => (first, self.condition(first, self.predicate(first)?)),
     };
     let raw_jump = self.target(last + 1)?;
+    // Two consecutive gotos can end an arm and its enclosing test.
+    // A failed test is threaded to the second destination. End the arm
+    // before the second transfer so both labels stay in the outer scope.
+    if let Some(at) = self.label_targets.as_ref().and_then(|labels| {
+      labels.iter().copied().find(|&at| {
+        at > last + 3
+          && at < raw_jump
+          && at < end
+          && self.plain_jump_target(at - 1) == Some(raw_jump)
+          && self.plain_jump_target(at - 2) == Some(at)
+      })
+    }) {
+      let arm = self.region(last + 2, at - 1, depth + 1, loop_exit)?;
+      return Some(BranchStep::scoped(
+        at - 1,
+        Stmt::If(predicate, arm, Vec::new()),
+      ));
+    }
     let jump = local_target(raw_jump);
     let test = LiftedTest {
       first,
@@ -893,17 +913,14 @@ impl Lift<'_> {
     {
       self.graph_budget = budget;
     }
-    // A goto ending the taken arm is a statement in that arm, not
-    // the skip over an else. Keep its explicit transfer even when
-    // control-flow analysis would duplicate the following statements.
+    // An explicit goto or break belongs inside the taken arm.
+    // Preserve it even if both arms could share the following statements.
     if test.jump > fall + 1
       && test.raw_jump == test.jump
       && test.jump <= end
       && self.f.code[test.jump - 1].jump_kind == crate::bytecode::JumpKind::ReservedClose
-      && self
-        .iteration_jump(test.jump - 1, bounds.loop_exit)
-        .is_some()
-      && self.plain_jump_target(test.jump - 1) != loop_exit
+      && (self.iteration_jump(test.jump - 1, loop_exit).is_some()
+        || loop_exit.is_some_and(|exit| self.plain_jump_target(test.jump - 1) == Some(exit)))
       && !self.has_external_entry(fall, test.jump)
     {
       let budget = self.graph_budget;
@@ -995,25 +1012,29 @@ impl Lift<'_> {
         if has_free_break(&setup) {
           return None;
         }
-        let mut inner = self.region(fall, dest - 1, depth, Some(dest))?;
-        let scope = self.conditional_scope(&mut inner, head, dest - 1, dest);
-        let mut condition = test.predicate;
-        if scope.is_none() && self.optimization == OptimizationLevel::Roundtrip {
-          if let Some(next) = self.next_guard_test(fall, dest - 1).filter(|&at| {
-            self.plain_jump_target(at + 1) == Some(at + 3)
-              && self.plain_jump_target(at + 2) == Some(dest)
-          }) {
-            self.fold_while_entry_break(
-              &mut setup,
-              &mut condition,
-              &mut inner,
-              fall,
-              dest,
-              next + 3,
-            );
+        self.with_while_label(head, dest - 1, |lift| {
+          let mut inner = lift.region(fall, dest - 1, depth, Some(dest))?;
+          let scope = lift.conditional_scope(&mut inner, head, dest - 1, dest);
+          let mut condition = test.predicate;
+          if scope.is_none() && lift.optimization == OptimizationLevel::Roundtrip {
+            if let Some(next) = lift.next_guard_test(fall, dest - 1).filter(|&at| {
+              lift.plain_jump_target(at + 1) == Some(at + 3)
+                && lift.plain_jump_target(at + 2) == Some(dest)
+            }) {
+              lift.fold_while_entry_break(
+                &mut setup,
+                &mut condition,
+                &mut inner,
+                fall,
+                dest,
+                next + 3,
+              );
+            }
           }
-        }
-        super::loops::while_with_setup(setup, condition, inner, scope)
+          Some(super::loops::while_with_setup(
+            setup, condition, inner, scope,
+          ))
+        })?
       }
       Some(exit) if exit == dest && Some(exit) != loop_exit => {
         // A jump to the next instruction can encode an explicit empty else.

@@ -1340,4 +1340,46 @@ print(api().make())"#,
   return at
 end
 print(last(" abc"))"#,
+  // A record field and the outer choice each have a short-circuit join.
+  r#"local function pick(flag, send, text, mode)
+  if flag then
+    text = mode == "raw" and text or send(text, {kind = mode == "csv" and "text" or nil})
+  elseif mode == nil then
+    return "empty"
+  end
+  return text
+end
+print(pick(true, function(s, opts) return s .. opts.kind end, "ok", "csv"))"#,
+  // The right operand of the comparison is itself a materialized comparison.
+  r#"local function filtered(a, b, c, select)
+  if a or b and select(c) ~= (c == 1) then return 3 end
+  return 5
+end
+print(filtered(false, true, 0, function(n) return n > 0 end))"#,
+  // The in-place choice rejoins at a break.
+  r#"local function fill(t, value)
+  for i = 1, #t do
+    if t[i] then
+      value = value or t[i]
+      break
+    end
+  end
+  return value
+end
+print(fill({false, 7}))"#,
+  // A call can keep its own result while comparisons share a boolean tail.
+  r#"local function blend(x, y, f)
+  return x == y and f(x) and (function() return y > 0 end)()
+    or (x < y or y < 8 and x < 4) and (f(x) and x <= f(y) or f(y) and y <= f(x))
+end
+print(blend(1, 2, function(n) return n + 1 end))"#,
+  // The guard consumes a local whose slot stays reserved after the return.
+  r#"local function previous(t, back, default)
+  local size = #t - (back and 1 or 0)
+  if size <= 0 then return default end
+  local element = t[back and #t - 1 or #t]
+  if not element then return -1 end
+  return element
+end
+print(previous({3, 5}, true, 0))"#,
 ];

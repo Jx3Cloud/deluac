@@ -109,10 +109,17 @@ impl Analyze<(&Lift<'_>, usize, usize, usize, Option<usize>)> for AnalyzeRegionB
     let terminal_label_jump = end
       .checked_sub(1)
       .filter(|&pc| pc > start)
-      .filter(|&pc| lift.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose)
+      .filter(|&pc| {
+        lift.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+          || pc > 0
+            && !lift.f.code[pc - 1].op.is_test()
+            && lift
+              .plain_jump_target(pc)
+              .is_some_and(|t| lift.has_label(t))
+      })
       .and_then(|pc| lift.plain_jump_target(pc))
       .filter(|target| {
-        lift.iteration_labels.iter().any(|(at, _)| at == target)
+        (lift.has_label(*target) || lift.iteration_labels.iter().any(|(at, _)| at == target))
           && loop_exit.is_none_or(|exit| !lift.exit_targets(exit).contains(target))
       });
     let forwarded_exit = loop_exit

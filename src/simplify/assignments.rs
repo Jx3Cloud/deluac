@@ -366,7 +366,9 @@ fn staged_result_assignment(
   // A call that starts above every result still reserves those slots,
   // even if the individual stores consume their final reads.
   if count < 2
-    || targets.iter().all(|t| matches!(t, Field(..)))
+    // With only local receivers the result slots can be locals too.
+    // Upvalue table stores also carry the key ordering checked below.
+    || tables == Live::EMPTY && targets.iter().all(|t| matches!(t, Field(..)))
     || following_call_at(following, base + count)
   {
     return None;

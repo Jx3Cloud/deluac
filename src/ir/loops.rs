@@ -207,7 +207,7 @@ impl Lift<'_> {
       && self.unconditional_back_edge(pc + 1) == Some(head)
   }
 
-  fn with_while_label(
+  pub(super) fn with_while_label(
     &mut self,
     head: usize,
     latch: usize,
@@ -345,6 +345,7 @@ impl Lift<'_> {
       loop_exit: Some(exit),
     }
     .apply((self, &mut body));
+    self.label_repeat_test(&mut body, latch - 1);
     let scope = self.conditional_scope(&mut body, head, latch - 1, exit);
     let base = retained_repeat_test_base(&condition);
     Some(Stmt::Repeat(body, condition, scope, base))
@@ -813,6 +814,14 @@ impl Lift<'_> {
     statement
   }
 
+  // A goto immediately before 'until' targets the first operand of
+  // the test, which lies just outside the lowered body range.
+  fn label_repeat_test(&self, body: &mut Vec<Stmt>, pc: usize) {
+    if self.has_label(pc) {
+      body.push(Stmt::Label(pc));
+    }
+  }
+
   fn raise_repeat(&mut self, region: RepeatRegion, depth: usize) -> Option<Stmt> {
     let (start, first) = region.condition.first_operand();
     if matches!(
@@ -821,6 +830,7 @@ impl Lift<'_> {
     ) {
       let condition = self.condition(first, self.predicate(first)?);
       let mut body = self.complete_loop_range(region.entry, first, depth, region.continuation)?;
+      self.label_repeat_test(&mut body, first);
       let scope = self.conditional_scope(&mut body, region.entry, first, region.continuation);
       let base = retained_repeat_test_base(&condition);
       return Some(Stmt::Repeat(body, condition, scope, base));
@@ -862,6 +872,7 @@ impl Lift<'_> {
     let mut body = self.complete_loop_range(region.entry, operand, depth, region.continuation)?;
     match region.exit {
       RepeatExit::Direct => {
+        self.label_repeat_test(&mut body, operand);
         let scope = self.conditional_scope(&mut body, region.entry, operand, region.continuation);
         Some(Stmt::Repeat(body, condition, scope, base))
       }
@@ -1137,6 +1148,7 @@ impl Lift<'_> {
           })?;
           let mut repeated = body.split_off(index);
           repeated.extend(suffix);
+          self.label_repeat_test(&mut repeated, start);
           let scope = scope(self, &mut repeated);
           Some(Stmt::Repeat(repeated, condition, scope, base))
         });
