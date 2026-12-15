@@ -1,11 +1,11 @@
 use anyhow::{ensure, Context, Result};
-use deluac_core::{Chunk, LuaVersion};
+use deluac_core::{Chunk, Layout, LuaVersion};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
 #[ignore = "requires the stock Lua compilers for the enabled dialects"]
-fn large_constant_pools_and_closure_bindings_preserve_global_names() -> Result<()> {
+fn stock_chunks_preserve_bytecode_and_global_names() -> Result<()> {
   use LuaVersion::*;
   let mut source = String::from("local private = {}\n");
   for i in 0..300 {
@@ -51,6 +51,17 @@ fn large_constant_pools_and_closure_bindings_preserve_global_names() -> Result<(
       ensure!(output.status.success(), "{command} failed");
       let chunk = Chunk::decode(&output.stdout)?;
       assert_eq!(chunk.version(), version);
+      assert_eq!(chunk.encode(chunk.layout)?, output.stdout, "{command}");
+      let other = Layout {
+        little_endian: !chunk.layout.little_endian,
+        ..chunk.layout
+      };
+      let converted = Chunk::convert_layout(&output.stdout, other)?;
+      assert_eq!(
+        Chunk::convert_layout(&converted, chunk.layout)?,
+        output.stdout,
+        "{command}"
+      );
       let globals = chunk.globals()?;
       assert_eq!(
         globals.reads,

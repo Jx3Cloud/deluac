@@ -2,6 +2,7 @@ use anyhow::Result;
 use deluac_core::{
   Argument, Chunk, Constant, Function, GlobalAccessKind, Layout, LuaVersion, UpvalueBinding, LUA,
 };
+use std::borrow::Cow;
 use LuaVersion::*;
 
 fn chunk(version: LuaVersion, code: Vec<u32>) -> Chunk {
@@ -63,6 +64,75 @@ fn detection_is_independent_of_decoder_features() {
   }
   assert!(LuaVersion::detect(b"return 1").is_err());
   assert!(LuaVersion::detect(b"\x1bLua\x56\0").is_err());
+}
+
+#[test]
+fn layout_conversion_borrows_native_bytes_and_round_trips_foreign_bytes() -> Result<()> {
+  for &version in LuaVersion::ENABLED {
+    let mut original = chunk(version, vec![0; 260]);
+    original.main.lines = (1..=260).collect();
+    original.main.source = b"@sample\0".to_vec();
+    original
+      .main
+      .constants
+      .push(Constant::Number(0x7ff8_0000_0000_1234));
+    let layout = original.layout;
+    let bytes = original.encode(layout)?;
+    let same = Chunk::convert_layout(&bytes, layout)?;
+    assert!(matches!(same, Cow::Borrowed(_)));
+    assert_eq!(same.as_ptr(), bytes.as_ptr());
+    let other = Layout {
+      little_endian: !layout.little_endian,
+      instruction: 8,
+      ..layout
+    };
+    let converted = Chunk::convert_layout(&bytes, other)?;
+    assert!(matches!(converted, Cow::Owned(_)));
+    assert_eq!(Layout::parse(&converted)?, other);
+    assert_eq!(Chunk::convert_layout(&converted, layout)?, bytes);
+    assert!(Chunk::convert_layout(
+      &bytes,
+      Layout {
+        number: 4,
+        ..layout
+      }
+    )
+    .is_err());
+    assert!(Chunk::convert_layout(&bytes[..6], layout).is_err());
+  }
+  Ok(())
+}
+
+#[test]
+fn upvalue_repair_is_explicit_recursive_and_specific_to_lua51() -> Result<()> {
+  for &version in LuaVersion::ENABLED {
+    let mut original = chunk(version, vec![0]);
+    let mut child = chunk(version, vec![0]).main;
+    if version == Lua51 {
+      original.main.signature[0] = 3;
+      original.main.upvalues = vec![b"\xffkept\0".to_vec(), vec![]];
+      child.signature[0] = 2;
+      child.upvalues = vec![vec![0]];
+    }
+    original.main.children.push(child);
+    let bytes = original.encode(original.layout)?;
+    let mut decoded = Chunk::decode(&bytes)?;
+    assert_eq!(decoded.encode(decoded.layout)?, bytes);
+    if version == Lua51 {
+      assert_eq!(decoded.repair_lua51_upvalue_names(), 3);
+      assert_eq!(
+        decoded.main.upvalues,
+        [b"\xffkept\0".to_vec(), vec![0], vec![0]]
+      );
+      assert_eq!(decoded.main.children[0].upvalues, [vec![0], vec![0]]);
+      assert!(decoded.main.same_prototype_code(&original.main));
+    } else {
+      assert_eq!(decoded.repair_lua51_upvalue_names(), 0);
+      assert_eq!(decoded.encode(decoded.layout)?, bytes);
+    }
+    assert_eq!(decoded.repair_lua51_upvalue_names(), 0);
+  }
+  Ok(())
 }
 
 #[test]

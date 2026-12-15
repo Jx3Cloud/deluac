@@ -4,6 +4,13 @@ Decode, inspect and re-encode Lua 5.1 through 5.5 bytecode in pure Rust.
 The `lua51`, `lua52`, `lua53`, `lua54` and `lua55` Cargo features are additive and enabled by default.
 Version detection works with any selection of features.
 
+Build just this library for WebAssembly without a Lua VM, C compiler or CLI dependencies.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --locked -p deluac-core --target wasm32-unknown-unknown
+```
+
 ```rust
 use deluac_core::{Chunk, Layout, LuaVersion};
 
@@ -29,5 +36,12 @@ distinct byte-string names, including non-UTF-8 names. Computed keys are counted
 The analysis follows captured environments and straight-line register copies, assumes the
 standard meaning of `_G`, and includes unreachable instructions. It never executes Lua.
 
-`Chunk::encode` changes the serialized layout within the original bytecode version.
-Use `Layout::parse` to obtain the target layout from a reference chunk.
+`Chunk::decode` and `chunk.encode(chunk.layout)` preserve the original bytecode,
+including stripped debug tables. Use `Layout::parse` to obtain a target layout
+from a reference chunk. `Chunk::convert_layout(bytes, target)` borrows the input
+when the header matches. It only decodes the body and allocates a new buffer
+when conversion is necessary. Use `Chunk::decode` for a full structural check.
+
+Call `chunk.repair_lua51_upvalue_names()` explicitly to give unnamed upvalue slots
+empty Lua strings throughout a Lua 5.1 prototype tree. It returns the number of
+slots filled and leaves existing names and later dialects unchanged.

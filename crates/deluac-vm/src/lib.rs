@@ -1,11 +1,13 @@
 #![cfg(feature = "lua51")]
 #![doc = include_str!("../README.md")]
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use deluac_core::{Chunk, Layout, LuaVersion, LUA};
 pub use mlua;
 pub use mlua::Lua;
 use mlua::{ChunkMode, Function};
+use std::borrow::Cow;
+use std::sync::OnceLock;
 
 /// Label used in the source verification report.
 pub const BUNDLED_COMPILER: &str = "Lua 5.1.5 (bundled)";
@@ -30,31 +32,90 @@ impl Compiler {
   }
 }
 
+/// Controls how [prepare_with_options] handles Lua 5.1 bytecode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrepareOptions {
+  /// Expose unnamed upvalues to Lua 5.1's debug API, including those in
+  /// nested functions. Existing names are preserved. Off by default.
+  pub repair_upvalue_names: bool,
+}
+
 fn vm_layout(lua: &Lua) -> Result<Layout> {
-  if let Some(layout) = lua.app_data_ref::<Layout>() {
+  // All states use the same vendored Lua build. Probe its actual bytecode
+  // header once, without reserving the caller's mlua application data.
+  static NATIVE: OnceLock<Layout> = OnceLock::new();
+  if let Some(layout) = NATIVE.get() {
     return Ok(*layout);
   }
   let layout = Layout::parse(&lua.load("return").into_function()?.dump(false))?;
-  lua.set_app_data(layout);
-  Ok(layout)
+  Ok(*NATIVE.get_or_init(|| layout))
 }
 
-/// Convert a Lua 5.1 chunk to the byte order and scalar widths of this VM.
-pub fn adapt_bytecode(lua: &Lua, bytes: &[u8]) -> Result<Vec<u8>> {
-  anyhow::ensure!(
+fn native_bytecode<'a>(
+  lua: &Lua,
+  bytes: &'a [u8],
+  options: PrepareOptions,
+) -> Result<Cow<'a, [u8]>> {
+  ensure!(
     LuaVersion::detect(bytes)? == LuaVersion::Lua51,
     "the bundled VM requires Lua 5.1 bytecode"
   );
-  Chunk::decode(bytes)?.encode(vm_layout(lua)?)
+  let target = vm_layout(lua)?;
+  if !options.repair_upvalue_names {
+    return Chunk::convert_layout(bytes, target);
+  }
+  let mut chunk = Chunk::decode(bytes)?;
+  if chunk.repair_lua51_upvalue_names() == 0 && chunk.layout == target {
+    return Ok(Cow::Borrowed(bytes));
+  }
+  Ok(Cow::Owned(chunk.encode(target)?))
+}
+
+/// Convert trusted Lua 5.1 bytecode to this VM's layout, preserving debug data.
+pub fn adapt_bytecode(lua: &Lua, bytes: &[u8]) -> Result<Vec<u8>> {
+  Ok(native_bytecode(lua, bytes, PrepareOptions::default())?.into_owned())
+}
+
+/// Compile source or adapt trusted bytecode for repeated loading with [load_bytecode].
+/// The owned bytes outlive this Lua state. No Lua code is executed.
+pub fn prepare(lua: &Lua, name: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+  prepare_with_options(lua, name, bytes, PrepareOptions::default())
+}
+
+/// Like [prepare], with optional repair of stripped upvalue names.
+/// A compatible layout with repair disabled requires only a header check.
+pub fn prepare_with_options(
+  lua: &Lua,
+  name: &str,
+  bytes: &[u8],
+  options: PrepareOptions,
+) -> Result<Vec<u8>> {
+  if bytes.starts_with(LUA) {
+    Ok(native_bytecode(lua, bytes, options)?.into_owned())
+  } else {
+    Ok(load_source(lua, name, bytes)?.dump(false))
+  }
 }
 
 /// Adapt and load trusted bytecode without executing it.
 pub fn load_bytecode<'a>(lua: &'a Lua, name: &str, bytes: &[u8]) -> Result<Function<'a>> {
+  let native = native_bytecode(lua, bytes, PrepareOptions::default())?;
   Ok(
     lua
-      .load(adapt_bytecode(lua, bytes)?)
+      .load(native.as_ref())
       .set_name(format!("@{name}"))
       .set_mode(ChunkMode::Binary)
+      .into_function()?,
+  )
+}
+
+fn load_source<'a>(lua: &'a Lua, name: &str, bytes: &[u8]) -> Result<Function<'a>> {
+  let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+  Ok(
+    lua
+      .load(text)
+      .set_name(format!("@{name}"))
+      .set_mode(ChunkMode::Text)
       .into_function()?,
   )
 }
@@ -64,13 +125,6 @@ pub fn load<'a>(lua: &'a Lua, name: &str, bytes: &[u8]) -> Result<Function<'a>> 
   if bytes.starts_with(LUA) {
     load_bytecode(lua, name, bytes)
   } else {
-    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    Ok(
-      lua
-        .load(text)
-        .set_name(format!("@{name}"))
-        .set_mode(ChunkMode::Text)
-        .into_function()?,
-    )
+    load_source(lua, name, bytes)
   }
 }

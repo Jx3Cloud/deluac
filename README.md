@@ -30,6 +30,10 @@ Each reconstructed chunk starts with a Lua comment that records the original bin
 
 Core and the decompiler build in pure Rust for every dialect. The decompiler's Lua 5.1 execution tests use the VM as a development dependency. Run `cargo test --workspace --locked` for all four packages or `cargo test -p deluac-core --locked` for core alone.
 
+For WebAssembly, run `cargo build --locked -p deluac-core --target wasm32-unknown-unknown` after installing the target with rustup. [Core](crates/deluac-core) can inspect and convert bytecode without a VM. A matching layout lets `Chunk::convert_layout` borrow the input directly.
+
+For repeated Lua 5.1 loads, [`deluac_vm::prepare`](crates/deluac-vm/README.md#prepare-once-load-repeatedly) compiles source or adapts bytecode into an owned buffer for `load_bytecode`. Stripped chunks retain their original debug data by default. Use `prepare_with_options` to [repair missing upvalue names](crates/deluac-vm/README.md#stripped-lua-51-upvalues).
+
 ### Migrating Rust code
 
 - Import `Chunk`, `Function`, `Layout`, `LuaVersion` and other bytecode types from `deluac_core`. The `func` and `listing` modules live there too.

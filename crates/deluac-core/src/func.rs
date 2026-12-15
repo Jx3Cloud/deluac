@@ -1,4 +1,5 @@
 use anyhow::{bail, ensure, Context, Result};
+use std::borrow::Cow;
 
 pub mod boolean;
 mod compact;
@@ -39,6 +40,8 @@ pub struct Function {
   /// PCs stored as absolute entries in a compressed line table.
   pub line_anchors: Vec<usize>,
   pub locals: Vec<(Vec<u8>, u64, u64)>,
+  /// Debug names, including their terminating zero. A missing name is an
+  /// empty vector, distinct from a serialized empty string (`[0]`).
   pub upvalues: Vec<Vec<u8>>,
   /// Executable bindings survive debug stripping. Lua 5.1 places them in
   /// the enclosing CLOSURE instruction instead.
@@ -317,8 +320,49 @@ impl Chunk {
     self.main.version()
   }
 
+  /// Fill missing Lua 5.1 upvalue names throughout the prototype tree.
+  ///
+  /// Lua 5.1 bounds its debug upvalue API by the name table. Use empty Lua
+  /// strings for unnamed slots so they remain accessible after stripping.
+  /// Returns the number of slots filled. Other versions are left untouched.
+  pub fn repair_lua51_upvalue_names(&mut self) -> usize {
+    fn repair(f: &mut Function) -> usize {
+      if f.version() != LuaVersion::Lua51 {
+        return 0;
+      }
+      let count = usize::from(f.signature[0]);
+      if f.upvalues.len() < count {
+        f.upvalues.resize_with(count, Vec::new);
+      }
+      let mut filled = 0;
+      for name in f.upvalues.iter_mut().take(count) {
+        if name.is_empty() {
+          name.push(0);
+          filled += 1;
+        }
+      }
+      filled + f.children.iter_mut().map(repair).sum::<usize>()
+    }
+    repair(&mut self.main)
+  }
+
+  /// Convert trusted bytecode to another layout within its original dialect.
+  ///
+  /// A matching header returns the borrowed input without interpreting the
+  /// body. Use [Self::decode] when you need to validate the whole chunk.
+  pub fn convert_layout(input: &[u8], target: Layout) -> Result<Cow<'_, [u8]>> {
+    let reader = Reader::from_header(input)?;
+    if reader.layout == target {
+      return Ok(Cow::Borrowed(input));
+    }
+    Ok(Cow::Owned(Self::decode_body(reader)?.encode(target)?))
+  }
+
   pub fn decode(input: &[u8]) -> Result<Self> {
-    let mut reader = Reader::from_header(input)?;
+    Self::decode_body(Reader::from_header(input)?)
+  }
+
+  fn decode_body(mut reader: Reader<'_>) -> Result<Self> {
     let main_upvalues = reader
       .version
       .format()
@@ -327,7 +371,7 @@ impl Chunk {
       .transpose()?;
     let main = reader
       .function(0)
-      .with_context(|| format!("decoding Lua at byte {}", input.len() - reader.data.len()))?;
+      .with_context(|| format!("decoding Lua at byte {}", reader.length - reader.data.len()))?;
     ensure!(
       reader.data.is_empty(),
       "{} trailing bytes in Lua chunk",

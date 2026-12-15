@@ -53,6 +53,12 @@ jobs:
         env:
           CC: /no-c-compiler
           CARGO_TARGET_DIR: target/pure-rust
+      - name: Build core for WebAssembly
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked -p deluac-core --lib --target wasm32-unknown-unknown
+        env:
+          CC: /no-c-compiler
       - name: Test independent CLI, decompiler and core feature selection
         run: cargo test --locked -p deluac-cli --no-default-features --features lua52,lua54,deluac-core/lua51,deluac-decompiler/lua55 --test features
       - run: bun test ./tests/corpus/run.test.ts ./tools/check-package.test.ts
