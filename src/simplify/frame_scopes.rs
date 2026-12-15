@@ -347,7 +347,14 @@ impl PlanFrameScopes {
       // A loaded receiver below the closure can reuse the slot of a
       // call whose result was last consumed by a preceding guard.
       let call = matches!(values.as_slice(), [Expr::Call(..) | Expr::Method(..)]);
-      if !(closure_binding || table && initializes_table || (table || call) && stores_closure) {
+      // The guard needs the table's slot for its first operand.
+      // A capture beyond that reuse belongs to a later binding.
+      let reuses_table = table && matches!(body[end], Stmt::While(..) | Stmt::If(..));
+      if !(closure_binding
+        || reuses_table
+        || table && initializes_table
+        || (table || call) && stores_closure)
+      {
         return None;
       }
     }

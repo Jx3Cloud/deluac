@@ -7,7 +7,7 @@
   {
     "prototypes": ["main"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": ["api.lua","big.lua","utf8.lua"]
+    "samples": ["api.lua","utf8.lua"]
   },
   {
     "prototypes": ["main","main.14","main.15","main.16"],
@@ -21,11 +21,6 @@
     ],
     "counts": {"signature":18,"instructions":6,"constants":1,"child_count":5},
     "samples": ["closure.lua"]
-  },
-  {
-    "prototypes": ["main","main.2"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": ["constructs.lua"]
   },
   {
     "prototypes": ["main","main.27"],

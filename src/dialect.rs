@@ -67,8 +67,8 @@ pub(crate) struct CompilerProfile {
   pub breaks: BreakMode,
   pub gotos: GotoMode,
   pub rk: RkPolicy,
-  /// Ordered comparisons can use a constant-pool operand directly.
-  pub ordered_rk: bool,
+  /// Both operands of arithmetic and comparisons can use RK constants.
+  pub dual_rk: bool,
   pub may_jump_on_true_literal: bool,
   pub merges_signed_zero: bool,
   pub loops: LoopLayout,
@@ -133,7 +133,7 @@ impl CompilerProfile {
       breaks: BreakMode::DirectBranch,
       gotos: GotoMode::DirectBranch,
       rk: RkPolicy::ReuseNumbers,
-      ordered_rk: true,
+      dual_rk: true,
       may_jump_on_true_literal: false,
       merges_signed_zero: false,
       loops: LoopLayout {
@@ -154,7 +154,7 @@ impl CompilerProfile {
         breaks: BreakMode::SeparateJump,
         gotos: GotoMode::Unsupported,
         rk: RkPolicy::CheckCapacity,
-        ordered_rk: true,
+        dual_rk: true,
         // The older 5.1 compiler can jump over the rest of a disjunction.
         may_jump_on_true_literal: true,
         merges_signed_zero: true,
@@ -184,7 +184,7 @@ impl CompilerProfile {
         } else {
           GotoMode::SeparateJump
         },
-        ordered_rk: false,
+        dual_rk: false,
         tables: if matches!(version, LuaVersion::Lua54) {
           TableLayout::Offsets
         } else {

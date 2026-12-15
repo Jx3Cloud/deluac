@@ -562,6 +562,15 @@ impl<'selection> Render<'selection> {
         }
       }
       Binary(op, l, r, _) => {
+        // For literal equality Lua 5.4+ puts the source's right
+        // operand in a register and the left one in EQK or EQI.
+        let literal = |v: &Expr| matches!(v, K(_) | Bool(_) | Nil);
+        let (l, r) =
+          if matches!(*op, "==" | "~=") && !n.f.compiler.dual_rk && literal(l) && literal(r) {
+            (r, l)
+          } else {
+            (l, r)
+          };
         let prec = precedence(e);
         let ((left_level, group_left), (right_level, group_right)) = binary_operands(op, prec);
         let left = operand(l, sub(l)?, left_level, group_left);

@@ -199,7 +199,8 @@ impl Lift<'_> {
     }
     if self.optimization == OptimizationLevel::Roundtrip {
       if let Some((statement, continuation)) = self
-        .lift_true_disjunction(pc, bounds)
+        .literal_jump_value(pc, bounds.end)
+        .or_else(|| self.lift_true_disjunction(pc, bounds))
         .or_else(|| self.lift_skipped_literal_elseif(pc, bounds))
         .or_else(|| self.lift_threaded_arm(pc, bounds, body, offsets))
       {
@@ -282,7 +283,7 @@ impl Lift<'_> {
     bounds: &RegionBounds,
   ) -> Option<(Stmt, usize)> {
     let otherwise = self.plain_jump_target(pc)?;
-    if otherwise <= pc + 3 || otherwise >= bounds.end {
+    if otherwise <= pc + 2 || otherwise >= bounds.end {
       return None;
     }
     let join = self.plain_jump_target(otherwise - 1)?;
@@ -300,7 +301,8 @@ impl Lift<'_> {
       self.plain_jump_target(head) == Some(otherwise)
         && self.plain_jump_target(head - 1) == Some(join)
     }));
-    if heads.len() < 2 {
+    // Lua 5.1.2 can emit a plain jump for a single false guard.
+    if heads.len() < 2 && !self.f.compiler.may_jump_on_true_literal {
       return None;
     }
     heads.push(otherwise);
@@ -308,7 +310,7 @@ impl Lift<'_> {
     let depth = bounds.depth + 1;
     let loop_exit = bounds.loop_exit;
     let result = (|| {
-      let arms = heads
+      let mut arms = heads
         .windows(2)
         .map(|pair| {
           let statements = LowerRetainedRange.apply(RegionInput {
@@ -322,6 +324,10 @@ impl Lift<'_> {
         })
         .collect::<Option<Vec<_>>>()?;
       let tail = self.else_region(otherwise, join, depth, loop_exit)?;
+      if arms.len() == 1 {
+        let (test, yes) = arms.pop()?;
+        return Some((Stmt::If(test, yes, tail), join));
+      }
       Some((Stmt::ElseIf(arms, tail), join))
     })();
     if result.is_none() {

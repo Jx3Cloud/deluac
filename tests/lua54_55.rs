@@ -338,6 +338,17 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // Exercise both kinds of early exit, successful and exceptional cleanup,
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
+  // EQK, EQI and arithmetic can load one literal into a register.
+  // Keep genuine updates separate from operations the compiler leaves intact.
+  (
+    r#"if 300000.0 == 1 then print("no") end
+if "first" ~= "second" then print("yes") end
+print(9 // 40.0, 3.0 ^ -2048, 1.0 - 1.0, 1.0 == 1)
+local n = 0
+n = n + 1
+print(n)"#,
+    true,
+  ),
   // A to-be-closed local can be above the block's first slot. Its
   // close follows the label close, and must run on both paths.
   (

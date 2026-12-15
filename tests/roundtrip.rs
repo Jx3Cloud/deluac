@@ -52,6 +52,70 @@ fn check_executable_roundtrip(sample: &str) -> Result<()> {
 }
 
 #[test]
+fn grouped_nil_arguments_preserve_short_circuit_evaluation() -> Result<()> {
+  check_without_search(
+    r#"seen = 0
+local function valid(i, a, b, last)
+  seen = seen + i
+  return last
+end
+if valid(1) or valid(2, nil, nil, true) then seen = seen * 4 end
+ok = not (valid(3, nil, nil, true) and nil)"#,
+    r#"return tostring(ok) .. ":" .. seen"#,
+  )
+}
+
+#[test]
+fn a_capture_after_a_table_update_uses_the_original_slot() -> Result<()> {
+  check_without_search(
+    r#"local saved
+do
+  local words = {"one"}
+  for j = 2, 4 do words[j] = j end
+  words = table.concat(words, "/")
+  saved = function() return words end
+end
+result = saved()"#,
+    "return result",
+  )
+}
+
+#[test]
+fn literal_jumps_keep_the_selected_value_and_its_boolean_tail() -> Result<()> {
+  // The bundled compiler folds literal terms that Lua 5.1.2 kept as jumps.
+  let lua = Lua::new();
+  let mut chunk = Chunk::decode(
+    &lua
+      .load("function pick() return true end")
+      .into_function()?
+      .dump(true),
+  )?;
+  let jump = |distance: u32| 22 | ((131_071 + distance) << 14);
+  for (first, second, expected) in [(4, 2, "true"), (1, 2, "nil"), (1, 3, "nil")] {
+    chunk.main.children[0].code = vec![
+      jump(first),
+      jump(second),
+      abc(3, 0, 0, 0),
+      jump(2),
+      abc(2, 0, 0, 1),
+      abc(2, 0, 1, 0),
+      abc(30, 0, 2, 0),
+      abc(30, 0, 1, 0),
+    ];
+    let mut recovered = Vec::new();
+    reconstruct(&chunk, &mut recovered)?;
+    let text = String::from_utf8(recovered)?;
+    assert!(text.contains(" and ") && text.contains(" or "), "{text}");
+    assert_eq!(
+      run(text.as_bytes(), "return tostring(pick())")?,
+      expected,
+      "{text}"
+    );
+  }
+  Ok(())
+}
+
+#[test]
 fn captured_compatibility_table_uses_the_native_vararg_binding() -> Result<()> {
   check_without_search(
     r#"function save(label,...)

@@ -1609,11 +1609,15 @@ impl Lift<'_> {
           // literal was interned before a key used to evaluate the other
           // operand, it must be written on the left to keep that order.
           Comparison::Equal
-            if !self.f.compiler.ordered_rk
+            if !self.f.compiler.dual_rk
               && matches!(right, Operand::Constant(k)
               if self.first_constant_references().get(k) == Some(&pc)
                 && self.first_constant_references().get(k + 1).is_some_and(|&at| at < pc)
-                && !matches!(self.f.constants[k],Constant::Number(_) | Constant::Integer(_))) =>
+                && !matches!(self.f.constants[k],Constant::Number(_) | Constant::Integer(_))
+                // Two literal operands are ordered when rendering,
+                // after the preceding load has been substituted.
+                && !(pc > 0 && matches!((left,self.ins(pc-1)),
+                  (Operand::Register(r),Some((Op::LoadK|Op::LoadBool|Op::LoadNil,dst,..))) if r==dst))) =>
           {
             ("==", right, left)
           }
@@ -2132,20 +2136,30 @@ impl Lift<'_> {
       let Stmt::Set(lhs, rhs) = stmt else {
         return None;
       };
-      let ([Expr::Reg(r)], [value]) = (&lhs[..], &rhs[..]) else {
+      let [value] = rhs.as_slice() else {
         return None;
       };
-      // Native locals used directly by GETTABLE or an RK operation are
-      // read after the other operand has been evaluated. A slot subject
-      // to CLOSE may still need a table cell when scopes are recovered.
-      if !crate::simplify::substitute_with_cells(
-        &mut consumer,
-        *r,
-        value,
-        captured,
-        self.attempt.possible_cells,
-      ) {
+      // LOADNIL can fill several consecutive arguments of a call.
+      // Each slot must be consumed and dead on all outgoing edges.
+      if lhs.len() != 1 && (!matches!(value, Expr::Nil) || lhs.is_empty()) {
         return None;
+      }
+      for target in lhs.iter().rev() {
+        let Expr::Reg(r) = target else {
+          return None;
+        };
+        // A slot subject to CLOSE may still need a table cell when
+        // scopes are recovered.
+        if !crate::simplify::substitute_with_cells(
+          &mut consumer,
+          *r,
+          value,
+          captured,
+          self.attempt.possible_cells,
+        ) {
+          return None;
+        }
+        written |= slot(*r);
       }
       // SELF saved the receiver for both lookup and the first argument.
       // Merge that pair before substituting the receiver's producer.
@@ -2160,7 +2174,6 @@ impl Lift<'_> {
           self.optimization,
         );
       }
-      written |= slot(*r);
     }
     let Stmt::Return { mut values, .. } = consumer else {
       unreachable!()

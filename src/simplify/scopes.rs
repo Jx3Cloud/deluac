@@ -760,7 +760,7 @@ pub(super) fn preserves_declaration_frame(
       // locals through the following copies without redeclaring them.
       if to.len() > 1
         && to.iter().all(|target| matches!(target, RetainedLocal(_)))
-        && matches!(values.as_slice(), [Spread(value)] if matches!(value.as_ref(), Call(..) | Method(..)))
+        && matches!(values.as_slice(), [Spread(value) | SingleResult(value)] if matches!(value.as_ref(), Call(..) | Method(..)))
       {
         return values.iter().all(above);
       }
@@ -1669,9 +1669,33 @@ fn analyze_close_scope(
     {
       return None;
     }
-    initializers
+    let latest = initializers
       .iter()
-      .rposition(|stmt| stmt.local_initializer() == Some(slots))
+      .rposition(|stmt| stmt.local_initializer() == Some(slots))?;
+    // The last write before a capture may replace a table after the
+    // table has been used. A MOVE down from a higher result slot, for
+    // example, updates that binding without opening a new local.
+    let preserves = |stmt: &Stmt| {
+      preserves_declaration_frame(stmt, slots, slots_end, false, settings.try_capture_scopes)
+    };
+    if settings.optimization == OptimizationLevel::Roundtrip
+      && slots.count() == 1
+      && (preserves(&prefix[latest]) || direct_branch_local_update(&prefix[latest], slots))
+    {
+      if let Some(first) = initializers[..latest]
+        .iter()
+        .rposition(|stmt| !preserves(stmt))
+      {
+        if prefix[first].table_destination() == Some(slots_end - 1)
+          && initializers[first + 1..latest]
+            .iter()
+            .any(|stmt| stmt.free_registers() & slots != Live::EMPTY)
+        {
+          return Some((first, vec![slots]));
+        }
+      }
+    }
+    Some(latest)
       .filter(|&start| {
         // The field lookup and receiver copy come from one SELF.
         // Let declaration recovery fold the complete method call before
@@ -1682,14 +1706,7 @@ fn analyze_close_scope(
           .is_none_or(|slot| slots != bit(slot))
       })
       .filter(|&start| {
-        settings.optimization != OptimizationLevel::Roundtrip
-          || !preserves_declaration_frame(
-            &prefix[start],
-            slots,
-            slots_end,
-            false,
-            settings.try_capture_scopes,
-          )
+        settings.optimization != OptimizationLevel::Roundtrip || !preserves(&prefix[start])
       })
       .filter(|&start| {
         !branch_end

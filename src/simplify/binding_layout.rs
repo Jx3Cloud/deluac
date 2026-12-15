@@ -365,12 +365,22 @@ fn keeps_expression_setup(
     && match next {
       Stmt::Set(to, from) => matches!((to.as_slice(), from.as_slice()),
         ([Field(..)], [Reg(source)]) if source == r),
+      // EQK/EQI need a register even for two literals. Reuse of that
+      // register by the arm proves that the load was temporary.
+      Stmt::If(test, yes, no)
+        if !settings.dual_rk
+          && matches!(first_test(test),
+         Binary("==" | "~=", left, right, _) if matches!((&**left, &**right), (Reg(slot), K(_)) | (K(_), Reg(slot)) if slot==r))
+          && first_arm_frame(yes, no) == Some(*r) =>
+      {
+        false
+      }
       Stmt::If(test, ..) => matches!(first_test(test),
         // Since Lua 5.4 LT/LE accept only registers or small signed
         // immediates. Loading an arbitrary pool constant is necessary
         // even for a comparison written as a single expression.
         Binary(op @ ("==" | "~=" | "<" | "<=" | ">" | ">="), left, right, _)
-          if (settings.ordered_rk || matches!(*op,"=="|"~=")) && [left, right].iter().any(|value| matches!(value.as_ref(), Reg(slot) if slot == r))),
+          if (settings.dual_rk || matches!(*op,"=="|"~=")) && [left, right].iter().any(|value| matches!(value.as_ref(), Reg(slot) if slot == r))),
       _ => false,
     };
   // NEWTABLE must follow the key's call. Inlining the key would

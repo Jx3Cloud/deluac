@@ -667,7 +667,19 @@ impl Lift<'_> {
 
   fn retained_while_latch(&self, head: usize, end: usize) -> Option<usize> {
     let latch = self.loop_latch(head, end)?;
-    (self.threaded_latch(head, latch) && !self.has_external_entry(head, latch + 1)).then_some(latch)
+    // A literal false disjunct can leave a separate exit immediately
+    // after the last test. Even after RETURN, the backward jump still
+    // identifies the body as a loop.
+    let retained = self.optimization == OptimizationLevel::Roundtrip
+      && self.f.compiler.may_jump_on_true_literal
+      && self.ends_in_return(latch)
+      && (head + 2..latch).any(|exit| {
+        self.plain_jump_target(exit) == Some(latch + 1)
+          && self.plain_jump_target(exit - 1) == Some(exit + 1)
+          && self.f.code[exit - 2].op.is_test()
+      });
+    ((retained || self.threaded_latch(head, latch)) && !self.has_external_entry(head, latch + 1))
+      .then_some(latch)
   }
 
   pub(super) fn iterator_continuation(&self, entry: usize) -> Option<usize> {

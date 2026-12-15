@@ -775,6 +775,40 @@ impl Lift<'_> {
     Some(())
   }
 
+  // With one register operand required, a literal load followed by a
+  // self-read need not be a declaration. Lua leaves floating zero and
+  // NaN results in the instruction stream to preserve their signs.
+  fn keeps_constant_operation(&self, op: Arithmetic, left: usize, right: usize) -> bool {
+    let (Some(l), Some(r)) = (self.f.constants.get(left), self.f.constants.get(right)) else {
+      return false;
+    };
+    if matches!((l, r), (Constant::Integer(_), Constant::Integer(_)))
+      && !matches!(op, Arithmetic::Power | Arithmetic::Divide)
+    {
+      return false;
+    }
+    let value = |c: &Constant| match c {
+      Constant::Integer(n) => Some(*n as f64),
+      Constant::Number(n) if self.f.number == 4 => Some(f32::from_bits(*n as u32) as f64),
+      Constant::Number(n) => Some(f64::from_bits(*n)),
+      _ => None,
+    };
+    let (Some(a), Some(b)) = (value(l), value(r)) else {
+      return true;
+    };
+    let result = match op {
+      Arithmetic::Add => a + b,
+      Arithmetic::Subtract => a - b,
+      Arithmetic::Multiply => a * b,
+      Arithmetic::Power => a.powf(b),
+      Arithmetic::Divide => a / b,
+      Arithmetic::FloorDivide => (a / b).floor(),
+      Arithmetic::Modulo => a % b,
+      _ => return false,
+    };
+    result == 0.0 || result.is_nan() || self.f.number == 4 && (result as f32) == 0.0
+  }
+
   fn arithmetic_operand(
     &self,
     pc: usize,
@@ -805,7 +839,9 @@ impl Lift<'_> {
       && ((b == a && c >= 256) || (c == a && b >= 256))
       && matches!(self.ins(pc - 1), Some((Op::LoadK, dst, _, _, constant))
         if dst == a && (constant < 256 || constant >= self.f.constant_pool().len())
-          && self.f.constants.get(constant).is_some_and(Constant::is_number))
+          && self.f.constants.get(constant).is_some_and(Constant::is_number)
+          && (self.f.compiler.dual_rk || !self.keeps_constant_operation(operator,
+             left.constant().unwrap_or(constant), right.constant().unwrap_or(constant))))
       && !self.enters_span_after_start(pc - 1, pc);
     // A preceding arm writes this slot and joins another path at
     // the test. Preserve the update before the arithmetic reads it.

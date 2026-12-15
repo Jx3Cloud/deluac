@@ -343,6 +343,58 @@ impl Lift<'_> {
     Some((join, Stmt::assign(vec![Expr::Reg(dst)], vec![value])))
   }
 
+  // Older 5.1 compilers emit plain jumps for literal terms of
+  // short-circuit expressions. A jump to the final pair determines
+  // both the constant term and the operator. A jump to the value
+  // instead joins the first two terms before evaluating the last.
+  pub(super) fn literal_jump_value(&self, pc: usize, end: usize) -> Option<(Stmt, usize)> {
+    if !self.f.compiler.may_jump_on_true_literal {
+      return None;
+    }
+    let first = self.plain_jump_target(pc)?;
+    let second = self.plain_jump_target(pc + 1);
+    let fall = pc + 1 + usize::from(second.is_some());
+    let join = fall + 4;
+    if join > end
+      || self.plain_jump_target(fall + 1) != Some(join)
+      || self.has_external_entry(pc, join)
+    {
+      return None;
+    }
+    let dst = self.graph.lift(fall + 2).ok()?.boolean_load(false, true)?;
+    if self.graph.lift(fall + 3).ok()?.boolean_load(true, false)? != dst
+      || dst >= self.f.signature.stack as usize
+    {
+      return None;
+    }
+    let value = match self.ins(fall)? {
+      (Op::LoadBool, r, b @ 0..=1, 0, _) if r == dst => Expr::Bool(b == 1),
+      (Op::LoadK, r, _, _, k) if r == dst && k < self.f.constants.len() => Expr::K(k),
+      (Op::LoadNil, r, last, ..) if r == dst && last == dst => Expr::Nil,
+      _ => return None,
+    };
+    let condition = |target| match target {
+      t if t == join - 1 => Some(true),
+      t if t == join - 2 => Some(false),
+      _ => None,
+    };
+    let combine = |truth, a, b| binary(if truth { "or" } else { "and" }, a, b);
+    let value = if let Some(next) = second {
+      let rhs = condition(next)?;
+      if first == fall {
+        combine(rhs, combine(!rhs, Expr::Bool(!rhs), Expr::Bool(rhs)), value)
+      } else if condition(first)? != rhs {
+        combine(!rhs, Expr::Bool(!rhs), combine(rhs, Expr::Bool(rhs), value))
+      } else {
+        return None;
+      }
+    } else {
+      let lhs = condition(first)?;
+      combine(lhs, Expr::Bool(lhs), value)
+    };
+    Some((Stmt::assign(vec![Expr::Reg(dst)], vec![value]), join))
+  }
+
   pub(super) fn boolean_value(
     &self,
     first: usize,
@@ -361,7 +413,7 @@ impl Lift<'_> {
     }
     let (reg, on_fall, join, direct_fall) = self.bool_arm(fall, end)?;
     let (other, on_jump, exit, direct_jump) = self.bool_arm(jump, end)?;
-    if reg != other || join != exit || on_fall == on_jump {
+    if reg != other || join != exit {
       return None;
     }
     // A separate result slot can sit above locals used by a single test.
@@ -373,8 +425,7 @@ impl Lift<'_> {
     if self.optimization == OptimizationLevel::Roundtrip && direct_fall && direct_jump {
       // Explicit arms also use two direct writes. An "or false" expression
       // leaves a second false load that skips the true load at the join.
-      if on_fall
-        || jump != fall + 3
+      if jump != fall + 3
         || join != fall + 4
         || self.ins(fall + 1)?.0 != Op::Jmp
         || self.target(fall + 1)? != join
@@ -382,12 +433,24 @@ impl Lift<'_> {
       {
         return None;
       }
+      if !on_jump || self.has_external_entry(first, join) {
+        return None;
+      }
+      // Negating a conjunction with a falsy last operand leaves a
+      // true load on both paths. Keep evaluation of the guard itself.
+      if on_fall {
+        let value = negate(binary("and", cond, Expr::Nil));
+        return Some((join, Stmt::assign(vec![Expr::Reg(reg)], vec![value])));
+      }
       let choice = invert_guard(cond);
       if !truthy_result_is_true(&choice) {
         return None;
       }
       let value = binary("or", choice, Expr::Bool(false));
       return Some((join, Stmt::assign(vec![Expr::Reg(reg)], vec![value])));
+    }
+    if on_fall == on_jump {
+      return None;
     }
     let value = if on_fall { cond } else { negate(cond) };
     Some((

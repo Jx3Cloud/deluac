@@ -2,6 +2,6 @@
   {
     "prototypes": ["main"],
     "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": ["api.lua","attrib.lua","constructs.lua","db.lua","locals.lua"]
+    "samples": ["api.lua","attrib.lua","db.lua","locals.lua"]
   }
 ]

@@ -223,6 +223,26 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   let recovered = dir.path().join("recovered.lua");
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
+    (
+      r#"local function valid(i, a, b, last)
+  print(i, a, b)
+  return last
+end
+if valid(1) or valid(2, nil, nil, true) then print("accepted") end
+print(not (valid(3, nil, nil, true) and nil))"#,
+      true,
+    ),
+    (
+      r#"local saved
+do
+  local words = {"one"}
+  for j = 2, 4 do words[j] = j end
+  words = table.concat(words, "/")
+  saved = function() return words end
+end
+print(saved())"#,
+      true,
+    ),
     // Keep the unused slots above an operand and release a saved
     // table key before the next parallel assignment.
     (

@@ -128,6 +128,8 @@ impl std::ops::Deref for NormalizedCode<'_> {
 }
 
 pub(crate) struct NormalizedPrototype<'a> {
+  /// Width in bytes of lua_Number, including synthetic float constants.
+  pub number: u8,
   pub compiler: CompilerProfile,
   pub language: SourceDialect,
   pub environment: Option<usize>,
@@ -224,6 +226,7 @@ impl<'a> NormalizedPrototype<'a> {
       })
       .collect::<Result<_>>()?;
     Ok(Self {
+      number,
       compiler,
       language,
       environment,
