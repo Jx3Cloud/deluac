@@ -101,6 +101,12 @@ cargo run --release -- --roundtrip --roundtrip-details \
 
 The export preserves each original chunk's serialized layout and copies accompanying files byte for byte. If the compiler uses a different Lua number model or a chunk cannot fit its original layout, the export reports the error and removes the partial tree.
 
+## What's fixed in 0.4.1
+
+Closures in Lua 5.2 through 5.5 loops could read the wrong value when a `goto` skipped the end of a local's scope or shared an exit with a `break`. The decompiler now preserves which locals each path closes and which values stay visible after a label.
+
+`--solve` can still use partial matches to guide its search. It now returns a changed function only when that function, its nested functions and its enclosing functions all match the original bytecode. This prevents a matching closure from reading the wrong local in a rewritten parent.
+
 ## What's new in 0.4.0
 
 Version 0.4.0 adds Lua 5.4 and 5.5 chunk decoding and encoding, instruction listings, source reconstruction and round-trip verification. The decompiler can recover `<close>` locals in both versions, plus global declarations and vararg tables in Lua 5.5. It also tracks local lifetimes, short-circuit expressions and loop exits more accurately across all supported versions.
