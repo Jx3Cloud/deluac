@@ -1,6 +1,26 @@
 //! The same operand lifetimes occur on every supported Lua dialect.
 
 pub const CASES: &[&str] = &[
+  // The table reserves the second slot of an earlier call's results.
+  r#"do
+  local a,b = pcall(tonumber, "3")
+  print(a, b)
+  local x,y = pcall(tonumber, "7")
+  print(x, y)
+end
+local s = "abc"
+local bytes = {string.byte(s, 1, -1)}
+for i=1,#s do print(i,bytes[i]) end
+print(s, bytes[1])"#,
+  // The block gives the break its own jump after the test.
+  r#"local function run(n)
+  local i = 0
+  while true do
+    i = i + 1
+    if i == n then do break end end
+  end
+end
+run(3)"#,
   // The lower right operand predates the calculation on the left.
   r#"local x, y = 3, 5
 y = (x + 8) + y

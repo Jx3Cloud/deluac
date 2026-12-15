@@ -37,7 +37,7 @@ pub(super) fn candidates(
   let ExplicitLabels {
     targets: mut labels,
     missed_transfer,
-    skipped,
+    requires_labels,
   } = explicit_labels(lift, structured);
   // A reserved forward jump can skip a whole block, including its
   // lexical CLOSE. Following just the reachable path loses that block.
@@ -62,8 +62,8 @@ pub(super) fn candidates(
     labels.extend(forward_labels(lift));
     return vec![labels];
   }
-  // A plain structured lift can silently discard the skipped block.
-  if skipped {
+  // A structured lift can discard a skipped block or turn a goto into a latch.
+  if requires_labels {
     return vec![labels];
   }
   let Some(body) = structured else {
@@ -338,11 +338,11 @@ pub(super) fn standalone_transfers(lift: &Lift<'_>, simple: &LabelPlan) -> (Labe
 struct ExplicitLabels {
   targets: BTreeSet<usize>,
   missed_transfer: bool,
-  skipped: bool,
+  requires_labels: bool,
 }
 
 fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
-  let mut skipped = false;
+  let mut requires_labels = false;
   let mut marked = BTreeSet::new();
   let mut labels = lift
     .loop_regions
@@ -384,7 +384,7 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
         if lift.f.compiler.gotos == GotoMode::DirectBranch {
           labels.insert(exit);
         }
-        skipped = true;
+        requires_labels = true;
       }
     }
     // A test skipping only CLOSE and JMP can select an early exit
@@ -418,6 +418,24 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
     {
       continue;
     }
+    // A backward goto with its own closing word is a separate arm.
+    // Replacing it with a latch would keep the arm's locals alive at
+    // the loop header. A real loop can also close captures on restart.
+    let reserved = lift.f.code[pc].origin == WordOrigin::ReservedClose;
+    let closes_locals = lift.f.compiler.gotos == GotoMode::SeparateJump
+      && lift
+        .transfer_close(pc)
+        .is_some_and(|base| lift.captured_at(pc - 1) & !Registers::below(base) == Registers::EMPTY);
+    let start = pc - usize::from(closes_locals);
+    if (reserved || closes_locals)
+      && start >= 2
+      && lift.f.code[start - 2].op.is_test()
+      && lift.plain_jump_target(start - 1) == Some(pc + 1)
+    {
+      labels.insert(target);
+      requires_labels = true;
+      continue;
+    }
     // A structured loop can close locals when it restarts. An unrelated
     // goto elsewhere in the function must not turn that latch into a
     // label and move its captures outside the iteration.
@@ -434,7 +452,6 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
     {
       continue;
     }
-    let reserved = lift.f.code[pc].origin == WordOrigin::ReservedClose;
     if reserved || lift.transfer_close(pc).is_some() {
       marked.insert(target);
     }
@@ -466,7 +483,7 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
   ExplicitLabels {
     targets: labels,
     missed_transfer: !marked.is_empty(),
-    skipped,
+    requires_labels,
   }
 }
 

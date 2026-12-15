@@ -141,7 +141,12 @@ fn adjacent_rebinding(stmt: &Stmt, next: &Stmt, available: Registers) -> Option<
     {
       Some(*dst)
     }
-    Expr::Nil if next.table_destination() == Some(*dst + 1) => Some(*dst),
+    // NEWTABLE fixes the next free slot. A preceding literal can
+    // start the new frame just below it, even after several calls
+    // have filled adjacent groups of locals.
+    Expr::Nil | Expr::K(_) | Expr::Bool(_) if next.table_destination() == Some(*dst + 1) => {
+      Some(*dst)
+    }
     Expr::Closure { base, .. }
       if base == dst
         && matches!(next, Stmt::Set(_, values) if matches!(values.as_slice(), [Expr::Nil]))

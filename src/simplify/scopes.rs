@@ -2241,6 +2241,14 @@ pub(super) fn scope_reused_loop_slots(body: &mut Vec<Stmt>, occupied: Live) {
       declarations.push((index, locals));
       next = limit;
       if next == old_base {
+        // A lower allocation has already released these slots before
+        // the loop. The earlier declarations belong to a different scope.
+        if body[declarations[0].0..end]
+          .iter()
+          .any(|stmt| operand_frame_base(stmt).is_some_and(|at| at < base))
+        {
+          break;
+        }
         scopes.push((end, declarations));
         last_end = end;
         break;
@@ -2255,6 +2263,41 @@ pub(super) fn scope_reused_loop_slots(body: &mut Vec<Stmt>, occupied: Live) {
       span.push(Stmt::locals(slots, scope));
     }
     body.splice(start..start, span);
+  }
+}
+
+#[test]
+fn a_lower_call_frame_separates_the_declarations_of_successive_loops() {
+  let numeric_loop = |base| {
+    Stmt::For(
+      base + 3,
+      vec![K(0), K(1), K(0)],
+      vec![],
+      Box::new(IterationCaptures {
+        base,
+        label: None,
+        shared_close: Live::EMPTY,
+        lexical: Live::EMPTY,
+        carried: Live::EMPTY,
+        reusable: Live::EMPTY,
+        live_at_exit: Live::EMPTY,
+      }),
+    )
+  };
+  for base in [0, 2] {
+    let mut body = vec![
+      Stmt::assign(vec![Reg(0)], vec![K(0)]),
+      Stmt::assign(vec![Reg(1)], vec![K(1)]),
+      numeric_loop(2),
+      Stmt::Call {
+        base,
+        expression: Call(Box::new(Global(2)), vec![], base),
+      },
+      numeric_loop(1),
+    ];
+    scope_reused_loop_slots(&mut body, Live::EMPTY);
+    // A call above both locals preserves the frame of the first loop.
+    assert_eq!(matches!(body[1], Stmt::Locals(..)), base == 2);
   }
 }
 

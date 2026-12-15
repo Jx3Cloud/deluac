@@ -1,7 +1,1 @@
-[
-  {
-    "prototypes": ["main","main.10","main.11"],
-    "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
-    "samples": ["math.lua"]
-  }
-]
+[]

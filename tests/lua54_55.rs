@@ -338,6 +338,62 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // Exercise both kinds of early exit, successful and exceptional cleanup,
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
+  // The first failed call jumps through the goto after the second call.
+  (
+    r#"local n = 0
+local function ready(x)
+  print(n, x)
+  return n > x
+end
+::again::
+n = n + 1
+if not (ready(1) and ready(2)) then goto again end
+print(n)"#,
+    true,
+  ),
+  // Two transfers share a label. Only the second leaves a local behind.
+  (
+    r#"local function acc(n)
+  local sum = 0
+  ::again::
+  for i=1,n do sum=sum+i end
+  if sum < 10 then goto again end
+  local extra = n + 3
+  if not (extra < sum and sum > n+8) then goto again end
+end
+acc(2)"#,
+    true,
+  ),
+  // An explicit jump out of an infinite loop precedes its unused back edge.
+  (
+    r#"local function visit(limit)
+  local n = 0
+  while true do
+    n = n + 1
+    if n > 1 then
+      print(n)
+      if n == limit then goto done end
+    end
+  end
+  ::done::
+end
+visit(4)"#,
+    true,
+  ),
+  // The inner break can be threaded through the outer loop's back edge.
+  (
+    r#"local n = 0
+while true do
+  n = n + 1
+  if n > 2 then break end
+  for k = 1,4 do
+    if k > n then break end
+    print(n,k)
+  end
+end
+print(n)"#,
+    true,
+  ),
   // The final close surrounds two shorter frames. Each starts with
   // a closure in the same slot later captured by finish.
   (

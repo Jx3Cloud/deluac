@@ -1,15 +1,5 @@
 [
   {
-    "prototypes": ["main"],
-    "counts": {"signature":0,"instructions":1,"constants":0,"child_count":0},
-    "samples": ["api.lua","utf8.lua"]
-  },
-  {
-    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.6.0","main.7","main.8","main.9","main.10","main.11"],
-    "counts": {"signature":13,"instructions":14,"constants":12,"child_count":11},
-    "samples": ["math.lua"]
-  },
-  {
     "prototypes": ["main","main.5"],
     "counts": {"signature":2,"instructions":2,"constants":0,"child_count":0},
     "samples": ["nextvar.lua"]

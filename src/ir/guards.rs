@@ -14,6 +14,7 @@ use super::{binary, negate, Condition, Constant, Expr, Lift, OptimizationLevel, 
 use crate::bytecode::{
   Arity, Comparison, Exit, Op, Operand, Operation, RegisterValue, Store, Test,
 };
+use crate::dialect::GotoMode;
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
 use crate::structure::short_circuit::{GuardReducer, ShortCircuit, MAX_GUARD_TERMS};
@@ -1787,6 +1788,36 @@ impl Lift<'_> {
     };
     let condition = self.branch_predicate(first)?;
     let next = self.target(first + 1)?;
+    // An earlier disjunct can jump through the final goto to a
+    // backward label. The last test jumps over the goto itself.
+    if next <= first
+      && self.has_label(next)
+      && matches!(
+        self.f.compiler.gotos,
+        GotoMode::SeparateJump | GotoMode::ReservedClose
+      )
+    {
+      let mut start = first + 2;
+      for _ in 1..MAX_GUARD_TERMS {
+        let Some(test) = self.next_guard_test(start, end) else {
+          break;
+        };
+        let jump = test + 2;
+        if jump >= end {
+          break;
+        }
+        if self.plain_jump_target(test + 1) == Some(jump + 1)
+          && self.plain_jump_target(jump) == Some(next)
+        {
+          if let Some(guard) =
+            self.guard_before_jump(first, jump + 1, jump, next, depth, &condition)
+          {
+            return Some(guard);
+          }
+        }
+        start = jump;
+      }
+    }
     if next > first + 4 && next < end {
       let jump = next - 1;
       if let Some(exit) = self

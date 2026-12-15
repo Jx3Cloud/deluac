@@ -707,9 +707,20 @@ impl Lift<'_> {
       && matches!(self.ins(fall), Some((Op::Jmp, ..)))
       && self.target(fall) == loop_exit
     {
+      // A bare break would become the test's own jump on these
+      // compilers. A lexical block keeps the two transfers distinct.
+      let arm = if self.f.compiler.breaks == BreakMode::DirectBranch {
+        Stmt::Locals(
+          Registers::EMPTY,
+          vec![Stmt::Break],
+          super::LocalScopeEnd::Explicit,
+        )
+      } else {
+        Stmt::Break
+      };
       return Some(BranchStep::plain(
         fall + 1,
-        Stmt::If(test.predicate, vec![Stmt::Break], Vec::new()),
+        Stmt::If(test.predicate, vec![arm], Vec::new()),
       ));
     }
     // A Lua 5.2 or 5.3 break can share the loop's final close. Its nonzero

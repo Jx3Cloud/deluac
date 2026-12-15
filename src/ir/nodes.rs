@@ -88,6 +88,8 @@ pub(crate) struct ConditionalScope {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LocalScopeEnd {
+  // This boundary must survive even at the end of a conditional arm.
+  Explicit,
   Inferred,
   Shared,
   BeforeReuse,

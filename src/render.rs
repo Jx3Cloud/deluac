@@ -1268,6 +1268,9 @@ impl<'selection> Render<'selection> {
       return self.block(b, n, s, id, level);
     };
     let outer = self.block_statements(prefix, n, s, id, level, true)?;
+    if matches!(scope, Stmt::Locals(.., crate::ir::LocalScopeEnd::Explicit)) {
+      return self.statement(scope, n, &outer, id, level, false);
+    }
     self.block(std::slice::from_ref(scope), n, &outer, id, level)
   }
 
