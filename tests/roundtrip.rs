@@ -52,6 +52,37 @@ fn check_executable_roundtrip(sample: &str) -> Result<()> {
 }
 
 #[test]
+fn single_line_closures_keep_calls_on_the_definition_line() -> Result<()> {
+  let lua = Lua::new();
+  let program = r#"local function first() record("one") end
+local second = function()
+  record("two")
+end
+return first, second, function() end"#;
+  for stripped in [false, true] {
+    let original = Chunk::decode(&lua.load(program).into_function()?.dump(stripped))?;
+    for level in [OptimizationLevel::Roundtrip, OptimizationLevel::Readable] {
+      let mut bytes = Vec::new();
+      reconstruct_with_optimization(&original, &mut bytes, level)?;
+      let rebuilt = Chunk::decode(&lua.load(&bytes).into_function()?.dump(false))?;
+      compare_executable(
+        &original.main,
+        &rebuilt.main,
+        &String::from_utf8_lossy(&bytes),
+      );
+      let children = &rebuilt.main.children;
+      for i in [0, 2] {
+        let f = &children[i];
+        assert_eq!(f.first_line, f.last_line);
+        assert!(f.lines.iter().all(|&line| line == f.first_line));
+      }
+      assert!(children[1].first_line < children[1].lines[0]);
+    }
+  }
+  Ok(())
+}
+
+#[test]
 fn surplus_assignment_calls_keep_their_effects_and_result_counts() -> Result<()> {
   for last in ["log(8)", "(log(8))"] {
     let sample = format!(

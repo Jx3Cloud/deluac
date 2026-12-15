@@ -223,6 +223,24 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   let recovered = dir.path().join("recovered.lua");
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
+    // Stripping removes the current instruction's line, but both
+    // endpoints of the function's source range survive.
+    (
+      r#"local function observe(expect)
+  local where = debug.getinfo(2, "Sl")
+  assert((where.linedefined == where.lastlinedefined) == expect)
+  if where.currentline > 0 then
+    assert((where.currentline == where.linedefined) == expect)
+  end
+end
+local function here() observe(true) end
+local function next_line()
+  observe(false)
+end
+here()
+next_line()"#,
+      true,
+    ),
     // Skipping the exit still leaves separate lexical closes for
     // the visible iteration variable and the body-local capture.
     (

@@ -553,14 +553,31 @@ impl<'selection> Render<'selection> {
       write!(self.out, "{}return ", "  ".repeat(indent + 1))?;
     }
     let inner = indent + usize::from(!frozen.is_empty());
-    writeln!(
+    write!(
       self.out,
       "function{}({})",
       name.map(|n| format!(" {n}")).unwrap_or_default(),
       params(child, &scope)
     )?;
+    let header_end = self.out.len();
+    self.out.push('\n');
     self.body(child, &scope, child_id, inner + 1)?;
-    write!(self.out, "{}end", "  ".repeat(inner))?;
+    // debug.getinfo can observe a call on its function's definition line.
+    // The prototype keeps its line range even in stripped chunks.
+    let body = self.out[header_end..].trim();
+    if child.f.first_line != 0
+      && child.f.first_line == child.f.last_line
+      && !body.contains(['\n', '\r'])
+    {
+      let body = body.to_owned();
+      self.out.truncate(header_end);
+      if !body.is_empty() {
+        write!(self.out, " {body}")?;
+      }
+      self.out.push_str(" end");
+    } else {
+      write!(self.out, "{}end", "  ".repeat(inner))?;
+    }
     if !frozen.is_empty() {
       write!(
         self.out,

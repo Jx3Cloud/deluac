@@ -19,7 +19,7 @@ The runner selects the [Lua test suite](https://www.lua.org/tests/) for each com
 
 All 170 source and compiler pairs match at `-O0` without `--solve`. Each source counts once per compiler, and both the debug and stripped chunks must reproduce the original executable bytecode. The runner checks byte-for-byte serialization and recompilation for all 340 chunks. The six difference lists are empty, so a difference in either variant fails the run.
 
-This corpus compiles every `.lua` file, including `all.lua`, individually. It does not execute the scripts, compile the C test modules or extract snippets created at runtime. For example, `closure.lua` on Lua 5.1 reproduces the executable bytecode, yet running the reconstructed script can fail a `debug.getinfo` assertion because the renderer spreads a one-line function across multiple lines. See [Lua’s test instructions](https://www.lua.org/tests/) for the separate interpreter checks.
+This corpus compiles every `.lua` file, including `all.lua`, individually. It does not execute the scripts, compile the C test modules or extract snippets created at runtime. Executable bytecode comparisons exclude debug metadata. For example, Lua’s `debug.getinfo` can observe whether a call shares its function’s definition line. The renderer preserves that relationship for simple one-line functions when the prototype records the line range. Absolute line numbers can still change. See [Lua’s test instructions](https://www.lua.org/tests/) for the separate interpreter checks.
 
 ## Cache and reports
 
