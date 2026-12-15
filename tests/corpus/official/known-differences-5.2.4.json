@@ -13,11 +13,6 @@
     "samples": ["closure.lua"]
   },
   {
-    "prototypes": ["main.15","main.19"],
-    "counts": {"signature":1,"instructions":2,"constants":0,"child_count":0},
-    "samples": ["code.lua"]
-  },
-  {
     "prototypes": ["main","main.0","main.1","main.2","main.2.0","main.2.1","main.3"],
     "counts": {"signature":7,"instructions":7,"constants":7,"child_count":4},
     "samples": ["goto.lua"]

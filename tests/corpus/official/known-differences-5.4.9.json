@@ -23,11 +23,6 @@
     "samples": ["closure.lua"]
   },
   {
-    "prototypes": ["main.21","main.24"],
-    "counts": {"signature":0,"instructions":2,"constants":0,"child_count":0},
-    "samples": ["code.lua"]
-  },
-  {
     "prototypes": ["main","main.2"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": ["constructs.lua"]

@@ -62,6 +62,31 @@ end"#,
 }
 
 #[test]
+fn variadic_functions_keep_the_empty_compatibility_slot() -> Result<()> {
+  check_without_search(
+    r#"function read(label, ...)
+  assert(arg == nil)
+  local first = ...
+  return function() return label .. tostring(arg) .. first end
+end"#,
+    r#"return read("value", 8)()"#,
+  )
+}
+
+#[test]
+fn implicit_locals_survive_direct_updates_and_reused_assignment_slots() -> Result<()> {
+  for sample in [
+    "local first, gap, other, spare; first = nil; other = nil",
+    "local acc, next, scale; acc = next * 3; scale[acc] = next",
+    "function rotate(t, key, a, b) t[a], a = b, key; a, b = key, a; return end",
+    "function missing(key) return nil, key, tostring(key) end",
+  ] {
+    check_executable_roundtrip(sample)?;
+  }
+  Ok(())
+}
+
+#[test]
 fn entry_nil_before_a_short_circuit_local() -> Result<()> {
   check_executable_roundtrip(
     r#"local function get(input, fallback)

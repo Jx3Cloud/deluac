@@ -186,6 +186,19 @@ impl Lift<'_> {
     self.capture_flow().exits.get(&pc).map(|s| s.scope)
   }
 
+  // A forward goto may close a wider range than the block's own
+  // fallthrough CLOSE, for example at a terminal label after parameters.
+  pub(in crate::ir) fn goto_lexical_close(&self, pc: usize) -> Option<usize> {
+    if self.f.compiler.gotos != GotoMode::ReservedClose {
+      return None;
+    }
+    let target = self.plain_jump_target(pc)?;
+    let (Op::Close, base, ..) = self.ins(pc + 1)? else {
+      return None;
+    };
+    (target > pc + 1 && self.has_label(target) && self.transfer_close(pc)? <= base).then_some(base)
+  }
+
   pub(in crate::ir) fn goto_owns_close(&self, previous: &Stmt, jump: &Stmt) -> bool {
     let Stmt::Goto { site, label, live } = jump else {
       return false;
@@ -201,6 +214,10 @@ impl Lift<'_> {
     }
     if let Some(scope) = site.scope {
       return scope.physical_pc == *pc;
+    }
+
+    if self.goto_lexical_close(site.pc).is_some() {
+      return true;
     }
 
     // A backward goto closes locals introduced after its label. Keeping

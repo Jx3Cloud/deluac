@@ -21,6 +21,25 @@ pub(super) fn candidates(
     return Vec::new();
   }
   let (mut labels, missed_transfer) = explicit_labels(lift, structured);
+  // A reserved forward jump can skip a whole block, including its
+  // lexical CLOSE. Following just the reachable path loses that block.
+  if shared && lift.f.compiler.gotos == GotoMode::ReservedClose {
+    let before = labels.len();
+    for (pc, _) in lift.graph.iter() {
+      if lift.f.code[pc].origin == WordOrigin::ReservedClose
+        && (pc == 0 || !lift.f.code[pc - 1].op.is_test())
+      {
+        labels.extend(lift.plain_jump_target(pc).filter(|&target| {
+          target > pc + 1
+            && matches!(lift.ins(target - 1), Some((Op::Close, ..)))
+            && !lift.has_external_entry(pc, target)
+        }));
+      }
+    }
+    if !prefer_labels && labels.len() > before {
+      return vec![labels];
+    }
+  }
   if prefer_labels {
     labels.extend(forward_labels(lift));
     return vec![labels];

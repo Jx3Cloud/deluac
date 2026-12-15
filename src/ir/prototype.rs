@@ -230,6 +230,12 @@ impl<'a> Node<'a> {
     node
   }
 
+  // Lua 5.1 supplies a local named arg in both compatibility modes.
+  // Using ... suppresses the table, but the slot still exists and starts nil.
+  pub(crate) fn native_arg_binding(&self) -> bool {
+    self.optimization == OptimizationLevel::Roundtrip && self.f.signature.varargs.reserves_arg()
+  }
+
   fn entry_nil_slots(
     &self,
     body: &[Stmt],
@@ -242,12 +248,8 @@ impl<'a> Node<'a> {
       return Registers::EMPTY;
     }
     let closure_base = entry_closure_base(lift);
-    // Lua 5.1 reserves a compatibility slot both with the legacy arg
-    // table (7) and when using ... disables that table (3). When unused,
-    // the compiler supplies the slot before any implicit nil locals.
     let parameters = self.f.signature.parameters as usize;
-    let unused_compat_arg = optimization == OptimizationLevel::Roundtrip
-      && self.f.signature.varargs.reserves_arg()
+    let unused_compat_arg = self.native_arg_binding()
       && !self.captured.contains(parameters)
       && body
         .iter()
@@ -287,9 +289,7 @@ impl<'a> Node<'a> {
         end = end.min(*base);
       }
     }
-    let native_arg =
-      optimization == OptimizationLevel::Roundtrip && self.f.signature.varargs.creates_arg();
-    let mut declared = Registers::below(parameters + usize::from(unused_compat_arg || native_arg));
+    let mut declared = Registers::below(parameters + usize::from(self.native_arg_binding()));
     // A recovered entry scope already declares its part of the nil prefix.
     if let Some(Stmt::Locals(slots, scope, end)) = body.first() {
       if *end == LocalScopeEnd::Shared

@@ -223,6 +223,24 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   let recovered = dir.path().join("recovered.lua");
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
+    // Keep the unused slots above an operand and release a saved
+    // table key before the next parallel assignment.
+    (
+      r#"local function update()
+  local acc, next, scale
+  acc = next * 3
+  scale[acc] = next
+end
+local function rotate(t, key, a, b)
+  t[a], a = b, key
+  a, b = key, a
+  return
+end
+local t = {}
+rotate(t, 3, 7, 1)
+print(t[7])"#,
+      true,
+    ),
     // A jump enters the second of two blocks. Its back edge must
     // reach the skipped block, including when it closes a capture.
     (

@@ -43,6 +43,13 @@ pub(super) fn keeps_nil_group(slots: &[Expr], next: &Stmt) -> bool {
     Stmt::ElseIf(arms, _) => arms.first().map_or(Live::EMPTY, |(test, _)| test.reads()),
     _ => live_in(next, Live::EMPTY, Live::EMPTY),
   };
+  // A clear extending past the last operand of a store reserves locals
+  // above it. Removing even an unused member changes the range of LOADNIL.
+  if matches!(next, Stmt::Set(..))
+    && matches!(slots.last(), Some(Reg(last)) if !inputs.contains(*last))
+  {
+    return true;
+  }
   slots
     .iter()
     .all(|slot| matches!(slot,Reg(r) if !inputs.contains(*r)))

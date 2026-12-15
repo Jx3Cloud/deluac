@@ -1250,6 +1250,20 @@ fn lua54_compiler_and_vm_preserve_scope_and_expression_order() -> Result<()> {
 fn lua55_compiler_and_vm_preserve_globals_and_vararg_tables() -> Result<()> {
   let mut cases = MODERN.to_vec();
   cases.extend([
+    // The first goto skips the declaration. Only the second closes
+    // the binding, and a separate CLOSE marks the end of its scope.
+    (
+      r#"local function bypass(token)
+  do
+    goto finish
+    local resource <close> = token
+    goto finish
+  end
+  ::finish::
+end
+print(pcall(bypass, 42))"#,
+      true,
+    ),
     (
       r#"local env = {}
 local function initialize()

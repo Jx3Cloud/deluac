@@ -1360,7 +1360,7 @@ impl Lift<'_> {
     if roundtrip
       && staged_stores
       && start + 2 < end
-      && (matches!(first, Op::LoadK | Op::LoadBool) || first.is_operator())
+      && (matches!(first, Op::LoadK | Op::LoadBool | Op::Move) || first.is_operator())
       && matches!((self.ins(start+1), self.ins(start+2)),
         (Some((op, right, ..)), Some((Op::Move, left, source, ..)))
         if (op == Op::Move || op.is_operator())

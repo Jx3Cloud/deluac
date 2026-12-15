@@ -30,15 +30,22 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
   type Facts = Option<usize>;
 
   fn analyze(&self, lift: &Lift<'_>) -> Self::Facts {
-    if lift.optimization != OptimizationLevel::Roundtrip || lift.f.signature.varargs.is_variadic() {
+    if lift.optimization != OptimizationLevel::Roundtrip {
+      return None;
+    }
+    if lift.f.compiler.entry_nils == EntryNils::Implicit {
+      if let Some(end) = implicit_entry_frame(lift, lift.f.argument_slots()) {
+        return Some(end);
+      }
+    }
+    if lift.f.signature.varargs.is_variadic() {
       return None;
     }
     let parameters = usize::from(lift.f.signature.parameters);
     let prefix = comparison_prefix(lift);
     if prefix == 0 {
-      // Lua 5.1 can omit all leading nil loads before a choice.
-      // TESTSET and its fallback both write the first non-nil slot.
       if lift.f.compiler.entry_nils == EntryNils::Implicit {
+        // TESTSET and its fallback both write the first non-nil slot.
         if let Some(test) = lift.test_set_for_lift(0) {
           let first = test.copy.destination;
           if first > parameters
@@ -81,6 +88,37 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
           .filter(|&base| base > parameters && base <= usize::from(lift.f.signature.stack))
       })
   }
+}
+
+fn implicit_entry_frame(lift: &Lift<'_>, parameters: usize) -> Option<usize> {
+  use crate::bytecode::Op;
+
+  if lift.loop_headers().contains_key(&0) {
+    return None;
+  }
+  let (op, destination, ..) = lift.ins(0)?;
+  if op == Op::LoadNil && destination >= parameters {
+    // Lua 5.1 omits an entry clear above the active locals. An emitted
+    // clear therefore writes an existing local. With no other allocations
+    // the stack size also records unused slots above the last write.
+    let (last, prefix) = lift.f.code.split_last()?;
+    let only_clears = matches!(crate::bytecode::fields(*last), (Op::Return, _, 1, ..))
+      && prefix.iter().all(|word| word.op == Op::LoadNil);
+    return Some(if only_clears {
+      usize::from(lift.f.signature.stack)
+    } else {
+      destination + 1
+    });
+  }
+  // A store or calculation can update a lower slot before all the
+  // implicit locals have been read. Keep every incoming operand in place.
+  if (op.is_operator() || matches!(op, Op::SetTable | Op::Move))
+    && lift.graph.at(0)?.flow.reads & !Registers::below(parameters) != Registers::EMPTY
+  {
+    let last = lift.live_at(0).iter().last()?;
+    return Some((last + 1).max(lift.f.initial_write_base(0).unwrap_or(0)));
+  }
+  None
 }
 
 fn entry_nil_after_parameter_copies(lift: &Lift<'_>, parameters: usize) -> Option<usize> {
