@@ -13,6 +13,7 @@ use crate::bytecode::{BlockInstruction, Comparison, Op, Operation, RegisterCopy,
 use crate::dialect::{BreakMode, CloseMode};
 use crate::func::Constant;
 use crate::pass::{Analyze, Plan, Transform};
+use crate::registers::Registers;
 use crate::source::OptimizationLevel;
 use crate::structure::{AnalyzeBranchRegion, AnalyzeValueRegion, BranchElse, BranchRegion};
 use std::collections::BTreeMap;
@@ -96,7 +97,7 @@ impl Lift<'_> {
       return None;
     }
     let target = self.plain_jump_target(pc)?;
-    let marked = self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose;
+    let marked = self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose;
     // A jump immediately following another jump normally skips the
     // else arm. The first jump can instead skip an explicit transfer.
     if self.has_label(target)
@@ -120,7 +121,15 @@ impl Lift<'_> {
     if loop_exit.is_some_and(|exit| self.exit_targets(exit).contains(&target)) {
       return None;
     }
-    let closes = self.transfer_close(pc).is_some();
+    // In 5.5 a CLOSE before JMP can end a captured block in the
+    // ordinary then arm. A transfer out of that block also leaves a
+    // lexical CLOSE on the other path, or lands at the loop's CLOSE.
+    let closes = self.transfer_close(pc).is_some_and(|base| {
+      self.f.compiler.breaks == BreakMode::DirectBranch
+        || self.captured_at(pc - 1) & !Registers::below(base) == Registers::EMPTY
+        || matches!(self.ins(pc + 1), Some((Op::Close, next, ..)) if next == base)
+        || matches!(self.ins(target), Some((Op::Close, ..)))
+    });
     let separate = self.f.compiler.breaks == BreakMode::DirectBranch
       && pc > 0
       && !self.f.code[pc - 1].op.is_test()
@@ -923,12 +932,33 @@ impl Lift<'_> {
     {
       self.graph_budget = budget;
     }
+    // A jump over an else can be threaded through the arm's final
+    // break or goto. The reserved CLOSE belongs only to the latter.
+    // Recover the shared transfer once, outside the nested if.
+    if test.jump > fall
+      && test.jump + 1 < end
+      && test.raw_jump == test.jump
+      && self.f.code[end - 1].origin == crate::bytecode::WordOrigin::ReservedClose
+      && self.f.code[test.jump - 1].origin != crate::bytecode::WordOrigin::ReservedClose
+      && self
+        .plain_jump_target(end - 1)
+        .is_some_and(|target| self.plain_jump_target(test.jump - 1) == Some(target))
+    {
+      let budget = self.graph_budget;
+      if let Some((yes, no)) = self.else_arms(fall, test.jump, end - 1, depth, loop_exit) {
+        return Some(BranchStep::scoped(
+          end - 1,
+          Stmt::If(test.predicate, yes, no),
+        ));
+      }
+      self.graph_budget = budget;
+    }
     // An explicit goto or break belongs inside the taken arm.
     // Preserve it even if both arms could share the following statements.
     if test.jump > fall + 1
       && test.raw_jump == test.jump
       && test.jump <= end
-      && self.f.code[test.jump - 1].jump_kind == crate::bytecode::JumpKind::ReservedClose
+      && self.f.code[test.jump - 1].origin == crate::bytecode::WordOrigin::ReservedClose
       && (self.iteration_jump(test.jump - 1, loop_exit).is_some()
         || loop_exit.is_some_and(|exit| self.plain_jump_target(test.jump - 1) == Some(exit)))
       && !self.has_external_entry(fall, test.jump)
@@ -956,7 +986,7 @@ impl Lift<'_> {
     let allow_shared = self.graph_budget.is_some()
       && (self.iteration_labels.is_empty()
         || !(fall..test.jump).any(|pc| {
-          self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+          self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
             && self.iteration_jump(pc, loop_exit).is_some()
         }));
     if test.raw_jump == test.jump {
@@ -1059,7 +1089,7 @@ impl Lift<'_> {
       }
       Some(exit) if exit > dest && exit <= bounds.end && Some(exit) != loop_exit => {
         continuation = exit;
-        if self.f.code[dest - 1].jump_kind == crate::bytecode::JumpKind::ReservedClose {
+        if self.f.code[dest - 1].origin == crate::bytecode::WordOrigin::ReservedClose {
           test.predicate.mark_explicit_skip(dest - 1);
         }
         let (yes, no) = self.else_arms(fall, dest, exit, depth, loop_exit)?;
@@ -1242,7 +1272,7 @@ impl Transform<BranchInput<'_, '_>> for LiftBranchRegion {
         .f
         .code
         .get(then_end)
-        .is_some_and(|word| word.jump_kind == crate::bytecode::JumpKind::ReservedClose)
+        .is_some_and(|word| word.origin == crate::bytecode::WordOrigin::ReservedClose)
     {
       condition.mark_explicit_skip(then_end);
     }

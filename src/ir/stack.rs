@@ -264,7 +264,10 @@ impl<'code> Lift<'code> {
     Some(Stmt::Return {
       site: Some(site),
       values: if final_frame.map_or(updated_local || stored_choice || entry_local, |first| {
-        base < first
+        // A nested block can have additional locals. Copying a result
+        // down to the returned slot proves it was already allocated.
+        base < first || matches!(body.last(), Some(Stmt::Set(to, from)) if
+          matches!((to.as_slice(), from.as_slice()), ([Reg(dst)], [Reg(src)]) if *dst == base && src > dst))
       }) {
         vec![Expr::RetainedLocal(base)]
       } else {

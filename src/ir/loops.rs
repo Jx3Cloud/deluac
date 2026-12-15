@@ -241,7 +241,7 @@ impl Lift<'_> {
         backward = true;
         break;
       }
-      label |= self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+      label |= self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
         || self.label_targets.is_some()
         || pc + 1 < latch && self.doubled_back_edge(pc, head);
     }
@@ -688,7 +688,7 @@ impl Lift<'_> {
       let skips_close = pc >= region.body.start + 2
         && matches!(self.ins(pc - 1), Some((Op::Close, ..)))
         && self.plain_jump_target(pc - 2) == Some(pc + 1);
-      (self.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+      (self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
         || self.f.language.closing_variables && (separate || skips_close)
         || self.label_targets.is_some()
           && target > pc + 1

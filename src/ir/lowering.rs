@@ -120,7 +120,7 @@ impl Analyze<(&Lift<'_>, usize, usize, usize, Option<usize>)> for AnalyzeRegionB
       .checked_sub(1)
       .filter(|&pc| pc > start)
       .filter(|&pc| {
-        lift.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+        lift.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
           || pc > 0
             && !lift.f.code[pc - 1].op.is_test()
             && lift

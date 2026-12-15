@@ -527,7 +527,7 @@ fn forward_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
     if target <= pc + 1 || target >= lift.f.code.len() {
       continue;
     }
-    let marked = lift.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose;
+    let marked = lift.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose;
     let crossing = incoming.range(pc + 1..target).next().is_some();
     // A single conditional goto can jump over a shared fallthrough
     // block. Count the incoming edges before adding this one, since
@@ -585,7 +585,7 @@ fn explicit_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
       continue;
     }
     if pc > 0 && matches!(lift.ins(pc - 1), Some((Op::Close, ..)))
-      || lift.f.code[pc].jump_kind == crate::bytecode::JumpKind::ReservedClose
+      || lift.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
       || lift
         .plain_jump_target(pc + 1)
         .is_some_and(|next| next > pc + 1)

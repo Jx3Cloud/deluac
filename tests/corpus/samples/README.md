@@ -23,8 +23,8 @@ The common set compares the same inputs across all six compilers.
 | Lua 5.1.5 | `10319(+6)/10325` | `10215(+6)/10221` | [5.1.5](known-differences.json) |
 | Lua 5.2.4 | `10505(+20)/10525` | `10215(+6)/10221` | [5.2.4](known-differences-5.2.4.json) |
 | Lua 5.3.6 | `10556(+20)/10576` | `10215(+6)/10221` | [5.3.6](known-differences-5.3.6.json) |
-| Lua 5.4.9 | `10545(+14)/10592` | `10197(+2)/10221` | [5.4.9](known-differences-5.4.9.json) |
-| Lua 5.5.1 | `10425(+13)/10484` | `10179(+2)/10221` | [5.5.1](known-differences-5.5.1.json) |
+| Lua 5.4.9 | `10572(+14)/10592` | `10219(+2)/10221` | [5.4.9](known-differences-5.4.9.json) |
+| Lua 5.5.1 | `10468(+13)/10484` | `10217(+2)/10221` | [5.5.1](known-differences-5.5.1.json) |
 
 Exact matches require identical function signatures, instructions, constants, child prototypes
 and upvalue bindings from Lua 5.2 onward. Lua 5.4 and 5.5 also store capture kinds. The comparison

@@ -215,13 +215,28 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
     let ordered_store = single_test_in_place
       && lift.optimization == OptimizationLevel::Roundtrip
       && ordered_store_source(lift, first..join) == Some(dst);
+    // For "local v = x or t[k]" the upvalue receiver can reuse v.
+    // In "if not v then v = t[k] end" it must be above the live v,
+    // even if normalization redirects both lookups to the same slot.
+    let key = region.fallback.start;
+    let receiver = (single_test_in_place
+      && lift.optimization == OptimizationLevel::Roundtrip
+      && region.fallback.len() == 2
+      && matches!(lift.ins(key + 1), Some((Op::GetTabUp, table, _, slot, _))
+        if table == dst && slot == dst + 1 && lift.graph.value_destination(key) == Some(slot)))
+    .then(|| lift.f.code[key + 1].upvalue_receiver())
+    .flatten();
+    if receiver.is_some_and(|reg| reg > dst) {
+      return None;
+    }
     // The next operand frame can show that an unread fallback result
     // still reserves a local.
     let reserved_result = single_test_in_place
       && !stored_test
       && lift.optimization == OptimizationLevel::Roundtrip
       && join < end
-      && (!lift.live_at(join).contains(dst) && lift.fallback_reserves_slot(join, end, dst)
+      && (receiver == Some(dst)
+        || !lift.live_at(join).contains(dst) && lift.fallback_reserves_slot(join, end, dst)
         || lift.all_captures.contains(dst)
           && matches!(lift.ins(join), Some((Op::Closure, base, ..)) if base == dst + 1));
     if dst >= lift.f.signature.stack as usize

@@ -198,7 +198,7 @@ impl BlockRenderer<'_> {
       }
       Operation::Jump => {
         let target = dest()?;
-        if let crate::bytecode::JumpKind::PrepareIterator(base) = self.function.code[pc].jump_kind {
+        if let crate::bytecode::WordOrigin::PrepareIterator(base) = self.function.code[pc].origin {
           let base = usize::from(base);
           let control = base + self.function.compiler.loops.iterator_control();
           let close = base + 3;

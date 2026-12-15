@@ -338,6 +338,200 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // Exercise both kinds of early exit, successful and exceptional cleanup,
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
+  // The inner test initializes a local before the early return.
+  (
+    r##"local function process(items, choose)
+  if #items > 0 then
+    local answer = choose(items)
+    if answer == 2 then return end
+  end
+  print("done")
+end
+process({1, 2}, function(xs) return #xs end)"##,
+    true,
+  ),
+  // RETURN0 marks the end of the parallel assignment frame.
+  (
+    r##"local function swap(t, a, b)
+  t[1], t[2] = b, a
+  return
+end
+local v = {}
+swap(v, 2, 3)
+print(v[1], v[2])"##,
+    true,
+  ),
+  // The last return can read a local from a nested arm.
+  (
+    r##"local function run(s, yes)
+  if yes then
+    local x = s:sub(2)
+    x = x:sub(2)
+    return x
+  end
+end
+print(run("hello", true))"##,
+    true,
+  ),
+  // A staged key can still own the first slot of a released frame.
+  (
+    r##"local function write(input, out, value)
+  out.a, out[input.key], out.c = input.ok and false or value, input.more and value
+  print(out.a)
+  out.a, out[input.key], out.c = input.ok and false or value, input.more and value
+end
+local t = {}
+write({key="b", ok=true, more=true}, t, 3)
+print(t.a, t.b, t.c)"##,
+    true,
+  ),
+  // A bare return excludes a separate local for the key.
+  (
+    r##"local store = {}
+local function remove(a, b)
+  store[a .. b] = nil
+  return
+end
+remove("x", "y")
+print(store.xy)"##,
+    true,
+  ),
+  // The upvalue receiver is resolved before a computed key.
+  (
+    r##"local rows, fmt = {}, {width=math.abs}
+local function add(n)
+  if n then
+    rows["w" .. (fmt.width and fmt.width(n) or 0)] = true
+  else
+    rows.default = true
+  end
+end
+add(-4)
+print(rows.w4)"##,
+    true,
+  ),
+  // An inline fallback can reuse the receiver register.
+  (
+    r##"local cache, config = {a=4}, {key="a"}
+local function select_value()
+  local a = config.v or cache[config.key]
+  if not a then return end
+  print(a)
+end
+select_value()"##,
+    true,
+  ),
+  // A separate fallback needs a receiver above the local.
+  (
+    r##"local cache, config = {a=4}, {key="a"}
+local function select_value()
+  local a = config.v
+  if not a then a = cache[config.key] end
+  if not a then return end
+  print(a)
+end
+select_value()"##,
+    true,
+  ),
+  // A computed lookup reuses the previous block's register.
+  (
+    r##"local cache = {x=7}
+local function scan(name)
+  do
+    local tmp = {}
+    tmp.key = name
+    print(tmp.key)
+  end
+  do
+    local v = cache[name]
+    if v then print(v) end
+  end
+end
+scan("x")"##,
+    true,
+  ),
+  // Load the field before pinning the closing local.
+  (
+    r##"local provider = {guard=setmetatable({}, {__close=function() print("closing") end}), start=print}
+local function use()
+  provider.start("start")
+  local resource <close> = provider.guard
+  print("work")
+end
+use()"##,
+    true,
+  ),
+  // The list flush frees the slot used by the next closure.
+  (
+    r##"local function make(x)
+  local t = {x, name=1, id=2, n=3}
+  t.run = function() print(x) end
+  return t
+end
+make(3).run()"##,
+    true,
+  ),
+  // Copying a constructor ends it even with room for another key.
+  (
+    r##"local function setup(file)
+  local t = file.cache
+  if t then return t end
+  t = {a={}, b={}, c={}, d={}, e={}, f={}}
+  t.key = file.key and file.key.id
+  return t
+end
+print(setup({key={id=4}}).key)"##,
+    true,
+  ),
+  // The fallback can already occupy its destination before a break.
+  (
+    r##"local function find(t, last)
+  for i = 1, 3 do
+    last = t[i] or last
+    break
+  end
+  return last
+end
+print(find({}, 4))"##,
+    true,
+  ),
+  // An else containing an inner loop still shares the outer break.
+  (
+    r##"local function scan(xs)
+  for i = 1, #xs do
+    if xs[i] then
+      if xs[i] > 0 then
+        print(i)
+      else
+        for j = i + 1, #xs do
+          if xs[j] > 0 then print(j) break end
+        end
+      end
+      break
+    end
+  end
+end
+scan({-1, 1})"##,
+    true,
+  ),
+  // An explicit goto closes the capture on its own path.
+  (
+    r##"local function scan(xs)
+  local out = {}
+  for i, x in ipairs(xs) do
+    if not x then goto continue end
+    if x > 0 then
+      local v = x
+      out[i] = function() return v end
+      if v > 2 then goto continue end
+    end
+    print(i)
+    ::continue::
+  end
+end
+scan({1, false, 3})"##,
+    true,
+  ),
   (
     r##"local function named(x)
   if "string" == type(x) or "number" == type(x) then return x end

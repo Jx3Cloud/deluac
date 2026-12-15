@@ -53,6 +53,7 @@ fn record_can_follow(
   list_length: &mut Option<usize>,
 ) -> bool {
   let Table {
+    base,
     fields,
     remaining_records,
     batch_size,
@@ -67,7 +68,9 @@ fn record_can_follow(
   let ([Field(receiver, key)], [value]) = (to.as_slice(), from.as_slice()) else {
     return false;
   };
-  if *remaining_records == 0
+  // A copy into another register ends the constructor before this store.
+  if *base != owner
+    || *remaining_records == 0
     || matches!(fields.last(), Some((None, Spread(_))))
     || !matches!(receiver.as_ref(), Reg(slot) if *slot == owner)
     || (key.reads() | value.reads()).contains(owner)
@@ -79,7 +82,10 @@ fn record_can_follow(
   let non_numeric = matches!(**key, Bool(_))
     || matches!(**key, K(i)
       if matches!(constants.get(i), Some(Constant::String(_) | Constant::LongString(_) | Constant::Bool(_))));
-  non_numeric
+  // A closure using the first list slot could only have been created
+  // after SETLIST released that slot, even with a string key.
+  let reuses_list = matches!(value, Closure { base, .. } if *base == owner + 1);
+  non_numeric && !reuses_list
     || *list_length.get_or_insert_with(|| fields.iter().filter(|(key, _)| key.is_none()).count())
       % *batch_size
       == 0

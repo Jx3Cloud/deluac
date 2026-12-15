@@ -97,7 +97,19 @@ pub(crate) fn direct_guard_frame(test: &Condition, yes: &[Stmt], no: &[Stmt]) ->
   if !test.can_use_arm_frame() {
     return None;
   }
-  first_arm_frame(yes, no).filter(|&base| test.reads() & !Live::below(base) == Live::EMPTY)
+  // A bare return with a known local extent fixes the first free slot
+  // even when the guard allocates no operand registers of its own.
+  let base = match (yes, no) {
+    (
+      [Stmt::Return {
+        site: Some(site),
+        values,
+      }],
+      [],
+    ) if values.is_empty() && site.reserved != Live::EMPTY => site.base,
+    _ => first_arm_frame(yes, no)?,
+  };
+  (test.reads() & !Live::below(base) == Live::EMPTY).then_some(base)
 }
 
 // Only infer fresh locals when the test itself needs no temporary.

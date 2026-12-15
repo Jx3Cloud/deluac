@@ -77,6 +77,7 @@ pub(super) fn fold_temporary_slots(
       Word::abc(Op::Concat, dst, b, c)
     } else {
       Word::abc(Op::GetTabUp, dst, b, key)
+        .with_origin(super::WordOrigin::UpvalueReceiver(scratch as u8))
     };
     remove[pc] = true;
   }
@@ -114,8 +115,8 @@ pub(super) fn fold_temporary_slots(
     if !load[producer] || result != key || remove[producer] {
       continue;
     }
-    code.words[producer] = Word::abc(op, slot, b, c);
-    code.words[pc] = Word::abc(Op::GetTabUp, dst, upvalue, slot);
+    code.words[producer] = Word::abc(op, slot, b, c).with_origin(code[producer].origin);
+    code.words[pc] = Word::abc(Op::GetTabUp, dst, upvalue, slot).with_origin(code[pc].origin);
     redirected = Some((producer, result));
   }
   if !remove.contains(&true) {

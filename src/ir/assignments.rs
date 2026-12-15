@@ -263,6 +263,13 @@ impl Analyze<usize> for AnalyzeAssignmentFrame<'_, '_> {
           .or_else(|| lift.field_initializer_after_assignment(following, end))
           .or_else(|| lift.guarded_assignment_reuse_base(following, end))
           .or_else(|| lift.closure_frame_base(following, end))
+          // RETURN0 marks the bottom of the released frame. Only claim
+          // the frame when this store consumes that slot as a value or
+          // address. An earlier target can still own a staged key.
+          .or_else(|| {
+            let base = lift.bare_return_base(following)?;
+            lift.graph.at(pc)?.flow.reads.contains(base).then_some(base)
+          })
       })
       .flatten()
       .filter(eligible);
@@ -668,6 +675,7 @@ impl Lift<'_> {
     let base = self
       .assignment_reuse_base(start, stop, false)
       .or_else(|| self.prepared_assignment_base(start, stop))
+      .or_else(|| self.bare_return_base(start))
       .or_else(|| self.literal_choice_base(pc, start, stop))?;
     let existing = |operand| operand < base || operand >= 256;
     (if op == Op::Test {

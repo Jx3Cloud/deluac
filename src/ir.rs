@@ -284,6 +284,14 @@ impl<'a> Lift<'a> {
   fn ins(&self, pc: usize) -> Option<crate::bytecode::Fields> {
     Some(fields(*self.f.code.get(pc)?))
   }
+  // A bare return on 5.4+ records the first free register even on an
+  // early exit. The implicit function return only describes the outer scope.
+  fn bare_return_base(&self, pc: usize) -> Option<usize> {
+    match self.ins(pc)? {
+      (Op::Return, base, 1, ..) if self.f.compiler.final_local_count => Some(base),
+      _ => None,
+    }
+  }
   fn tracks_assignment_operands(&self) -> bool {
     self.optimization == OptimizationLevel::Roundtrip
       || self.assignment_windows != AssignmentWindowRecovery::Disabled
@@ -498,7 +506,7 @@ impl<'a> Lift<'a> {
         .f
         .code
         .get(latch)
-        .is_some_and(|word| word.jump_kind == crate::bytecode::JumpKind::RepeatRestart);
+        .is_some_and(|word| word.origin == crate::bytecode::WordOrigin::RepeatRestart);
     }
     let Some(test) = latch.checked_sub(5) else {
       return false;

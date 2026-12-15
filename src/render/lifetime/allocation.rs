@@ -86,6 +86,18 @@ fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
     }
     [Expr::Binary("..", _, _, Some(base))] => Some(*base),
     [value @ Expr::Binary(..)] => arithmetic_frame(value),
+    // A computed lookup may have released the receiver register
+    // before normalization redirected its key and destination.
+    [Expr::Field(table, key)]
+      if n.f.compiler.computed_upvalue_keys
+        && matches!(table.as_ref(), Expr::TableUpvalue(_))
+        && matches!(key.as_ref(), Expr::Reg(_) | Expr::RetainedLocal(_)) =>
+    {
+      n.f
+        .code
+        .get(to.range()?.end.checked_sub(1)?)?
+        .upvalue_receiver()
+    }
     [value @ Expr::Field(..)] => field_receiver_frame(value),
     _ => operand_frame_base(stmt),
   }

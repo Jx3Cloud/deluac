@@ -594,7 +594,7 @@ pub(super) fn normalize(
             code.push(close);
             jumps.push((code.len(), target));
             let mut back = Word::abc(Op::Jmp, 0, 0, 0);
-            back.jump_kind = super::JumpKind::RepeatRestart;
+            back.origin = super::WordOrigin::RepeatRestart;
             code.push(back);
             pc += 2;
             continue;

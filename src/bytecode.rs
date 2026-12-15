@@ -17,7 +17,7 @@ pub(crate) use block::{
 };
 pub(crate) use opcode::{
   decode_words, fields, jump_distance, jump_target, wire_instructions, Argument, Arithmetic,
-  Fields, JumpKind, Op, Operand, Word,
+  Fields, Op, Operand, Word, WordOrigin,
 };
 pub(crate) use prototype::{NormalizedCode, NormalizedPrototype, Varargs};
 

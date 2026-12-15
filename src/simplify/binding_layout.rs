@@ -100,10 +100,13 @@ pub(super) fn keeps_consumed_binding(
       {
         return true;
       }
+      // CONCAT starts in its first operand slot. Copying that result
+      // down before a store preserves the lower slot as a named key.
       if matches!(key.as_ref(), Reg(k) | RetainedLocal(k) if k == r)
-        && value.reads().contains(*r)
-        && (stored.frame_base().is_some_and(|base| base > *r + 1)
-          || stored.reads().iter().any(|slot| slot > *r))
+        && (matches!(value, Binary("..", _, _, Some(base)) if base > r)
+          || value.reads().contains(*r)
+            && (stored.frame_base().is_some_and(|base| base > *r + 1)
+              || stored.reads().iter().any(|slot| slot > *r)))
       {
         return true;
       }

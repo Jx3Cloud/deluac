@@ -142,7 +142,7 @@ pub(super) fn normalize(
         .context("invalid repeat back edge")?;
       jumps.push((code.len(), restart));
       let mut back = abc(Op::Jmp, 0, 0, 0);
-      back.jump_kind = super::JumpKind::RepeatRestart;
+      back.origin = super::WordOrigin::RepeatRestart;
       code.push(back);
       pc += 4;
       continue;
@@ -200,6 +200,7 @@ pub(super) fn normalize(
       {
         pc += 1;
         abc(Op::GetTabUp, a, b, words[pc].c)
+          .with_origin(super::WordOrigin::UpvalueReceiver(a as u8))
       }
       GetUpval => simple(Op::GetUpval),
       SetUpval => simple(Op::SetUpval),

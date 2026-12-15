@@ -1,7 +1,7 @@
 //! Recover the original loop exits before the instruction stream changes
 //! length. All targets here are offsets in the original prototype.
 use crate::bytecode::modern::{Instruction, Opcode::*};
-use crate::bytecode::{JumpKind, Op, Word};
+use crate::bytecode::{Op, Word, WordOrigin};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -51,7 +51,9 @@ impl<'a> ControlFlow<'a> {
       match words[pc - 1].op {
         TestSet => {
           if let Some((join, exit)) = transfer {
-            if exit == target && join > pc + 1 && !(pc + 1..=join).contains(&target) {
+            // The fallback may already be in the destination. In that
+            // case the unconditional jump immediately follows TESTSET's.
+            if exit == target && !(pc + 1..=join).contains(&target) {
               local_joins.insert(pc, join);
             }
           }
@@ -175,6 +177,9 @@ impl<'a> ControlFlow<'a> {
       && words[target - 1].op == Close
       && words[target - 1].a == words[pc - 1].a
       && words[target - 2].op == TForLoop
+      // A sibling arm can close the same register before skipping
+      // this loop entirely. Only an edge inside its body can break it.
+      && (target - 1).checked_sub(words[target - 2].bx()).is_some_and(|start| start <= pc)
     {
       target -= 1;
     }
@@ -195,12 +200,12 @@ impl<'a> ControlFlow<'a> {
           .is_some_and(|w| w.op == TForCall && w.a == a),
         "TFORPREP has no matching TFORCALL"
       );
-      word.jump_kind = JumpKind::PrepareIterator(a as u8);
+      word.origin = WordOrigin::PrepareIterator(a as u8);
     } else if self.lua55
       && op == Jmp
       && words.get(pc + 1).is_some_and(|w| w.op == Close && w.b == 1)
     {
-      word.jump_kind = JumpKind::ReservedClose;
+      word.origin = WordOrigin::ReservedClose;
     }
     Ok((word, target))
   }

@@ -178,6 +178,14 @@ fn capture_boundary(
   settings: &Simplification<'_>,
 ) -> usize {
   let setup = match &body[index] {
+    // The initializer runs before TBC pins the local. Keep its operand
+    // loads with the initializer so a field chain may reuse its own slot.
+    Stmt::Set(targets, values)
+      if targets.closing_slot().is_some()
+        && operand_captures(values) & !prior_open == Live::EMPTY =>
+    {
+      index + 1
+    }
     // The iterator header runs before the body opens its captures.
     Stmt::For(_, bounds, ..) | Stmt::Each(_, _, bounds, ..)
       if operand_captures(bounds) & !prior_open == Live::EMPTY =>

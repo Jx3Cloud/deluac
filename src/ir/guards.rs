@@ -252,7 +252,7 @@ impl Lift<'_> {
         .f
         .code
         .get(stop)
-        .is_some_and(|w| w.jump_kind == crate::bytecode::JumpKind::ReservedClose)
+        .is_some_and(|w| w.origin == crate::bytecode::WordOrigin::ReservedClose)
       {
         cond.mark_explicit_skip(stop);
       }
@@ -1838,6 +1838,17 @@ impl Lift<'_> {
       let Some((condition, written)) = operand(self, start, test) else {
         break;
       };
+      // With a bare return the compiler records the number of live
+      // locals in the arm. A later test initialized one of those slots,
+      // so keep its declaration inside the earlier guard.
+      if self.optimization == OptimizationLevel::Roundtrip
+        && jump == first_jump
+        && self
+          .bare_return_base(fallthrough)
+          .is_some_and(|base| written & Registers::below(base) != Registers::EMPTY)
+      {
+        break;
+      }
       following.push(InlinedTest::new(start..test, written));
       groups.push(fallthrough, jump, condition, join_predicates);
       if let Some((_, condition)) = groups.reduced() {

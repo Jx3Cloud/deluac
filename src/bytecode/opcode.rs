@@ -290,9 +290,9 @@ impl Field {
 
 pub(crate) const JUMP_BIAS: isize = 131_071;
 
-/// Some jumps also carry source or VM semantics beyond their destination.
+/// Facts from the original instructions that normalized operands do not encode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum JumpKind {
+pub(crate) enum WordOrigin {
   #[default]
   Ordinary,
   /// Lua 5.5 reserves a CLOSE after a goto or break, even when no
@@ -302,6 +302,9 @@ pub(crate) enum JumpKind {
   RepeatRestart,
   /// TFORPREP installs the fourth iterator result as a closing value.
   PrepareIterator(u8),
+  /// GETUPVAL used this register before GETTABLE. Redirecting a computed
+  /// key or result can hide whether the receiver reused the destination.
+  UpvalueReceiver(u8),
 }
 
 /// Normalized operands can exceed the original RK window. An immediate
@@ -309,7 +312,7 @@ pub(crate) enum JumpKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Word {
   pub op: Op,
-  pub jump_kind: JumpKind,
+  pub origin: WordOrigin,
   a: u8,
   b: u32,
   c: u32,
@@ -327,10 +330,22 @@ impl Word {
     debug_assert!(a < 256 && b <= u32::MAX as usize && c <= u32::MAX as usize);
     Self {
       op,
-      jump_kind: JumpKind::Ordinary,
+      origin: WordOrigin::Ordinary,
       a: a as u8,
       b: b as u32,
       c: c as u32,
+    }
+  }
+
+  pub(super) fn with_origin(mut self, origin: WordOrigin) -> Self {
+    self.origin = origin;
+    self
+  }
+
+  pub(crate) fn upvalue_receiver(self) -> Option<usize> {
+    match self.origin {
+      WordOrigin::UpvalueReceiver(slot) => Some(slot as usize),
+      _ => None,
     }
   }
 

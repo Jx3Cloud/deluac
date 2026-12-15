@@ -37,9 +37,9 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
     // a failed test of a is threaded to the final break. Combining a
     // and b would lose the jump following the goto.
     if bounds.end >= first + 4
-      && lift.f.code[bounds.end - 1].jump_kind == crate::bytecode::JumpKind::ReservedClose
+      && lift.f.code[bounds.end - 1].origin == crate::bytecode::WordOrigin::ReservedClose
       && lift.plain_jump_target(bounds.end - 1) == Some(exit)
-      && lift.f.code[bounds.end - 2].jump_kind == crate::bytecode::JumpKind::ReservedClose
+      && lift.f.code[bounds.end - 2].origin == crate::bytecode::WordOrigin::ReservedClose
       && lift.plain_jump_target(bounds.end - 2) != Some(exit)
     {
       return None;
@@ -109,7 +109,7 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
             // A separate break is followed by the jump over its else
             // arm. A direct branch needs an explicit close as evidence.
             && (lift.f.compiler.breaks == crate::dialect::BreakMode::SeparateJump
-              || lift.f.code[break_jump].jump_kind == crate::bytecode::JumpKind::ReservedClose)
+              || lift.f.code[break_jump].origin == crate::bytecode::WordOrigin::ReservedClose)
           {
             Some(join)
           } else {

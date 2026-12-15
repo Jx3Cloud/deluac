@@ -240,9 +240,18 @@ impl Lift<'_> {
     let Some(prepared) = self.graph.value_destination(pc - 1) else {
       return false;
     };
-    if prepared != table + 1
-      && !(prepared + 1 == table && matches!(self.ins(pc - 1), Some((Op::Call | Op::Vararg, ..))))
-    {
+    // A call can build its key below the receiver. CONCAT also uses
+    // that layout, but a named key can occupy the same slot. Require
+    // evidence from a bare return or the lexical order of the upvalues.
+    let key_below = prepared + 1 == table
+      && match self.ins(pc - 1) {
+        Some((Op::Call | Op::Vararg, ..)) => true,
+        Some((Op::Concat, ..)) => {
+          self.bare_return_base(pc + 2) == Some(prepared) || self.receiver_precedes_key(start, pc)
+        }
+        _ => false,
+      };
+    if prepared != table + 1 && !key_below {
       return false;
     }
     let mut at = pc + 1;
@@ -290,6 +299,17 @@ impl Lift<'_> {
       at = step.end;
     }
     false
+  }
+
+  // For t[a .. b] the parser resolves t first, even though the VM
+  // reads it after the key. A later capture first read inside the key
+  // distinguishes this from declaring a local key before using t.
+  fn receiver_precedes_key(&self, start: usize, pc: usize) -> bool {
+    let Some((Op::GetUpval, _, index, ..)) = self.ins(pc) else {
+      return false;
+    };
+    let refs = &self.first_references().upvalues;
+    refs.get(index) == Some(&pc) && refs[index + 1..].iter().any(|at| (start..pc).contains(at))
   }
 
   fn load_field(&self, pc: usize, bounds: &RegionBounds, a: usize, b: usize, key: Operand) -> Expr {
