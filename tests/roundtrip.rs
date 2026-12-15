@@ -32735,6 +32735,14 @@ fn keeps_the_local_tested_before_a_conditional_fallback() -> Result<()> {
 mod reuse;
 
 #[test]
+fn weak_tables_observe_when_assignments_release_locals() -> Result<()> {
+  for program in reuse::WEAK_REFERENCES {
+    check_without_search(program, "return 'ok'").with_context(|| program.to_string())?;
+  }
+  Ok(())
+}
+
+#[test]
 fn copied_results_and_nested_declarations_preserve_operand_frames() -> Result<()> {
   for program in reuse::CASES {
     check_executable_roundtrip(program)?;

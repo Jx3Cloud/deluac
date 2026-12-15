@@ -182,7 +182,12 @@ impl Lift<'_> {
       pc,
       end,
     };
-    let frame = (self.optimization == OptimizationLevel::Roundtrip)
+    // Staged writes to adjacent fields need their temporary released
+    // at the end of the assignment even in readable output.
+    let field_stores = matches!(self.ins(pc), Some((Op::SetTable | Op::SetTabUp, ..)))
+      && pc > 0
+      && matches!(self.ins(pc - 1), Some((Op::SetTable | Op::SetTabUp, ..)));
+    let frame = (self.optimization == OptimizationLevel::Roundtrip || field_stores)
       .then(|| analysis.analyze(next))
       .flatten();
     let reused_base = frame
@@ -606,6 +611,14 @@ impl Lift<'_> {
         Some(base)
       }
       Op::NewTable | Op::Method => Some(base),
+      // LOADNIL can combine a local clear with a temporary used for
+      // another target below it. The copy identifies the reused slot.
+      Op::LoadNil
+        if pc + 1 < end
+          && matches!(self.ins(pc + 1), Some((Op::Move, dst, src, ..)) if src == b && dst < base) =>
+      {
+        Some(b)
+      }
       Op::LoadK | Op::LoadBool | Op::LoadNil if op != Op::LoadBool || c == 0 => {
         // A following return can consume a single literal from this slot.
         matches!(self.ins(pc + 1), Some((Op::Return, returned, 2, ..)) if returned == base)

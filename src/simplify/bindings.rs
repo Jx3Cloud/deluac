@@ -55,9 +55,7 @@ impl Transform<(&mut Stmt, SuffixEdit<'_>)> for TrimNilGroup<'_, '_> {
     else {
       return NilGroupChange::Unchanged;
     };
-    if window.settings.optimization == OptimizationLevel::Roundtrip
-      && keeps_nil_group(targets, consumer)
-    {
+    if keeps_nil_group(targets, consumer) {
       return NilGroupChange::Unchanged;
     }
     let across =
@@ -158,7 +156,15 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
         // Preserve the copy until the parallel assignment can be assembled.
         let staged = matches!(value, Reg(src) if *src > register
           && is_staged_result(window.prefix, *src, false));
-        disposable && !staged
+        // A write below an existing operand frame replaces an earlier
+        // binding. Its last reference may be observed through a weak table.
+        let update = matches!(value, Nil)
+          || window
+            .prefix
+            .last()
+            .and_then(super::operand_frame_base)
+            .is_some_and(|base| base > register);
+        disposable && !staged && !update
       };
       return if discard {
         ScalarChange::Discarded

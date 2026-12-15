@@ -1,5 +1,73 @@
 //! The same operand lifetimes occur on every supported Lua dialect.
 
+// A weak key or value survives only while a strong reference remains.
+// Each script forces a full collection and checks both sides of the update.
+pub const WEAK_REFERENCES: &[&str] = &[
+  r#"local t = setmetatable({}, { __mode = "v" })
+local item = {}
+t[1] = item
+assert(item == t[1])
+item = nil
+collectgarbage()
+assert(t[1] == nil)"#,
+  r#"local function check(clear)
+  local t = setmetatable({}, { __mode = "k" })
+  local item = {}
+  t[item] = true
+  if clear then item = nil end
+  collectgarbage()
+  assert((next(t) == nil) == clear)
+end
+check(true)
+check(false)"#,
+  r#"local t = setmetatable({}, { __mode = "v" })
+local a, b = {}, {}
+t[1], t[2] = a, b
+a, b = nil, nil
+collectgarbage()
+assert(next(t) == nil)"#,
+  r#"local t = setmetatable({}, { __mode = "v" })
+local a, b = {}, {}
+t[1], t[2] = a, b
+assert(a == t[1] and b == t[2])
+a = nil
+b = nil
+collectgarbage()
+assert(next(t) == nil)"#,
+  r#"local function check(clear)
+  local t = setmetatable({}, { __mode = "v" })
+  local item = {}
+  t[1] = item
+  for i = 1, 2 do
+    if clear then item = nil end
+    collectgarbage()
+    assert((t[1] == nil) == clear)
+  end
+end
+check(false)
+check(true)"#,
+  r#"local function check(clear)
+  local t = setmetatable({}, { __mode = "v" })
+  local item = {}
+  t[1] = item
+  if clear then item = {} end
+  collectgarbage()
+  assert((t[1] == nil) == clear)
+end
+check(false)
+check(true)"#,
+  r#"local function check(clear)
+  local t = setmetatable({}, { __mode = "v" })
+  local item = {}
+  t[1] = item
+  if clear then item = nil assert(item == nil) end
+  collectgarbage()
+  assert((t[1] == nil) == clear)
+end
+check(false)
+check(true)"#,
+];
+
 pub const CASES: &[&str] = &[
   // The final call declares both results read by the until condition.
   r#"local function untilChanged(pair, t)

@@ -83,7 +83,9 @@ pub(super) fn simplify_children(
       Stmt::Each(index, count, ..) => range(*index, *index + *count),
       _ => Live::EMPTY,
     };
+    let stored = stored_table_slot(preceding, rest.first());
     let simplify_arm = |arm: &mut Vec<Stmt>, test: Option<&Expr>| {
+      retain_branch_update(arm, stored, loop_outer_slots);
       // Keep an unused scalar write on a simple branch. A flag update
       // can share the arm with a write to a live outer local.
       if keep_unused_initializers {
@@ -356,6 +358,56 @@ pub(super) fn simplify_children(
       }
     }
     live = live_in(s, live, on_break) | pins;
+  }
+}
+
+// A table can hold its key or value weakly. The next allocation
+// above that slot distinguishes a surviving local from a temporary.
+fn stored_table_slot(before: Option<&Stmt>, after: Option<&Stmt>) -> Option<usize> {
+  let (Field(_, key), value) = super::assignments::single_store(before?)? else {
+    return None;
+  };
+  let next = after?;
+  let base = super::operand_frame_base(next).or_else(|| next.local_initializer()?.iter().next())?;
+  let slot = base.checked_sub(1)?;
+  [key.as_ref(), value]
+    .into_iter()
+    .any(|v| matches!(v, Reg(src) | RetainedLocal(src) if *src == slot))
+    .then_some(slot)
+}
+
+// Clearing an outer loop binding or replacing a stored reference
+// keeps the old object alive on the path that skips the update.
+fn retain_branch_update(arm: &mut [Stmt], stored: Option<usize>, loop_outer: Live) {
+  let slot = match arm.first().and_then(super::assignments::single_store) {
+    Some((Reg(r), Nil)) if loop_outer.contains(*r) => *r,
+    // A terminating arm need not share the continuation's frame.
+    _ if matches!(
+      arm.last(),
+      Some(Stmt::Return { .. } | Stmt::Break | Stmt::Goto { .. })
+    ) =>
+    {
+      return
+    }
+    _ => match stored {
+      Some(slot) => slot,
+      None => return,
+    },
+  };
+  for stmt in arm {
+    let Stmt::Set(to, from) = stmt else {
+      break;
+    };
+    if to.as_slice() == [Reg(slot)] {
+      // A literal can go straight into the local. An allocated value
+      // reaches it by a copy from the temporary above it.
+      if matches!(from.as_slice(), [Nil | K(_) | Bool(_)])
+        || matches!(from.as_slice(), [Reg(src)] if *src > slot)
+      {
+        to.as_mut_slice()[0] = RetainedLocal(slot);
+      }
+      break;
+    }
   }
 }
 

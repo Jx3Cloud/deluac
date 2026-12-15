@@ -1838,7 +1838,10 @@ print(scan(function() n=n+1 return n-2, n end, function() return n < 5 end))"#;
   return sum
 end
 print(collect({-1,3,1,4}))"#;
-  let reuse = reuse::CASES.iter().map(|&program| (program, true));
+  let reuse = reuse::CASES
+    .iter()
+    .chain(reuse::WEAK_REFERENCES)
+    .map(|&program| (program, true));
   let iteration_captures = iteration_capture_cases();
   let programs = cases
     .into_iter()
