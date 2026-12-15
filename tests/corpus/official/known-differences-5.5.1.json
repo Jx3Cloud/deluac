@@ -5,11 +5,6 @@
     "samples": ["api.lua","utf8.lua"]
   },
   {
-    "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9"],
-    "counts": {"signature":11,"instructions":11,"constants":10,"child_count":10},
-    "samples": ["files.lua"]
-  },
-  {
     "prototypes": [
       "main","main.11","main.12","main.13","main.14","main.15","main.16","main.18","main.19","main.20","main.21","main.22",
       "main.23","main.24","main.25","main.26","main.27","main.35","main.36","main.38","main.40","main.41","main.42",
@@ -33,13 +28,5 @@
     "prototypes": ["main","main.10"],
     "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
     "samples": ["strings.lua"]
-  },
-  {
-    "prototypes": [
-      "main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9","main.10","main.11",
-      "main.12","main.13","main.14"
-    ],
-    "counts": {"signature":16,"instructions":16,"constants":14,"child_count":6},
-    "samples": ["vararg.lua"]
   }
 ]

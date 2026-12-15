@@ -380,6 +380,9 @@ impl<'selection> Render<'selection> {
     let mut generated_names = Registers::EMPTY;
     let regs: Vec<_> = (0..f.signature.stack as usize)
       .map(|r| {
+        if node.environments.contains(&Capture::Local(r)) {
+          return "_ENV".to_owned();
+        }
         if native_arg && r == usize::from(f.signature.parameters) {
           return String::from("arg");
         }
@@ -733,7 +736,7 @@ impl<'selection> Render<'selection> {
 
   fn body(&mut self, n: &Node, s: &Scope, id: &str, level: usize) -> Result<()> {
     let body = n.body.as_ref().context("missing structured body")?;
-    if n.f.code.iter().any(|word| word.op == Op::CheckGlobal) {
+    if n.has_checked_globals {
       // Subsequent undeclared globals are otherwise a syntax error.
       self.line(level, "global *");
     }
@@ -952,6 +955,9 @@ impl<'selection> Render<'selection> {
     let mut inner = s.clone();
     if let Some(reads) = continuation_reads {
       inner.name_unread_locals(n, slots, reads | names::AnalyzeLocalReads.analyze(body));
+    }
+    for r in (n.local_environments(body) & slots).iter() {
+      inner.regs[r] = "_ENV".into();
     }
     inner.locals |= slots;
     let mut names = Vec::new();
@@ -2000,7 +2006,16 @@ impl<'selection> Render<'selection> {
       Stmt::Set(lhs, rhs) => {
         let local = local || s.initializes_here(stmt);
         if lhs.declares_globals {
-          let names = self.values(lhs, n, s, id, d, true)?.join(", ");
+          let names = lhs
+            .iter()
+            .map(|target| match target {
+              Global(k) => global_name(n.f, *k),
+              Field(_, key) => self::key(n, key),
+              _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .context("invalid declared global name")?
+            .join(", ");
           let values = self.values(rhs, n, s, id, d, true)?.join(", ");
           self.line(d, &format!("global {names} = {values}"));
           return Ok(());

@@ -1348,7 +1348,21 @@ fn lua54_compiler_and_vm_preserve_scope_and_expression_order() -> Result<()> {
 #[ignore = "requires stock Lua 5.5.1 and luac5.5"]
 fn lua55_compiler_and_vm_preserve_globals_and_vararg_tables() -> Result<()> {
   let mut cases = MODERN.to_vec();
+  let keys = (0..260)
+    .map(|i| format!("'field{i}'"))
+    .collect::<Vec<_>>()
+    .join(", ");
+  // Only the first name fits in the constant operand. The others
+  // require copies of the environment and key before the RHS.
+  let wide_globals = format!(
+    r#"global *
+local first_key = 'early'
+local padding = {{ {keys} }}
+global early, late, last = first_key, padding[1], #padding
+print(early, late, last)"#
+  );
   cases.extend([
+    (wide_globals.as_str(), true),
     // The first goto skips the declaration. Only the second closes
     // the binding, and a separate CLOSE marks the end of its scope.
     (
@@ -1373,7 +1387,65 @@ end
 print(initialize(), env.value)
 local ok, err = pcall(initialize)
 print(ok, err:match("global .*$"))"#,
-      false,
+      true,
+    ),
+    // The last name has been stored when the middle check fails.
+    (
+      r#"local function fill(_ENV)
+  global first, middle, last = 1, 2, 3
+end
+local t = {middle = false}
+local ok = pcall(fill, t)
+print(ok, t.first, t.middle, t.last)"#,
+      true,
+    ),
+    (
+      r#"local function run(..._ENV)
+  global left, right = 2, 3
+  return left, right
+end
+print(run())"#,
+      true,
+    ),
+    // A child uses its parent's captured table as its lexical environment.
+    (
+      r#"local function make(t)
+  local f
+  do
+    local _ENV = t
+    f = function() global answer = 12 return answer end
+  end
+  print(f(), t.answer)
+end
+make({})"#,
+      true,
+    ),
+    // The value on either side of the block can reuse the environment
+    // register. Both calls to print outside it need the outer environment.
+    (
+      r#"local function reuse(t)
+  do local x = t.b print(x) end
+  do local _ENV = t global a = 15 end
+  local y = t.a * 2
+  print(y, t.a)
+end
+reuse({b=4})"#,
+      true,
+    ),
+    (
+      r#"local function fill(t)
+  local emit = print
+  for i = 1, #t do
+    do
+      local _ENV = t[i]
+      global x = i
+      emit(x)
+    end
+    print(t[i].x)
+  end
+end
+fill({{}, {}})"#,
+      true,
     ),
     (
       r#"global *

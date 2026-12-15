@@ -8,7 +8,7 @@ use super::super::stack::{LiftStackOperation, StackInput, StackOutput};
 use super::super::{Capture, Expr, LocalScopeEnd, Stmt};
 use super::schedule::ScheduledInstruction;
 use super::{spend_step, Boundary, GroupInput, PublishStatement, StatementEdit};
-use crate::bytecode::{Op, Operand, Operation, RegisterValue, Test};
+use crate::bytecode::{Operand, Operation, Test};
 use crate::dialect::{ClosureTarget, EntryNils};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::source::OptimizationLevel;
@@ -71,10 +71,9 @@ fn lower_statement<'code>(
   let mut completed_constructor = false;
   let statement = match instruction.operation {
     Operation::Load { destination, value } => {
-      if matches!(value, RegisterValue::Global(_))
-        && matches!(lift.ins(next), Some((Op::CheckGlobal, ..)))
+      if let Some(after) =
+        super::declarations::global_declaration(lift, pc, bounds.end, value, state)
       {
-        let after = super::declarations::global_declaration(lift, pc, bounds.end, &mut state.body)?;
         state.origins.replace_suffix(state.body.len(), false);
         state
           .origins

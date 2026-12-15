@@ -19,6 +19,7 @@ use crate::structure::{AnalyzeLoopRegions, ControlFlowGraph};
 use std::collections::{HashMap, HashSet};
 use Expr::Reg;
 
+mod environments;
 mod labels;
 mod reservations;
 
@@ -109,6 +110,8 @@ impl<'a> Node<'a> {
     let mut has_explicit_close = false;
     let mut has_tests = false;
     let mut has_closing_local = false;
+    let mut has_checked_globals = false;
+    let environments = environments::inherited(&children);
     for (_, instruction) in lift.graph.iter() {
       match instruction.operation {
         Operation::Load {
@@ -116,6 +119,12 @@ impl<'a> Node<'a> {
           ..
         }
         | Operation::Store(Store::Global { name, .. }) => globals.extend(global_name(f, name)),
+        Operation::CheckGlobal(_, key) => {
+          has_checked_globals = true;
+          if let Some(index) = key.checked_sub(1) {
+            globals.extend(global_name(f, index));
+          }
+        }
         Operation::Close(base) => {
           has_explicit_close = true;
           possible_cells |= lift.all_captures & !Registers::below(base);
@@ -125,15 +134,16 @@ impl<'a> Node<'a> {
         _ => {}
       }
     }
-    // A skipped close exposes the register layout to the next iteration.
-    // Even readability optimizations must preserve this function's slots.
-    // A to-be-closed binding has an observable finalizer even when no
-    // closure references it. Recover its lexical end before simplifying.
-    if has_explicit_close
-      && (has_closing_local
-        || f.language.goto_keyword
-          && lift.all_captures != Registers::EMPTY
-          && lift.capture_flow().exposes_frame())
+    // These bindings make lexical scope observable even at -O3. A
+    // skipped close can expose a previous iteration, TBC runs a finalizer,
+    // and a checked global must resolve through the active _ENV.
+    if has_checked_globals
+      || !environments.is_empty()
+      || has_explicit_close
+        && (has_closing_local
+          || f.language.goto_keyword
+            && lift.all_captures != Registers::EMPTY
+            && lift.capture_flow().exposes_frame())
     {
       lift.optimization = OptimizationLevel::Roundtrip;
     }
@@ -193,6 +203,8 @@ impl<'a> Node<'a> {
       entry_locals: Registers::EMPTY,
       parameter_names,
       globals,
+      has_checked_globals,
+      environments,
     };
     let returned_local = node.body.as_deref().map_or(Registers::EMPTY, |body| {
       returned_entry_locals(f, body, optimization)
@@ -230,6 +242,9 @@ impl<'a> Node<'a> {
           }
         }
       }
+    }
+    if has_checked_globals {
+      node.bind_environments();
     }
     node
   }

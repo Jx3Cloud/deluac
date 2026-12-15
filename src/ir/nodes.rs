@@ -418,6 +418,10 @@ pub(crate) struct Node<'a> {
   // A local in this function must leave these global accesses visible in
   // its own body and in every closure it encloses.
   pub globals: HashSet<&'a str>,
+  pub has_checked_globals: bool,
+  // A checked declaration can require a local or a captured _ENV.
+  // The ordinary environment upvalue already has that name.
+  pub environments: Vec<Capture>,
 }
 
 impl Node<'_> {
