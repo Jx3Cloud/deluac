@@ -154,21 +154,23 @@ Select a corpus by name.
 
 ```sh
 bun tests/corpus/run.ts luarocks
+bun tests/corpus/run.ts official
 bun tests/corpus/run.ts generated
 bun tests/corpus/run.ts fixtures
 bun tests/corpus/run.ts all
 ```
 
 - `luarocks` covers 10,600 distinct Lua sources from 370 releases. Each compiler checks every source it accepts. The six compilers share 10,221 sources for direct comparisons. [Package releases, compatibility and results](tests/corpus/samples/README.md)
+- `official` checks every Lua file in five [official Lua test suites](https://www.lua.org/tests/). The runner downloads the selected archives on first use and verifies their SHA-256 checksums on every run. [Compiler mapping, offline use and results](tests/corpus/official/README.md)
 - `generated` compiles 4,737 generated Lua sources. Pass `--seed` with a 32-bit unsigned integer to run a separate set of 1,500 assignment programs. [Generated corpus and seeded checks](tests/corpus/generated/README.md)
 - `fixtures` runs the Rust round-trip integration tests with the bundled compiler, including runtime and solver checks for the 1,139 operand and replay cases. [Fixture sources](tests/corpus/fixtures)
-- `all` runs the three checked-in suites and checks each suite against its own expectations.
+- `all` runs these four corpora and checks each against its own expectations.
 
 Each source counts once. Both the debug and stripped builds must reproduce the executable bytecode when recompiled by the same release. For example, `3000(+10)/3100` means 3,000 sources matched on the first attempt and `--solve` recovered another 10. A zero gain is omitted. The denominator includes only sources accepted by the selected compiler. This tests round trips within each release. Programs that compile on several versions can still behave differently between them.
 
-`luarocks` and `all` run Lua 5.1.2, 5.1.5, 5.2.4, 5.3.6, 5.4.9 and 5.5.1 by default. The runner checks `luac5.1.2`, `luac5.1`, `luac5.2`, `luac5.3`, `luac5.4` and `luac5.5` on `PATH` before starting. Select a single release with `--lua-version` or pass its executable with `--luac`. The standalone `generated` run defaults to Lua 5.1.5 and accepts `--lua-version all`. [Official Lua source releases](https://www.lua.org/ftp/)
+`luarocks`, `official` and `all` run Lua 5.1.2, 5.1.5, 5.2.4, 5.3.6, 5.4.9 and 5.5.1 by default. The runner checks `luac5.1.2`, `luac5.1`, `luac5.2`, `luac5.3`, `luac5.4` and `luac5.5` on `PATH` before starting. Select a single release with `--lua-version` or pass its executable with `--luac`. The standalone `generated` run defaults to Lua 5.1.5 and accepts `--lua-version all`. [Official Lua source releases](https://www.lua.org/ftp/)
 
-Reports in `target/corpus/` retain one JSON row per chunk. Lua 5.1.5 uses `luarocks.jsonl` and `generated.jsonl`. Other releases include the version in the filename. Add `--solve` for a separate `-solved.jsonl` report. Each variant has to pass binary serialization, recompilation and the regression checks for differing prototypes and difference counts.
+Reports in `target/corpus/` retain one JSON row per chunk. The LuaRocks and generated reports for Lua 5.1.5 retain `luarocks.jsonl` and `generated.jsonl`. Official reports always include the compiler release, for example `official-5.1.5.jsonl`. Add `--solve` for a separate `-solved.jsonl` report. Each variant has to pass binary serialization, recompilation and the regression checks for differing prototypes and difference counts.
 
 ```sh
 bun tests/corpus/run.ts luarocks --lua-version 5.1.2 --luac /path/to/lua-5.1.2/src/luac

@@ -14,6 +14,13 @@ import {
 } from "../../tools/roundtrip-report";
 import { selectCompilers, versions, type LuaVersion } from "./compilers";
 import { loadSamples, samplesFor } from "./compatibility";
+import { officialSamples, officialSuites } from "./official/suites";
+import officialLua512Differences from "./official/known-differences-5.1.2.json";
+import officialLua515Differences from "./official/known-differences-5.1.5.json";
+import officialLua524Differences from "./official/known-differences-5.2.4.json";
+import officialLua536Differences from "./official/known-differences-5.3.6.json";
+import officialLua549Differences from "./official/known-differences-5.4.9.json";
+import officialLua551Differences from "./official/known-differences-5.5.1.json";
 import sampleLua512Differences from "./samples/known-differences-5.1.2.json";
 import sampleLua524Differences from "./samples/known-differences-5.2.4.json";
 import sampleLua536Differences from "./samples/known-differences-5.3.6.json";
@@ -26,12 +33,36 @@ const working = join(project, "target/corpus");
 // Retain the original report paths for existing 5.1.5 consumers.
 const legacyVersion = "5.1.5";
 const baselines = {
-  "5.1.2": { generated: [generatedDifferences, generatedLua512Differences], luarocks: [sampleLua512Differences] },
-  "5.1.5": { generated: [generatedDifferences], luarocks: [sampleDifferences] },
-  "5.2.4": { generated: [generatedLua524Differences], luarocks: [sampleLua524Differences] },
-  "5.3.6": { generated: [generatedLua536Differences], luarocks: [sampleLua536Differences] },
-  "5.4.9": { generated: [generatedLua549Differences], luarocks: [sampleLua549Differences] },
-  "5.5.1": { generated: [generatedLua551Differences], luarocks: [sampleLua551Differences] },
+  "5.1.2": {
+    generated: [generatedDifferences, generatedLua512Differences],
+    luarocks: [sampleLua512Differences],
+    official: [officialLua512Differences],
+  },
+  "5.1.5": {
+    generated: [generatedDifferences],
+    luarocks: [sampleDifferences],
+    official: [officialLua515Differences],
+  },
+  "5.2.4": {
+    generated: [generatedLua524Differences],
+    luarocks: [sampleLua524Differences],
+    official: [officialLua524Differences],
+  },
+  "5.3.6": {
+    generated: [generatedLua536Differences],
+    luarocks: [sampleLua536Differences],
+    official: [officialLua536Differences],
+  },
+  "5.4.9": {
+    generated: [generatedLua549Differences],
+    luarocks: [sampleLua549Differences],
+    official: [officialLua549Differences],
+  },
+  "5.5.1": {
+    generated: [generatedLua551Differences],
+    luarocks: [sampleLua551Differences],
+    official: [officialLua551Differences],
+  },
 } satisfies Record<LuaVersion, Record<SourceCorpus, DifferenceGroup[][]>>;
 
 type Differences = {
@@ -39,7 +70,10 @@ type Differences = {
   counts: DifferenceCounts;
 };
 
-type Suite = { name: "luarocks"; rocks: ReturnType<typeof loadSamples> } | { name: "generated"; seed?: number };
+type Suite =
+  | { name: "luarocks"; rocks: ReturnType<typeof loadSamples> }
+  | { name: "official" }
+  | { name: "generated"; seed?: number };
 type SourceCorpus = Suite["name"];
 type DifferenceGroup = Differences & { samples: string[]; solved?: Differences };
 type RoundtripInput = { chunks: string; expected?: Map<string, Differences>; common?: Set<string> };
@@ -73,7 +107,7 @@ async function compileSamples(
   scratch: string, compiler: string, version: LuaVersion, suite: Suite, solve: boolean,
 ) {
   const chunks = join(scratch, "chunks");
-  const samples = suite.name === "luarocks" ? samplesFor(suite.rocks, version, compiler) : new Map<string, string>();
+  let samples: Map<string, string>;
   const directories = new Set<string>();
   async function prepareParent(file: string) {
     const directory = dirname(file);
@@ -82,7 +116,12 @@ async function compileSamples(
     directories.add(directory);
   }
 
-  if (suite.name === "generated") {
+  if (suite.name === "official") {
+    const tests = officialSuites[version];
+    samples = await officialSamples(tests, join(working, "official"), scratch);
+    console.log(`Lua ${version} checks ${samples.size} sources from ${tests.name}.tar.gz.`);
+  } else if (suite.name === "generated") {
+    samples = new Map();
     const { seed } = suite;
     const programs = seed === undefined ? generatedSamples() : assignmentSamples(seed);
     for (const { path, source } of programs) {
@@ -93,6 +132,7 @@ async function compileSamples(
       samples.set(path, file);
     }
   } else {
+    samples = samplesFor(suite.rocks, version, compiler);
     console.log(`Lua ${version} accepts ${samples.size} of ${suite.rocks.size} distinct LuaRocks sources.`);
   }
   if (!samples.size) throw new Error("No Lua samples found in the selected corpus");
@@ -219,12 +259,13 @@ async function runFixtures() {
   if (exit !== 0) throw new Error(`Fixture tests exited with status ${exit}`);
 }
 
-const usage = `bun tests/corpus/run.ts <luarocks|generated|all> [--lua-version ${versions.join("|")}|all] [--luac PROGRAM] [--solve]
+const usage = `bun tests/corpus/run.ts <luarocks|official|generated|all> [--lua-version ${versions.join("|")}|all] [--luac PROGRAM] [--solve]
 bun tests/corpus/run.ts generated --seed UINT32 [--lua-version ${versions.join("|")}|all] [--luac PROGRAM] [--solve]
 bun tests/corpus/run.ts fixtures
 bun tests/corpus/run.ts bytecode PATH [--luac PROGRAM] [--baseline REPORT.jsonl] [--solve]
 
-luarocks and all use every configured compiler by default. generated alone defaults to Lua 5.1.5.
+luarocks, official and all use every configured compiler by default. generated alone defaults to Lua 5.1.5.
+official downloads pinned Lua test suites on first use and caches them in target/corpus/official/.
 --luac selects one compiler. Each source must match with and without debug information.`;
 
 async function main() {
@@ -279,18 +320,21 @@ async function main() {
     await runFixtures();
     return;
   }
-  if (corpus !== "luarocks" && corpus !== "generated" && corpus !== "all") throw new Error(usage);
+  if (corpus !== "luarocks" && corpus !== "official" && corpus !== "generated" && corpus !== "all") {
+    throw new Error(usage);
+  }
 
   const requested = requestedVersion ?? (corpus === "generated" && !compiler ? legacyVersion : undefined);
   const targets = selectCompilers(requested, compiler);
   const suites: Suite[] = [];
-  if (corpus !== "generated") suites.push({ name: "luarocks", rocks: loadSamples() });
-  if (corpus !== "luarocks") suites.push({ name: "generated", seed });
+  if (corpus === "official" || corpus === "all") suites.push({ name: "official" });
+  if (corpus === "luarocks" || corpus === "all") suites.push({ name: "luarocks", rocks: loadSamples() });
+  if (corpus === "generated" || corpus === "all") suites.push({ name: "generated", seed });
   for (const { version, path: sourceCompiler } of targets) {
     for (const input of suites) {
       const suite = seed === undefined ? input.name : `assignments-${seed}`;
       console.log(`Running ${suite} corpus with Lua ${version}`);
-      const reportName = version === legacyVersion ? suite : `${suite}-${version}`;
+      const reportName = version === legacyVersion && input.name !== "official" ? suite : `${suite}-${version}`;
       await runRoundtrip(
         `${reportName}${values.solve ? "-solved" : ""}.jsonl`,
         { program: sourceCompiler, release: version },
