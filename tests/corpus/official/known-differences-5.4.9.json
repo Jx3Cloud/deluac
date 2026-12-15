@@ -1,12 +1,7 @@
 [
   {
-    "prototypes": ["main"],
-    "counts": {"signature":1,"instructions":1,"constants":0,"child_count":0},
-    "samples": ["all.lua","nextvar.lua","tpack.lua"]
-  },
-  {
-    "prototypes": ["main","main.14","main.15","main.16"],
-    "counts": {"signature":3,"instructions":3,"constants":0,"child_count":0},
+    "prototypes": ["main","main.14","main.15"],
+    "counts": {"signature":1,"instructions":3,"constants":0,"child_count":0},
     "samples": ["attrib.lua"]
   },
   {
@@ -34,11 +29,6 @@
       "counts": {"signature":0,"instructions":0,"constants":0,"child_count":0}
     },
     "samples": ["coroutine.lua"]
-  },
-  {
-    "prototypes": ["main","main.27"],
-    "counts": {"signature":0,"instructions":2,"constants":1,"child_count":0},
-    "samples": ["db.lua"]
   },
   {
     "prototypes": ["main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.8","main.9"],

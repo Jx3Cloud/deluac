@@ -74,6 +74,16 @@ pub(super) fn keeps_consumed_binding(
     {
       return true;
     }
+    // SETTABUP could encode the literal directly. When a later
+    // assignment reuses the same source slot, keep the local even
+    // if the constant pool fills later in the function.
+    if !settings.dual_rk
+      && matches!(value, K(_) | Bool(_) | Nil)
+      && matches!(single_store(next),Some((Global(k),Reg(source))) if source==r && *k<256)
+      && matches!(following.last().and_then(|(stmt,_)|single_store(stmt)), Some((Reg(target),_)) if r==target)
+    {
+      return true;
+    }
     // A retained local is tested in its own slot before a fallback.
     // Folding the update into a field store would need a TESTSET to
     // copy that result above the local.

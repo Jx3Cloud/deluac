@@ -52,6 +52,44 @@ fn check_executable_roundtrip(sample: &str) -> Result<()> {
 }
 
 #[test]
+fn a_threaded_else_break_keeps_the_iteration_tail() -> Result<()> {
+  check_without_search(
+    r#"local function trial(test, event)
+  repeat
+    local n = 5
+    if test then event(n) else break end
+    event(2)
+  until true
+  event(3)
+end
+out = ""
+local function emit(x) out = out .. x end
+trial(true, emit)
+trial(false, emit)"#,
+    "return out",
+  )
+}
+
+#[test]
+fn loop_controls_do_not_declare_later_captures() -> Result<()> {
+  check_without_search(
+    r#"local save = {}
+do
+  local out = {}
+  local lib = math
+  for i = 1, 2 do
+    out[i] = function(x) return lib.abs(x) end
+  end
+  local a, b = out[1](-5), out[2](-7)
+  local function get() return b end
+  save[1], save[2] = a, get
+end
+result = save[1] + save[2]()"#,
+    "return tostring(result)",
+  )
+}
+
+#[test]
 fn grouped_nil_arguments_preserve_short_circuit_evaluation() -> Result<()> {
   check_without_search(
     r#"seen = 0

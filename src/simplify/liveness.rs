@@ -87,10 +87,11 @@ pub(super) fn through(stmt: &Stmt, after: Live, on_break: Live) -> Live {
         _ => before(body, after, after),
       }
     }
-    Stmt::Repeat(body, cond, ..) => {
+    Stmt::Repeat(body, cond, _, base) => {
+      let tested = cond.reads() & !crate::ir::repeat_test_bindings(body, *base);
       let mut head = Live::EMPTY;
       loop {
-        let next = head | before(body, cond.reads() | after | head, after);
+        let next = head | before(body, tested | after | head, after);
         if next == head {
           return head;
         }

@@ -338,6 +338,22 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // Exercise both kinds of early exit, successful and exceptional cleanup,
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
+  (
+    r#"local x = 0
+named = x
+x = 1
+print(named, x)"#,
+    true,
+  ),
+  (
+    r#"local function test()
+  do local a,b,c end
+  local x, y = 1, 2
+  return
+end
+test()"#,
+    true,
+  ),
   // EQK, EQI and arithmetic can load one literal into a register.
   // Keep genuine updates separate from operations the compiler leaves intact.
   (

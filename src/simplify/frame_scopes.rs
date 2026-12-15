@@ -197,19 +197,28 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
                   return None;
                 };
                 let previous = declarations.get(*base).copied().flatten()?;
-                let next=body.get(index+1)?;
+                let next = body.get(index + 1)?;
                 // A chained lookup needs a fresh receiver slot. The
                 // adjacent local has ended when the result is tested
                 // in the lower slot before any intervening statement.
                 let nested = matches!(values.as_slice(), [Expr::Field(table, _)]
                   if matches!(table.as_ref(), Expr::Global(_) | Expr::Up(_) | Expr::Field(..)));
-                if nested && index>previous.at+1 && declarations.get(*base+1).is_some_and(Option::is_some) &&
-                  matches!(next, Stmt::If(test, ..) if matches!(first_test(test), Expr::Reg(r) | Expr::RetainedLocal(r) if r == base)) {
-                   return Some(*base);
+                let tested = match next {
+                  Stmt::If(test, ..) => {
+                    matches!(first_test(test), Expr::Reg(r) | Expr::RetainedLocal(r) if r==base)
+                  }
+                  Stmt::While(setup, test, ..) => setup.is_empty() && test.reads().contains(*base),
+                  _ => false,
+                };
+                if nested
+                  && index > previous.at + 1
+                  && declarations.get(*base + 1).is_some_and(Option::is_some)
+                  && tested
+                {
+                  return Some(*base);
                 }
-                (previous.bindings.count() > 1
-                  && operand_frame_base(next) == Some(*base + 1))
-                .then_some(*base)
+                (previous.bindings.count() > 1 && operand_frame_base(next) == Some(*base + 1))
+                  .then_some(*base)
               })
           } else {
             None
@@ -236,12 +245,15 @@ impl Plan<&[Stmt]> for PlanFrameScopes {
           }
         }
       }
-      // NEWTABLE reserves a fresh slot. A later capture of the same
-      // register does not extend an older binding through this allocation.
+      // NEWTABLE reserves a fresh slot. Calls also start above all
+      // active locals when their results stay in the callee's slots.
+      // Neither allocation extends an older binding across the reuse.
       let reserved = if self.roundtrip {
         statement
           .table_destination()
-          .map_or(occupied, |dst| occupied & !slot(dst))
+          .map(slot)
+          .or_else(|| statement.call_initializer())
+          .map_or(occupied, |slots| occupied & !slots)
       } else {
         occupied
       };
@@ -386,6 +398,7 @@ impl PlanFrameScopes {
           | Expr::Unary(..)
           | Expr::Binary(..)
           | Expr::Field(..)
+          | Expr::Closure { .. }
           | Expr::RetainedInitializer(..)]
       );
     if (!owns_frame && !computed_frame)
@@ -478,7 +491,7 @@ fn uses_higher_frame(statement: &Stmt, top: usize) -> bool {
       Stmt::While(setup, test, body, _) => guard_call_at(test, top) || uses(setup) || uses(body),
       Stmt::If(test, yes, no) => guard_call_at(test, top) || uses(yes) || uses(no),
       Stmt::ElseIf(arms, tail) => uses(tail) || arms.iter().any(|(_, arm)| uses(arm)),
-      Stmt::Locals(_, body, _) => uses(body),
+      Stmt::Locals(_, body, _) | Stmt::Repeat(body, ..) => uses(body),
       // Lua stages the first result above both locals before storing
       // the second one directly, then writes the saved first result.
       Stmt::Set(to, from) => matches!((to.as_slice(), from.as_slice()),

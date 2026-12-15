@@ -224,6 +224,64 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let cases = [
     (
+      r#"local function trial(test, event)
+  repeat
+    local n = 5
+    if test then event(n) else break end
+    event(2)
+  until true
+  event(3)
+end
+out = ""
+local function emit(x) out = out .. x end
+trial(true, emit)
+trial(false, emit)
+print(out)"#,
+      true,
+    ),
+    (
+      r#"local save = {}
+do
+  local out = {}
+  local lib = math
+  for i = 1, 2 do
+    out[i] = function(x) return lib.abs(x) end
+  end
+  local a, b = out[1](-5), out[2](-7)
+  local function get() return b end
+  save[1], save[2] = a, get
+end
+result = save[1] + save[2]()
+print(result)"#,
+      true,
+    ),
+    (
+      r#"local keep = {}
+do
+  local t = {}
+  keep[1] = function() return t end
+  local a, b, c = print, math.abs, string.len
+  local function show() return a end
+  local d = 7
+  keep[2] = function() return show(), d end
+end
+local x = {}
+print(#keep[1](), keep[2]() == print, #x)"#,
+      true,
+    ),
+    (
+      r#"local test = 5
+do
+  local function bad() error("test") end
+  local ok, reason = pcall(bad)
+  assert(not ok and reason)
+end
+local x = math.pi
+while x > test do x = x - 1 end
+print(x)"#,
+      true,
+    ),
+    (
       r#"local function valid(i, a, b, last)
   print(i, a, b)
   return last

@@ -691,6 +691,9 @@ impl Lift<'_> {
     if jump < fall {
       return None;
     }
+    if let Some(repeat) = self.lift_single_pass_break(&test, bounds) {
+      return Some(BranchStep::scoped(jump, repeat));
+    }
     if let Some(branch) = self.lift_skipped_literal_guard(&test, bounds) {
       return Some(branch);
     }
@@ -793,6 +796,40 @@ impl Lift<'_> {
       self.attempt.restore(saved);
     }
     lifted.map(|(statement, join)| BranchStep::scoped(join, statement))
+  }
+
+  // In a repeat with a literal true test there is no back edge. When
+  // the else arm is a break, Lua threads the failed test to the exit.
+  // The jump over the unused break still separates the successful arm
+  // from the final statements of the iteration.
+  fn lift_single_pass_break(&mut self, test: &LiftedTest, bounds: &RegionBounds) -> Option<Stmt> {
+    let exit = test.jump;
+    let fall = test.fallthrough();
+    if self.optimization != OptimizationLevel::Roundtrip
+      || exit != test.raw_jump
+      || exit <= fall + 2
+      || Some(exit) == bounds.loop_exit
+    {
+      return None;
+    }
+    self.try_lower(|lift| {
+      let depth = bounds.depth + 1;
+      let (after, yes) = lift.terminal_else_break(fall, exit, exit, depth, |target| target)?;
+      if after >= exit
+        || lift.has_external_entry(test.first, exit)
+        || lift.cuts_loop(test.first, exit)
+      {
+        return None;
+      }
+      let mut body = vec![Stmt::If(test.predicate.clone(), yes, vec![Stmt::Break])];
+      body.extend(lift.region(after, exit, depth, Some(exit))?);
+      Some(Stmt::Repeat(
+        body,
+        Condition::synthetic(Expr::Bool(true)),
+        None,
+        None,
+      ))
+    })
   }
 
   fn lift_skipped_literal_guard(

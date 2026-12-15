@@ -32,8 +32,8 @@ pub(crate) use condition::Condition;
 use flow::{CaptureFlow, RegisterLiveness};
 pub(crate) use guards::invert_guard;
 use lowering::{LowerRegion, LoweringSchedule, RegionInput, RegionOutput, RetainDeadBlock};
-pub(super) use nodes::bindings_reach_repeat_test;
 use nodes::retained_repeat_test_base;
+pub(super) use nodes::{bindings_reach_repeat_test, repeat_test_bindings};
 pub(crate) use nodes::{
   CloseKind, ConditionalScope, Expr, IterationCaptures, JumpSite, LocalScopeEnd, Node, ReturnSite,
   ScopeExit, Stmt, UnaryOp,

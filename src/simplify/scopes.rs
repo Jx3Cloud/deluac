@@ -745,7 +745,7 @@ pub(super) fn preserves_declaration_frame(
   let arm = |body: &[Stmt]| {
     body
       .iter()
-      .all(|stmt| direct_branch_local_update(stmt, locals) || preserves(stmt))
+      .all(|stmt| direct_local_update(stmt, locals) || preserves(stmt))
   };
   match stmt {
     Stmt::Set(to, values) => {
@@ -818,12 +818,16 @@ pub(super) fn preserves_declaration_frame(
   }
 }
 
-fn direct_branch_local_update(stmt: &Stmt, locals: Live) -> bool {
+fn direct_local_update(stmt: &Stmt, locals: Live) -> bool {
   let Stmt::Set(to, from) = stmt else {
     return false;
   };
   let ([Reg(slot) | RetainedLocal(slot)], [value]) = (to.as_slice(), from.as_slice()) else {
     return false;
+  };
+  let value = match value {
+    RetainedInitializer(inner) => inner.as_ref(),
+    value => value,
   };
   // These simple assignments write straight into the active local.
   locals.contains(*slot)
@@ -946,6 +950,9 @@ fn nil_declaration(prefix: &[Stmt], locals: Live, end: usize) -> Option<Prepared
           .closure_initializer()
           .is_some_and(|slot| locals.contains(slot))
         || preserves_declaration_frame(stmt, locals, end, false, true)
+        // A grouped clear reserves the entire frame. Direct writes to
+        // individual slots can precede the first closure using them.
+        || locals.count() > 1 && direct_local_update(stmt,locals)
     })
     .then(|| PreparedDeclarations {
       start,
@@ -1125,6 +1132,16 @@ fn prepare_close_declarations(
           .then(|| locals.iter().last().unwrap() + 1)
       });
       let end = end.max(nil_end.unwrap_or(end));
+      // Loop controls are temporaries even if those slots are captured
+      // later. A closure declared in its own captured slot starts just
+      // above the preceding locals, including any uncaptured ones.
+      let end = match stmt {
+        Stmt::For(.., frame) | Stmt::Each(.., frame) => end.min(frame.base.max(captured_end)),
+        _ => stmt
+          .closure_initializer()
+          .filter(|&dst| dst > end && slots.contains(dst))
+          .unwrap_or(end),
+      };
       if end > captured_end {
         temporary_closure_operand(&prefix[index..], on_break).map_or(end, |operand| {
           let upper = operand.clamp(captured_end, end);
@@ -1680,7 +1697,7 @@ fn analyze_close_scope(
     };
     if settings.optimization == OptimizationLevel::Roundtrip
       && slots.count() == 1
-      && (preserves(&prefix[latest]) || direct_branch_local_update(&prefix[latest], slots))
+      && (preserves(&prefix[latest]) || direct_local_update(&prefix[latest], slots))
     {
       if let Some(first) = initializers[..latest]
         .iter()

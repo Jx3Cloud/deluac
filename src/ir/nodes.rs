@@ -363,20 +363,23 @@ impl Stmt {
       Stmt::For(i, v, b, _) => all(v) | (block(b) & !slot(*i)),
       Stmt::Each(i, n, v, b, _) => all(v) | (block(b) & !range(*i, *i + *n)),
       Stmt::While(a, c, b, ..) => block(a) | c.reads() | block(b),
-      Stmt::Repeat(b, c, _, base) => {
-        let mut bindings = Registers::EMPTY;
-        let mut scope = b.as_slice();
-        while let Some(Stmt::Locals(slots, inner, end)) = scope.last() {
-          if !base.is_some_and(|base| bindings_reach_repeat_test(*slots, end, base)) {
-            break;
-          }
-          bindings |= *slots;
-          scope = inner;
-        }
-        block(b) | (c.reads() & !bindings)
-      }
+      Stmt::Repeat(b, c, _, base) => block(b) | (c.reads() & !repeat_test_bindings(b, *base)),
     }
   }
+}
+
+// An until condition can read the iteration's final declarations.
+// Those reads do not keep prior occupants of the same slots alive.
+pub(crate) fn repeat_test_bindings(mut body: &[Stmt], base: Option<usize>) -> Registers {
+  let mut bindings = Registers::EMPTY;
+  while let Some(Stmt::Locals(slots, inner, end)) = body.last() {
+    if !base.is_some_and(|base| bindings_reach_repeat_test(*slots, end, base)) {
+      break;
+    }
+    bindings |= *slots;
+    body = inner;
+  }
+  bindings
 }
 
 pub(crate) fn bindings_reach_repeat_test(

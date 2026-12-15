@@ -1081,7 +1081,14 @@ fn plan_rebindings(
       // A shorter declaration may have already reused the first
       // slot of a later call's result group. Require a fresh call
       // frame covering all remaining uses of the original bindings.
-      let results = stmt.call_initializer()?;
+      let results = match stmt {
+        // LOADNIL can clear the tail of a previous binding and
+        // declare several more locals with the same instruction.
+        Stmt::Set(_, values) if matches!(values.as_slice(), [Expr::Nil]) => {
+          stmt.local_initializer()?
+        }
+        _ => stmt.call_initializer()?,
+      };
       if results & !(frame | step.bindings) != Registers::EMPTY
         || used & !results != Registers::EMPTY
       {
@@ -1094,9 +1101,9 @@ fn plan_rebindings(
   Some(placements)
 }
 
-// All results of one call were declared together. A full clear, or
-// an allocation partway through the group after new initializers,
-// establishes the boundary for the entire old group.
+// A call or a nil declaration can initialize a whole group of locals.
+// A full clear or a later allocation inside that group can identify
+// the boundary for all the previous bindings.
 fn replaced_result_group(
   prior: &[Step<'_>],
   following: &[Step<'_>],
@@ -1109,7 +1116,11 @@ fn replaced_result_group(
     return None;
   }
   let group = prior.iter().rev().find(|s| s.bindings.contains(first))?;
-  let results = group.statement?.call_initializer()?;
+  let results = if group.nil_declaration() {
+    group.bindings
+  } else {
+    group.statement?.call_initializer()?
+  };
   if results.iter().next() != Some(first) || group.bindings != results || results.count() < 2 {
     return None;
   }
@@ -1122,6 +1133,14 @@ fn replaced_result_group(
   for step in following {
     let s = step.statement?;
     if base > first {
+      // A bare return on 5.4+ records the exact number of active locals.
+      // Consecutive initializers ending inside the old group replace it.
+      if matches!(s, Stmt::Return{site:Some(site), values}
+         if values.is_empty() && site.base==base && site.reserved.contains(base-1))
+        && results.contains(base)
+      {
+        return Some(first);
+      }
       let initial = match s {
         Stmt::While(setup, _, body, _) if setup.is_empty() => match body.first()? {
           Stmt::Locals(_, inner, _) => inner.first()?,
