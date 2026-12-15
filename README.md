@@ -25,7 +25,7 @@ Cargo enables `lua51`, `lua52`, `lua53`, `lua54` and `lua55` by default. Feature
 
 ```sh
 cargo build --release --no-default-features --features lua54
-cargo install --path . --locked --no-default-features --features lua52,lua54,lua55
+cargo install deluac --locked --no-default-features --features lua52,lua54,lua55
 ```
 
 Only `lua51` pulls in `mlua`, the bundled Lua 5.1.5 compiler and the C toolchain requirement. It also enables verification with an external Lua 5.1.2 compiler. Both releases share the same chunk format.
@@ -115,6 +115,14 @@ cargo run --release -- --roundtrip --roundtrip-details \
 ```
 
 The export preserves each original chunk's serialized layout and copies accompanying files byte for byte. If the compiler uses a different Lua number model or a chunk cannot fit its original layout, the export reports the error and removes the partial tree.
+
+## What's new in 0.4.2
+
+You can now [choose Lua versions with Cargo features](#choosing-lua-versions-at-build-time). All five dialects remain enabled by default. Builds without `lua51` skip the bundled compiler and its C toolchain. Rust callers can check `LuaVersion::ENABLED` or `version.is_enabled()`.
+
+Source reconstruction now preserves calls whose results an assignment discards, the lifetimes of values held in weak tables, and the points where jumps and loop exits close captured locals. It also recovers checked global declarations in Lua 5.5 and keeps simple one-line functions on one line when debug information allows.
+
+The new [official Lua test corpus](tests/corpus/official/README.md) covers 170 source and compiler pairs across six releases. All 170 pairs and all 62,827 LuaRocks pairs reproduced the original executable bytecode in both debug and stripped builds at `-O0` without `--solve`.
 
 ## What's fixed in 0.4.1
 
