@@ -110,10 +110,13 @@ impl Lift<'_> {
   }
 
   fn iteration_jump(&self, pc: usize, loop_exit: Option<usize>) -> Option<Stmt> {
-    if self.attempt.iteration_labels.is_empty() && self.attempt.label_targets.is_none() {
+    if self.attempt.iteration_labels.is_empty() && self.attempt.labels.is_none() {
       return None;
     }
-    let target = self.plain_jump_target(pc)?;
+    let transfers = self.explicit_transfers();
+    let target = transfers
+      .and_then(|m| m.get(&pc).copied())
+      .or_else(|| self.plain_jump_target(pc))?;
     let marked = self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose;
     // A jump immediately following another jump normally skips the
     // else arm. The first can instead skip an explicit transfer, or
@@ -127,7 +130,8 @@ impl Lift<'_> {
             || self.f.code[pc - 1].op != Op::Jmp
             || self.plain_jump_target(pc - 1) == Some(pc + 1)
             || self.has_label(pc + 1)
-            || self.skipped_arm(pc).is_some()))
+            || self.skipped_arm(pc).is_some()
+            || transfers.is_some()))
     {
       return Some(Stmt::Goto {
         label: target,
@@ -171,7 +175,7 @@ impl Lift<'_> {
     // A transfer across nested loops needs no close when the
     // destination preserves all captured locals. A second consecutive
     // jump can still be an explicit transfer if the first exits the loop.
-    let unmarked = self.attempt.label_targets.is_some()
+    let unmarked = self.attempt.labels.is_some()
       && (pc == 0
         || self.f.code[pc - 1].op != Op::Jmp
         || loop_exit.is_some_and(|exit| self.plain_jump_target(pc - 1) == Some(exit)))
@@ -199,6 +203,23 @@ impl Lift<'_> {
     offsets: &mut BTreeMap<usize, usize>,
   ) -> Option<JumpStep> {
     let pc = instruction.pc;
+    // A threaded latch can land on the following instruction. An
+    // explicit goto would add a reserved CLOSE in Lua 5.5. An empty
+    // else arm emits the single ordinary jump that remains here.
+    if self.explicit_transfers().is_some()
+      && self.f.compiler.gotos == GotoMode::ReservedClose
+      && self.f.code[pc].origin == crate::bytecode::WordOrigin::Ordinary
+      && self.plain_jump_target(pc) == Some(pc + 1)
+    {
+      return Some(JumpStep::Arm {
+        statement: Stmt::If(
+          Condition::synthetic(Expr::Bool(true)),
+          vec![],
+          vec![Stmt::Empty],
+        ),
+        continuation: pc + 1,
+      });
+    }
     if let Some(statement) = self.iteration_jump(pc, bounds.loop_exit) {
       return Some(JumpStep::Goto(statement));
     }
@@ -613,8 +634,8 @@ impl Lift<'_> {
     // Two consecutive gotos can end an arm and its enclosing test.
     // A failed test is threaded to the second destination. End the arm
     // before the second transfer so both labels stay in the outer scope.
-    if let Some(at) = self.attempt.label_targets.as_ref().and_then(|labels| {
-      labels.iter().copied().find(|&at| {
+    if let Some(at) = self.attempt.labels.as_ref().and_then(|labels| {
+      labels.targets.iter().copied().find(|&at| {
         at > last + 3
           && at < raw_jump
           && at < end
@@ -627,6 +648,26 @@ impl Lift<'_> {
         at - 1,
         Stmt::If(predicate, arm, Vec::new()),
       ));
+    }
+    // The false edge can be threaded through the goto that opens
+    // the else arm. A back edge to the following label still needs
+    // that arm, and the preceding jump identifies the common exit.
+    if self.explicit_transfers().is_some()
+      && self.f.compiler.gotos != GotoMode::DirectBranch
+      && raw_jump < end
+      && self.has_label(raw_jump)
+    {
+      if let Some((at, join)) = (last + 4..raw_jump).rev().find_map(|at| {
+        if self.plain_jump_target(at) != Some(raw_jump) || !self.has_label(at + 1) {
+          return None;
+        }
+        let join = self.plain_jump_target(at - 1)?;
+        (join > raw_jump && join <= end).then_some((at, join))
+      }) {
+        let yes = self.region(last + 2, at - 1, depth + 1, loop_exit)?;
+        let no = self.else_region(at, join, depth + 1, loop_exit)?;
+        return Some(BranchStep::scoped(join, Stmt::If(predicate, yes, no)));
+      }
     }
     let jump = local_target(raw_jump);
     let test = LiftedTest {
@@ -680,12 +721,16 @@ impl Lift<'_> {
     // A direct branch can share its test with the first goto of a
     // then arm. Keep both jumps and any unreachable code between them
     // and their destinations.
-    if (jump > end
+    if (matches!(
+      self.f.code[last + 1].origin,
+      crate::bytecode::WordOrigin::ClosingJump { shared: true }
+    ) || self.f.compiler.gotos == GotoMode::DirectBranch && self.explicit_transfers().is_some()
+      || jump > end
       || raw_jump < first && jump != end
       || self
         .skipped_arm(fall)
         .is_some_and(|(_, exit)| self.has_label(exit)))
-      && self.attempt.label_targets.is_some()
+      && self.attempt.labels.is_some()
       && self.f.compiler.breaks == BreakMode::DirectBranch
     {
       if let Some(skip) = self.iteration_jump(last + 1, loop_exit) {

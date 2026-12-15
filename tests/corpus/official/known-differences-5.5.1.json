@@ -10,11 +10,6 @@
     "samples": ["files.lua"]
   },
   {
-    "prototypes": ["main","main.0","main.1","main.2","main.2.0","main.3","main.4","main.4.0","main.5","main.6","main.7"],
-    "counts": {"signature":11,"instructions":11,"constants":9,"child_count":8},
-    "samples": ["goto.lua"]
-  },
-  {
     "prototypes": [
       "main","main.0","main.1","main.2","main.3","main.4","main.5","main.6","main.7","main.7.0","main.8","main.9","main.10",
       "main.11","main.12","main.13","main.14","main.15","main.15.0","main.16","main.17","main.17.0","main.18","main.19",

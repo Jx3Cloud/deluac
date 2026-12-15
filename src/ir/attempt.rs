@@ -4,14 +4,31 @@ use super::{IterationLabel, Lift};
 use crate::bytecode::NormalizedPrototype;
 use crate::pass::Transform;
 use crate::registers::{range, Registers};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct LabelPlan {
+  pub targets: BTreeSet<usize>,
+  // Only the last retry admits every standalone transfer. Some of its
+  // jumps were threaded through an earlier goto by the compiler.
+  pub transfers: Option<BTreeMap<usize, usize>>,
+}
+
+impl LabelPlan {
+  pub fn new(targets: BTreeSet<usize>) -> Self {
+    Self {
+      targets,
+      transfers: None,
+    }
+  }
+}
 
 #[derive(Default)]
 pub(super) struct LoweringAttempt {
   pub possible_cells: Registers,
   pub graph_budget: Option<usize>,
   // Only populated on the pass that admits explicit jumps between blocks.
-  pub label_targets: Option<BTreeSet<usize>>,
+  pub labels: Option<LabelPlan>,
   // Compiler-reserved argument and iterator slots cannot be source locals.
   pub hidden_slots: Registers,
   pub iteration_labels: Vec<IterationLabel>,
@@ -59,12 +76,12 @@ impl Lift<'_> {
     &mut self,
     possible_cells: Registers,
     graph_budget: Option<usize>,
-    label_targets: Option<BTreeSet<usize>>,
+    labels: Option<LabelPlan>,
   ) -> Option<FunctionOutput> {
     self.attempt = LoweringAttempt {
       possible_cells,
       graph_budget,
-      label_targets,
+      labels,
       ..LoweringAttempt::new(self.f)
     };
     LowerFunction.apply(self)
@@ -127,7 +144,7 @@ mod tests {
     let mut lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let hidden = lift.attempt.hidden_slots;
     lift
-      .lower_function(Registers::EMPTY, Some(30), Some(BTreeSet::new()))
+      .lower_function(Registers::EMPTY, Some(30), Some(LabelPlan::default()))
       .unwrap();
     let schedule = Rc::clone(lift.lowering.get().unwrap());
     lift
@@ -142,7 +159,7 @@ mod tests {
     assert!(Rc::ptr_eq(lift.lowering.get().unwrap(), &schedule));
     assert_eq!(lift.attempt.possible_cells, slot(1));
     assert_eq!(lift.attempt.graph_budget, None);
-    assert_eq!(lift.attempt.label_targets, None);
+    assert_eq!(lift.attempt.labels, None);
     assert_eq!(lift.attempt.hidden_slots, hidden);
     assert!(lift.attempt.iteration_labels.is_empty());
     assert!(lift.attempt.assignment_nils.is_empty());

@@ -218,7 +218,13 @@ fn select_exits<'a>(
             steps[start].statement = None;
             split.push((start, keep));
           }
-          exits.push(start + split.len()..end + split.len());
+          // A goto from before this new scope must still see the
+          // label. A terminal label does not use any of its bindings.
+          let mut exit = end;
+          while exit > start && matches!(steps[exit - 1].statement, Some(Stmt::Label(_))) {
+            exit -= 1;
+          }
+          exits.push(start + split.len()..exit + split.len());
           last_end = end;
           bound &= !released;
           // An earlier binding cannot move inside a later, disjoint scope.

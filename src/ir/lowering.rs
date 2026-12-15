@@ -261,11 +261,9 @@ impl LowerRegion {
           // compilation. Keep those instructions in their original order.
           let before_label = matches!(state.body.last(), Some(Stmt::Goto { .. }))
             && next < end
-            && lift
-              .attempt
-              .label_targets
-              .as_ref()
-              .is_some_and(|labels| labels.range(next..end).next().is_some());
+            && lift.attempt.labels.as_ref().is_some_and(|plan| {
+              plan.transfers.is_some() || plan.targets.range(next..end).next().is_some()
+            });
           if next > continuation && (lift.has_label(next) || before_label) {
             continuation = next;
             continue;

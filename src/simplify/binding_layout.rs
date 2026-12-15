@@ -157,6 +157,18 @@ pub(super) fn keeps_consumed_binding(
       {
         return true;
       }
+      // The compiler can load a literal straight into the destination.
+      // A separate MOVE before a transfer preserves a local binding.
+      if dst < r
+        && matches!(consumer,Reg(src) if src==r)
+        && matches!(value, K(_) | Nil | Bool(_))
+        && matches!(
+          following.last(),
+          Some((Stmt::Label(_) | Stmt::Goto { .. }, _))
+        )
+      {
+        return true;
+      }
       // A field expression can write to an existing local directly.
       // A following MOVE records a separate binding for the lookup.
       if dst < r

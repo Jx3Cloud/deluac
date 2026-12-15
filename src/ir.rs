@@ -506,9 +506,12 @@ impl<'a> Lift<'a> {
   fn has_label(&self, pc: usize) -> bool {
     self
       .attempt
-      .label_targets
+      .labels
       .as_ref()
-      .is_some_and(|labels| labels.contains(&pc))
+      .is_some_and(|plan| plan.targets.contains(&pc))
+  }
+  fn explicit_transfers(&self) -> Option<&std::collections::BTreeMap<usize, usize>> {
+    self.attempt.labels.as_ref()?.transfers.as_ref()
   }
   fn plain_jump_target(&self, pc: usize) -> Option<usize> {
     let instruction = self.graph.lift(pc).ok()?;

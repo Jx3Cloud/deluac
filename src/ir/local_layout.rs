@@ -972,7 +972,8 @@ impl Lift<'_> {
         || results == 1 && next + 1 == end && (closes.count() > 1 || closes_one))
         && end == self.f.code.len()
         && super::prototype::nested_close_base(self).is_none()
-        && (self.captured_at(pc) & closes != Registers::EMPTY
+        && (self.has_label(next)
+          || self.captured_at(pc) & closes != Registers::EMPTY
           || pc >= 2
             && self.goto_lexical_close(pc - 1) == Some(base)
             && self.captured_at(pc - 2) & closes != Registers::EMPTY

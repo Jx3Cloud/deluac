@@ -756,6 +756,38 @@ end
 scan({-1, 1})"##,
     true,
   ),
+  // The jump closes token before reaching the earlier label.
+  (
+    r#"local count = 0
+goto start
+::early:: goto finish
+::start::
+do
+  local token <close> = setmetatable({}, {__close = function() count = count + 1 end})
+  if token then goto early end
+end
+::finish::
+print(count)"#,
+    true,
+  ),
+  // The final label names the CLOSE at the end of this block.
+  (
+    r#"local seen = 0
+do
+  local function release() seen = seen + 2 end
+  goto start
+  ::check::
+  assert(seen == 2)
+  goto done
+  ::start::
+  local token <close> = setmetatable({}, {__close=release})
+  print(seen)
+  goto check
+  ::done::
+end
+print(seen)"#,
+    true,
+  ),
   // An explicit goto closes the capture on its own path.
   (
     r##"local function scan(xs)

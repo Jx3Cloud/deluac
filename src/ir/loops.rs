@@ -251,7 +251,7 @@ impl Lift<'_> {
       }
       has_transfer |= self.scope_exit(pc).is_some()
         || self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
-        || self.attempt.label_targets.is_some()
+        || self.attempt.labels.is_some()
         || pc + 1 < latch && self.doubled_back_edge(pc, head);
     }
     // A goto can land at the loop's lexical CLOSE. Its implicit
@@ -798,7 +798,7 @@ impl Lift<'_> {
       (self.scope_exit(pc).is_some()
         || self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
         || self.f.language.closing_variables && (separate || skips_close)
-        || self.attempt.label_targets.is_some()
+        || self.attempt.labels.is_some()
           && target > pc + 1
           && (self.f.compiler.gotos.can_omit_close()
             || pc > region.body.start && matches!(self.ins(pc - 1), Some((Op::Close, ..)))))

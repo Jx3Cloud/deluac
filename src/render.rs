@@ -55,6 +55,25 @@ fn separate_close_boundary(
     return false;
   };
   let captured = n.captured & slots != Registers::EMPTY;
+  // A backward transfer can leave two unreachable lexical closes.
+  // Lua 5.2 and 5.3 may patch both levels to the outer one. The
+  // close on the transfer itself still identifies the inner slot.
+  if let Some(Stmt::Goto { site, label, .. }) = nested.last() {
+    let close = |pc: usize| match crate::bytecode::fields(*n.f.code.get(pc)?) {
+      (Op::Close, base, ..) => Some(base),
+      _ => None,
+    };
+    if captured
+      && *label < site.pc
+      && site.pc > 0
+      && close(site.pc - 1).is_some_and(|r| inner_slots.contains(r))
+    {
+      if let (Some(first), Some(second)) = (close(site.pc + 1), close(site.pc + 2)) {
+        return first > second && inner_slots.contains(first)
+          || first == second && n.f.compiler.closes == crate::dialect::CloseMode::Jump;
+      }
+    }
+  }
   let inner = !shared && *inner_slots & nested_closes != Registers::EMPTY;
   if captured && inner {
     return true;

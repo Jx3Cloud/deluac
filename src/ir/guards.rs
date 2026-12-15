@@ -200,7 +200,20 @@ impl Lift<'_> {
     loop_exit: Option<usize>,
   ) -> Option<(usize, Stmt)> {
     let next_arm = |this: &Self, test| {
-      let next = this.target(test + 1)?;
+      // A reserved goto to the next instruction can be the first
+      // statement of the else arm. Recover it before identifying
+      // the ordinary jump over the arm.
+      let mut next = this.target(test + 1)?;
+      if next > test + 3
+        && next <= end
+        && this.f.code[next - 1].origin == crate::bytecode::WordOrigin::ReservedClose
+        && this.plain_jump_target(next - 1) == Some(next)
+        && this
+          .plain_jump_target(next - 2)
+          .is_some_and(|jump| jump > next)
+      {
+        next -= 1;
+      }
       if next <= test + 2 || next >= end || this.ins(next - 1)?.0 != Op::Jmp {
         return None;
       }

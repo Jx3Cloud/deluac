@@ -460,6 +460,101 @@ goto last
 ::finish:: print(value)"#,
       true,
     ),
+    // Each reader needs its own index and the same mutable base.
+    (
+      r#"local function make(a)
+  local readers = {}
+  do
+    local base = 5
+    readers.reset = function(x) base = x end
+    ::next::
+    do
+      local index = a
+      if a < 1 then goto ready end
+      readers[a] = function() return base + index end
+      a = a - 1
+      goto next
+    end
+  end
+  ::ready:: return readers
+end
+local r = make(3)
+r.reset(10)
+print(r[1](), r[3]())"#,
+      true,
+    ),
+    // A backward transfer leaves several nested captures behind.
+    (
+      r#"local function collect()
+  local out = {}
+  do
+    local i = 0
+    local add = 5
+    out.bump = function() add = add + 2 end
+    ::repeat_item::
+    local x = i
+    do
+      local y = i + 3
+      out[i] = function() return add + x + y end
+      if i == 3 then goto finish end
+      do
+        local z = i + 4
+        out[-i - 1] = function() return x + y + z end
+        i = i + 1
+        goto repeat_item
+      end
+    end
+  end
+  ::finish::
+  return out
+end
+local f = collect()
+f.bump()
+print(f[1](), f[2](), f[-3]())"#,
+      true,
+    ),
+    // The compiler can thread a jump through the start of the else arm.
+    (
+      r#"local function sample(i)
+  if i < 0 then
+    goto negative
+    i = -1
+  elseif i == 0 then goto zero
+  elseif i < 4 then goto positive
+  else
+    goto plus
+    ::minus:: i = i - 2
+    goto exit
+    ::plus:: goto minus
+    ::exit::
+  end
+  do return i end
+  ::negative:: do return -10 end
+  ::positive:: do return 10 end
+  ::zero:: return 20
+end
+print(sample(-2), sample(2), sample(0), sample(7))"#,
+      true,
+    ),
+    // A threaded loop latch can leave declarations without a predecessor.
+    (
+      r#"local n = 4
+do
+  goto done
+  local abandoned = 42
+  n = abandoned
+  ::done::
+end
+while true do
+  goto out
+  goto retry
+  local x = 0
+  ::retry::
+end
+::out::
+print(n)"#,
+      true,
+    ),
     // The direct branch to add skips an unreachable statement.
     // Losing that arm to the block interpreter changes closure identity.
     (
@@ -481,7 +576,7 @@ for i = 1, 4 do
   end
 end
 print(n, fs[1] == fs[2])"#,
-      false,
+      true,
     ),
     (
       r#"_ENV["goto"] = 7

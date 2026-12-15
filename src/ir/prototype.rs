@@ -1,5 +1,6 @@
 //! Lift a function and its children, then recover lexical scope and entry locals.
 
+use super::attempt::LabelPlan;
 use super::lowering::FunctionOutput;
 use super::{
   closed_slots, global_name, names, AssignmentWindowRecovery, Expr, Lift, LocalScopeEnd, Node, Stmt,
@@ -197,7 +198,7 @@ impl<'a> Node<'a> {
     if let Some(body) = &mut node.body {
       layout.simplify_body(&lift, body, cells, returned_local, entry_after_prefix);
       if f.language.goto_keyword {
-        expose_labels(body, None);
+        expose_labels(&lift, body, None);
       }
     }
     if let Some(body) = &node.body {
@@ -334,7 +335,7 @@ impl<'a> Node<'a> {
 
 // Inferred local scopes can absorb a trailing label. A branch from
 // before those declarations must still be able to reach the label.
-fn expose_labels(body: &mut Vec<Stmt>, repeat_test: Option<usize>) {
+fn expose_labels(lift: &Lift<'_>, body: &mut Vec<Stmt>, repeat_test: Option<usize>) {
   // A repeat's trailing bindings can include the until test. Leave its
   // label inside those bindings so the condition reads the same locals.
   let in_test = matches!(body.last(), Some(Stmt::Locals(slots, _, end))
@@ -342,20 +343,20 @@ fn expose_labels(body: &mut Vec<Stmt>, repeat_test: Option<usize>) {
   let len = body.len();
   for (index, stmt) in body.iter_mut().enumerate() {
     match stmt {
-      Stmt::Locals(_, b, _) if in_test && index + 1 == len => expose_labels(b, repeat_test),
+      Stmt::Locals(_, b, _) if in_test && index + 1 == len => expose_labels(lift, b, repeat_test),
       Stmt::Locals(_, b, _) | Stmt::For(_, _, b, _) | Stmt::Each(_, _, _, b, _) => {
-        expose_labels(b, None)
+        expose_labels(lift, b, None)
       }
-      Stmt::Repeat(b, _, _, base) => expose_labels(b, *base),
+      Stmt::Repeat(b, _, _, base) => expose_labels(lift, b, *base),
       Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => {
-        expose_labels(a, None);
-        expose_labels(b, None);
+        expose_labels(lift, a, None);
+        expose_labels(lift, b, None);
       }
       Stmt::ElseIf(arms, tail) => {
         for (_, b) in arms {
-          expose_labels(b, None);
+          expose_labels(lift, b, None);
         }
-        expose_labels(tail, None);
+        expose_labels(lift, tail, None);
       }
       _ => {}
     }
@@ -366,8 +367,13 @@ fn expose_labels(body: &mut Vec<Stmt>, repeat_test: Option<usize>) {
     if in_test && index + 1 == len {
       continue;
     }
-    if let Stmt::Locals(_, inner, _) = &mut body[index] {
-      if matches!(inner.last(), Some(Stmt::Label(_))) {
+    if let Stmt::Locals(slots, inner, _) = &mut body[index] {
+      if let Some(Stmt::Label(target)) = inner.last() {
+        // A terminal label at CLOSE is still inside the block whose
+        // slots it releases. Moving it out would jump past the CLOSE.
+        if matches!(lift.ins(*target), Some((Op::Close, base, ..)) if slots.contains(base)) {
+          continue;
+        }
         let label = inner.pop().unwrap();
         body.insert(index + 1, label);
       }
@@ -486,26 +492,48 @@ fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<Function
     needs_sharing,
     lift.options.prefer_labels,
   );
-  if candidates.is_empty() {
+  if candidates.is_empty() && !needs_sharing {
     return structured;
   }
   let saved = std::mem::take(&mut lift.attempt);
-  let labeled = |lift: &mut Lift<'_>, budget, targets| {
+  let labeled = |lift: &mut Lift<'_>, budget, plan| {
     lift
-      .lower_function(possible_cells, budget, Some(targets))
+      .lower_function(possible_cells, budget, Some(plan))
       .filter(|body| labels::resolved(&body.statements))
   };
   for targets in candidates {
-    if let Some(body) = labeled(lift, None, targets) {
+    if let Some(body) = labeled(lift, None, LabelPlan::new(targets)) {
       return Some(body);
     }
   }
-  if structured.is_some() {
-    lift.attempt = saved;
-    return structured;
+  if needs_sharing {
+    let simple = lift.attempt.labels.take().unwrap_or_default();
+    let (expanded, preserve_order) = labels::standalone_transfers(lift, &simple);
+    // A shared tail can erase an intervening block. Prefer the original
+    // instruction order when the transfers give evidence of such a block.
+    // Otherwise keep loop recovery ahead of explicit back edges.
+    if !preserve_order {
+      if structured.is_some() {
+        lift.attempt = saved;
+        return structured;
+      }
+      if let Some(body) = labeled(lift, shared, LabelPlan::new(simple.targets.clone())) {
+        return Some(body);
+      }
+    }
+    if let Some(body) = labeled(lift, None, expanded) {
+      return Some(body);
+    }
+    let expanded = lift.attempt.labels.take()?;
+    if let Some(body) = labeled(lift, shared, expanded) {
+      return Some(body);
+    }
+    if preserve_order && structured.is_none() {
+      return labeled(lift, shared, simple);
+    }
   }
-  let targets = lift.attempt.label_targets.take()?;
-  labeled(lift, shared, targets)
+  lift.attempt = saved;
+  structured
 }
 
 struct PrototypeLayout {

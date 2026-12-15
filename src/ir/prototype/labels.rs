@@ -1,5 +1,6 @@
 //! Choose where a structured lift needs an explicit control transfer.
 
+use super::LabelPlan;
 use crate::bytecode::{Arity, Op, Operation, WordOrigin};
 use crate::dialect::GotoMode;
 use crate::ir::write::copies_assignment;
@@ -246,6 +247,94 @@ fn forward_labels(lift: &Lift<'_>) -> BTreeSet<usize> {
   incoming.into_keys().collect()
 }
 
+// A test normally owns the jump immediately after it. Lua 5.2 and 5.3
+// can instead use that jump to reach a label after a return.
+pub(super) fn standalone_transfers(lift: &Lift<'_>, simple: &LabelPlan) -> (LabelPlan, bool) {
+  let mut incoming = vec![false; lift.f.code.len()];
+  for (_, step) in lift.graph.iter() {
+    for (next, _) in step.flow.successors.into_iter().flatten() {
+      if let Some(edge) = incoming.get_mut(next) {
+        *edge = true;
+      }
+    }
+  }
+  let mut targets = simple.targets.clone();
+  let mut skipped = BTreeSet::new();
+  let mut entries = BTreeMap::new();
+  let mut transfers = BTreeMap::new();
+  let mut preserve_order = false;
+  let mode = lift.f.compiler.gotos;
+  let after_return =
+    |target: usize| target > 0 && matches!(lift.ins(target - 1), Some((Op::Return, ..)));
+  for (pc, step) in lift.graph.iter() {
+    if !matches!(step.operation, Operation::Jump) {
+      continue;
+    }
+    let Some(target) = lift.plain_jump_target(pc) else {
+      continue;
+    };
+    if pc > 0 && lift.f.code[pc - 1].op.is_test() {
+      if mode == GotoMode::DirectBranch && after_return(target) {
+        targets.insert(target);
+      }
+      continue;
+    }
+    targets.insert(target);
+    if target <= pc {
+      continue;
+    }
+    if target == pc + 1 {
+      // Both encodings still emit a transfer even with no displacement.
+      preserve_order |= matches!(
+        lift.f.code[pc].origin,
+        WordOrigin::ReservedClose | WordOrigin::ClosingJump { shared: true }
+      );
+      continue;
+    }
+    let previous = pc.checked_sub(1).and_then(|at| lift.plain_jump_target(at));
+    if previous == Some(pc + 1) {
+      entries.insert(target, pc);
+    }
+    // A backward goto can be threaded through a skipped goto to a
+    // forward label. In 5.4 its CLOSE must precede the jump. A forward
+    // goto in source would move the CLOSE to the destination.
+    if lift.transfer_close(pc).is_some() && matches!(lift.ins(pc + 1), Some((Op::Close, ..))) {
+      if let Some(&entry) = entries.get(&target) {
+        if mode == GotoMode::SeparateJump {
+          targets.insert(entry);
+          transfers.insert(pc, entry);
+        }
+        preserve_order |= target == pc + 2;
+      }
+    }
+    // A jump threading through the latch can skip both a declaration
+    // and another transfer to the same exit. Keep both in source order.
+    preserve_order |= skipped.contains(&target)
+      && lift
+        .plain_jump_target(target - 1)
+        .is_some_and(|to| to <= target);
+    if incoming.get(pc + 1) == Some(&false)
+      && !matches!(
+        lift.ins(pc + 1),
+        Some((Op::LoadBool | Op::Jmp | Op::Close, ..))
+      )
+    {
+      skipped.insert(target);
+      // The dead part of an arm may follow the goto or, in direct
+      // branches, the jump that skips it on the failed test.
+      preserve_order |=
+        after_return(target) || previous.is_some_and(|to| to > target && after_return(to));
+    }
+  }
+  (
+    LabelPlan {
+      targets,
+      transfers: Some(transfers),
+    },
+    preserve_order,
+  )
+}
+
 struct ExplicitLabels {
   targets: BTreeSet<usize>,
   missed_transfer: bool,
@@ -266,6 +355,30 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
     .collect::<BTreeSet<_>>();
   for (pc, instruction) in lift.graph.iter() {
     if matches!(instruction.operation, Operation::Jump) {
+      // A conditional exit can branch to the CLOSE immediately
+      // preceding a return. Keep the fallthrough's nested closes on
+      // the other side of the label, including after a backward goto.
+      let closing_guard = match lift.f.compiler.gotos {
+        GotoMode::DirectBranch => matches!(
+          lift.f.code[pc].origin,
+          WordOrigin::ClosingJump { shared: true }
+        ),
+        GotoMode::SeparateJump => {
+          pc >= 2
+            && lift.f.code[pc - 2].op.is_test()
+            && lift.plain_jump_target(pc - 1) == Some(pc + 1)
+        }
+        _ => false,
+      };
+      if closing_guard {
+        if let Some(exit) = lift.plain_jump_target(pc).filter(|&exit| {
+          exit > pc + 1
+            && matches!(lift.ins(exit), Some((Op::Close, ..)))
+            && matches!(lift.ins(exit + 1), Some((Op::Return, ..)))
+        }) {
+          labels.insert(exit);
+        }
+      }
       if let Some((entry, exit)) = lift.skipped_arm(pc) {
         labels.insert(entry);
         if lift.f.compiler.gotos == GotoMode::DirectBranch {
