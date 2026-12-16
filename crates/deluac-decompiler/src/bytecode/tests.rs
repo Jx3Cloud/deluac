@@ -240,14 +240,15 @@ fn an_escaping_loop_capture_only_pins_the_owning_function() -> TestResult {
   use super::relocate::patch_jump;
   use super::Word;
   use crate::dialect::{CompilerProfile, SourceDialect};
-  use crate::ir::Node;
+  use crate::ir::{LayoutRecovery, Node};
+  use crate::registers::Registers;
   use crate::source::OptimizationLevel::{Readable, Roundtrip};
 
   // Use the bundled compiler to supply the normalized loop and closure.
   // Insert the 5.4 shape `goto step; end; [local value = i] ::step::`
   // at the end of the arm. The label's CLOSE is at the next free slot.
   let chunk = compile(b"local f = {} for i=1,3 do if i<3 then local n=i f[i]=function() return n end end end return f")?;
-  for (extra_local, expected) in [(false, Readable), (true, Roundtrip)] {
+  for extra_local in [false, true] {
     let mut main = NormalizedPrototype::from_chunk(&chunk)?;
     main.compiler = CompilerProfile::for_version(LuaVersion::Lua54);
     main.code.version = LuaVersion::Lua54;
@@ -273,8 +274,17 @@ fn an_escaping_loop_capture_only_pins_the_owning_function() -> TestResult {
     patch_jump(code, step, prep + 1)?;
 
     let node = Node::lift(&main, Readable);
-    assert_eq!(node.optimization, expected);
+    // With no intervening local the ordinary lift can use a cell,
+    // then a retry recovers its lexical scope. A jump that leaves
+    // the capture open needs the original layout on the first pass.
+    assert!(matches!(
+      (extra_local, node.layout_recovery),
+      (false, Some(LayoutRecovery::Retry)) | (true, Some(LayoutRecovery::Required))
+    ));
+    assert_eq!(node.optimization, Roundtrip);
+    assert_eq!(node.cells, Registers::EMPTY);
     assert_eq!(node.children[0].optimization, Readable);
+    assert!(node.children[0].layout_recovery.is_none());
     assert!(node.body.is_some());
   }
   Ok(())

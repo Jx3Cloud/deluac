@@ -121,19 +121,32 @@ impl<'a> Node<'a> {
       readability,
       trace.as_deref_mut(),
     );
-    if node.body.is_some() || node.optimization == OptimizationLevel::Roundtrip {
+    if node.optimization == OptimizationLevel::Roundtrip
+      || (node.body.is_some() && node.cells == Registers::EMPTY)
+    {
       return node;
     }
-    // The block interpreter introduces helper globals and obscures the
-    // original control flow. Try the layout-preserving recovery first,
-    // even when no closure captures a local. Keep each child's own result.
-    Self::lift_function(
+    // Retaining the allocation can recover a lexical block around
+    // captured locals and avoid mutable cells and closure factories.
+    // Keep the children's own results on either path.
+    let retry = Self::lift_function(
       Lift::with_options(f, OptimizationLevel::Roundtrip, options),
       node.children,
       optimization,
       readability,
       trace,
-    )
+    );
+    if node.body.is_some() && (retry.body.is_none() || retry.cells != Registers::EMPTY) {
+      // The first result is structured. Only replace it if the retry
+      // actually removes the cells. Report the attempt either way.
+      Self {
+        children: retry.children,
+        layout_recovery: Some(LayoutRecovery::Retry),
+        ..node
+      }
+    } else {
+      retry
+    }
   }
 
   fn lift_function(

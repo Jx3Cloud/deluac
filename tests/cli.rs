@@ -77,6 +77,58 @@ fn readable_verification_reports_the_prototype_using_the_block_interpreter() -> 
 }
 
 #[test]
+fn readable_layout_recovers_a_captured_local_before_reusing_its_slot() -> Result<()> {
+  // The later call expands the frame well beyond the number of
+  // simultaneous locals. Only the first binding escapes through save.
+  let script = format!(
+    r#"
+    local function collect(read, save, finish)
+      do
+        local first = read(1)
+        save(function() return first end)
+        first = read(2)
+      end
+      local second = read(3)
+      return finish(second{})
+    end
+    local saved
+    local result = collect(
+      function(i) return i end,
+      function(f) saved = f end,
+      function(x) return x end
+    )
+    return saved(), result
+  "#,
+    ", 0".repeat(150),
+  );
+  let mut chunk = Chunk::decode(&compile(&script)?)?;
+  for stripped in [false, true] {
+    if stripped {
+      chunk.strip_debug();
+    }
+    let bytes = chunk.encode(chunk.layout)?;
+    let code = text(pipe(&["-O3", "--comment", "none", "-"], &bytes)?)?;
+    assert!(
+      code.contains("do\n    local ") && !code.contains("Cell[1]"),
+      "{code}"
+    );
+    if !stripped {
+      assert!(code.contains("local first = read(1)"), "{code}");
+      assert!(code.contains("local second = read(3)"), "{code}");
+    }
+    let lua = Lua::new();
+    let expected = lua.load(&bytes).eval::<(i32, i32)>()?;
+    assert_eq!(expected, (2, 3));
+    assert_eq!(lua.load(&code).eval::<(i32, i32)>()?, expected);
+    let row = text(pipe(&["--roundtrip", "-O3", "-"], &bytes)?)?;
+    let report: Value = serde_json::from_str(&row)?;
+    assert_eq!(report["readability"]["layout_retries"], json!([1]));
+    assert_eq!(report["block_prototypes"], json!([]));
+  }
+  Ok(())
+}
+
+#[test]
 fn readable_statistics_cover_the_rendered_tree() -> Result<()> {
   let input = compile(
     r#"

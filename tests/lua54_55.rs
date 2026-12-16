@@ -1520,8 +1520,24 @@ local t = {{ record=function(self, x) print(x) end }}
 run(t)
 print(t.accepted, t.disabled, t.removed)"#
   );
+  // In 5.4 the intervening local can raise the label's CLOSE base.
+  // The two closures then share a slot across iterations. Compare each
+  // form with its own VM, as 5.5 closes the capture on both paths.
+  let capture = r#"local saved = {}
+for i = 1, 3 do
+  if i < 3 then
+    local n = i
+    saved[i] = function() return n end
+    goto step
+  end
+  ::step::
+end
+print(saved[1](), saved[2]())"#;
+  let intervening = capture.replace("::step::", "local extra = i\n  ::step::");
   let mut cases = extra.to_vec();
   cases.extend([
+    (capture, true),
+    (intervening.as_str(), true),
     (wide.as_str(), true),
     (overflow.as_str(), true),
     (
