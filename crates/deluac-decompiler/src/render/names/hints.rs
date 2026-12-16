@@ -1,6 +1,8 @@
 //! Use a name only when all surviving assignments to a binding agree.
 
+mod receivers;
 mod usage;
+
 use crate::dialect::constant_text;
 use crate::ir::{global_name, Expr, Node, Stmt, UnaryOp};
 use crate::registers::Registers;
@@ -28,6 +30,7 @@ impl Hint {
 pub(in crate::render) struct Inferred {
   pub defaults: HashMap<usize, String>,
   pub locals: HashMap<(*const Stmt, usize), String>,
+  pub receivers: HashSet<usize>,
 }
 
 // Each nested Locals block creates fresh bindings. Its first statement
@@ -47,14 +50,15 @@ struct Assignment {
 }
 
 #[derive(Default)]
-struct Assignments {
+struct Assignments<'a> {
   scopes: Vec<(Registers, *const Stmt)>,
   scoped: Registers,
   bindings: HashMap<Binding, Assignment>,
   uses: Uses,
+  owners: receivers::Owners<'a>,
 }
 
-impl Assignments {
+impl<'a> Assignments<'a> {
   fn binding(&self, r: usize) -> Binding {
     let owner = self
       .scopes
@@ -85,7 +89,7 @@ impl Assignments {
       });
   }
 
-  fn collect(&mut self, names: &Hints, body: &[Stmt]) {
+  fn collect(&mut self, names: &Hints<'a, '_>, body: &[Stmt]) {
     for stmt in body {
       self.inspect_reads(names, stmt);
       match stmt {
@@ -140,7 +144,12 @@ impl Assignments {
   }
 }
 
-pub(in crate::render) fn infer(node: &Node, body: &[Stmt], reserved: &HashSet<String>) -> Inferred {
+pub(in crate::render) fn infer(
+  node: &Node,
+  body: &[Stmt],
+  reserved: &HashSet<String>,
+  receiver: bool,
+) -> Inferred {
   let mut assignments = Assignments::default();
   let readable = node.readable_syntax() && node.f.locals.is_empty();
   let names = Hints {
@@ -153,6 +162,7 @@ pub(in crate::render) fn infer(node: &Node, body: &[Stmt], reserved: &HashSet<St
     },
   };
   assignments.collect(&names, body);
+  let receivers = assignments.receivers(node);
   let mut bindings = assignments.bindings;
   let uses = assignments.uses;
   for (binding, writes) in &mut bindings {
@@ -163,7 +173,12 @@ pub(in crate::render) fn infer(node: &Node, body: &[Stmt], reserved: &HashSet<St
     // holds one value and all of its named stores agree.
     if writes.single_value && writes.hint.is_none() {
       if let Some(Some(field)) = uses.fields.get(binding) {
-        writes.hint = Some(Hint::Name(field.clone()));
+        let field = if field == "__index" && assignments.owners.is_prototype(binding) {
+          "prototype"
+        } else {
+          field
+        };
+        writes.hint = Some(Hint::Name(field.to_owned()));
       }
     }
   }
@@ -176,7 +191,18 @@ pub(in crate::render) fn infer(node: &Node, body: &[Stmt], reserved: &HashSet<St
       repeated.insert(hint.short());
     }
   }
-  let mut names = Inferred::default();
+  let mut names = Inferred {
+    receivers,
+    ..Inferred::default()
+  };
+  if receiver
+    && readable
+    && node.stable_parameters.contains(0)
+    && !reserved.contains("self")
+    && !uses.parameters.contains_key(&0)
+  {
+    names.defaults.insert(0, "self".into());
+  }
   for (r, role) in uses.parameters {
     if let Some(name) = role {
       names.defaults.insert(r, name.to_owned());

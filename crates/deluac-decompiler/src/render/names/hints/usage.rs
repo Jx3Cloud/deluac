@@ -24,13 +24,17 @@ fn suggest<K: Eq + std::hash::Hash, V: Eq>(roles: &mut HashMap<K, Option<V>>, k:
     .or_insert(Some(role));
 }
 
-impl Assignments {
-  pub(super) fn inspect_reads(&mut self, hints: &Hints, stmt: &Stmt) {
+impl<'a> Assignments<'a> {
+  pub(super) fn inspect_reads(&mut self, hints: &Hints<'a, '_>, stmt: &Stmt) {
     match stmt {
       Stmt::Set(dst, values) => {
         for (i, target) in dst.iter().enumerate() {
-          if let Field(_, field) = target {
-            if let Some(value) = values.get(i) {
+          if let Field(owner, field) = target {
+            let value = values.get(i);
+            if hints.readable {
+              self.member(hints, owner, field, value);
+            }
+            if let Some(value) = value {
               self.store(hints, field, value);
             }
           }
@@ -74,7 +78,10 @@ impl Assignments {
         self.expression(hints, f);
         self.expressions(hints, args);
       }
-      Method(receiver, _, args, _) => {
+      Method(receiver, name, args, _) => {
+        if hints.readable {
+          self.method_call(receiver, name);
+        }
         self.expression(hints, receiver);
         self.expressions(hints, args);
       }

@@ -29,6 +29,7 @@ pub(super) struct DeclarationNames {
   starts: HashMap<(usize, usize), String>,
   groups: HashMap<usize, Registers>,
   inferred: HashMap<(*const Stmt, usize), String>,
+  pub(super) receivers: HashSet<usize>,
 }
 
 impl<'a> DebugLocals<'a> {
@@ -113,14 +114,15 @@ impl<'a> DebugLocals<'a> {
     &self,
     node: &Node,
     reserved: HashSet<String>,
-    inferred: HashMap<(*const Stmt, usize), String>,
+    inferred: hints::Inferred,
   ) -> Option<Rc<DeclarationNames>> {
     if !node.readable_syntax() {
       return None;
     }
     let mut names = DeclarationNames {
       reserved,
-      inferred,
+      inferred: inferred.locals,
+      receivers: inferred.receivers,
       ..DeclarationNames::default()
     };
     for (r, locals) in self
@@ -152,8 +154,11 @@ impl<'a> DebugLocals<'a> {
       }
     }
     names.groups.retain(|_, slots| slots.count() > 1);
-    (!names.starts.is_empty() || !names.groups.is_empty() || !names.inferred.is_empty())
-      .then(|| Rc::new(names))
+    (!names.starts.is_empty()
+      || !names.groups.is_empty()
+      || !names.inferred.is_empty()
+      || !names.receivers.is_empty())
+    .then(|| Rc::new(names))
   }
 }
 

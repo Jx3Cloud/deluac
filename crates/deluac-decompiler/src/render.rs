@@ -364,7 +364,7 @@ impl<'selection> Render<'selection> {
       .map(|choices| move |stmt: &Stmt, layout| choices.choose(stmt, layout).is_some())
   }
 
-  fn scope(&self, node: &Node, up: Vec<Binding>, implicit_arg: bool) -> Scope {
+  fn scope(&self, node: &Node, up: Vec<Binding>, implicit_arg: bool, receiver: bool) -> Scope {
     let style = &self.options.generate;
     let mut used = reserved_names(node);
     used.extend(up.iter().map(|u| u.name().to_owned()));
@@ -374,7 +374,7 @@ impl<'selection> Render<'selection> {
       .body
       .as_deref()
       .filter(|_| style.naming_mode == NamingMode::Heuristic)
-      .map(|body| names::infer(node, body, &used))
+      .map(|body| names::infer(node, body, &used, receiver))
       .unwrap_or_default();
     let native_arg = node.native_arg_binding();
     let mut generated_names = Registers::EMPTY;
@@ -451,7 +451,7 @@ impl<'selection> Render<'selection> {
       });
     Scope {
       implicit_arg,
-      declarations: names.declarations(node, used, inferred.locals),
+      declarations: names.declarations(node, used, inferred),
       regs,
       unread_names,
       cells,
@@ -588,7 +588,17 @@ impl<'selection> Render<'selection> {
         }
       }
     }
-    let scope = self.scope(child, up, s.implicit_arg || compatibility_arg(child));
+    let receiver = name.is_some_and(|(name, _)| name.contains('.'))
+      && s
+        .declarations
+        .as_ref()
+        .is_some_and(|names| names.receivers.contains(&child.f.id));
+    let scope = self.scope(
+      child,
+      up,
+      s.implicit_arg || compatibility_arg(child),
+      receiver,
+    );
     let buffer = std::mem::take(&mut self.out);
     let outer_indent = self.last_indent.take();
     if !frozen.is_empty() {
@@ -603,7 +613,9 @@ impl<'selection> Render<'selection> {
     let (declaration, arguments) =
       match (name.and_then(|n| n.rsplit_once('.')), parameters.as_slice()) {
         (Some((owner, method)), [first, rest @ ..])
-          if child.readable_syntax() && first == "self" =>
+          if child.readable_syntax()
+            && first == "self"
+            && (receiver || !child.f.locals.is_empty()) =>
         {
           (format!(" {owner}:{method}"), rest)
         }
@@ -2520,7 +2532,7 @@ impl<'selection> Render<'selection> {
       let up = (0..n.f.signature.upvalues)
         .map(|i| Binding::Value(format!("__lua_up[{i}][1][__lua_up[{i}][2]]")))
         .collect();
-      let scope = self.scope(n, up, compatibility_arg(n));
+      let scope = self.scope(n, up, compatibility_arg(n), false);
       self.line(0, &format!("functions[\"{id}\"] = function(__lua_up)"));
       self.line(
         1,
@@ -2761,7 +2773,7 @@ pub(super) fn write_function(
     })
     .collect();
   if root.body.is_some() {
-    let scope = renderer.scope(root, up, compatibility_arg(root));
+    let scope = renderer.scope(root, up, compatibility_arg(root), false);
     renderer.line(
       0,
       &format!(
@@ -2819,6 +2831,7 @@ pub(super) fn write_node(
       root,
       up.iter().cloned().map(Binding::Value).collect(),
       wrapper && compatibility_arg(root),
+      false,
     );
     let unbound = &up[usize::from(environment.is_some())..];
     if !unbound.is_empty() {

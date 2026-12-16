@@ -19,7 +19,7 @@ pub(super) fn parameter_names<'a>(
         Stmt::Set(dst, src) => {
           for (i, target) in dst.iter().enumerate() {
             match target {
-              Expr::Reg(r) => *rejected |= slot(*r),
+              Expr::Reg(r) | Expr::RetainedLocal(r) => *rejected |= slot(*r),
               Expr::Field(_, key) => {
                 let (Expr::K(k), Some(Expr::Reg(r) | Expr::RetainedLocal(r))) =
                   (key.as_ref(), src.get(i))

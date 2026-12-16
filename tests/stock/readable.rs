@@ -21,6 +21,8 @@ mod names;
 mod padding;
 #[path = "readable/predicates.rs"]
 mod predicates;
+#[path = "readable/receivers.rs"]
+mod receivers;
 #[path = "readable/records.rs"]
 mod records;
 #[path = "readable/results.rs"]
@@ -51,6 +53,7 @@ pub const CASES: &[Case] = &[
   names::CASE,
   padding::CASE,
   predicates::CASE,
+  receivers::CASE,
   records::CASE,
   results::CASE,
   roles::CASE,

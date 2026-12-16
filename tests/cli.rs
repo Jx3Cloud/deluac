@@ -702,6 +702,33 @@ fn readable_argument_names_respect_the_selected_naming_mode() -> Result<()> {
 }
 
 #[test]
+fn readable_methods_require_receiver_evidence_and_heuristic_names() -> Result<()> {
+  let script = r#"
+    local t = {}
+    function t:detail() return self.n end
+    function t:lookup() return self:detail() end
+    function t.load(opts) return opts.n end
+    return t
+  "#;
+  let code = source(script, &["-O3", "--comment", "none"])?;
+  assert!(code.contains("function exports:detail()"), "{code}");
+  assert!(code.contains("function exports:lookup()"), "{code}");
+  assert!(code.contains("function exports.load("), "{code}");
+  for flags in [
+    &["-O0"][..],
+    &["-O3", "-n", "simple"],
+    &["-O3", "-n", "debug-like"],
+  ] {
+    let code = source(script, flags)?;
+    assert!(
+      !code.contains(":lookup(") && !code.contains("self"),
+      "{code}"
+    );
+  }
+  Ok(())
+}
+
+#[test]
 fn readable_exports_use_heuristic_names_only_for_stripped_modules() -> Result<()> {
   let script = r#"
     local original = {}
