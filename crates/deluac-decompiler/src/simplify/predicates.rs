@@ -214,6 +214,7 @@ impl TestValue {
 
 // Compare one distinct numeric or string literal at a time. Two
 // immediate operands can occupy different slots after normalization.
+#[derive(Clone, Copy)]
 struct Inputs<'a> {
   constants: &'a [Constant],
   compared: Option<&'a Constant>,
@@ -257,6 +258,63 @@ impl<'a> Inputs<'a> {
         ))
       }
       _ => None,
+    }
+  }
+}
+
+// When both tests had to succeed (or both had to fail), the last
+// operand ran immediately before the branch. Earlier operands could
+// have been invalidated by calls or metamethods in that operand.
+fn final_test(mut expr: &Expr, mut taken: bool) -> (&Expr, bool) {
+  loop {
+    match expr {
+      Unary(UnaryOp::Not | UnaryOp::MaterializedNot, arg) => {
+        expr = arg;
+        taken = !taken;
+      }
+      Binary(op @ ("and" | "or"), _, last, _) if (*op == "and") == taken => expr = last,
+      _ => return (expr, taken),
+    }
+  }
+}
+
+// Use only the leading operand. An earlier call, table read, or
+// even another result in a return list can change a captured binding.
+pub(super) fn refine(
+  test: &Expr,
+  taken: bool,
+  expr: &mut Expr,
+  truth_only: bool,
+  constants: &[Constant],
+) {
+  let (test, taken) = final_test(test, taken);
+  let mut inputs = Inputs::new(constants);
+  let Some((source, condition)) = inputs.outcomes(test) else {
+    return;
+  };
+  let known = |term: &Expr| {
+    let mut terms = inputs;
+    let (binding, outcomes) = terms.outcomes(term)?;
+    source.common_binding(binding)?;
+    let mut remaining = condition
+      .into_iter()
+      .zip(outcomes)
+      .filter_map(|(guard, value)| (guard.truth() == taken).then_some(value.truth()));
+    let first = remaining.next()?;
+    remaining.all(|value| value == first).then_some(first)
+  };
+  // A skipped operand can supply a value, including nil or false.
+  // Preserve that value when the result escapes a truth context.
+  while let Binary(op @ ("and" | "or"), left, right, _) = expr {
+    let Some(truth) = known(left) else {
+      return;
+    };
+    let selected = if truth == (*op == "and") { right } else { left };
+    *expr = std::mem::replace(selected, Nil);
+  }
+  if truth_only || expr.is_boolean() {
+    if let Some(v) = known(expr) {
+      *expr = Bool(v);
     }
   }
 }

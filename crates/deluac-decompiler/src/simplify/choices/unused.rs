@@ -183,6 +183,15 @@ pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>, end: BlockEnd) {
       }
       Stmt::ElseIf(arms, tail) => {
         arms.retain(|(test, body)| !matches!(test.expr, Bool(false) | Nil) || has_label(body));
+        if let Some(index) = arms
+          .iter()
+          .position(|(test, _)| matches!(test.expr, Bool(true)))
+        {
+          if !has_label(tail) && arms[index..].iter().all(|(_, body)| !has_label(body)) {
+            *tail = std::mem::take(&mut arms[index].1);
+            arms.truncate(index);
+          }
+        }
         for (test, _) in &mut *arms {
           test.use_lexical_else();
         }

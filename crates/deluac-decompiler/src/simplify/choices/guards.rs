@@ -3,6 +3,71 @@ use crate::ir::{Condition, Expr, LocalScopeEnd, Stmt};
 use crate::registers::Registers;
 use crate::render::fits_expression;
 
+// Conditional facts end at the first statement of an arm. A test
+// at the entrance to a loop can also run on a later iteration.
+pub(super) fn refine_tests(
+  stmt: &mut Stmt,
+  following: &mut [Stmt],
+  constants: &[crate::func::Constant],
+) {
+  use crate::simplify::predicates::refine;
+  let leading = |test: &Condition, taken: bool, body: &mut [Stmt]| {
+    let mut first = body.first_mut();
+    while let Some(Stmt::Locals(slots, inner, _)) = first {
+      if test.expr.reads() & *slots != Registers::EMPTY {
+        return;
+      }
+      first = inner.first_mut();
+    }
+    let Some(stmt) = first else {
+      return;
+    };
+    let (expr, truth_only) = match stmt {
+      Stmt::If(test, ..) => (&mut test.expr, true),
+      Stmt::ElseIf(arms, _) if !arms.is_empty() => (&mut arms[0].0.expr, true),
+      Stmt::Return { values, .. } if !values.is_empty() => (&mut values[0], false),
+      Stmt::Set(to, values)
+        if matches!(to.as_slice(), [Expr::Reg(_) | Expr::Up(_)]) && values.len() == 1 =>
+      {
+        (&mut values[0], false)
+      }
+      _ => return,
+    };
+    refine(test, taken, expr, truth_only, constants);
+  };
+  let (last, tail, exits_all) = match stmt {
+    Stmt::If(test, yes, no) => {
+      leading(test, true, yes);
+      (test, no, exits(yes))
+    }
+    Stmt::ElseIf(arms, tail) => {
+      let Some(((first, yes), rest)) = arms.split_first_mut() else {
+        return;
+      };
+      leading(first, true, yes);
+      let mut all = exits(yes);
+      let mut previous = first;
+      for (test, body) in rest {
+        refine(previous, false, &mut test.expr, true, constants);
+        if matches!(test.expr, Expr::Bool(false) | Expr::Nil) {
+          continue;
+        }
+        leading(test, true, body);
+        all &= exits(body);
+        previous = test;
+      }
+      (previous, tail, all)
+    }
+    _ => return,
+  };
+  // A failure guard leaves just one way to reach the next statement.
+  if tail.is_empty() && exits_all {
+    leading(last, false, following);
+  } else {
+    leading(last, false, tail);
+  }
+}
+
 // The renderer can spell a lone conditional in an else arm as elseif.
 // Give all those tests a shared view of the final fallback before
 // deciding whether it can be lifted or folded into a return.

@@ -524,9 +524,12 @@ fn simplify_choice_block(
     implicit_nil: Live::EMPTY,
     ..options
   });
-  for stmt in body.iter_mut() {
-    if settings.is_some() {
+  let mut rest = body.as_mut_slice();
+  while let Some((stmt, tail)) = rest.split_first_mut() {
+    rest = tail;
+    if let Some(opts) = settings {
       guards::collect_alternatives(stmt);
+      guards::refine_tests(stmt, rest, &opts.function.constants);
     }
     match stmt {
       Stmt::If(test, yes, no) => {
