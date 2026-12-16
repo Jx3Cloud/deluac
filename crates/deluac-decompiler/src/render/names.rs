@@ -1,6 +1,9 @@
 //! Choose local names from lexical lifetimes and reads.
 
-use super::{choose_name, Scope};
+mod hints;
+pub(super) use hints::{infer, iterator_roles};
+
+use super::{allocate, choose_name, NamingMode, Scope};
 use crate::ir::{Capture, Expr, Node, Stmt};
 use crate::pass::Analyze;
 use crate::registers::{slot, Registers};
@@ -16,6 +19,7 @@ struct Local<'a> {
 #[derive(Default)]
 pub(super) struct DebugLocals<'a> {
   slots: Vec<Vec<Local<'a>>>,
+  loop_slots: Registers,
 }
 
 #[derive(Default)]
@@ -43,10 +47,57 @@ impl<'a> DebugLocals<'a> {
       // Compiler-generated names also occupy slots, including loop controls.
       active.push(end);
     }
+    if node.readable_syntax() && !result.slots.is_empty() {
+      result.loop_slots = result.loop_bindings(node);
+    }
     result
   }
 
+  // Adjacent numeric and generic loops can use the same name at
+  // different register offsets. A register used only by loop variables
+  // needs no permanent name in the enclosing function.
+  fn loop_bindings(&self, node: &Node) -> Registers {
+    let Some(body) = node.body.as_ref() else {
+      return Registers::EMPTY;
+    };
+    let mut headers = HashSet::new();
+    Stmt::visit(body, |stmt| {
+      let (first, count, start) = match stmt {
+        Stmt::For(r, _, _, capture) => (*r, 1, capture.body_start),
+        Stmt::Each(r, count, _, _, capture) => (*r, *count, capture.body_start),
+        _ => return,
+      };
+      for r in first..first + count {
+        headers.insert((r, start as u64));
+      }
+    });
+    let mut slots = Registers::EMPTY;
+    for (r, locals) in self
+      .slots
+      .iter()
+      .enumerate()
+      .skip(node.f.incoming_registers())
+    {
+      if !locals.is_empty()
+        && !node.cells.contains(r)
+        && !node.environments.contains(&Capture::Local(r))
+        && locals.iter().all(|l| {
+          headers.contains(&(r, l.start))
+            && l.start < l.end
+            && l.end <= node.f.code.len() as u64
+            && node.f.language.can_bind(l.name)
+        })
+      {
+        slots |= slot(r);
+      }
+    }
+    slots
+  }
+
   pub fn unique(&self, r: usize) -> Option<&'a str> {
+    if self.loop_slots.contains(r) {
+      return None;
+    }
     let (first, rest) = self.slots.get(r)?.split_first()?;
     rest
       .iter()
@@ -74,7 +125,7 @@ impl<'a> DebugLocals<'a> {
       .enumerate()
       .skip(node.f.incoming_registers())
     {
-      if locals.len() < 2
+      if locals.is_empty()
         || self.unique(r).is_some()
         || node.cells.contains(r)
         || node.environments.contains(&Capture::Local(r))
@@ -151,6 +202,21 @@ impl DeclarationNames {
 }
 
 impl Scope {
+  pub(super) fn name_index(&mut self, n: &Node, r: usize, body_start: usize, mode: NamingMode) {
+    self.name_loop_bindings(slot(r), body_start);
+    // A numeric loop can reuse an unrelated slot. Its index has a
+    // fresh lifetime and only competes with names visible in its body.
+    if n.readable_syntax()
+      && n.f.locals.is_empty()
+      && mode == NamingMode::Heuristic
+      && !n.environments.contains(&Capture::Local(r))
+    {
+      let mut taken = self.loop_names(n);
+      taken.remove(&self.regs[r]);
+      self.regs[r] = allocate("index".into(), &mut taken);
+    }
+  }
+
   pub(super) fn name_loop_bindings(&mut self, slots: Registers, body_start: usize) {
     let Some(names) = &self.declarations else {
       return;

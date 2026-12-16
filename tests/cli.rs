@@ -634,6 +634,42 @@ fn constructor_layout_overrides_presets_and_preserves_non_list_keys() -> Result<
 }
 
 #[test]
+fn readable_exports_use_heuristic_names_only_for_stripped_modules() -> Result<()> {
+  let script = r#"
+    local original = {}
+    function original.open(input)
+      return input.id
+    end
+    function original.close(handle)
+      original.last = handle
+    end
+    return original
+  "#;
+  let readable = source(script, &["-O3", "--comment", "none"])?;
+  assert!(readable.starts_with("local exports = {}"), "{readable}");
+  assert!(readable.contains("function exports.open("), "{readable}");
+  assert!(readable.contains("exports.last = "), "{readable}");
+  assert!(
+    readable.trim_end().ends_with("return exports"),
+    "{readable}"
+  );
+
+  let named = text(pipe(&["-O3", "--comment", "none", "-"], &compile(script)?)?)?;
+  assert!(named.contains("function original.open(input)"), "{named}");
+  for flags in [
+    &["-O0"][..],
+    &["-O3", "-n", "simple"],
+    &["-O3", "-n", "debug-like"],
+  ] {
+    let neutral = source(script, flags)?;
+    assert!(!neutral.contains("exports"), "{neutral}");
+  }
+  let array = source("local a = {} a[1] = function() end return a", &["-O3"])?;
+  assert!(!array.contains("exports"), "{array}");
+  Ok(())
+}
+
+#[test]
 fn readable_layout_accounts_for_prefixes_and_keeps_executable_code() -> Result<()> {
   let script = r#"
     function Build(alpha, beta, gamma, delta, first, last)

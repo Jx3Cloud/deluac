@@ -211,6 +211,13 @@ impl Scope {
     }
   }
 
+  fn loop_names(&self, n: &Node) -> HashSet<String> {
+    let mut taken = reserved_names(n);
+    taken.extend(self.regs.iter().chain(self.cells.values()).cloned());
+    taken.extend(self.up.iter().map(|u| u.name().to_owned()));
+    taken
+  }
+
   fn iterator_bindings(
     &self,
     n: &Node,
@@ -230,15 +237,16 @@ impl Scope {
       .to_vec();
     inner.locals |= bindings;
     if naming == NamingMode::Heuristic && n.f.locals.is_empty() {
-      let mut taken = reserved_names(n);
-      taken.extend(self.regs.iter().chain(self.cells.values()).cloned());
-      taken.extend(self.up.iter().map(|u| u.name().to_owned()));
+      let mut taken = self.loop_names(n);
       let discard = !taken.contains("_");
       let used = body
         .iter()
         .fold(Registers::EMPTY, |r, stmt| r | stmt.free_registers());
-      let roles = iterator_roles(n, iter);
+      let roles = names::iterator_roles(n, iter, slots.len());
       for (i, (slot, name)) in slots.zip(&mut names).enumerate() {
+        if n.environments.contains(&Capture::Local(slot)) {
+          continue;
+        }
         if discard && !used.contains(slot) && !self.cells.contains_key(&slot) {
           // Only the loop header discards this value. A nested local can
           // reuse the same register and still needs its own binding.
@@ -323,22 +331,6 @@ fn first_call_slot(body: &[Stmt]) -> Option<usize> {
   None
 }
 
-fn iterator_roles(n: &Node, iter: &[Expr]) -> &'static [&'static str] {
-  let [Expr::Spread(call)] = iter else {
-    return &[];
-  };
-  let Expr::Call(func, _, _) = call.as_ref() else {
-    return &[];
-  };
-  let Expr::Global(k) = func.as_ref() else {
-    return &[];
-  };
-  match global_name(n.f, *k) {
-    Some("ipairs") => &["index", "item"],
-    Some("pairs") => &["key", "value"],
-    _ => &[],
-  }
-}
 fn allocate(base: String, names: &mut HashSet<String>) -> String {
   choose_name(base, |name| names.insert(name.to_owned()))
 }
@@ -377,15 +369,12 @@ impl<'selection> Render<'selection> {
     used.extend(up.iter().map(|u| u.name().to_owned()));
     let f = node.f;
     let names = names::DebugLocals::new(node);
-    let mut inferred = HashMap::new();
-    if let Some(body) = node
+    let inferred = node
       .body
-      .as_ref()
+      .as_deref()
       .filter(|_| style.naming_mode == NamingMode::Heuristic)
-    {
-      let callees = names::AnalyzeCalleeReads.analyze(body);
-      infer_names(node, body, callees, &mut inferred);
-    }
+      .map(|body| names::infer(node, body, &used))
+      .unwrap_or_default();
     let native_arg = node.native_arg_binding();
     let mut generated_names = Registers::EMPTY;
     let regs: Vec<_> = (0..f.signature.stack as usize)
@@ -410,7 +399,7 @@ impl<'selection> Render<'selection> {
                 .flatten()
                 .map(str::to_owned)
             } else {
-              inferred.get(&r).cloned().flatten()
+              inferred.get(&r).cloned()
             }
           })
           .filter(|name| f.language.can_bind(name))
@@ -2337,7 +2326,12 @@ impl<'selection> Render<'selection> {
       }
       Stmt::For(r, bounds, body, captures) => {
         let mut inner = s.clone();
-        inner.name_loop_bindings(slot(*r), captures.body_start);
+        inner.name_index(
+          n,
+          *r,
+          captures.body_start,
+          self.options.generate.naming_mode,
+        );
         let prefix = format!("for {} =", inner.regs[*r]);
         let offset = prefix.chars().count() + 1;
         let mut vals = self.values_at(bounds, n, s, id, (d, offset), false)?;
@@ -2681,110 +2675,6 @@ pub(super) fn fits_expression(value: &Expr) -> bool {
     }
   }
   fits(value, 1, 0, 0)
-}
-fn call_result_name(name: &str) -> Option<String> {
-  // Keep the verb in prefixed predicate names such as UI_IsDrawerOpen.
-  let (namespace, predicate) = name.split_once('_').unwrap_or(("", name));
-  if namespace.bytes().all(|b| b.is_ascii_uppercase())
-    && !name.starts_with('_')
-    && ["Is", "Has", "Can"].iter().any(|verb| {
-      predicate
-        .strip_prefix(verb)
-        .and_then(|s| s.as_bytes().first())
-        .is_some_and(u8::is_ascii_uppercase)
-    })
-  {
-    return Some(if namespace.is_empty() {
-      format!("{}{}", predicate[..1].to_ascii_lowercase(), &predicate[1..])
-    } else {
-      format!("{}{predicate}", namespace.to_ascii_lowercase())
-    });
-  }
-  let suffix = name.strip_prefix("Get")?;
-  suffix
-    .as_bytes()
-    .first()
-    .filter(|c| c.is_ascii_uppercase())?;
-  Some(lower_initial_word(suffix))
-}
-fn lower_initial_word(name: &str) -> String {
-  let capitals = name.bytes().take_while(u8::is_ascii_uppercase).count();
-  let word = if capitals > 1
-    && name
-      .as_bytes()
-      .get(capitals)
-      .is_some_and(u8::is_ascii_lowercase)
-  {
-    capitals - 1
-  } else {
-    capitals
-  };
-  format!("{}{}", name[..word].to_ascii_lowercase(), &name[word..])
-}
-// Use a call or field as a hint only when every surviving assignment to
-// this slot agrees. Reused VM slots otherwise keep a neutral name.
-fn infer_names(
-  n: &Node,
-  body: &[Stmt],
-  callees: Registers,
-  hints: &mut HashMap<usize, Option<String>>,
-) {
-  fn record(hints: &mut HashMap<usize, Option<String>>, r: usize, hint: Option<String>) {
-    hints
-      .entry(r)
-      .and_modify(|old| {
-        if *old != hint {
-          *old = None
-        }
-      })
-      .or_insert(hint);
-  }
-  for stmt in body {
-    match stmt {
-      Stmt::Set(to, v) => {
-        for (i, lhs) in to.iter().enumerate() {
-          if let Expr::Reg(r) | Expr::RetainedLocal(r) = lhs {
-            let hint = match v.get(i) {
-              Some(Expr::Call(f, _, _)) => match f.as_ref() {
-                Expr::Global(k) => global_name(n.f, *k).and_then(call_result_name),
-                Expr::Field(_, k) => key(n, k).and_then(call_result_name),
-                _ => None,
-              },
-              Some(Expr::Method(_, name, _, _)) => call_result_name(name),
-              Some(Expr::Field(_, k)) => key(n, k).map(str::to_owned),
-              Some(Expr::Global(k)) if callees.contains(*r) => {
-                global_name(n.f, *k).map(lower_initial_word)
-              }
-              _ => None,
-            };
-            record(hints, *r, hint);
-          }
-        }
-      }
-      Stmt::For(r, _, b, _) => {
-        record(hints, *r, Some("index".into()));
-        infer_names(n, b, callees, hints)
-      }
-      Stmt::Each(r, count, _, b, _) => {
-        for i in *r..r + count {
-          record(hints, i, None);
-        }
-        infer_names(n, b, callees, hints)
-      }
-      Stmt::Repeat(b, _, ..) | Stmt::Locals(_, b, ..) => infer_names(n, b, callees, hints),
-      Stmt::If(_, a, b) | Stmt::While(a, _, b, ..) => {
-        infer_names(n, a, callees, hints);
-        infer_names(n, b, callees, hints)
-      }
-      Stmt::ElseIf(arms, tail) => {
-        for (_, b) in arms {
-          infer_names(n, b, callees, hints);
-        }
-        infer_names(n, tail, callees, hints);
-      }
-      _ => {}
-    }
-  }
 }
 fn is_prefix(e: &Expr) -> bool {
   matches!(
