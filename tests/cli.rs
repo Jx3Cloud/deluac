@@ -1012,6 +1012,46 @@ fn inline_limits_keep_temporaries_without_duplicating_side_effects() -> Result<(
 }
 
 #[test]
+fn readable_returns_respect_limits_on_nested_operands() -> Result<()> {
+  for (operand, flag, combined) in [
+    (
+      "use(x)",
+      "--args-inline-max-complexity",
+      "return use((read()))",
+    ),
+    ("t[x]", "--index-inline-max-complexity", "return t[read()]"),
+    (
+      "x.key",
+      "--access-base-inline-max-complexity",
+      "return read().key",
+    ),
+    (
+      "x:run()",
+      "--access-base-inline-max-complexity",
+      "return read():run()",
+    ),
+    (
+      "x.key",
+      "--return-inline-max-complexity",
+      "return read().key",
+    ),
+  ] {
+    let bytes = compile(&format!(
+      "function Lookup(t, read, use) local x = read() return {operand} end"
+    ))?;
+    let render = |n| text(pipe(&["-O3", "--comment", "none", flag, n, "-"], &bytes)?);
+    let compact = render("8")?;
+    let separate = render("0")?;
+    assert!(compact.contains(combined), "{flag}\n{compact}");
+    assert!(
+      separate.contains("local x = read()") && separate.contains(operand),
+      "{flag}\n{separate}"
+    );
+  }
+  Ok(())
+}
+
+#[test]
 fn verification_reports_stdin_and_compiled_source_distinctly() -> Result<()> {
   let bytes = compile("return 40 + 2")?;
   let report = text(pipe(

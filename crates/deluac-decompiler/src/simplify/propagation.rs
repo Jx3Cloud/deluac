@@ -54,7 +54,7 @@ struct UseSite {
   count: usize,
   earlier_effect: bool,
   ordered: bool,
-  fold_callee_alias: bool,
+  mode: Substitution,
   found_callee_alias: bool,
   replacement: Option<Expr>,
 }
@@ -69,7 +69,12 @@ impl UseSite {
 
   fn native_register(&self, value: &Expr) -> Option<usize> {
     match value {
-      Reg(slot) | RetainedLocal(slot) if !self.cells.contains(*slot) => Some(*slot),
+      Reg(slot) | RetainedLocal(slot)
+        if !self.cells.contains(*slot)
+          && !(self.mode == Substitution::FinalWrite && self.captured.contains(*slot)) =>
+      {
+        Some(*slot)
+      }
       _ => None,
     }
   }
@@ -104,13 +109,13 @@ impl UseSite {
       self.count = 2;
       return;
     }
-    if matches!(e, RetainedLocal(r) if *r == self.reg) {
+    if self.mode != Substitution::FinalWrite && matches!(e, RetainedLocal(r) if *r == self.reg) {
       // Replacing this read would free a slot that the original compiler
       // kept reserved. Keep the producer as its own assignment.
       self.count += 2;
       return;
     }
-    if matches!(e,Reg(r) if *r==self.reg) {
+    if matches!(e, Reg(r) | RetainedLocal(r) if *r == self.reg) {
       self.use_value(e);
       return;
     }
@@ -153,7 +158,7 @@ impl UseSite {
         }
       }
       Call(f, args, _) => {
-        if self.fold_callee_alias
+        if self.mode == Substitution::CalleeAlias
           && level + 1 < crate::render::MAX_EXPRESSION_HEIGHT
           && matches!(f.as_ref(), RetainedLocal(r) if *r == self.reg)
         {
@@ -168,6 +173,12 @@ impl UseSite {
         for v in args {
           self.visit(v, level + 1)
         }
+      }
+      Table { .. } | Closure { .. } if self.mode == Substitution::FinalWrite => {
+        if e.reads().contains(self.reg) {
+          self.count += 2;
+        }
+        self.earlier_effect = true;
       }
       Table { fields, .. } => {
         for (k, v) in fields {
@@ -227,8 +238,22 @@ pub(super) fn substitute_callee_alias(
   substitute_in(s, reg, value, captured, cells, Substitution::CalleeAlias)
 }
 
+pub(super) fn substitute_return(s: &mut Stmt, reg: usize, value: &Expr, captured: Live) -> bool {
+  substitute_in(
+    s,
+    reg,
+    value,
+    captured,
+    Live::EMPTY,
+    Substitution::FinalWrite,
+  )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Substitution {
+  // Lexical scopes are fixed and the function exits here. Retained
+  // reads may consume the write, but never across an earlier effect.
+  FinalWrite,
   Temporary,
   InertOperand,
   CalleeAlias,
@@ -255,11 +280,12 @@ fn substitute_in(
     captured,
     cells,
     delays_captured_read: matches!(value, Reg(slot) | RetainedLocal(slot)
-      if captured.contains(*slot) && !cells.contains(*slot)),
+      if captured.contains(*slot) && !cells.contains(*slot))
+      || mode == Substitution::FinalWrite && matches!(value, Up(_) | TableUpvalue(_)),
     count: 0,
     earlier_effect: false,
     ordered: true,
-    fold_callee_alias: mode == Substitution::CalleeAlias,
+    mode,
     found_callee_alias: false,
     replacement: None,
   };
@@ -268,8 +294,8 @@ fn substitute_in(
     && value.reads() & captured == Live::EMPTY
     && !matches!(value, Up(_));
   if site.count != 1
-    || (site.fold_callee_alias && !site.found_callee_alias)
-    || (!site.ordered && !stable)
+    || (mode == Substitution::CalleeAlias && !site.found_callee_alias)
+    || (!site.ordered && (!stable || mode == Substitution::FinalWrite))
   {
     return false;
   }

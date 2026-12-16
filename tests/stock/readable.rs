@@ -17,6 +17,8 @@ mod layout;
 mod loops;
 #[path = "readable/names.rs"]
 mod names;
+#[path = "readable/operands.rs"]
+mod operands;
 #[path = "readable/padding.rs"]
 mod padding;
 #[path = "readable/predicates.rs"]
@@ -51,6 +53,7 @@ pub const CASES: &[Case] = &[
   layout::CASE,
   loops::CASE,
   names::CASE,
+  operands::CASE,
   padding::CASE,
   predicates::CASE,
   receivers::CASE,

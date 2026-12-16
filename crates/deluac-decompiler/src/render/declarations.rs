@@ -41,20 +41,6 @@ fn simple(value: &Expr) -> bool {
   }
 }
 
-// Without debug lifetimes, only group a sequence of fields read from
-// one binding. A pair of independent calls could be unrelated imports.
-fn field(value: &Expr) -> Option<(&Expr, usize)> {
-  let Field(owner, key) = value else {
-    return None;
-  };
-  let K(index) = **key else { return None };
-  matches!(
-    **owner,
-    Reg(_) | RetainedLocal(_) | Up(_) | TableUpvalue(_) | Global(_)
-  )
-  .then_some((owner, index))
-}
-
 struct PlanDeclaration<'a> {
   body: &'a [Stmt],
   site: Site,
@@ -115,14 +101,18 @@ impl<'a> Plan<(&Node<'_>, &Scope)> for PlanDeclaration<'a> {
       {
         break;
       }
+      // With no debug lifetimes, keep only distinct fields of one binding.
       if stripped {
-        let Some((owner, key)) = field(value) else {
+        let Some((owner, key)) = value.binding_field() else {
           break;
         };
         if to.len() != 1
-          || initializers
-            .iter()
-            .any(|prev| field(prev.value).is_none_or(|(base, index)| base != owner || key == index))
+          || initializers.iter().any(|prev| {
+            prev
+              .value
+              .binding_field()
+              .is_none_or(|(base, index)| base != owner || key == index)
+          })
         {
           break;
         }

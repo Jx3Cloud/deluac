@@ -300,7 +300,7 @@ impl<'a> Node<'a> {
         };
         let reserved = Registers::below(incoming) | observable;
         let choices = crate::simplify::ReadableChoices {
-          constants: &f.constants,
+          function: f,
           observable,
           reserved,
           implicit_nil: if f.compiler.entry_nils == EntryNils::Implicit {
@@ -308,7 +308,7 @@ impl<'a> Node<'a> {
           } else {
             Registers::EMPTY
           },
-          return_limit: readability.return_inline_max_complexity,
+          readability,
         };
         crate::simplify::simplify_choices(body, Some(choices));
         if optimization == OptimizationLevel::Readable {

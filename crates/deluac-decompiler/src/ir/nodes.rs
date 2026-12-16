@@ -531,4 +531,18 @@ impl Expr {
       _ => false,
     }
   }
+
+  // Only direct fields can form a group of locals without debug lifetimes.
+  pub(crate) fn binding_field(&self) -> Option<(&Expr, usize)> {
+    use Expr::*;
+    let Field(owner, key) = self else {
+      return None;
+    };
+    let K(index) = **key else { return None };
+    matches!(
+      **owner,
+      Reg(_) | RetainedLocal(_) | Up(_) | TableUpvalue(_) | Global(_)
+    )
+    .then_some((owner, index))
+  }
 }

@@ -1,9 +1,16 @@
 //! Forward scalar writes into a return without moving earlier effects.
 use super::{returned_value, ReadableChoices};
 use crate::ir::{Expr, Stmt};
+use crate::simplify::{propagation::substitute_return, readability::compact_result};
 use Expr::*;
 
-fn scalar_write(stmt: &Stmt) -> Option<(usize, &Expr)> {
+struct ScalarWrite<'a> {
+  slot: usize,
+  value: &'a Expr,
+  end: Option<usize>,
+}
+
+fn scalar_write(stmt: &Stmt) -> Option<ScalarWrite<'_>> {
   let Stmt::Set(to, values) = stmt else {
     return None;
   };
@@ -13,49 +20,83 @@ fn scalar_write(stmt: &Stmt) -> Option<(usize, &Expr)> {
   (!to.declares_globals
     && to.attributes.is_empty()
     && !matches!(value, RetainedInitializer(_) | Spread(_) | PaddedNil))
-  .then_some((*slot, value))
+  .then_some(ScalarWrite {
+    slot: *slot,
+    value,
+    end: to.range().map(|pc| pc.end),
+  })
 }
 
-// Only the first operand runs unconditionally, before the rest of
-// this expression. A second read anywhere else needs the stored value.
-fn inline_first(result: &Expr, slot: usize, value: &Expr) -> Option<Expr> {
+// Simple operators read their first operand directly. A call, an
+// indexing expression or a later result can hide more work in a single line.
+fn direct_operand(result: &Expr, slot: usize) -> bool {
   match result {
-    Reg(r) | RetainedLocal(r) if *r == slot => Some(value.clone()),
-    Unary(op, arg) => Some(Unary(*op, Box::new(inline_first(arg, slot, value)?))),
-    // A native register operand of a comparison or arithmetic operation
-    // can be read after the other operand. Do not change that order.
-    Binary(op, left, right, _)
-      if (matches!(*op, "and" | "or") || right.inert()) && !right.reads().contains(slot) =>
-    {
-      Some(crate::ir::binary(
-        op,
-        inline_first(left, slot, value)?,
-        right.as_ref().clone(),
-      ))
+    Reg(r) | RetainedLocal(r) => *r == slot,
+    Unary(_, arg) => direct_operand(arg, slot),
+    Binary(op, left, right, _) if matches!(*op, "and" | "or") || right.inert() => {
+      direct_operand(left, slot)
     }
-    _ => None,
+    _ => false,
   }
 }
 
 impl ReadableChoices<'_> {
-  // In a list of results Lua also adjusts the first expression to one
-  // value. A following spread can keep its original number of results.
-  fn inline_write(&self, slot: usize, value: &Expr, ret: &mut Stmt) -> bool {
-    let Stmt::Return { values, site } = ret else {
-      return false;
-    };
-    let Some((first, rest)) = values.split_first_mut() else {
-      return false;
-    };
-    if self.observable.contains(slot) || rest.iter().any(|e| e.reads().contains(slot)) {
+  // Preserve groups such as "local x, y = p.x, p.y" when a return
+  // uses both names. The two writes can be in different lexical blocks.
+  fn grouped(&self, write: &ScalarWrite<'_>, values: &[Expr]) -> bool {
+    if write.slot <= self.function.incoming_registers() {
       return false;
     }
-    let Some(replacement) = inline_first(first, slot, value).filter(|e| self.allows_return(e))
-    else {
+    let prior = write.slot - 1;
+    if write.value.reads().contains(prior) || !values.iter().any(|e| e.reads().contains(prior)) {
+      return false;
+    }
+    let locals = &self.function.locals;
+    if write.value.binding_field().is_some() {
+      return true;
+    }
+    write.end.is_some_and(|pc| {
+      locals
+        .windows(2)
+        .any(|pair| pair[0].1 == pc as u64 && pair[1].1 == pc as u64)
+    })
+  }
+
+  // The last assignment can feed any single, unconditionally evaluated
+  // operand in the return. Keep the call's own scalar or open result mode.
+  fn inline_write(&self, write: ScalarWrite<'_>, ret: &mut Stmt) -> bool {
+    let ScalarWrite { slot, value, .. } = write;
+    if self.observable.contains(slot) || !self.readability.allows_inline(ret, slot, value) {
+      return false;
+    }
+    let Stmt::Return { values, .. } = ret else {
       return false;
     };
-    *first = replacement;
-    *site = None;
+    let Some(position) = values.iter().position(|e| e.reads().contains(slot)) else {
+      return false;
+    };
+    // Keep names in longer lists. A pair such as "return ok, value"
+    // still leaves the second result easy to identify.
+    if position > 0 && values.len() > 2 {
+      return false;
+    }
+    let simple = position == 0 && direct_operand(&values[0], slot);
+    if self.grouped(&write, values) || !simple && matches!(value, Binary("and" | "or", ..)) {
+      return false;
+    }
+    let mut candidate = Stmt::synthetic_return(values.clone());
+    if !substitute_return(&mut candidate, slot, value, self.observable) {
+      return false;
+    }
+    let Stmt::Return { values: result, .. } = &candidate else {
+      unreachable!()
+    };
+    if !self.allows_return(&result[position])
+      || (!simple && !compact_result(&result[position], &self.function.constants))
+    {
+      return false;
+    }
+    *ret = candidate;
     true
   }
 
@@ -65,10 +106,10 @@ impl ReadableChoices<'_> {
     let Some((last, prefix)) = body.split_last_mut() else {
       return;
     };
-    if let Some((slot, value)) = scalar_write(last) {
+    if let Some(write) = scalar_write(last) {
       if following
         .as_mut()
-        .is_some_and(|ret| self.inline_write(slot, value, ret))
+        .is_some_and(|ret| self.inline_write(write, ret))
       {
         body.pop();
       }
@@ -106,9 +147,11 @@ impl ReadableChoices<'_> {
       return;
     }
     let writes = |statement: &Stmt| {
-      scalar_write(statement).is_some_and(|(dst, value)| {
-        dst == *slot && !value.reads().contains(*slot) && self.allows_return(value)
-      })
+      scalar_write(statement).is_some_and(
+        |ScalarWrite {
+           slot: dst, value, ..
+         }| { dst == *slot && !value.reads().contains(*slot) && self.allows_return(value) },
+      )
     };
     let supplies = |arm: &[Stmt]| match arm {
       [stmt @ Stmt::Return { .. }] => !stmt.free_registers().contains(*slot),

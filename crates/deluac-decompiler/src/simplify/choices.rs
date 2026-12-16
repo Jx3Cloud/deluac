@@ -476,12 +476,12 @@ impl Transform<&mut Expr> for NormalizeTest {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ReadableChoices<'a> {
-  pub constants: &'a [Constant],
+  pub function: &'a crate::bytecode::NormalizedPrototype<'a>,
   pub reserved: Live,
   // Captured or cell-backed writes can be observed even after we return.
   pub observable: Live,
   pub implicit_nil: Live,
-  pub return_limit: Option<usize>,
+  pub readability: &'a crate::source::ReadabilityOptions,
 }
 
 impl ReadableChoices<'_> {
@@ -493,7 +493,8 @@ impl ReadableChoices<'_> {
   fn allows_return(&self, value: &Expr) -> bool {
     crate::render::fits_expression(value)
       && self
-        .return_limit
+        .readability
+        .return_inline_max_complexity
         .is_none_or(|max| super::readability::complexity(value) <= max)
   }
 }
@@ -579,8 +580,8 @@ fn simplify_choice_block(
     }
     // A write in a nested arm may refer to an existing outer local.
     if let Some(opts) = &mut nested {
-      super::predicates::simplify(stmt, opts.constants);
-      super::assignments::simplify_padding(stmt, opts.constants);
+      super::predicates::simplify(stmt, &opts.function.constants);
+      super::assignments::simplify_padding(stmt, &opts.function.constants);
       loops::simplify(stmt);
       opts.reserved |= stmt.free_registers();
     }
@@ -621,7 +622,7 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns<'_> {
       unused::merge_equal_returns(body, &mut following);
       let Some(stmt) = body.last_mut() else { break };
       let Some(value) =
-        PlanTerminalReturn(self.options.constants).plan((&*stmt, following.as_slice()))
+        PlanTerminalReturn(&self.options.function.constants).plan((&*stmt, following.as_slice()))
       else {
         break;
       };

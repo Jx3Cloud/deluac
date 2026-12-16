@@ -31,6 +31,11 @@ pub(super) const CASE: Case = Case {
     local b = a.y
     return a, b
   end
+  function Reuse(t)
+    local a = t.x
+    local b = a.y
+    return a, b, b
+  end
   function Remember(t)
     local x, y = t.x, t.y
     return function() return x, y end
@@ -57,6 +62,13 @@ pub(super) const CASE: Case = Case {
   local inner = {y = 9}
   local outer, item = Shadow({x = inner})
   assert(outer == inner and item == 9)
+  local reads = 0
+  local object = setmetatable({}, { __index = function()
+    reads = reads + 1
+    return reads
+  end })
+  local a, b, c = Reuse({x = object})
+  assert(a == object and b == 1 and c == 1 and reads == 1)
   local saved = Remember(point)
   point.x = false
   local old, new = saved()
@@ -71,7 +83,15 @@ fn inspect(source: &str, stripped: bool) {
   let fields = function(source, "Fields");
   let apart = function(source, "Apart");
   let shadow = function(source, "Shadow");
-  assert_eq!(shadow.matches("local ").count(), 2, "{shadow}");
+  let name = if stripped { "x" } else { "a" };
+  assert_eq!(shadow.matches("local ").count(), 1, "{shadow}");
+  assert!(
+    shadow.contains(&format!("return {name}, {name}.y")),
+    "{shadow}"
+  );
+  let reused = function(source, "Reuse");
+  assert_eq!(reused.matches("local ").count(), 2, "{reused}");
+  assert_eq!(reused.matches(".y").count(), 1, "{reused}");
   assert_eq!(fields.matches("local ").count(), 2, "{fields}");
   if stripped {
     assert!(fields.contains("local left, right = "), "{fields}");

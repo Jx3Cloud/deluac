@@ -2,6 +2,7 @@
 //! expression budget. This only vetoes an existing fold. It cannot introduce
 //! a new evaluation, move a side effect, or change the result count of a call.
 use super::propagation::operands;
+use crate::func::Constant;
 use crate::ir::{Expr, Stmt};
 use crate::source::ReadabilityOptions;
 use Expr::*;
@@ -73,17 +74,45 @@ impl ReadabilityOptions {
 // Count operators, lookups, calls and constructed fields. Plain names and
 // constants cost nothing. Grouping and arity markers do not add operations.
 pub(super) fn complexity(e: &Expr) -> usize {
-  match e {
-    Field(l, r) | Binary(_, l, r, _) => 1 + complexity(l) + complexity(r),
-    Unary(_, v) => 1 + complexity(v),
-    Spread(v) | SingleResult(v) | RetainedInitializer(v) => complexity(v),
-    Call(f, args, _) | Method(f, _, args, _) => {
-      1 + complexity(f) + args.iter().map(complexity).sum::<usize>()
+  measure(e, &mut |_| {})
+}
+
+// A named temporary can be easier to follow than several chained
+// calls or a format string inserted into a larger return expression.
+pub(super) fn compact_result(e: &Expr, constants: &[Constant]) -> bool {
+  let mut calls = 0;
+  let mut bytes = 0usize;
+  let mut block = false;
+  let operations = measure(e, &mut |value| match value {
+    Call(..) => calls += 1,
+    Method(_, name, ..) => {
+      calls += 1;
+      bytes = bytes.saturating_add(name.len());
     }
+    K(k) => {
+      if let Some(text) = constants.get(*k).and_then(Constant::as_string) {
+        bytes = bytes.saturating_add(text.len().saturating_sub(1));
+      }
+    }
+    Table { .. } | Closure { .. } => block = true,
+    _ => {}
+  });
+  // Leave room for the return list and indentation at the default width.
+  !block && operations <= 4 && calls <= 2 && bytes <= 48
+}
+
+fn measure(e: &Expr, visit: &mut impl FnMut(&Expr)) -> usize {
+  visit(e);
+  let mut cost = |value: &Expr| measure(value, visit);
+  match e {
+    Field(l, r) | Binary(_, l, r, _) => 1 + cost(l) + cost(r),
+    Unary(_, v) => 1 + cost(v),
+    Spread(v) | SingleResult(v) | RetainedInitializer(v) => cost(v),
+    Call(f, args, _) | Method(f, _, args, _) => 1 + cost(f) + args.iter().map(cost).sum::<usize>(),
     Table { fields, .. } => {
       1 + fields
         .iter()
-        .map(|(k, v)| 1 + k.as_ref().map_or(0, complexity) + complexity(v))
+        .map(|(k, v)| 1 + k.as_ref().map_or(0, &mut cost) + cost(v))
         .sum::<usize>()
     }
     Closure { .. } => 1,
