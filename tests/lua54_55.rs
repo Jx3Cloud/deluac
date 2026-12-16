@@ -537,6 +537,27 @@ n = n + 1
 print(n)"#,
     true,
   ),
+  // Test the current iteration before closing its token. The break also
+  // has to close the last token before the next statement runs.
+  (
+    r#"local closed = 0
+local function acquire(index)
+  return setmetatable({ index }, { __close = function(t) closed = t[1] end })
+end
+local function finished(token)
+  assert(closed == token[1] - 1)
+  return token[1] == 3
+end
+local i = 0
+while true do
+  i = i + 1
+  local token <close> = acquire(i)
+  if finished(token) then break end
+end
+assert(closed == 3)
+print(closed)"#,
+    true,
+  ),
   // A to-be-closed local can be above the block's first slot. Its
   // close follows the label close, and must run on both paths.
   (

@@ -1,7 +1,7 @@
 //! Express loop entry and exit tests after scope recovery.
 
 use super::unused;
-use crate::ir::{has_free_break, Condition, Expr, Stmt};
+use crate::ir::{bindings_reach_repeat_test, has_free_break, Condition, Expr, LocalScopeEnd, Stmt};
 use crate::render::fits_expression;
 
 // The body has no entry work before a leading break test. Its other
@@ -43,16 +43,62 @@ fn header_tests(header: &mut Condition, body: &mut Vec<Stmt>) {
   body.drain(..consumed);
 }
 
+// An until test still sees the iteration's declarations. Follow only
+// the scopes that also enclose the original break test. Do not extend a
+// sibling scope that ended immediately before the test.
+fn take_exit(body: &mut Vec<Stmt>, base: usize) -> Option<(Condition, usize)> {
+  if let Some(Stmt::Locals(slots, inner, LocalScopeEnd::Shared | LocalScopeEnd::Inferred)) =
+    body.last_mut()
+  {
+    let next = slots.iter().last().map_or(base, |slot| base.max(slot + 1));
+    return take_exit(inner, next);
+  }
+  let (last, prefix) = body.split_last()?;
+  if let Some(Stmt::Locals(slots, _, end)) = prefix.last() {
+    if bindings_reach_repeat_test(*slots, end, base) {
+      return None;
+    }
+  }
+  let Stmt::If(_, yes, no) = last else {
+    return None;
+  };
+  if !matches!(yes.as_slice(), [Stmt::Break]) || !no.is_empty() {
+    return None;
+  }
+  let Some(Stmt::If(test, ..)) = body.pop() else {
+    unreachable!()
+  };
+  Some((test, base))
+}
+
 pub(super) fn simplify(stmt: &mut Stmt) {
   let Stmt::While(setup, header, body, None) = stmt else {
     return;
   };
-  // A setup runs before every test. Keep its order and the lifetime of
-  // any bindings it introduces. A label may bypass a leading guard.
-  if !setup.is_empty() || unused::has_label(body) {
+  if unused::has_label(body) {
+    return;
+  }
+  if !setup.is_empty() {
+    // With no work after the test the setup is one full iteration.
+    // The condition keeps its original enclosing bindings.
+    if body.is_empty() && !unused::has_label(setup) {
+      let condition = std::mem::replace(header, Condition::synthetic(Expr::Nil));
+      *stmt = Stmt::Repeat(
+        std::mem::take(setup),
+        condition.map_expr(Expr::inverted_test),
+        None,
+        None,
+      );
+    }
     return;
   }
   header_tests(header, body);
+  if matches!(header.expr, Expr::Bool(true)) {
+    if let Some((exit, base)) = take_exit(body, 0) {
+      *stmt = Stmt::Repeat(std::mem::take(body), exit, None, Some(base));
+      return;
+    }
+  }
   if unused::outcome(header) == Some(false) {
     *stmt = unused::discard(header);
     return;
