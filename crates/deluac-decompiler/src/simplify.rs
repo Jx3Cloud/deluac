@@ -34,7 +34,7 @@ pub(super) use capture_setup::{CapturedCallOperands, PlanCapturedCallOperands};
 pub(super) use captures::captures;
 use captures::{expression_captures, new_captures, operand_captures};
 use children::simplify_children;
-pub(super) use choices::{simplify_choices, PlanChoiceArm, ReadableChoices};
+pub(super) use choices::{simplify_choices, trim_final_returns, PlanChoiceArm, ReadableChoices};
 pub(super) use constructors::constructor_frame;
 pub(super) use expressions::simplify_expr;
 pub(super) use frame_scopes::{RecoverCapturedFrameScopes, RecoverLiteralFrameScopes};

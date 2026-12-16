@@ -8,6 +8,8 @@ use crate::registers::{range, slot as bit, Registers as Live};
 use crate::source::OptimizationLevel;
 use Expr::*;
 
+mod exits;
+pub(crate) use exits::trim_final_returns;
 mod guards;
 mod loops;
 mod results;

@@ -298,6 +298,9 @@ impl<'a> Node<'a> {
           return_limit: readability.return_inline_max_complexity,
         };
         crate::simplify::simplify_choices(body, Some(choices));
+        if optimization == OptimizationLevel::Readable {
+          crate::simplify::trim_final_returns(body);
+        }
         snapshot("readable", false, body);
       }
     }
