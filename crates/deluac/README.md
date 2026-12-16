@@ -1,6 +1,6 @@
 # deluac
 
-The Rust SDK for Lua 5.1 through 5.5 bytecode. Add `deluac = "0.5"` to
+The Rust SDK for Lua 5.1 through 5.5 bytecode. Add `deluac = "0.6"` to
 `[dependencies]` for inspection, lossless encoding and source reconstruction.
 The default build is pure Rust and supports `wasm32-unknown-unknown`.
 
@@ -23,7 +23,7 @@ For a decoded chunk, use `render_source` to write to an existing buffer.
 and output file encoding separately. `source::reconstruct_with_compiler`
 accepts a compiler callback for verification.
 
-The checkout also provides `decompile_with_options`. Use the same options
+Use `decompile_with_options` to customize source generation. Pass the same options
 with `render_source_with_options` if you have already decoded a chunk.
 
 ```rust
@@ -78,7 +78,7 @@ For inspection alone, enable just the dialects you need.
 
 ```toml
 [dependencies]
-deluac = { version = "0.5", default-features = false, features = ["lua54"] }
+deluac = { version = "0.6", default-features = false, features = ["lua54"] }
 ```
 
 With no features, `LuaVersion::detect` still recognizes all supported dialects.
@@ -88,8 +88,8 @@ Cargo can enable more dialects through other dependencies. Check
 ## WebAssembly
 
 Rust code targeting `wasm32-unknown-unknown` can call the default SDK directly.
-To build a standalone `deluac.wasm` from this checkout, select the library
-target and ask Cargo for a `cdylib`.
+To build a standalone `deluac.wasm`, run the following commands from the
+deluac repository root.
 
 ```sh
 rustup target add wasm32-unknown-unknown

@@ -4,10 +4,10 @@
 
 ## Command line
 
-**The CLI examples below use the unreleased checkout.** Install it from the repository root or use `cargo run --` in place of `deluac`.
+Install the CLI from crates.io. Add `--force` to replace an executable installed by the old `deluac` package.
 
 ```sh
-cargo install --path . --locked
+cargo install deluac-cli --locked
 deluac script.luac
 deluac script.luac -o recovered.lua
 deluac --disassemble script.luac
@@ -16,9 +16,9 @@ deluac -D lua51 --source script.lua
 
 ### Migrating from the 0.5.0 CLI
 
-Use `cargo install deluac-cli --locked` to install the latest published CLI. Add `--force` to replace a binary installed by the old `deluac` package.
+Version 0.6 decompiles bytecode by default. Update scripts that used `--source` for bytecode or relied on the default instruction listing.
 
-| Task | 0.5.0 | This checkout |
+| Task | 0.5.0 | 0.6.0 |
 | --- | --- | --- |
 | Recover Lua source | `deluac --source file.luac` | `deluac file.luac` |
 | List instructions | `deluac file.luac` | `deluac --disassemble file.luac` |
@@ -112,11 +112,11 @@ fn recover(bytes: &[u8]) -> deluac::decompiler::Result<Vec<u8>> {
 }
 ```
 
-`decompile` returns source bytes without a verification header. In this checkout, `deluac::decompile_with_options` accepts `SourceOptions` for formatting, optimization and encoding. To inspect a chunk or choose output settings, decode it once with `deluac::Chunk::decode` and use `deluac::source` on that chunk. The default SDK supports all five dialects in pure Rust, including WebAssembly. Enable `vm` for the bundled Lua 5.1 runtime. See the [SDK feature guide](crates/deluac/README.md#choose-features) for smaller builds.
+`decompile` returns source bytes without a verification header. `deluac::decompile_with_options` accepts `SourceOptions` for formatting, optimization and encoding. To inspect a chunk or choose output settings, decode it once with `deluac::Chunk::decode` and use `deluac::source` on that chunk. The default SDK supports all five dialects in pure Rust, including WebAssembly. Enable `vm` for the bundled Lua 5.1 runtime. See the [SDK feature guide](crates/deluac/README.md#choose-features) for smaller builds.
 
 ## TypeScript and WebAssembly
 
-The [TypeScript bindings](bindings/typescript) in this checkout load the Rust SDK directly in browsers, Node and Bun. Build the local package with Bun after installing the Rust target.
+The [TypeScript bindings](bindings/typescript) load the Rust SDK directly in browsers, Node and Bun. Build the local package from the repository with Bun after installing the Rust target.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -162,7 +162,7 @@ For repeated Lua 5.1 loads, [`deluac_vm::prepare`](crates/deluac-vm/README.md#pr
 
 ### Migrating Rust code
 
-- With `deluac = "0.5"`, you can keep the 0.4.x imports `deluac::func`, `deluac::listing`, `deluac::source` and `deluac::exports`. If you disable default features, enable `decompiler` alongside the desired dialects for source reconstruction and exports.
+- With `deluac = "0.6"`, you can keep the 0.4.x imports `deluac::func`, `deluac::listing`, `deluac::source` and `deluac::exports`. If you disable default features, enable `decompiler` alongside the desired dialects for source reconstruction and exports.
 - Enable `vm` explicitly to use `deluac::vm`. The compiler label moved to `deluac::vm::BUNDLED_COMPILER`. Only load bytecode you trust.
 - `deluac::core`, `deluac::decompiler` and `deluac::vm` re-export `deluac_core`, `deluac_decompiler` and `deluac_vm` respectively. The SDK and direct dependencies share the same types. Use `chunk.globals()?` for static reads and writes and `exports::published_names` for records copied into the global table.
 - Core, the decompiler and the VM each export their own `Error` and `Result<T>`. Match the variants to handle specific failures. The decompiler and VM convert core errors to `Error::Bytecode` through `?`. Only the CLI depends on `anyhow`.
@@ -284,6 +284,15 @@ cargo run --release -- --roundtrip --roundtrip-details \
 ```
 
 The export preserves each original chunk's serialized layout and copies accompanying files byte for byte. If the compiler uses a different Lua number model or a chunk cannot fit its original layout, the export reports the error and removes the partial tree.
+
+## What's new in 0.6.0
+
+**Breaking CLI changes.** Pass a bytecode file directly to recover Lua source. Use `--disassemble` for the instruction listing. The `--source` option now takes Lua text for compilation. Directory output uses `-o/--output`. See the [migration examples](#migrating-from-the-050-cli).
+
+- Read from stdin, write to stdout or a file, request JSON, and process directories in parallel.
+- [Inspect functions and passes](#inspect-functions-and-passes) with prototype IDs, stage dumps and timings. The SDK exposes the same IDs through `Chunk::prototypes` and the analysis stages through `deluac::inspection`.
+- [Customize recovered Lua](#customize-recovered-lua) with CLI presets or use `deluac::decompile_with_options` to control formatting, naming, encoding and optimization from Rust.
+- Build a [standalone WebAssembly module](#typescript-and-webassembly) from the SDK with `wasm-api`. The default Rust library still builds for WebAssembly without enabling this feature.
 
 ## What's new in 0.5.0
 
