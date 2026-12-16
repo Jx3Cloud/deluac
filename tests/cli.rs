@@ -1052,6 +1052,30 @@ fn readable_returns_respect_limits_on_nested_operands() -> Result<()> {
 }
 
 #[test]
+fn readable_branches_honor_argument_and_return_limits() -> Result<()> {
+  let bytes = compile(
+    r#"function Send(flag, send)
+      if flag then return send("yes") else return send("no") end
+    end"#,
+  )?;
+  for flag in [
+    "--args-inline-max-complexity",
+    "--return-inline-max-complexity",
+  ] {
+    let render = |n| text(pipe(&["-O3", "--comment", "none", flag, n, "-"], &bytes)?);
+    let compact = render("4")?;
+    let separate = render("0")?;
+    assert!(
+      compact.contains(r#"return send(flag and "yes" or "no")"#),
+      "{flag}\n{compact}"
+    );
+    assert!(separate.contains("if flag then"), "{flag}\n{separate}");
+    assert_eq!(separate.matches("return send(").count(), 2);
+  }
+  Ok(())
+}
+
+#[test]
 fn verification_reports_stdin_and_compiled_source_distinctly() -> Result<()> {
   let bytes = compile("return 40 + 2")?;
   let report = text(pipe(

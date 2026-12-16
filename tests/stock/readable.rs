@@ -1,6 +1,8 @@
 //! Source expectations shared by the embedded and stock VM tests.
 #[path = "readable/access.rs"]
 mod access;
+#[path = "readable/actions.rs"]
+mod actions;
 #[path = "readable/bindings.rs"]
 mod bindings;
 #[path = "readable/choices.rs"]
@@ -51,6 +53,7 @@ pub const CASES: &[Case] = &[
     inspect,
   },
   access::CASE,
+  actions::CASE,
   bindings::CASE,
   choices::CASE,
   declarations::CASE,
@@ -474,10 +477,19 @@ const EXERCISE: &str = r##"
 "##;
 
 fn function<'a>(source: &'a str, name: &str) -> &'a str {
-  source
-    .split("function ")
+  let part = source
+    .strip_prefix("function ")
+    .unwrap_or(source)
+    .split("\nfunction ")
     .find(|part| part.strip_prefix(name).is_some_and(|s| s.starts_with('(')))
-    .unwrap_or_else(|| panic!("missing function {name}\n{source}"))
+    .unwrap_or_else(|| panic!("missing function {name}\n{source}"));
+  // Stock interpreter fixtures append their exercise to the last function.
+  // Nested functions are indented. Stop at this definition's own end.
+  let header = part.lines().next().unwrap();
+  if header.ends_with(" end") {
+    return header;
+  }
+  part.find("\nend\n").map_or(part, |end| &part[..end + 4])
 }
 
 fn inspect(source: &str, stripped: bool) {

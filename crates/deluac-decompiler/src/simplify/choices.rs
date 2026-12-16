@@ -8,6 +8,7 @@ use crate::registers::{range, slot as bit, Registers as Live};
 use crate::source::OptimizationLevel;
 use Expr::*;
 
+mod actions;
 mod exits;
 pub(crate) use exits::trim_final_returns;
 mod guards;
@@ -593,6 +594,11 @@ fn simplify_choice_block(
   if let Some(options) = settings {
     unused::remove_empty_branches(body, end);
     guards::combine_tests(body);
+    for stmt in body.iter_mut() {
+      if let Some(action) = options.shared_action(stmt) {
+        *stmt = action;
+      }
+    }
     // Loop setup falls through to a test in the same Lua block. A
     // top-level return or break here would make that test illegal.
     if end == BlockEnd::BeforeLoopTest {
@@ -624,6 +630,11 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns<'_> {
       self.options.forward_result(body, &mut following);
       unused::merge_equal_returns(body, &mut following);
       let Some(stmt) = body.last_mut() else { break };
+      if let Some(result) = self.options.shared_return(stmt, following.as_slice()) {
+        body.pop();
+        following = Some(result);
+        continue;
+      }
       let Some(value) =
         PlanTerminalReturn(&self.options.function.constants).plan((&*stmt, following.as_slice()))
       else {
