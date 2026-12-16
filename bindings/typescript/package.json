@@ -1,0 +1,41 @@
+{
+  "name": "deluac",
+  "version": "0.0.0",
+  "description": "Decompile and inspect Lua 5.1 through 5.5 bytecode in JavaScript and TypeScript",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jx3Cloud/deluac.git",
+    "directory": "bindings/typescript"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/browser.d.ts",
+      "node": "./dist/node.js",
+      "default": "./dist/browser.js"
+    },
+    "./wasm": {
+      "types": "./dist/wasm.d.ts",
+      "default": "./dist/wasm.js"
+    },
+    "./deluac.wasm": "./dist/deluac.wasm"
+  },
+  "files": [
+    "dist/browser.d.ts",
+    "dist/browser.js",
+    "dist/node.js",
+    "dist/wasm.d.ts",
+    "dist/wasm.js",
+    "dist/deluac.wasm"
+  ],
+  "scripts": {
+    "build": "tsc && bun run build.ts",
+    "test": "bun run build && tsc --strict --noEmit --module NodeNext --lib ES2022 --types node test/types.mts && bun test",
+    "prepack": "bun run build"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.5",
+    "typescript": "5.9.3"
+  }
+}

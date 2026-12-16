@@ -65,6 +65,14 @@ jobs:
           cargo build --locked -p deluac --lib --target wasm32-unknown-unknown
         env:
           CC: /no-c-compiler
+      - name: Build and test the TypeScript bindings against the SDK
+        working-directory: bindings/typescript
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run test
+          node --test test/bindings.test.mjs
+        env:
+          CC: /no-c-compiler
       - name: Test independent CLI, decompiler and core feature selection
         run: cargo test --locked -p deluac-cli --no-default-features --features lua52,lua54,deluac-core/lua51,deluac-decompiler/lua55 --test features
       - run: bun test ./tests/corpus/run.test.ts ./tools/check-package.test.ts

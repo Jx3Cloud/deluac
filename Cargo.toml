@@ -56,3 +56,9 @@ encoding_rs.workspace = true
 
 [profile.test]
 opt-level = 2
+
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+strip = "symbols"

@@ -1,6 +1,6 @@
 # deluac
 
-`deluac` recovers Lua source from Lua 5.1 through 5.5 bytecode. Use the [Rust SDK](#rust-sdk) in an application or install the [CLI](https://crates.io/crates/deluac-cli) for the `deluac` command. The bundled Lua 5.1.5 compiler requires a C toolchain.
+`deluac` recovers Lua source from Lua 5.1 through 5.5 bytecode. Use the [Rust SDK](#rust-sdk), the [TypeScript bindings](#typescript-and-webassembly) or the [CLI](https://crates.io/crates/deluac-cli). The bundled Lua 5.1.5 compiler requires a C toolchain.
 
 ## Command line
 
@@ -113,6 +113,36 @@ fn recover(bytes: &[u8]) -> deluac::decompiler::Result<Vec<u8>> {
 ```
 
 `decompile` returns source bytes without a verification header. In this checkout, `deluac::decompile_with_options` accepts `SourceOptions` for formatting, optimization and encoding. To inspect a chunk or choose output settings, decode it once with `deluac::Chunk::decode` and use `deluac::source` on that chunk. The default SDK supports all five dialects in pure Rust, including WebAssembly. Enable `vm` for the bundled Lua 5.1 runtime. See the [SDK feature guide](crates/deluac/README.md#choose-features) for smaller builds.
+
+## TypeScript and WebAssembly
+
+The [TypeScript bindings](bindings/typescript) in this checkout load the Rust SDK directly in browsers, Node and Bun. Build the local package with Bun after installing the Rust target.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cd bindings/typescript
+bun install --frozen-lockfile
+bun run build
+```
+
+```ts
+import { decompile, detectDialect } from "deluac";
+
+function recover(bytes: Uint8Array) {
+  const dialect = detectDialect(bytes);
+  const source = decompile(bytes, { indentWidth: 4, quoteStyle: "prefer-single" });
+  return { dialect, source };
+}
+```
+
+For a standalone module, run the following command at the repository root. Cargo writes `target/wasm32-unknown-unknown/wasm/deluac.wasm`. The module needs no host imports, JavaScript tooling or Lua VM.
+
+```sh
+cargo rustc --locked -p deluac --lib --target wasm32-unknown-unknown \
+  --profile wasm --features wasm-api --crate-type cdylib
+```
+
+Rust applications targeting WebAssembly can depend on `deluac` with its default features. The optional `wasm-api` feature adds the [exports for foreign callers](bindings/typescript#wasm-interface).
 
 ## Workspace
 

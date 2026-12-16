@@ -71,6 +71,7 @@ fn inspect(bytes: &[u8]) -> deluac::core::Result<()> {
 | --- | --- | --- |
 | `lua51`, `lua52`, `lua53`, `lua54`, `lua55` | All | The corresponding decoder and, when selected, decompiler dialect |
 | `decompiler` | Yes | Source reconstruction, verification callbacks and export analysis |
+| `wasm-api` | No | Standalone exports on `wasm32-unknown-unknown`. Enables the decompiler |
 | `vm` | No | Lua 5.1 support and the bundled Lua 5.1.5 runtime via `mlua`. Requires a C toolchain |
 
 For inspection alone, enable just the dialects you need.
@@ -83,6 +84,23 @@ deluac = { version = "0.5", default-features = false, features = ["lua54"] }
 With no features, `LuaVersion::detect` still recognizes all supported dialects.
 Cargo can enable more dialects through other dependencies. Check
 `LuaVersion::ENABLED` and `decompiler::supports` for the capabilities of a build.
+
+## WebAssembly
+
+Rust code targeting `wasm32-unknown-unknown` can call the default SDK directly.
+To build a standalone `deluac.wasm` from this checkout, select the library
+target and ask Cargo for a `cdylib`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo rustc --locked -p deluac --lib --target wasm32-unknown-unknown \
+  --release --features wasm-api --crate-type cdylib
+```
+
+The module at `target/wasm32-unknown-unknown/release/deluac.wasm` takes Lua
+bytecode and has no host imports. The [TypeScript bindings](https://github.com/Jx3Cloud/deluac/tree/main/bindings/typescript)
+load it in JavaScript. In the workspace, `--profile wasm` optimizes for size
+and puts the module under `wasm/` in place of `release/`.
 
 ## Use the Lua 5.1 VM
 

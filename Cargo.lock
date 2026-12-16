@@ -155,6 +155,7 @@ dependencies = [
  "deluac-core",
  "deluac-decompiler",
  "deluac-vm",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,5 +1,8 @@
 #![doc = include_str!("../README.md")]
 
+#[cfg(all(feature = "wasm-api", target_arch = "wasm32", target_os = "unknown"))]
+mod wasm;
+
 pub use deluac_core::{
   self as core, func, listing, Chunk, Constant, Function, Layout, LuaVersion, Prototype,
 };

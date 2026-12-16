@@ -1,2 +1,5 @@
 /target/
+/bindings/typescript/dist/
+/bindings/typescript/node_modules/
+/bindings/typescript/*.tgz
 /tests/corpus/private/

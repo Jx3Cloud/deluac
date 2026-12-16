@@ -7,7 +7,7 @@ repository.workspace = true
 description = "Rust SDK for inspecting, decompiling and loading Lua bytecode"
 keywords = ["lua", "bytecode", "disassembler", "luac", "decompiler"]
 categories = ["development-tools", "parser-implementations"]
-include = ["/Cargo.toml", "/LICENSE", "/README.md", "/src/lib.rs"]
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/src/lib.rs", "/src/wasm.rs"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -15,6 +15,7 @@ all-features = true
 [features]
 default = ["decompiler", "lua51", "lua52", "lua53", "lua54", "lua55"]
 decompiler = ["dep:deluac-decompiler"]
+wasm-api = ["decompiler", "dep:serde_json"]
 vm = ["lua51", "dep:deluac-vm"]
 lua51 = ["deluac-core/lua51", "deluac-decompiler?/lua51"]
 lua52 = ["deluac-core/lua52", "deluac-decompiler?/lua52"]
@@ -26,3 +27,6 @@ lua55 = ["deluac-core/lua55", "deluac-decompiler?/lua55"]
 deluac-core.workspace = true
 deluac-decompiler = { workspace = true, optional = true }
 deluac-vm = { workspace = true, optional = true, features = ["lua51"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+serde_json = { version = "1", optional = true }

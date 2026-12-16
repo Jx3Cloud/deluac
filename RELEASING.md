@@ -31,7 +31,9 @@ after confirming the first successful OIDC release.
    Keep private inputs and reports local. Review the release changes and land the commit on `main`.
 3. Run `gh workflow run publish.yml --ref main` and check the result in Actions.
    Manual runs only verify. The workflow tests the default and a reduced feature set,
-   builds every crate and checks its files and dependency checksums.
+   runs the TypeScript bindings against the SDK in Bun and Node, builds every crate
+   and checks its files and dependency checksums. The release tag publishes only
+   the five Cargo packages.
 4. For subsequent releases, push the tag for the new, unpublished version from the verified commit.
 
 ```sh
