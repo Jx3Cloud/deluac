@@ -22,6 +22,12 @@ and marks the output as unverified. Pass a matching compiler callback to
 `source::reconstruct_with_compiler` for bytecode and IR verification.
 `source::solve_roundtrip` can search for an exact layout using that compiler.
 
+Choose `OptimizationLevel::Readable` to simplify initializers, table
+construction, conditions and returns. Recompiling this output can produce
+different instructions. If a simplified function cannot be structured, the
+decompiler retries it with `OptimizationLevel::Roundtrip` before using
+executable basic blocks. Other functions retain their own recovery results.
+
 Use `source::render_source_with_options` to choose generation settings,
 optimization and encodings. `source::solve_roundtrip_with_options` applies
 the same formatting and inlining limits to every candidate. For a single
@@ -33,7 +39,8 @@ upvalues need bindings in the surrounding Lua scope.
 
 The `inspection` module separates normalization, analysis, lifting and
 rendering. Analysis retains a graph per function for reuse while lifting.
-Use ordinary rendering for lower memory use when you do not need the graphs.
+Use `Normalized::lift` to build one graph at a time when you only need
+the final statements and rendered source.
 
 ```rust
 use deluac_core::Chunk;

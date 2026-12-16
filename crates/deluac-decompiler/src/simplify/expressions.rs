@@ -66,12 +66,19 @@ pub(crate) fn simplify_expr(
     }
     _ => {}
   }
-  if let Binary(op @ ("and" | "or"), left, _, _) = e {
-    // Lua still emits tests for known values such as a constructor in
-    // "{} or nil". Only readable output may discard the unreachable arm.
-    if optimization == OptimizationLevel::Readable && left.truth(constants) == Some(*op == "or") {
-      *e = std::mem::replace(&mut **left, Nil);
-      return true;
+  if let Binary(op @ ("and" | "or"), left, right, _) = e {
+    if optimization == OptimizationLevel::Readable {
+      if let Some(truth) = left.truth(constants) {
+        // A truthy constructor can still evaluate fields with side effects.
+        // Discard the tested operand only when its evaluation is inert.
+        if truth == (*op == "or") {
+          *e = std::mem::replace(&mut **left, Nil);
+          return true;
+        } else if left.inert() && !matches!(**right, Spread(_)) {
+          *e = std::mem::replace(&mut **right, Nil);
+          return true;
+        }
+      }
     }
   }
   // Negating a short circuit can yield a literal test followed by

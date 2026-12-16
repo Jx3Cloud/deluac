@@ -194,7 +194,7 @@ pub(crate) fn block(
     }
   }
   scopes::prune_unused_closes(body, cells);
-  simplify_choices(body, optimization == OptimizationLevel::Readable);
+  simplify_choices(body, &settings);
 }
 fn simplify_capture_scope(
   body: &mut Vec<Stmt>,

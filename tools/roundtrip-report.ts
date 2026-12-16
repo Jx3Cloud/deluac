@@ -7,6 +7,7 @@ type RoundtripRow = {
   binary_identical?: boolean;
   differences?: DifferenceCounts;
   prototype_differences?: { prototype: string }[];
+  block_prototypes?: number[];
   ir?: { indexed_match: boolean; resolved_match: boolean };
   solver?: { attempts: number; solved: boolean };
 };
@@ -30,6 +31,10 @@ export function readRoundtripRows(text: string): Report {
         (typeof row.ir?.indexed_match !== "boolean" || typeof row.ir?.resolved_match !== "boolean")) {
       throw new Error(`Invalid IR result for ${path}`);
     }
+    if (row.block_prototypes !== undefined && (!Array.isArray(row.block_prototypes) ||
+        row.block_prototypes.some(id => !Number.isSafeInteger(id) || id < 0))) {
+      throw new Error(`Invalid block prototype IDs for ${path}`);
+    }
     if (row.solver !== undefined &&
         (typeof row.solver?.solved !== "boolean" || !Number.isInteger(row.solver.attempts) ||
           row.solver.attempts < 0 || (row.solver.solved && (row.status !== "identical" || !row.solver.attempts)))) {
@@ -44,6 +49,29 @@ export function readRoundtripRows(text: string): Report {
   }
   if (!rows.size) throw new Error("No Lua chunks found in the corpus report");
   return rows;
+}
+
+// Readable output can have different instructions. Require a successful
+// recompile and structured statements for every function in every chunk.
+export function checkReadable(rows: Report, expected?: Iterable<string>) {
+  if (expected) {
+    const missing = new Set(expected);
+    for (const path of rows.keys()) {
+      if (!missing.delete(path)) throw new Error(`Unexpected chunk ${path}`);
+    }
+    if (missing.size) throw new Error(`Missing chunk ${missing.values().next().value}`);
+  }
+  const failures = [];
+  for (const [path, row] of rows) {
+    if (!row.binary_identical || (row.status !== "identical" && row.status !== "different")) {
+      failures.push(`${path}: incompatible round trip (${row.status})`);
+    } else if (!row.block_prototypes) {
+      throw new Error(`${path}: expected a report from -O3 --roundtrip`);
+    } else if (row.block_prototypes.length) {
+      failures.push(`${path}: block interpreter in prototypes ${row.block_prototypes.join(", ")}`);
+    }
+  }
+  if (failures.length) throw new Error(failures.join("\n"));
 }
 
 // Only source suites have paired paths. An arbitrary bytecode tree may contain

@@ -33,7 +33,9 @@ pub enum OptimizationLevel {
   /// Favor the original compiler's register allocation.
   #[default]
   Roundtrip,
-  /// Remove dead scalar initializers and fold equivalent return branches.
+  /// Simplify initializers, constructors, expressions and returns for readability.
+  /// These rewrites can change executable bytecode. If structure recovery fails,
+  /// retry that function with [Self::Roundtrip] before using basic blocks.
   Readable,
 }
 

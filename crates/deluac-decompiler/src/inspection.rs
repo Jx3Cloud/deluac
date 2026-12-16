@@ -70,8 +70,9 @@ impl<'a> Normalized<'a> {
     }
   }
 
-  // Normal rendering builds only one graph at a time.
-  pub(crate) fn lift(&self) -> Structured<'_> {
+  /// Recover the statements used for rendering, building one instruction
+  /// graph at a time. Use [Self::analyze] to inspect intermediate passes.
+  pub fn lift(&self) -> Structured<'_> {
     Structured {
       input: self,
       root: Node::lift_observed(

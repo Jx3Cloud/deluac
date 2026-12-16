@@ -93,9 +93,12 @@ impl Sweep<'_, '_> {
     operands(&mut statement, |expr| {
       self.changed |= simplify_expr(expr, pins, constants, self.settings.optimization)
     });
-    if let Some(plan) =
-      (PlanStagedConstructor { pins, constants }).plan((&statement, self.suffix.entries()))
-    {
+    let constructor = PlanStagedConstructor {
+      pins,
+      constants,
+      optimization: self.settings.optimization,
+    };
+    if let Some(plan) = constructor.plan((&statement, self.suffix.entries())) {
       let following = self.suffix.consume(plan.consumed());
       plan.apply((&mut statement, following));
       self.changed = true;

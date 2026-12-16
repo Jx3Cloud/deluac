@@ -92,7 +92,15 @@ Boolean options with optional values accept `true` or `false`. A bare option mea
 
 The [analysis and transform inventory](PASSES.md) describes the rules used during lifting, simplification and source layout, with their code entry points. The decompiler code uses the [MIT license](LICENSE). The third-party corpus sources have their own [licenses and attributions](tests/corpus/samples/README.md).
 
-The default, `-O0`, favors bytecode roundtrips. It preserves explicit return branches, recoverable unreachable regions after an early return, and some unused initial values whose declarations affect Lua register allocation. Add `-O3` to fold equivalent return branches and remove dead scalar initializers for readability. The cleanup checks liveness and captures before removing an assignment. It also keeps explicit clears that can release the last strong reference to an object in a weak table. When a loop jump leaves an upvalue open past the end of its local's scope, a closure can observe the next value assigned to that slot. Even at `-O3`, deluac preserves the register layout of that function. Other functions still use the requested optimization level. Both levels apply to single files, directory reconstruction and `--roundtrip`.
+Both levels use the same naming and formatting options. The default, `-O0`, favors bytecode roundtrips. It preserves explicit return branches, recoverable unreachable regions after an early return, and some unused initial values whose declarations affect Lua register allocation.
+
+Use `-O3` for simpler Lua when equivalent behavior matters more than reproducing the compiler's instructions. The `--preset readable` style is independent of this choice. You can combine them with `deluac -O3 --preset readable script.luac`.
+
+- A fresh `local a = nil` followed by `a = 1` can become `local a = 1`. A read on another path or a closure capture can make that initial `nil` observable. The cleanup also keeps clears that can release the last strong reference to an object in a weak table.
+- A branch returning `true` or `false` can become `return a < b` for a comparison, or `return not not x` for a value of unknown type. A failure guard can leave the success return outside the branch, including calls that return several values.
+- Consecutive literal assignments to distinct string keys on a new private table can become a single constructor such as `{ name = "Lua", ready = false }`.
+
+If a loop jump leaves an upvalue open across register reuse, `-O3` keeps the original layout for that function. If simplified recovery fails, deluac retries the function with `-O0` before falling back to executable basic blocks. Nested functions keep their own recovery results. Both levels apply to single files, directory reconstruction and `--roundtrip`.
 
 Generated local names get an underscore prefix where the renderer can verify that the binding has no reads in its scope. The prefix retains the binding and all of its writes.
 
@@ -269,6 +277,8 @@ Use `--roundtrip-details` to locate differences by prototype path. Paths such as
 
 Add `--compare-ir` to include an `ir` field with indexed and resolved comparisons of the renderer input. The resolved comparison looks up constants by value and skips stack ceilings and `CLOSE` instruction addresses. Both comparisons preserve register numbers, scopes and captures. `first_difference` gives the first prototype that differs in the resolved comparison.
 
+At `-O3`, `--roundtrip` includes `block_prototypes` on successful recompilations. These zero-based IDs from `--list-protos` identify functions that required the block interpreter. An empty list means every function was structured. A `different` result can be intentional at this level. Recompilation alone cannot establish behavioral equivalence.
+
 Add `--solve` at `-O0` to search layout choices with the selected compiler. The renderer can keep a computed field receiver in a local, combine staged stores into a parallel assignment, or return a short-circuit expression that shares a fallback. It can also move a terminal return inside a loop or scope temporary locals so a later declaration can reuse their registers. It tries combinations of layout choices within each function, starting with the fewest changes. The solver uses up to 32 additional compilations per chunk. A partial match that preserves earlier exact matches can guide the next attempt. The solver emits a changed function only when its bytecode, its nested functions and all enclosing functions match. This lets independent functions improve while preserving the bindings of unverified closures. Roundtrip reports include the number of attempts and whether the search found a new form that matches every prototype.
 
 ```sh
@@ -376,10 +386,12 @@ bun tests/corpus/run.ts all
 - `luarocks` covers 10,600 distinct Lua sources from 370 releases. Each compiler checks every source it accepts. The six compilers share 10,221 sources for direct comparisons. [Package releases, compatibility and results](tests/corpus/samples/README.md)
 - `official` requires exact executable bytecode for all 170 source and compiler pairs in five [official Lua test suites](https://www.lua.org/tests/). The runner downloads the selected archives on first use and verifies their SHA-256 checksums on every run. [Compiler mapping, offline use and results](tests/corpus/official/README.md)
 - `generated` compiles 4,737 generated Lua sources. Pass `--seed` with a 32-bit unsigned integer to run a separate set of 1,500 assignment programs. [Generated corpus and seeded checks](tests/corpus/generated/README.md)
-- `fixtures` runs the Rust round-trip integration tests with the bundled compiler, including runtime and solver checks for the 1,139 operand and replay cases. [Fixture sources](tests/corpus/fixtures)
+- `fixtures` runs the Rust round-trip and readable integration tests with the bundled compiler, including runtime and solver checks for the 1,139 operand and replay cases. [Fixture sources](tests/corpus/fixtures)
 - `all` runs these four corpora and checks each against its own expectations.
 
-Each source counts once. Both the debug and stripped builds must reproduce the executable bytecode when recompiled by the same release. For example, `3000(+10)/3100` means 3,000 sources matched on the first attempt and `--solve` recovered another 10. A zero gain is omitted. The denominator includes only sources accepted by the selected compiler. This tests round trips within each release. Programs that compile on several versions can still behave differently between them.
+Each source counts once. In the default check, both the debug and stripped builds must reproduce the executable bytecode when recompiled by the same release. For example, `3000(+10)/3100` means 3,000 sources matched on the first attempt and `--solve` recovered another 10. A zero gain is omitted. The denominator includes only sources accepted by the selected compiler. This tests round trips within each release. Programs that compile on several versions can still behave differently between them.
+
+Use `--readable` to check `-O3` separately. Every chunk must serialize losslessly, recompile and recover structured code for every function. Reports use the suffix `-readable.jsonl`. Only the generated suites also run the original and recompiled chunks on the same interpreter and compare [observable behavior](tests/corpus/generated/README.md#readable-output). LuaRocks, official suites and external bytecode are never executed by this check.
 
 `luarocks`, `official` and `all` run Lua 5.1.2, 5.1.5, 5.2.4, 5.3.6, 5.4.9 and 5.5.1 by default. The runner checks `luac5.1.2`, `luac5.1`, `luac5.2`, `luac5.3`, `luac5.4` and `luac5.5` on `PATH` before starting. Select a single release with `--lua-version` or pass its executable with `--luac`. The standalone `generated` run defaults to Lua 5.1.5 and accepts `--lua-version all`. [Official Lua source releases](https://www.lua.org/ftp/)
 
@@ -389,6 +401,7 @@ Reports in `target/corpus/` retain one JSON row per chunk. The LuaRocks and gene
 bun tests/corpus/run.ts luarocks --lua-version 5.1.2 --luac /path/to/lua-5.1.2/src/luac
 bun tests/corpus/run.ts luarocks --lua-version all
 bun tests/corpus/run.ts generated --lua-version 5.2.4 --solve
+bun tests/corpus/run.ts generated --lua-version all --readable
 ```
 
 Run `cargo test --test lua52 -- --include-ignored` to execute the Lua 5.2 runtime checks with stock `lua5.2` and `luac5.2`. Set `LUA52` and `LUAC52` to override the paths. For Lua 5.3.6, run `cargo test --test lua53 -- --include-ignored` with `lua5.3` and `luac5.3`, or set `LUA53` and `LUAC53`.

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readRoundtripRows, summarizeSources } from "../../tools/roundtrip-report";
+import { checkReadable, readRoundtripRows, summarizeSources } from "../../tools/roundtrip-report";
 import { scanSources, sourceVersions } from "./compatibility";
 import { selectCompilers, versions } from "./compilers";
 import { officialSamples, officialSuites } from "./official/suites";
@@ -139,4 +139,58 @@ test("omit zero solver gains and never halve unpaired bytecode reports", () => {
   expect(summarizeSources(readRoundtripRows(debug + "\n" + row("stripped/b.luac")))).toBeUndefined();
   expect(summarizeSources(readRoundtripRows(row("plain.luac")))).toBeUndefined();
   expect(() => readRoundtripRows(row("debug/a.luac", "different", true))).toThrow("Invalid solver");
+});
+
+test("readable checks require structured output in both builds and allow executable changes", () => {
+  const debug = "debug/a.luac";
+  const stripped = "stripped/a.luac";
+  const entry = (path: string, blocks: number[], status = "different") =>
+    JSON.stringify({ path, status, binary_identical: true, block_prototypes: blocks });
+  const good = entry(debug, [], "identical");
+  const expected = [debug, stripped];
+  const check = (other: string) => checkReadable(readRoundtripRows(good + "\n" + other), expected);
+  expect(() => check(entry(stripped, []))).not.toThrow();
+  expect(() => check(entry(stripped, [2]))).toThrow("block interpreter in prototypes 2");
+  expect(() => check(entry(stripped, [-1]))).toThrow("Invalid block prototype IDs");
+  expect(() => check(entry(stripped, [], "different_number_model"))).toThrow("incompatible round trip");
+  expect(() => check(row(stripped))).toThrow("expected a report from -O3");
+  expect(() => check("")).toThrow("Missing chunk");
+  expect(() => check(entry("stripped/b.luac", []))).toThrow("Unexpected chunk");
+});
+
+test.skipIf(!Bun.which("lua"))("generated traces detect changes in values, calls and stores", () => {
+  const root = mkdtempSync(join(tmpdir(), "deluac-traces-"));
+  const path = "debug/generated/guards/probe.luac";
+  const original = "probe(1) emit(2) row.last = 4 return nil, false";
+  function chunk(dir: string, body: string) {
+    const result = Bun.spawnSync(["lua", "-e", "io.write(string.dump(assert(loadfile())))"], {
+      stdin: Buffer.from(`function Run(row, active, probe, emit) ${body} end`),
+    });
+    expect(result.success).toBeTrue();
+    mkdirSync(join(root, dir, "debug/generated/guards"), { recursive: true });
+    writeFileSync(join(root, dir, path), result.stdout);
+  }
+  function compare(body: string) {
+    chunk("after", body);
+    return Bun.spawnSync([
+      "lua", join(import.meta.dir, "generated/exercise.lua"), join(root, "before"), join(root, "after"),
+    ], { stdin: Buffer.from(path + "\n") });
+  }
+  try {
+    chunk("before", original);
+    expect(compare(original).success).toBeTrue();
+    for (const variant of [
+      original.replace("nil, false", "false, nil"),
+      original.replace(", false", ""),
+      original.replace("probe(1)", "emit(1)"),
+      original.replace("probe(1) emit(2)", "emit(2) probe(1)"),
+      original.replace("last = 4", "last = 5"),
+    ]) {
+      const result = compare(variant);
+      expect(result.success).toBeFalse();
+      expect(result.stderr.toString()).toContain("scenario 1\noriginal\n");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -22,6 +22,7 @@ pub(super) struct NilReservations {
   implicit: Registers,
   explicit: Registers,
   writes: [usize; 256],
+  unread: Vec<usize>,
 }
 
 pub(super) struct AnalyzeEntryNilAfterPrefix;
@@ -364,6 +365,7 @@ impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
       implicit: entry,
       explicit: Registers::EMPTY,
       writes: [0; 256],
+      unread: Vec::new(),
     };
     for (pc, _) in lift.graph.iter() {
       let Ok(instruction) = lift.graph.lift(pc) else {
@@ -371,6 +373,16 @@ impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
       };
       match instruction.operation {
         Operation::Clear { first, last } => {
+          // Prove the value dead across all successors, including loop
+          // back edges. Scope recovery will distinguish a fresh declaration
+          // from a clear that releases an existing reference.
+          if lift.optimization == OptimizationLevel::Readable
+            && first == last
+            && !lift.all_captures.contains(first)
+            && !lift.live_at(instruction.end).contains(first)
+          {
+            result.unread.push(pc);
+          }
           if assignment_nils.contains(&pc)
             || AnalyzeNilOperands.analyze((lift, pc, first..=last))
             || nil_passed_to_consumer(lift, instruction.end, first, last)
@@ -442,6 +454,7 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       copied_results: &copied_results,
       captured: lift.all_captures,
       keep_nil_declarations: roundtrip,
+      unread_nils: &nil.unread,
     };
     if roundtrip {
       // Only implicit nils occupy a slot on entry. The guard pass sees

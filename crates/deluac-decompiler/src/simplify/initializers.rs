@@ -20,6 +20,27 @@ pub(crate) struct ScopeReservations<'a> {
   pub copied_results: &'a [usize],
   pub captured: Live,
   pub keep_nil_declarations: bool,
+  pub unread_nils: &'a [usize],
+}
+
+impl ScopeReservations<'_> {
+  fn redundant_nil(&self, stmt: &Stmt, occupied: Live) -> bool {
+    // Even a dead nil store can drop the last strong reference to a
+    // value. Only discard a private binding's first, unobserved write.
+    let Stmt::Set(targets, values) = stmt else {
+      return false;
+    };
+    let ([Reg(r)], [Nil]) = (targets.as_slice(), values.as_slice()) else {
+      return false;
+    };
+    let Some(span) = targets.range() else {
+      return false;
+    };
+    !(occupied | self.entry | self.captured).contains(*r)
+      && targets.attributes.is_empty()
+      && span.len() == 1
+      && self.unread_nils.binary_search(&span.start).is_ok()
+  }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -212,7 +233,14 @@ pub(crate) fn scope_initializers(
   // guard. An assignment to an existing local cannot start such a scope.
   let mut declared = Live::EMPTY;
   let mut next_free = None;
-  for (statement, after) in body.iter_mut().zip(suffix.into_iter().rev()) {
+  let mut suffix = suffix.into_iter().rev();
+  body.retain_mut(|statement| {
+    let after = suffix.next().unwrap();
+    if !reservations.unread_nils.is_empty()
+      && reservations.redundant_nil(statement, earlier | after.live)
+    {
+      return false;
+    }
     if reservations.keep_nil_declarations {
       // A self-capture in the previous expression's scratch slot starts
       // a new binding, even when a branch used the same slot as a local.
@@ -264,7 +292,8 @@ pub(crate) fn scope_initializers(
     }
     // A declaration inside a nested block releases its slot when it ends.
     earlier |= statement.free_registers();
-  }
+    true
+  });
   RecoverFrameScopes {
     occupied,
     roundtrip: reservations.keep_nil_declarations,

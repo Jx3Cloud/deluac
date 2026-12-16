@@ -17,6 +17,22 @@ The generator produces 4,737 cases that vary short-circuit guards, assignments, 
 
 All six baselines are empty. Every chunk must decode and serialize byte for byte and reproduce the executable bytecode on recompilation. Each compiler already matches every case without `--solve`.
 
+## Readable output
+
+`--readable` checks both builds of each source at `-O3`. It accepts different executable instructions, requires a structured body for every prototype and compares the original and recompiled programs on the same Lua release. Each run writes a separate `-readable.jsonl` report.
+
+```sh
+bun tests/corpus/run.ts generated --lua-version all --readable
+bun tests/corpus/run.ts generated --seed 5362026 --lua-version all --readable
+bun tests/corpus/run.ts generated --lua-version 5.1.2 --readable --luac /path/to/luac --lua /path/to/lua
+```
+
+The runner checks the interpreter's patch version. It looks for `lua` next to an unversioned `luac` or uses the matching versioned command on `PATH`. For a single release you can select the interpreter with `--lua`.
+
+[The Lua runner](exercise.lua) supplies fresh inputs and callbacks for each generated family. Four scenarios include `nil`, `false`, `0` and a positive number. Traces record return counts and values, call and store order, captured state, object identity and table contents. Collection happens between batches to keep closure caching consistent. The separate stock VM tests cover weak references with normal garbage collection.
+
+These comparisons cover the exercised paths. They do not establish equivalence for arbitrary inputs, debug metadata, garbage collection timing or table iteration order. Only trusted programs produced by the two generators are passed to this runner.
+
 ## Seeded assignment checks
 
 Choose a decimal seed from 0 through 4294967295 to try another set of assignments. Use the same seed on each compiler to compare the same programs.

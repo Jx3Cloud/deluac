@@ -105,18 +105,41 @@ impl<'a> Node<'a> {
         None => Self::lift_observed(child, optimization, readability, None, trace.as_deref_mut()),
       })
       .collect();
-    let mut globals: HashSet<_> = children
-      .iter()
-      .flat_map(|child| child.globals.iter().copied())
-      .collect();
     let options = choices
       .and_then(|(enabled, path)| enabled.get(path))
       .copied()
       .unwrap_or_default();
-    let mut lift = match graph {
+    let lift = match graph {
       Some(graph) => Lift::with_graph(f, optimization, options, graph),
       None => Lift::with_options(f, optimization, options),
     };
+    let node = Self::lift_function(lift, children, readability, trace.as_deref_mut());
+    if node.body.is_some() || node.optimization == OptimizationLevel::Roundtrip {
+      return node;
+    }
+    // The block interpreter introduces helper globals and obscures the
+    // original control flow. Try the layout-preserving recovery first,
+    // even when no closure captures a local. Keep each child's own result.
+    Self::lift_function(
+      Lift::with_options(f, OptimizationLevel::Roundtrip, options),
+      node.children,
+      readability,
+      trace,
+    )
+  }
+
+  fn lift_function(
+    mut lift: Lift<'a>,
+    children: Vec<Self>,
+    readability: &ReadabilityOptions,
+    mut trace: Option<&mut Trace<'a, '_>>,
+  ) -> Self {
+    let f = lift.f;
+    let options = lift.options;
+    let mut globals: HashSet<_> = children
+      .iter()
+      .flat_map(|child| child.globals.iter().copied())
+      .collect();
     let mut possible_cells = Registers::EMPTY;
     let mut has_explicit_close = false;
     let mut has_tests = false;
@@ -159,7 +182,7 @@ impl<'a> Node<'a> {
       lift.optimization = OptimizationLevel::Roundtrip;
     }
     let incoming = f.incoming_registers();
-    let mut layout = PrototypeLayout {
+    let layout = PrototypeLayout {
       incoming,
       readability: *readability,
       optimization: lift.optimization,
@@ -167,20 +190,7 @@ impl<'a> Node<'a> {
       capture_scopes: options.capture_scopes,
       register_lifetimes: options.register_lifetimes,
     };
-    let mut recovered =
-      recover_function_body(&mut lift, &layout, has_explicit_close, possible_cells);
-    // The block interpreter has to wrap captured locals. Before falling
-    // back, try the explicit labels available to round-trip recovery so
-    // closures can retain their native upvalue identity.
-    if recovered.is_none()
-      && lift.optimization != OptimizationLevel::Roundtrip
-      && f.language.goto_keyword
-      && lift.all_captures != Registers::EMPTY
-    {
-      layout.optimization = OptimizationLevel::Roundtrip;
-      lift = Lift::with_options(f, layout.optimization, options);
-      recovered = recover_function_body(&mut lift, &layout, has_explicit_close, possible_cells);
-    }
+    let recovered = recover_function_body(&mut lift, &layout, has_explicit_close, possible_cells);
     let optimization = layout.optimization;
     let (mut body, end, cells) = match recovered {
       Some((body, cells)) => (Some(body.statements), body.end, cells),

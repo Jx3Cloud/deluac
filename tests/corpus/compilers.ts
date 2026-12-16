@@ -1,3 +1,6 @@
+import { realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+
 export const compilers = {
   "5.1.2": "luac5.1.2",
   "5.1.5": "luac5.1",
@@ -10,9 +13,9 @@ export const compilers = {
 export type LuaVersion = keyof typeof compilers;
 export const versions = Object.keys(compilers) as LuaVersion[];
 
-function probe(program: string, expected?: LuaVersion) {
+function probe(program: string, expected?: LuaVersion, option = "--luac") {
   const path = Bun.which(program);
-  const hint = expected ? `Set --luac to a Lua ${expected} compiler.` : "Check --luac.";
+  const hint = expected ? `Set ${option} to a Lua ${expected} executable.` : `Check ${option}.`;
   if (!path) throw new Error(`Could not find ${program}. ${hint}`);
   const result = Bun.spawnSync([path, "-v"]);
   const detected = [result.stdout, result.stderr]
@@ -23,6 +26,14 @@ function probe(program: string, expected?: LuaVersion) {
     throw new Error(`Expected Lua ${expected ?? versions.join(" or ")} from ${path}, got ${detected ?? "unknown"}.`);
   }
   return { version, path };
+}
+
+export function selectInterpreter(version: LuaVersion, compiler: string, program?: string) {
+  // Stock builds often have an unversioned lua next to the real luac.
+  const native = realpathSync(compiler);
+  const sibling = basename(native) === "luac" && Bun.which(join(dirname(native), "lua"));
+  const command = program ?? (sibling || compilers[version].replace("luac", "lua"));
+  return probe(command, version, "--lua").path;
 }
 
 // Check every executable before the first expensive run or report replacement.

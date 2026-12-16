@@ -72,7 +72,7 @@ impl ReadabilityOptions {
 
 // Count operators, lookups, calls and constructed fields. Plain names and
 // constants cost nothing. Grouping and arity markers do not add operations.
-fn complexity(e: &Expr) -> usize {
+pub(super) fn complexity(e: &Expr) -> usize {
   match e {
     Field(l, r) | Binary(_, l, r, _) => 1 + complexity(l) + complexity(r),
     Unary(_, v) => 1 + complexity(v),

@@ -3,7 +3,8 @@ use crate::compiler::{missing_compiler, Compilers};
 use crate::input;
 use anyhow::{ensure, Context, Result};
 use deluac_core::{Function, LUA};
-use deluac_decompiler::source::{compare_ir, render_source_with_options};
+use deluac_decompiler::inspection::Normalized;
+use deluac_decompiler::source::{compare_ir, OptimizationLevel};
 use serde_json::{json, Value};
 use std::{
   fs::{self, File},
@@ -126,6 +127,7 @@ fn compare(
   } else {
     Some(original.encode(original.layout)? == bytes)
   };
+  let mut block_prototypes = Vec::new();
   let (recompiled, solver) = if args.solve {
     let result = compiler
       .solve(&original, &settings.source, path)
@@ -136,8 +138,20 @@ fn compare(
     )
   } else {
     let mut source = Vec::new();
-    render_source_with_options(&original, &mut source, &settings.source)
-      .context("reconstruct Lua source")?;
+    {
+      let input = Normalized::new(&original, 0, &settings.source).context("normalize Lua chunk")?;
+      let structured = input.lift();
+      if settings.source.optimization == OptimizationLevel::Readable {
+        structured.visit(|id, body| {
+          if body.is_none() {
+            block_prototypes.push(id);
+          }
+        });
+      }
+      structured
+        .render(&mut source)
+        .context("reconstruct Lua source")?;
+    }
     let recompiled = compiler
       .compile(&source, path)
       .context("compile reconstructed Lua source")?;
@@ -196,6 +210,9 @@ fn compare(
   }
   if let Some(solver) = solver {
     row["solver"] = solver;
+  }
+  if settings.source.optimization == OptimizationLevel::Readable {
+    row["block_prototypes"] = json!(block_prototypes);
   }
   if args.compare_ir {
     let result = compare_ir(&original, &recompiled, settings.source.optimization);

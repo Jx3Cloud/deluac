@@ -500,38 +500,43 @@ impl Transform<&mut Expr> for NormalizeTest {
   }
 }
 
-pub(super) fn simplify_choices(body: &mut Vec<Stmt>, fold_values: bool) {
+pub(super) fn simplify_choices(body: &mut Vec<Stmt>, settings: &super::Simplification<'_>) {
   for stmt in body.iter_mut() {
     match stmt {
       Stmt::If(test, yes, no) => {
         NormalizeTest.apply(&mut test.expr);
-        simplify_choices(yes, fold_values);
-        simplify_choices(no, fold_values);
+        simplify_choices(yes, settings);
+        simplify_choices(no, settings);
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, arm) in arms {
           NormalizeTest.apply(&mut test.expr);
-          simplify_choices(arm, fold_values);
+          simplify_choices(arm, settings);
         }
-        simplify_choices(tail, fold_values);
+        simplify_choices(tail, settings);
       }
       Stmt::While(_, test, b, ..) | Stmt::Repeat(b, test, ..) => {
         NormalizeTest.apply(&mut test.expr);
-        simplify_choices(b, fold_values);
+        simplify_choices(b, settings);
       }
       Stmt::For(_, _, b, _) | Stmt::Each(_, _, _, b, _) | Stmt::Locals(_, b, ..) => {
-        simplify_choices(b, fold_values)
+        simplify_choices(b, settings)
       }
       _ => {}
     }
   }
   // Folding these returns can replace a TEST and branch with TESTSET.
-  if fold_values {
-    FoldTerminalReturns.apply(body);
+  if settings.optimization == OptimizationLevel::Readable {
+    FoldTerminalReturns {
+      limit: settings.readability.return_inline_max_complexity,
+    }
+    .apply(body);
   }
 }
 
-struct FoldTerminalReturns;
+struct FoldTerminalReturns {
+  limit: Option<usize>,
+}
 
 impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns {
   type Output = ();
@@ -542,9 +547,26 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns {
     let mut following = body.pop_if(|s| matches!(s, Stmt::Return { .. }));
     for _ in 0..2 {
       let Some(stmt) = body.last_mut() else { break };
-      let Some(result) = PlanTerminalReturn.plan((&*stmt, following.as_slice())) else {
+      let Some(value) = PlanTerminalReturn.plan((&*stmt, following.as_slice())) else {
+        // Keep a failure return as a guard. The success path remains a
+        // separate return so calls and varargs retain their original arity.
+        if let Stmt::If(_, yes, no) = stmt {
+          if matches!(yes.as_slice(), [Stmt::Return { values, .. }]
+            if matches!(values.first(), None | Some(Nil | Bool(false))))
+            && matches!(no.as_slice(), [Stmt::Return { .. }])
+          {
+            following = no.pop();
+          }
+        }
         break;
       };
+      if self
+        .limit
+        .is_some_and(|max| super::readability::complexity(&value) > max)
+      {
+        break;
+      }
+      let result = Stmt::synthetic_return(vec![value]);
       if let Stmt::ElseIf(arms, tail) = stmt {
         if arms.len() > 1 {
           arms.pop();
@@ -563,7 +585,7 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns {
 struct PlanTerminalReturn;
 
 impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn {
-  type Output = Option<Stmt>;
+  type Output = Option<Expr>;
 
   fn plan(&self, (statement, following): (&Stmt, &[Stmt])) -> Self::Output {
     let (test, yes, no) = match statement {
@@ -577,9 +599,13 @@ impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn {
     let no = if no.is_empty() { following } else { no };
     let yes = returned_value(yes)?;
     let no = returned_value(no)?;
-    // Separate boolean returns encode control flow. Only combine the arms
-    // when short-circuiting preserves the tested value itself.
-    let value = retained_value(test, yes, no)?;
-    Some(Stmt::synthetic_return(vec![value]))
+    // Opposite boolean arms need a strict boolean even when the test
+    // can produce nil or a truthy non-boolean. Other arms must preserve
+    // the selected value itself.
+    if matches!((yes, no), (Bool(_), Bool(_))) {
+      boolean_choice(test, yes, no)
+    } else {
+      retained_value(test, yes, no)
+    }
   }
 }

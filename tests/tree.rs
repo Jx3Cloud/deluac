@@ -273,6 +273,7 @@ fn readability_optimization_removes_dead_initializers_and_preserves_bindings() -
     let row: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(row["binary_identical"], true);
     assert_eq!(row["status"], "different");
+    assert_eq!(row["block_prototypes"], serde_json::json!([]));
   }
   assert!(!Command::new(binary)
     .args(["-O3", "--solve"])

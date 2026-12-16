@@ -59,6 +59,22 @@ end
 return outer, function(n) return n + 1 end"#;
 
 #[test]
+fn readable_verification_reports_the_prototype_using_the_block_interpreter() -> Result<()> {
+  let mut chunk = Chunk::decode(&compile(NESTED)?)?;
+  // More fixed parameters than Lua source can declare. The executable
+  // block form can still be recompiled, independently of its readability.
+  let child = &mut chunk.main.children[0].children[0];
+  child.signature[1] = 201;
+  child.signature[3] = 202;
+  let bytes = chunk.encode(chunk.layout)?;
+  let row = text(pipe(&["--roundtrip", "-O3", "-"], &bytes)?)?;
+  let report: Value = serde_json::from_str(&row)?;
+  assert_eq!(report["status"], "different");
+  assert_eq!(report["block_prototypes"], json!([2]));
+  Ok(())
+}
+
+#[test]
 fn positional_and_input_decompile_by_default_and_disassemble_on_request() -> Result<()> {
   let dir = tempfile::tempdir()?;
   let file = dir.path().join("example.luac");
@@ -563,6 +579,36 @@ fn constructor_layout_overrides_presets_and_preserves_non_list_keys() -> Result<
   assert!(
     wrapped.contains("send(\n   first,\n   second,"),
     "{wrapped}"
+  );
+  Ok(())
+}
+
+#[test]
+fn readable_folds_respect_the_optimization_level_and_return_budget() -> Result<()> {
+  let script = "function Less(a, b) if a < b then return true else return false end end";
+  let normal = source(script, &["-O0", "--comment", "none"])?;
+  assert!(
+    normal.contains("return true") && normal.contains("return false"),
+    "{normal}"
+  );
+  assert_eq!(
+    source(script, &["--preset", "readable", "--comment", "none"])?,
+    normal
+  );
+  let folded = source(script, &["-O3", "--comment", "none"])?;
+  assert!(folded.contains("return arg1 < arg2"), "{folded}");
+  assert_eq!(
+    source(
+      script,
+      &[
+        "-O3",
+        "--comment",
+        "none",
+        "--return-inline-max-complexity",
+        "0"
+      ]
+    )?,
+    normal
   );
   Ok(())
 }

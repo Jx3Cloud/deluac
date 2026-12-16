@@ -1,6 +1,6 @@
 //! Reconstruct table constructors from staged register and field writes.
 
-use super::assignments::assignment_constants_in_order;
+use super::assignments::{assignment_constants_in_order, single_store};
 use super::{captures, new_captures, reads, simplify, Simplification};
 use crate::func::Constant;
 use crate::ir::{Expr, Stmt};
@@ -106,7 +106,9 @@ fn append_record(table: &mut Expr, store: &mut Stmt) {
   let ([Field(_, key)], [value]) = (to.as_slice(), from.as_mut_slice()) else {
     unreachable!()
   };
-  *remaining_records -= 1;
+  // Readable output can also collect literal stores made after the
+  // original constructor, when no allocation hint remains.
+  *remaining_records = remaining_records.saturating_sub(1);
   fields.push((Some(*key.clone()), std::mem::replace(value, Nil)));
 }
 
@@ -153,7 +155,7 @@ pub(super) fn fold_adjacent_fields(
 }
 
 pub(super) enum ConstructorPlan {
-  Record,
+  Records(usize),
   Batch {
     statements: usize,
     entries: usize,
@@ -164,7 +166,7 @@ pub(super) enum ConstructorPlan {
 impl ConstructorPlan {
   pub fn consumed(&self) -> usize {
     match self {
-      Self::Record => 1,
+      Self::Records(count) => *count,
       Self::Batch { statements, .. } => *statements,
     }
   }
@@ -173,7 +175,7 @@ impl ConstructorPlan {
 impl<I: Iterator<Item = Stmt>> Transform<(&mut Stmt, I)> for ConstructorPlan {
   type Output = ();
 
-  fn apply(&self, (allocation, mut following): (&mut Stmt, I)) {
+  fn apply(&self, (allocation, following): (&mut Stmt, I)) {
     let Stmt::Set(_, values) = allocation else {
       unreachable!()
     };
@@ -181,7 +183,11 @@ impl<I: Iterator<Item = Stmt>> Transform<(&mut Stmt, I)> for ConstructorPlan {
       unreachable!()
     };
     match self {
-      Self::Record => append_record(table, &mut following.next().unwrap()),
+      Self::Records(_) => {
+        for mut store in following {
+          append_record(table, &mut store);
+        }
+      }
       Self::Batch {
         entries, records, ..
       } => {
@@ -222,13 +228,42 @@ impl<I: Iterator<Item = Stmt>> Transform<(&mut Stmt, I)> for ConstructorPlan {
 pub(super) struct PlanStagedConstructor<'a> {
   pub pins: Live,
   pub constants: &'a [Constant],
+  pub optimization: OptimizationLevel,
+}
+
+// Collect only consecutive stores into a fresh, private record. String
+// keys cannot overlap list indices. Repeated keys, computed operands and
+// self-references keep their explicit order outside the constructor.
+fn literal_fields(owner: usize, tail: &[(Stmt, Live)], constants: &[Constant]) -> usize {
+  let mut names = std::collections::HashSet::new();
+  for (stmt, _) in tail.iter().rev() {
+    let Some((Field(base, key), value)) = single_store(stmt) else {
+      break;
+    };
+    let (Reg(r), K(index)) = (&**base, &**key) else {
+      break;
+    };
+    let Some(name) = constants.get(*index).and_then(Constant::as_string) else {
+      break;
+    };
+    let literal = matches!(value, Bool(_))
+      || matches!(value, K(i) if constants.get(*i).is_some_and(|v| !matches!(v, Constant::Nil)));
+    if *r != owner || !literal || !names.insert(name) {
+      break;
+    }
+  }
+  names.len()
 }
 
 impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
   type Output = Option<ConstructorPlan>;
 
   fn plan(&self, (stmt, tail): (&Stmt, &[(Stmt, Live)])) -> Self::Output {
-    let Self { pins, constants } = *self;
+    let Self {
+      pins,
+      constants,
+      optimization,
+    } = *self;
     let Stmt::Set(to, from) = stmt else {
       return None;
     };
@@ -241,10 +276,11 @@ impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
     // Backward propagation can finish a field's operands after the forward pass.
     if let Some((next, after)) = tail.last() {
       if !after.contains(*owner) && record_can_follow(table, *owner, next, constants, &mut None) {
-        return Some(ConstructorPlan::Record);
+        return Some(ConstructorPlan::Records(1));
       }
     }
     let Table {
+      base,
       fields,
       remaining_records,
       batch_size,
@@ -253,6 +289,16 @@ impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
     else {
       return None;
     };
+    if optimization == OptimizationLevel::Readable
+      && base == owner
+      && fields.is_empty()
+      && *remaining_records == 0
+    {
+      let count = literal_fields(*owner, tail, constants);
+      if count > 0 {
+        return Some(ConstructorPlan::Records(count));
+      }
+    }
     if matches!(fields.last(), Some((None, Spread(_)))) {
       return None;
     }

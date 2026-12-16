@@ -257,7 +257,7 @@ pub struct StyleArgs {
   /// Apply defaults before individual flags. Exact selects strict handling and numbered fallback names.
   #[arg(long, value_enum)]
   preset: Option<Preset>,
-  /// 0 favors bytecode round trips. 3 removes dead initializers and simplifies returns.
+  /// 0 favors bytecode round trips. 3 simplifies Lua and may change the bytecode.
   #[arg(short='O', long, value_parser=["0","3"])]
   opt_level: Option<String>,
   /// Report a rendering failure as an error or return a marked diagnostic listing.
