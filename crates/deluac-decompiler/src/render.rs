@@ -6,6 +6,7 @@ mod conditional;
 mod continuation;
 mod fallback;
 mod guard;
+mod layout;
 mod lifetime;
 mod loops;
 mod names;
@@ -577,7 +578,7 @@ impl<'selection> Render<'selection> {
     child_id: &str,
     bindings: &[Capture],
     indent: usize,
-    name: Option<&str>,
+    name: Option<(&str, bool)>,
   ) -> Result<String> {
     let up = bindings
       .iter()
@@ -607,6 +608,7 @@ impl<'selection> Render<'selection> {
     }
     let inner = indent + usize::from(!frozen.is_empty());
     let parameters = parameter_names(child, &scope);
+    let (name, local) = name.map_or((None, false), |(name, local)| (Some(name), local));
     // Only a dotted declaration can take a receiver. Use the resolved
     // binding, so an upvalue or a global named self cannot be shadowed.
     let (declaration, arguments) =
@@ -618,12 +620,10 @@ impl<'selection> Render<'selection> {
         }
         (_, args) => (name.map(|n| format!(" {n}")).unwrap_or_default(), args),
       };
-    write!(
-      self.out,
-      "function{declaration}({}){}",
-      arguments.join(", "),
-      self.function_comment(child)
-    )?;
+    let header = self
+      .layout_at(child, inner, if local { "local ".len() } else { 0 })
+      .call(&format!("function{declaration}"), arguments);
+    write!(self.out, "{header}{}", self.function_comment(child))?;
     let header_end = self.out.len();
     self.out.push('\n');
     self.body(child, &scope, child_id, inner + 1)?;
@@ -631,6 +631,7 @@ impl<'selection> Render<'selection> {
     // The prototype keeps its line range even in stripped chunks.
     let body = self.out[header_end..].trim();
     if self.options.generate.use_definition_lines
+      && !header.contains('\n')
       && child.f.first_line != 0
       && child.f.first_line == child.f.last_line
       && !body.contains(['\n', '\r'])
@@ -656,11 +657,23 @@ impl<'selection> Render<'selection> {
     Ok(std::mem::replace(&mut self.out, buffer))
   }
   fn expr(&mut self, e: &Expr, n: &Node, s: &Scope, id: &str, level: usize) -> Result<String> {
+    self.expr_at(e, n, s, id, level, 0)
+  }
+  fn expr_at(
+    &mut self,
+    e: &Expr,
+    n: &Node,
+    s: &Scope,
+    id: &str,
+    level: usize,
+    offset: usize,
+  ) -> Result<String> {
     use Expr::*;
-    let mut sub = |v: &Expr| self.expr(v, n, s, id, level);
+    let step = self.options.generate.indent_width;
+    let mut sub = |v: &Expr, position| self.expr_at(v, n, s, id, level, position);
     Ok(match e {
       Reg(r) | RetainedLocal(r) => s.register(*r)?.read(),
-      RetainedInitializer(value) => self.expr(value, n, s, id, level)?,
+      RetainedInitializer(value) => sub(value, offset)?,
       Up(i) | TableUpvalue(i) => s.up.get(*i).ok_or(Error::InvalidUpvalue(*i))?.read(),
       K(k) => {
         let value = n.f.constants.get(*k).ok_or(Error::InvalidConstant(*k))?;
@@ -678,10 +691,14 @@ impl<'selection> Render<'selection> {
         self.legacy_args = true;
         "{ n = __lua_select('#', ...), ... }".into()
       }
-      Spread(v) => sub(v)?,
-      SingleResult(v) => format!("({})", sub(v)?),
+      Spread(v) => sub(v, offset)?,
+      SingleResult(v) => format!("({})", sub(v, offset + 1)?),
       Unary(op, v) => {
-        let rhs = operand(v, sub(v)?, UNARY_PRECEDENCE, false);
+        let width = match op {
+          UnaryOp::Not | UnaryOp::MaterializedNot => "not ".len(),
+          _ => 1,
+        };
+        let rhs = operand(v, sub(v, offset + width)?, UNARY_PRECEDENCE, false);
         match op {
           UnaryOp::Minus if rhs.starts_with('-') => format!("- {rhs}"),
           UnaryOp::Minus => format!("-{rhs}"),
@@ -702,48 +719,37 @@ impl<'selection> Render<'selection> {
           };
         let prec = precedence(e);
         let ((left_level, group_left), (right_level, group_right)) = binary_operands(op, prec);
-        let left = operand(l, sub(l)?, left_level, group_left);
-        let right = operand(r, sub(r)?, right_level, group_right);
-        let width =
-          level * self.options.generate.indent_width + left.len() + op.len() + right.len() + 2;
-        if self
-          .options
-          .generate
-          .max_line_length
-          .is_some_and(|max| width > max)
-          && !left.contains('\n')
-          && !right.contains('\n')
-        {
-          format!("{left}\n{}{op} {right}", self.indent(level + 1))
-        } else {
-          format!("{left} {op} {right}")
-        }
+        let left = operand(l, sub(l, offset)?, left_level, group_left);
+        let right = operand(r, sub(r, step + op.len() + 1)?, right_level, group_right);
+        self.layout_at(n, level, offset).infix(&left, op, &right)
       }
       Field(t, k) => {
         // Parentheses force the upvalue read to precede a computed
         // key or right-hand side can replace it.
         let table = if n.f.language.uses_environment_upvalue() && matches!(t.as_ref(), Up(_)) {
-          format!("({})", sub(t)?)
+          format!("({})", sub(t, offset + 1)?)
         } else {
-          prefix(t, sub(t)?)
+          prefix(t, sub(t, offset)?)
         };
         if let Some(name) = key(n, k) {
           format!("{table}.{name}")
         } else {
-          format!("{table}[{}]", sub(k)?)
+          format!("{table}[{}]", sub(k, step)?)
         }
       }
       Call(f, args, _) => {
-        let func = prefix(f, sub(f)?);
-        let args = self.values(args, n, s, id, level, false)?;
-        self.call(&func, args, level)
+        let func = prefix(f, sub(f, offset)?);
+        let args = self.values_at(args, n, s, id, (level, step), false)?;
+        self.layout_at(n, level, offset).call(&func, &args)
       }
       Method(obj, name, args, _) => {
-        let obj = prefix(obj, sub(obj)?);
-        let args = self.values(args, n, s, id, level, false)?;
-        self.call(&format!("{obj}:{name}"), args, level)
+        let obj = prefix(obj, sub(obj, offset)?);
+        let args = self.values_at(args, n, s, id, (level, step), false)?;
+        self
+          .layout_at(n, level, offset)
+          .call(&format!("{obj}:{name}"), &args)
       }
-      Table { fields, .. } => self.table(fields, n, s, id, level)?,
+      Table { fields, .. } => self.table(fields, n, s, id, level, offset)?,
       Closure {
         prototype: i,
         captures: up,
@@ -751,37 +757,31 @@ impl<'selection> Render<'selection> {
       } => self.closure(&n.children[*i], s, &id_for(id, *i), up, level, None)?,
     })
   }
-  fn wrap_list(&self, prefix: usize, parts: &[String], level: usize) -> bool {
-    let width = level * self.options.generate.indent_width
-      + prefix
-      + parts.iter().map(String::len).sum::<usize>()
-      + 2 * parts.len().saturating_sub(1);
-    parts.len() > 1
-      && self
-        .options
-        .generate
-        .max_line_length
-        .is_some_and(|max| width > max)
-      && !parts.iter().any(|s| s.contains('\n'))
+  fn returns(
+    &mut self,
+    values: &[Expr],
+    n: &Node,
+    s: &Scope,
+    id: &str,
+    level: usize,
+  ) -> Result<String> {
+    let offset = "return ".len();
+    let parts = self.values_at(values, n, s, id, (level, offset), false)?;
+    Ok(self.layout_at(n, level, offset).list("return", &parts))
   }
 
-  fn call(&self, func: &str, args: Vec<String>, level: usize) -> String {
-    if self.wrap_list(func.len() + 2, &args, level) {
-      let inner = self.indent(level + 1);
-      let joined = args.join(&format!(",\n{inner}"));
-      format!("{func}(\n{inner}{joined}\n{})", self.indent(level))
-    } else {
-      format!("{func}({})", args.join(", "))
-    }
-  }
-
-  fn returns(&self, values: Vec<String>, level: usize) -> String {
-    if self.wrap_list("return ".len(), &values, level) {
-      let sep = format!(",\n{}", self.indent(level + 1));
-      format!("return {}", values.join(&sep))
-    } else {
-      format!("return {}", values.join(", "))
-    }
+  fn assignment(
+    &mut self,
+    prefix: &str,
+    values: &[Expr],
+    n: &Node,
+    s: &Scope,
+    id: &str,
+    level: usize,
+  ) -> Result<String> {
+    let offset = prefix.chars().count() + 1;
+    let parts = self.values_at(values, n, s, id, (level, offset), true)?;
+    Ok(self.layout_at(n, level, offset).list(prefix, &parts))
   }
 
   fn values(
@@ -793,10 +793,27 @@ impl<'selection> Render<'selection> {
     level: usize,
     multiple: bool,
   ) -> Result<Vec<String>> {
+    self.values_at(v, n, s, id, (level, 0), multiple)
+  }
+
+  fn values_at(
+    &mut self,
+    v: &[Expr],
+    n: &Node,
+    s: &Scope,
+    id: &str,
+    (level, offset): (usize, usize),
+    multiple: bool,
+  ) -> Result<Vec<String>> {
     v.iter()
       .enumerate()
       .map(|(i, e)| {
-        let text = self.expr(e, n, s, id, level)?;
+        let start = if v.len() == 1 {
+          offset
+        } else {
+          self.options.generate.indent_width
+        };
+        let text = self.expr_at(e, n, s, id, level, start)?;
         Ok(
           if i + 1 == v.len()
             && !multiple
@@ -1506,7 +1523,7 @@ impl<'selection> Render<'selection> {
       return Ok(format!("not (not not {value} {neutral})"));
     }
     let Expr::Binary(op @ ("and" | "or"), _, _, _) = e else {
-      return self.expr(e, n, s, id, d);
+      return self.expr_at(e, n, s, id, d, "if  then".len());
     };
     let mut operands = Vec::new();
     logical_terms(e, op, &mut operands);
@@ -1529,8 +1546,8 @@ impl<'selection> Render<'selection> {
       })
       .collect::<Result<Vec<_>>>()?;
     let width = self.options.generate.indent_width * d
-      + 8
-      + parts.iter().map(String::len).sum::<usize>()
+      + "if  then".len()
+      + parts.iter().map(|part| part.chars().count()).sum::<usize>()
       + (parts.len() - 1) * (op.len() + 2);
     let separator = if width > self.options.generate.max_line_length.unwrap_or(100) {
       format!("\n{}{op} ", self.indent(d + 2))
@@ -2008,8 +2025,8 @@ impl<'selection> Render<'selection> {
         self.line(level, &format!("return {name}"));
       }
       value::ReturnPlan::Values(values) => {
-        let values = self.values(&values, n, s, id, level, false)?;
-        self.line(level, &self.returns(values, level));
+        let text = self.returns(&values, n, s, id, level)?;
+        self.line(level, &text);
       }
     }
     Ok(())
@@ -2154,8 +2171,8 @@ impl<'selection> Render<'selection> {
             .collect::<Option<Vec<_>>>()
             .ok_or(Error::InvalidGlobalDeclaration)?
             .join(", ");
-          let values = self.values(rhs, n, s, id, d, true)?.join(", ");
-          self.line(d, &format!("global {names} = {values}"));
+          let text = self.assignment(&format!("global {names} ="), rhs, n, s, id, d)?;
+          self.line(d, &text);
           return Ok(());
         }
         if !lhs.attributes.is_empty() {
@@ -2170,8 +2187,8 @@ impl<'selection> Render<'selection> {
               crate::ir::LocalAttribute::Close => " <close>",
             });
           }
-          let values = self.values(rhs, n, s, id, d, true)?.join(", ");
-          self.line(d, &format!("local {} = {values}", names.join(", ")));
+          let text = self.assignment(&format!("local {} =", names.join(", ")), rhs, n, s, id, d)?;
+          self.line(d, &text);
           return Ok(());
         }
         // A marked arithmetic result has a known temporary, so the
@@ -2229,8 +2246,14 @@ impl<'selection> Render<'selection> {
               .split('.')
               .all(|name| n.f.language.is_identifier(name))
           {
-            let function =
-              self.closure(&n.children[*i], s, &id_for(id, *i), up, d, Some(&lhs_text))?;
+            let function = self.closure(
+              &n.children[*i],
+              s,
+              &id_for(id, *i),
+              up,
+              d,
+              Some((&lhs_text, local)),
+            )?;
             // Separate sibling definitions, but keep the first one
             // next to its block header even when indentation is off.
             let first = n.readable_syntax() && self.last_indent.is_none_or(|level| level < d);
@@ -2251,11 +2274,8 @@ impl<'selection> Render<'selection> {
           None
         };
         let values = alternatives.as_deref().unwrap_or(rhs);
-        let rhs_text = self.values(values, n, s, id, d, true)?.join(", ");
-        format!(
-          "{}{lhs_text} = {rhs_text}",
-          if local { "local " } else { "" }
-        )
+        let prefix = format!("{}{lhs_text} =", if local { "local " } else { "" });
+        self.assignment(&prefix, values, n, s, id, d)?
       }
       Stmt::Call { expression, .. } => self.expr(expression, n, s, id, d)?,
       Stmt::Break => "break".into(),
@@ -2301,8 +2321,7 @@ impl<'selection> Render<'selection> {
         if values.is_empty() {
           "return".into()
         } else {
-          let values = self.values(values, n, s, id, d, false)?;
-          self.returns(values, d)
+          self.returns(values, n, s, id, d)?
         }
       }
       Stmt::List(r, offset, v) => {
@@ -2317,16 +2336,19 @@ impl<'selection> Render<'selection> {
         return self.write_conditional(stmt, n, s, id, d);
       }
       Stmt::For(r, bounds, body, captures) => {
-        let mut vals = self.values(bounds, n, s, id, d, false)?;
+        let mut inner = s.clone();
+        inner.name_loop_bindings(slot(*r), captures.body_start);
+        let prefix = format!("for {} =", inner.regs[*r]);
+        let offset = prefix.chars().count() + 1;
+        let mut vals = self.values_at(bounds, n, s, id, (d, offset), false)?;
         if vals.last().is_some_and(|x| x == "1") {
           vals.pop();
         }
-        let mut inner = s.clone();
-        inner.name_loop_bindings(slot(*r), captures.body_start);
-        self.line(
-          d,
-          &format!("for {} = {} do", inner.regs[*r], vals.join(", ")),
-        );
+        let header = self
+          .layout_at(n, d, offset)
+          .reserve(" do")
+          .list(&prefix, &vals);
+        self.line(d, &format!("{header} do"));
         inner.locals |= slot(*r);
         inner.cells.retain(|r, _| !captures.lexical.contains(*r));
         if let Some(cell) = inner.cells.get(r) {
@@ -2344,8 +2366,14 @@ impl<'selection> Render<'selection> {
           body,
           self.options.generate.naming_mode,
         )?;
-        let vals = self.values(iter, n, s, id, d, true)?.join(", ");
-        self.line(d, &format!("for {vars} in {vals} do"));
+        let prefix = format!("for {vars} in");
+        let offset = prefix.chars().count() + 1;
+        let vals = self.values_at(iter, n, s, id, (d, offset + " do".len()), true)?;
+        let header = self
+          .layout_at(n, d, offset)
+          .reserve(" do")
+          .list(&prefix, &vals);
+        self.line(d, &format!("{header} do"));
         inner.cells.retain(|r, _| !captures.lexical.contains(*r));
         for i in *r..r + count {
           if let Some(cell) = inner.cells.get(&i) {

@@ -634,6 +634,84 @@ fn constructor_layout_overrides_presets_and_preserves_non_list_keys() -> Result<
 }
 
 #[test]
+fn readable_layout_accounts_for_prefixes_and_keeps_executable_code() -> Result<()> {
+  let script = r#"
+    function Build(alpha, beta, gamma, delta, first, last)
+      local request = create(alpha, beta, gamma, delta)
+      inspect(request)
+      return first, request, last, finish(alpha, beta, gamma, delta)
+    end
+  "#;
+  let input = compile(script)?;
+  let formatted = |width: &str, indent: &str| {
+    text(pipe(
+      &[
+        "-O3",
+        "--comment",
+        "none",
+        "--max-line-length",
+        width,
+        "--indent-width",
+        indent,
+        "-",
+      ],
+      &input,
+    )?)
+  };
+  let wide = formatted("200", "3")?;
+  let narrow = formatted("42", "3")?;
+  let flat = formatted("42", "0")?;
+  assert!(
+    wide.contains("local request = create(alpha, beta, gamma, delta)"),
+    "{wide}"
+  );
+  assert!(narrow.contains("function Build(\n   "), "{narrow}");
+  assert!(
+    narrow.contains("local request = create(\n      "),
+    "{narrow}"
+  );
+  assert!(
+    narrow
+      .lines()
+      .all(|l| l.chars().count() <= 42 && l.trim_end() == l),
+    "{narrow}"
+  );
+  assert!(flat.lines().all(|l| l.trim_start() == l), "{flat}");
+  let original = Chunk::decode(&compile(&wide)?)?;
+  let stripped = source(
+    script,
+    &["-O3", "--comment", "none", "--max-line-length", "42"],
+  )?;
+  assert!(stripped.contains("function Build(\n  arg1"), "{stripped}");
+  assert!(
+    stripped.lines().all(|l| l.chars().count() <= 42),
+    "{stripped}"
+  );
+  for text in [narrow, flat, formatted("1", "2")?, stripped] {
+    let recompiled = Chunk::decode(&compile(&text)?)?;
+    assert_eq!(
+      original.prototypes().count(),
+      recompiled.prototypes().count()
+    );
+    for (a, b) in original.prototypes().zip(recompiled.prototypes()) {
+      assert!(a.function.same_prototype_code(b.function), "{text}");
+    }
+  }
+  let call = "return submit(config.settings.position.start.line, config.settings.position.start.column, config.settings.position.end_line)";
+  for options in [&["-O0"][..], &["--preset", "readable"]] {
+    assert!(source(call, options)?.contains(call));
+  }
+  let wrapped = source(call, &["-O3"])?;
+  assert!(wrapped.contains("return submit(\n  "), "{wrapped}");
+  let single = "function Check(item) return lookup(item.language, item.position.line, item.position.column, item.message) end";
+  assert_eq!(
+    text(pipe(&["-O3", "--comment", "none", "-"], &compile(single)?)?)?.trim(),
+    single
+  );
+  Ok(())
+}
+
+#[test]
 fn readable_folds_respect_the_optimization_level_and_return_budget() -> Result<()> {
   let script = "function Less(a, b) if a < b then return true else return false end end";
   let normal = source(script, &["-O0", "--comment", "none"])?;

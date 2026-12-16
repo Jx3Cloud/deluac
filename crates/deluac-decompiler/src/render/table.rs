@@ -19,6 +19,7 @@ impl Render<'_> {
     scope: &Scope,
     id: &str,
     level: usize,
+    offset: usize,
   ) -> Result<String> {
     if entries.is_empty() {
       return Ok("{}".into());
@@ -38,7 +39,8 @@ impl Render<'_> {
         Expr::K(k) => node.f.constants.get(*k),
         _ => None,
       };
-      let mut text = self.expr(value, node, scope, id, level + 1)?;
+      let column = field.as_ref().map_or(0, |name| name.chars().count() + 3);
+      let mut text = self.expr_at(value, node, scope, id, level + 1, column)?;
       if field.is_none() && matches!(value, Expr::Call(..) | Expr::Method(..) | Expr::Varargs) {
         text = format!("({text})")
       }
@@ -49,7 +51,8 @@ impl Render<'_> {
         string: constant.is_some_and(|k| k.as_string().is_some()),
       });
     }
-    Ok(constructor(fields, &style, level))
+    let available = self.layout_at(node, level, offset).remaining();
+    Ok(constructor(fields, &style, level, available))
   }
 }
 
@@ -79,7 +82,12 @@ fn consecutive_scalars(fields: &[(Option<Expr>, Expr)], n: &Node, layout: Layout
   })
 }
 
-fn constructor(fields: Vec<Field>, style: &GenerateOptions, level: usize) -> String {
+fn constructor(
+  fields: Vec<Field>,
+  style: &GenerateOptions,
+  level: usize,
+  available: Option<usize>,
+) -> String {
   let outer = " ".repeat(level * style.indent_width);
   let inner = " ".repeat((level + 1) * style.indent_width);
   let aligned = style.table_style == TableStyle::Aligned;
@@ -99,10 +107,15 @@ fn constructor(fields: Vec<Field>, style: &GenerateOptions, level: usize) -> Str
   if simple
     && match style.table_style {
       TableStyle::Compact => true,
-      TableStyle::Balanced => style
-        .max_line_length
-        .map_or(len < 85, |max| len + outer.len() + 2 <= max),
-      TableStyle::Aligned => len + 2 + outer.len() <= width,
+      TableStyle::Balanced => {
+        (style.max_line_length.is_some() || len < 85)
+          && available.is_none_or(|remaining| len + 2 <= remaining)
+      }
+      TableStyle::Aligned => {
+        len + 2 + outer.len() <= width
+          && (style.table_align_width.is_some() && style.max_line_length.is_none()
+            || available.is_none_or(|remaining| len + 2 <= remaining))
+      }
       TableStyle::Expanded => false,
     }
   {

@@ -80,7 +80,9 @@ pub struct GenerateOptions {
   pub naming_mode: NamingMode,
   pub debug_like_include_function: bool,
   pub indent_width: usize,
-  /// Override the traditional widths for tables and conditions and wrap long expressions.
+  /// Preferred width in characters. Overrides the usual table and condition widths.
+  /// Readable output also wraps long expressions at 100 characters by default,
+  /// except in functions kept on a single source line.
   pub max_line_length: Option<usize>,
   pub quote_style: QuoteStyle,
   pub number_format: NumberFormat,

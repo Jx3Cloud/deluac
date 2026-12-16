@@ -3,6 +3,8 @@
 mod choices;
 #[path = "readable/initializers.rs"]
 mod initializers;
+#[path = "readable/layout.rs"]
+mod layout;
 #[path = "readable/names.rs"]
 mod names;
 
@@ -20,6 +22,7 @@ pub const CASES: &[Case] = &[
   },
   choices::CASE,
   initializers::CASE,
+  layout::CASE,
   names::CASE,
 ];
 
