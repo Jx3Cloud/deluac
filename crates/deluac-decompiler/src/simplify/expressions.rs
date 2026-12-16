@@ -1,7 +1,7 @@
 //! Normalize expressions while preserving side effects and Lua value semantics.
 use crate::func::Constant;
 use crate::ir::{boolean, invert_guard, negate, Expr, UnaryOp};
-use crate::registers::{slot as bit, Registers as Live};
+use crate::registers::Registers as Live;
 use crate::source::OptimizationLevel;
 use Expr::*;
 
@@ -198,26 +198,45 @@ pub(crate) fn simplify_expr(
       }
     }
   }
-  // SELF caches the receiver before lookup. Colon syntax preserves that
-  // evaluation order for an uncaptured local.
+  // SELF caches the receiver before lookup. A captured local could
+  // be rebound by __index before a dot call loads its first argument.
   if let Call(f, args, call_base) = e {
-    if let Field(base, k) = &**f {
-      if let (Reg(r), K(i), Some(Reg(arg))) = (&**base, &**k, args.first()) {
-        if r == arg && pins & bit(*r) == Live::EMPTY {
-          if let Some(bytes) = constants.get(*i).and_then(Constant::as_string) {
-            if let Some(name) = crate::dialect::portable_identifier(bytes) {
-              *e = Method(
-                base.clone(),
-                name.into(),
-                args.drain(1..).collect(),
-                *call_base,
-              );
-              return true;
-            }
-          }
-        }
-      }
+    if let Some((receiver, method)) = method_call(f, args.first(), pins, constants, optimization) {
+      *e = Method(
+        Box::new(receiver),
+        method.into(),
+        args.drain(1..).collect(),
+        *call_base,
+      );
+      return true;
     }
   }
   changed
+}
+
+fn method_call<'a>(
+  callee: &Expr,
+  first: Option<&Expr>,
+  pins: Live,
+  constants: &'a [Constant],
+  optimization: OptimizationLevel,
+) -> Option<(Expr, &'a str)> {
+  let Field(base, key) = callee else {
+    return None;
+  };
+  let K(i) = **key else { return None };
+  let (slot, receiver) = match (&**base, first?) {
+    (Reg(r), Reg(arg)) if r == arg => (*r, Reg(*r)),
+    (Reg(r) | RetainedLocal(r), Reg(arg) | RetainedLocal(arg))
+      if r == arg && optimization == OptimizationLevel::Readable =>
+    {
+      (*r, RetainedLocal(*r))
+    }
+    _ => return None,
+  };
+  if pins.contains(slot) {
+    return None;
+  }
+  let name = crate::dialect::portable_identifier(constants.get(i)?.as_string()?)?;
+  Some((receiver, name))
 }

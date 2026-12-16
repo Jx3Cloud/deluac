@@ -11,6 +11,7 @@ use crate::source::OptimizationLevel;
 use Expr::*;
 
 mod guards;
+mod loops;
 mod results;
 mod unused;
 
@@ -623,6 +624,7 @@ fn simplify_choice_block(
     }
     // A write in a nested arm may refer to an existing outer local.
     if let Some(opts) = &mut nested {
+      loops::simplify(stmt);
       opts.reserved |= stmt.free_registers();
     }
   }

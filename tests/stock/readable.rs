@@ -198,6 +198,54 @@ pub const PROGRAM: &str = r#"
     if a then return false end
     return nil
   end
+  function Header(n, get, tick)
+    local i = 0
+    while i < n do
+      if not get(i) then break end
+      tick(i)
+      i = i + 1
+    end
+    return i
+  end
+  function Counter(get, tick)
+    local i = 0
+    while true do
+      if get(i) then
+        local z = tick(i)
+        i = i + 1
+        tick(z)
+      else
+        break
+      end
+    end
+    return i
+  end
+  function Inside(get, tick)
+    local i = 0
+    while true do
+      local next = get(i)
+      if not next then break end
+      tick(next)
+      i = i + 1
+    end
+    return i
+  end
+  function Inactive(x)
+    while check(2, x) and false do unreachable() end
+  end
+  Registry = {factory = {}}
+  function Registry.factory.call(self, key, ...) return self, key, ... end
+  function Registry.factory.get(self) return function() return self end end
+  function Registry.static(other, self) return self, other end
+  function Send(target, ...) return target.call(target, ...) end
+  function Swap(first, second, lookup, ...)
+    local target = first
+    setmetatable(first, {__index = function()
+      target = second
+      return lookup
+    end})
+    return target.call(target, ...)
+  end
   function Nested(x)
     local function first() return x end
     local function second() return first() end
@@ -328,10 +376,32 @@ pub const EXERCISE: &str = r##"
   assert(Continue(true, true) == 1 and Continue(false, true) == 2)
   assert(Continue(1, false) == 3 and log == "1123")
   assert(FalseOrNil(0) == false and FalseOrNil(false) == nil)
+  local function next(i)
+    probe(3)
+    assert(i < 3)
+    if i < 2 then return i end
+  end
+  log = ""
+  assert(Header(1, next, probe) == 1 and Header(4, next, probe) == 2)
+  assert(log == "3030313", log)
+  log = ""
+  assert(Counter(next, probe) == 2 and log == "3003113", log)
+  log = ""
+  assert(Inside(next, probe) == 2 and log == "30313", log)
+  Inactive(false)
+  Inactive(0)
+  assert(log == "3031322", log)
+  local api = Registry.factory
+  assert(api:get()() == api and Registry.static(0, 1) == 1)
+  assert(select("#", Send(api, 9, nil, 3)) == 4)
+  local receiver, key, empty, last = Send(api, 9, nil, 3)
+  assert(receiver == api and key == 9 and empty == nil and last == 3)
+  local second = {}
+  assert(Swap({}, second, api.call, 4) == second)
   return log
 "##;
 
-pub fn inspect(source: &str) {
+pub fn inspect(source: &str, stripped: bool) {
   let function = |name: &str| {
     source
       .split("function ")
@@ -427,6 +497,39 @@ pub fn inspect(source: &str) {
     distinct.contains("return false") && distinct.contains("return nil"),
     "{distinct}"
   );
+  for name in ["Header", "Counter"] {
+    let body = function(name);
+    assert!(
+      body.contains("while ") && !body.contains("if ") && !body.contains("break"),
+      "{body}"
+    );
+  }
+  assert!(function("Header").contains(" and "), "{source}");
+  assert!(
+    function("Inside").contains("while true do\n    local "),
+    "{source}"
+  );
+  assert!(!function("Inactive").contains("while "), "{source}");
+  assert!(function("Send").contains(":call(...)"), "{source}");
+  if stripped {
+    assert!(
+      source.contains("function Registry.factory.call("),
+      "{source}"
+    );
+  } else {
+    assert!(
+      source.contains("function Registry.factory:call(key, ...)"),
+      "{source}"
+    );
+    assert!(
+      source.contains("function Registry.factory:get()"),
+      "{source}"
+    );
+    assert!(
+      source.contains("function Registry.static(other, self)"),
+      "{source}"
+    );
+  }
   assert!(function("Scope").contains("else"), "{source}");
   let truth = function("Truth");
   assert_eq!(truth.matches("== true").count(), 1, "{truth}");

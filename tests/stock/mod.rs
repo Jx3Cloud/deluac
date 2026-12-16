@@ -1992,7 +1992,7 @@ print(collect({-1,3,1,4}))"#;
         }
         let bytes = checked(render.arg(&input))?;
         if opt == "-O3" && code == readable_case {
-          readable::inspect(std::str::from_utf8(&bytes)?);
+          readable::inspect(std::str::from_utf8(&bytes)?, stripped);
         }
         if exact && opt == "-O0" && solve == needs_solver {
           let text = String::from_utf8_lossy(&bytes);

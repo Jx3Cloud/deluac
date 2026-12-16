@@ -304,7 +304,18 @@ fn branch_source_preserves_exit_traces_and_captured_bindings() -> TestResult {
       let mut output = Vec::new();
       reconstruct_with_optimization(&chunk, &mut output, mode)?;
       let source = String::from_utf8(output)?;
-      assert!(source.contains("if "), "{source}");
+      if sample == BREAK_ARM && mode == OptimizationLevel::Readable {
+        assert!(
+          source.contains("while step < 4 and not Stop(step, limit) do"),
+          "{source}"
+        );
+        assert!(
+          !source.contains("if ") && !source.contains("break"),
+          "{source}"
+        );
+      } else {
+        assert!(source.contains("if "), "{source}");
+      }
       // A return or break leaves a single continuation. Captured
       // bindings in sibling arms still need separate scopes.
       assert_eq!(

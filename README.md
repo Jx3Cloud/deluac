@@ -102,6 +102,8 @@ Use `-O3` for simpler Lua when equivalent behavior matters more than reproducing
 - Conditions that lead to the same action in an `if`/`elseif` chain can share it. Two independent `if` statements can both run, so their actions stay separate. A guard with an empty arm still controls which later tests run.
 - A boolean can supply the short-circuit result of a scalar return. For example, `if x == nil then return false else return y end` becomes `return x ~= nil and y`. Returning `true` on any truthy input still requires a boolean result, even when the input is `0` or an empty string.
 - A private local used only to return a result can disappear. For example, `local x = f()` followed by `return x` becomes `return (f())`. The parentheses keep exactly one result even if `f` returns no values or several. A branch can return its value directly when all paths supply the result.
+- A loop that starts with `if not ready() then break end` can put `ready()` in its `while` condition. A call that computes a local used later in the loop stays in the body.
+- A dotted function declaration whose first parameter is named `self` can use method syntax, such as `function t:send(message)`. With stripped names, the receiver stays explicit. A call such as `t.send(t, message)` can become `t:send(message)` when looking up the method cannot reassign the local `t`.
 - Parallel assignments keep the order of calls and stores, including keys or receivers saved before a call. A new private table can absorb consecutive stores of literals or earlier locals to distinct string keys, as in `{ name = name, ready = false }`.
 
 Some functions need their original register layout to preserve captures, to-be-closed locals or global bindings. If structured recovery fails, deluac also retries that function with layout preservation before falling back to executable basic blocks. The `readable` pass can still simplify conditions and returns in structured functions after scope and label recovery. Use `-O3 --dump-pass readable` to inspect this step. Both optimization levels apply to single files, directory reconstruction and `--roundtrip`.
@@ -394,7 +396,7 @@ bun tests/corpus/run.ts all
 
 - `luarocks` covers 10,600 distinct Lua sources from 370 releases. Each compiler checks every source it accepts. The six compilers share 10,221 sources for direct comparisons. [Package releases, compatibility and results](tests/corpus/samples/README.md)
 - `official` requires exact executable bytecode for all 170 source and compiler pairs in five [official Lua test suites](https://www.lua.org/tests/). The runner downloads the selected archives on first use and verifies their SHA-256 checksums on every run. [Compiler mapping, offline use and results](tests/corpus/official/README.md)
-- `generated` compiles 4,772 generated Lua sources. Pass `--seed` with a 32-bit unsigned integer to run a separate set of 1,500 assignment programs. [Generated corpus and seeded checks](tests/corpus/generated/README.md)
+- `generated` compiles 4,780 generated Lua sources. Pass `--seed` with a 32-bit unsigned integer to run a separate set of 1,500 assignment programs. [Generated corpus and seeded checks](tests/corpus/generated/README.md)
 - `fixtures` runs the Rust round-trip and readable integration tests with the bundled compiler, including runtime and solver checks for the 1,139 operand and replay cases. [Fixture sources](tests/corpus/fixtures)
 - `all` runs these four corpora and checks each against its own expectations.
 

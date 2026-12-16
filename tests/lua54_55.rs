@@ -1682,6 +1682,14 @@ print(delay(1,"two",nil)())"#,
       true,
     ),
     (
+      r#"local t = {key = 12}
+function t.collect(self, head, ...items)
+  return self.key, head, items.n, items[head], ...
+end
+print(t:collect(3, 7, nil, 9))"#,
+      true,
+    ),
+    (
       r#"global *
 local function set()
   global once = 42

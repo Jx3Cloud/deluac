@@ -82,7 +82,7 @@ fn guard(test: Condition, rest: Vec<Stmt>) -> Stmt {
 
 // A known result does not imply a pure test. In `f() and false` the
 // call still runs. Retain its effects before entering the selected arm.
-fn outcome(test: &Expr) -> Option<bool> {
+pub(super) fn outcome(test: &Expr) -> Option<bool> {
   match test {
     Bool(value) => Some(*value),
     Nil => Some(false),

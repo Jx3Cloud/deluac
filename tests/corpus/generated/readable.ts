@@ -139,6 +139,31 @@ const examples: Record<string, Example> = {
     body: "local t = {}\nt.row = row\nt.ready = active\nreturn t",
     assignments: 1,
   },
+  "entry-break": {
+    body: "local i = 0\nwhile i < 3 do\n  if not probe(i) then break end\n  emit(i)\n  i = i + 1\nend\nreturn i",
+  },
+  "entry-break-chain": {
+    body: "local i = 0\nwhile true do\n  if i >= 3 then break end\n  if probe(i) then break end\n  emit(i)\n  i = i + 1\nend\nreturn i",
+  },
+  "entry-alternative": {
+    body: "local i = 0\nwhile true do\n  if probe(i) and i < 3 then\n    local x = emit(i)\n    i = i + 1\n    emit(x)\n  else\n    break\n  end\nend\nreturn i",
+  },
+  "entry-binding": {
+    body: "local i = 0\nwhile i < 3 do\n  local x = probe(i)\n  if not x then break end\n  emit(x)\n  i = i + 1\nend\nreturn i",
+    branches: 1,
+  },
+  "unreachable-loop": {
+    body: "while probe(active) and false do emit(row) end\nreturn row.initial",
+  },
+  "method-results": {
+    body: "local t = {value = row.initial}\nfunction t.call(self, key, ...) return self.value, key, ... end\nreturn t.call(t, active, probe(row))",
+  },
+  "receiver-argument": {
+    body: "local t = row\nlocal function swap() t = row.owner return probe(t) end\nreturn t.emit(t, swap(), t)",
+  },
+  "receiver-capture": {
+    body: "local t = {n = row.left}\nfunction t:get() return function() return self.n end end\nlocal read = t:get()\nt.n = probe(row)\nreturn read()",
+  },
   "shared-loop-header": {
     body: `local i = 2
 while true do

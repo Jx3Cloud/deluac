@@ -17,14 +17,18 @@ fn readable_source_preserves_effects_and_result_counts() -> Result<()> {
 fn check(
   program: &str,
   execute: impl Fn(&[u8]) -> Result<String>,
-  inspect: impl Fn(&str),
+  inspect: impl Fn(&str, bool),
 ) -> Result<()> {
   let lua = Lua::new();
-  let function = lua.load(program).into_function()?;
+  let bytes = lua.load(program).into_function()?.dump(false);
+  let mut chunk = Chunk::decode(&bytes)?;
   for strip in [false, true] {
-    let bytes = function.dump(strip);
-    let chunk = Chunk::decode(&bytes)?;
-    let expected = execute(&bytes)?;
+    // Lua 5.1's lua_dump ignores the strip flag. Remove debug tables in
+    // the decoded chunk so both the lifter and the VM see stripped input.
+    if strip {
+      chunk.strip_debug();
+    }
+    let expected = execute(&chunk.encode(chunk.layout)?)?;
     for level in [OptimizationLevel::Roundtrip, OptimizationLevel::Readable] {
       let mut source = Vec::new();
       let options = SourceOptions {
@@ -40,14 +44,14 @@ fn check(
       let source = String::from_utf8(source)?;
       assert_eq!(execute(source.as_bytes())?, expected, "{level:?}\n{source}");
       if level == OptimizationLevel::Readable {
-        inspect(&source);
+        inspect(&source, strip);
       }
     }
   }
   Ok(())
 }
 
-fn check_functions(program: &str, exercise: &str, inspect: impl Fn(&str)) -> Result<()> {
+fn check_functions(program: &str, exercise: &str, inspect: impl Fn(&str, bool)) -> Result<()> {
   check(
     program,
     |bytes| {
@@ -90,7 +94,7 @@ fn a_loop_with_an_early_return_needs_only_the_original_globals() -> Result<()> {
       lua.load(bytes).set_environment(env.clone()).exec()?;
       Ok(env.get("output")?)
     },
-    |source| {
+    |source, _| {
       assert!(source.contains("while true do\n  local "), "{source}");
       assert!(!source.contains("repeat"), "{source}");
       assert!(!source.contains("local code ="), "{source}");
@@ -134,7 +138,7 @@ fn a_shared_loop_exit_still_evaluates_the_comparisons_once() -> Result<()> {
     assert(log == "aabab", log)
     return log
   "#;
-  check_functions(program, exercise, |source| {
+  check_functions(program, exercise, |source, _| {
     assert!(source.contains("do local _ = "), "{source}");
     assert!(!source.contains("then\n  end"), "{source}");
   })
@@ -152,7 +156,7 @@ fn a_direct_post_test_loop_stays_compact() -> Result<()> {
       return n
     end
   "#;
-  check_functions(program, "return Run(0) .. ',' .. Run(3)", |source| {
+  check_functions(program, "return Run(0) .. ',' .. Run(3)", |source, _| {
     assert!(
       source.contains("repeat\n") && source.contains("until "),
       "{source}"
@@ -175,7 +179,7 @@ fn a_fresh_nil_can_be_replaced_with_the_first_value() -> Result<()> {
       lua.load(bytes).exec()?;
       Ok(lua.load("return log").eval()?)
     },
-    |source| {
+    |source, _| {
       assert!(!source.contains("nil"), "{source}");
       assert!(
         source
@@ -232,7 +236,7 @@ fn a_shared_nil_instruction_can_declare_live_and_dead_bindings() -> Result<()> {
     ReadBeforeWrite()
     return log
   "#;
-  check_functions(program, exercise, |source| {
+  check_functions(program, exercise, |source, _| {
     let local = || {
       source
         .lines()
@@ -274,7 +278,7 @@ fn preserves_nil_seen_on_a_branch_or_through_a_capture() -> Result<()> {
     assert(Maybe(true) == 1 and a == nil and b == 1)
     return tostring(Maybe(false)) .. Maybe(true) .. tostring(a) .. b
   "##;
-  check_functions(program, exercise, |source| {
+  check_functions(program, exercise, |source, _| {
     let (maybe, capture) = source.split_once("function Capture(").unwrap();
     assert!(
       !maybe.contains("local ") && maybe.contains("return nil"),
@@ -330,7 +334,7 @@ fn terminal_choices_preserve_truthiness_effects_and_return_counts() -> Result<()
     assert(Construct() == false)
     return events
   "#;
-  check_functions(program, exercise, |source| {
+  check_functions(program, exercise, |source, _| {
     assert!(
       source.contains(" < ") && !source.contains("return true"),
       "{source}"
@@ -381,7 +385,7 @@ fn combines_private_literal_fields_but_preserves_observable_stores() -> Result<(
     assert(t.first == 3 and t.second == 2)
     return record.name .. record.version .. seen
   "#;
-  check_functions(program, exercise, |source| {
+  check_functions(program, exercise, |source, _| {
     assert!(
       source.contains(r#"{ name = "Lua", version = 5, ready = false }"#),
       "{source}"

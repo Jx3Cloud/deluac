@@ -608,11 +608,22 @@ impl<'selection> Render<'selection> {
       write!(self.out, "{}return ", self.indent(indent + 1))?;
     }
     let inner = indent + usize::from(!frozen.is_empty());
+    let parameters = parameter_names(child, &scope);
+    // Only a dotted declaration can take a receiver. Use the resolved
+    // binding, so an upvalue or a global named self cannot be shadowed.
+    let (declaration, arguments) =
+      match (name.and_then(|n| n.rsplit_once('.')), parameters.as_slice()) {
+        (Some((owner, method)), [first, rest @ ..])
+          if child.readable_syntax() && first == "self" =>
+        {
+          (format!(" {owner}:{method}"), rest)
+        }
+        (_, args) => (name.map(|n| format!(" {n}")).unwrap_or_default(), args),
+      };
     write!(
       self.out,
-      "function{}({}){}",
-      name.map(|n| format!(" {n}")).unwrap_or_default(),
-      params(child, &scope),
+      "function{declaration}({}){}",
+      arguments.join(", "),
       self.function_comment(child)
     )?;
     let header_end = self.out.len();
@@ -2503,13 +2514,16 @@ fn reserved_names(n: &Node) -> HashSet<String> {
     .collect()
 }
 fn params(n: &Node, s: &Scope) -> String {
+  parameter_names(n, s).join(", ")
+}
+fn parameter_names(n: &Node, s: &Scope) -> Vec<String> {
   let mut params = s.regs[..n.f.signature.parameters as usize].to_vec();
   if n.f.needs_vararg_name() {
     params.push(format!("...{}", s.regs[params.len()]));
   } else if n.f.signature.varargs.is_variadic() {
     params.push("...".into())
   }
-  params.join(", ")
+  params
 }
 fn key<'a>(n: &'a Node, k: &Expr) -> Option<&'a str> {
   let Expr::K(i) = k else { return None };
