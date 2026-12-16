@@ -7,7 +7,7 @@ pub(super) fn parameter_names<'a>(
   f: &'a NormalizedPrototype<'a>,
   body: &[Stmt],
   captured: Registers,
-) -> Vec<Option<&'a str>> {
+) -> (Vec<Option<&'a str>>, Registers) {
   fn collect<'a>(
     f: &'a NormalizedPrototype<'a>,
     body: &[Stmt],
@@ -75,7 +75,7 @@ pub(super) fn parameter_names<'a>(
   }
   let count = usize::from(f.signature.parameters);
   if (Registers::below(count) & !captured) == Registers::EMPTY {
-    return Vec::new();
+    return (Vec::new(), Registers::EMPTY);
   }
   let mut names = vec![None; count];
   let mut rejected = captured;
@@ -85,5 +85,5 @@ pub(super) fn parameter_names<'a>(
       *name = None;
     }
   }
-  names
+  (names, Registers::below(count) & !rejected)
 }

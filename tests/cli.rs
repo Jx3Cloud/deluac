@@ -634,6 +634,22 @@ fn constructor_layout_overrides_presets_and_preserves_non_list_keys() -> Result<
 }
 
 #[test]
+fn readable_argument_names_respect_the_selected_naming_mode() -> Result<()> {
+  let script = "function Search(a, b) return string.find(a, b) end";
+  let text = source(script, &["-O3", "--comment", "none"])?;
+  assert!(text.contains("Search(text, pattern)"), "{text}");
+  for flags in [
+    &["-O0"][..],
+    &["-O3", "-n", "simple"],
+    &["-O3", "-n", "debug-like"],
+  ] {
+    let neutral = source(script, flags)?;
+    assert!(!neutral.contains("pattern"), "{neutral}");
+  }
+  Ok(())
+}
+
+#[test]
 fn readable_exports_use_heuristic_names_only_for_stripped_modules() -> Result<()> {
   let script = r#"
     local original = {}

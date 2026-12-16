@@ -448,6 +448,8 @@ pub(crate) struct Node<'a> {
   pub return_scope: Option<usize>,
   pub entry_locals: Registers,
   pub parameter_names: Vec<Option<&'a str>>,
+  // Inputs which still name their incoming value before simplification.
+  pub stable_parameters: Registers,
   // A local in this function must leave these global accesses visible in
   // its own body and in every closure it encloses.
   pub globals: HashSet<&'a str>,

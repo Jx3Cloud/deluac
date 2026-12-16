@@ -215,7 +215,7 @@ impl<'a> Node<'a> {
       body = None;
     }
     // Record field stores while constructors still consist of individual writes.
-    let parameter_names = body
+    let (parameter_names, stable_parameters) = body
       .as_deref()
       .map(|b| names::parameter_names(f, b, lift.all_captures))
       .unwrap_or_default();
@@ -245,6 +245,7 @@ impl<'a> Node<'a> {
       },
       entry_locals: Registers::EMPTY,
       parameter_names,
+      stable_parameters,
       globals,
       has_checked_globals,
       environments,

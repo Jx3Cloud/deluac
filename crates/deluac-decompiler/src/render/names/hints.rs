@@ -1,12 +1,12 @@
 //! Use a name only when all surviving assignments to a binding agree.
 
-use super::AnalyzeCalleeReads;
+mod usage;
 use crate::dialect::constant_text;
 use crate::ir::{global_name, Expr, Node, Stmt, UnaryOp};
-use crate::pass::Analyze;
 use crate::registers::Registers;
 use crate::render::key;
 use std::collections::{HashMap, HashSet};
+use usage::Uses;
 use Expr::*;
 
 #[derive(PartialEq)]
@@ -42,6 +42,8 @@ struct Binding {
 struct Assignment {
   first: *const Stmt,
   hint: Option<Hint>,
+  requires_call: bool,
+  single_value: bool,
 }
 
 #[derive(Default)]
@@ -49,19 +51,28 @@ struct Assignments {
   scopes: Vec<(Registers, *const Stmt)>,
   scoped: Registers,
   bindings: HashMap<Binding, Assignment>,
+  uses: Uses,
 }
 
 impl Assignments {
-  fn record(&mut self, stmt: &Stmt, r: usize, hint: Option<Hint>) {
+  fn binding(&self, r: usize) -> Binding {
     let owner = self
       .scopes
       .iter()
       .rev()
       .find_map(|(slots, start)| slots.contains(r).then_some(*start));
+    Binding { owner, slot: r }
+  }
+
+  fn record(&mut self, stmt: &Stmt, r: usize, hint: Option<Hint>, source: Option<&Expr>) {
+    let binding = self.binding(r);
+    let requires_call = matches!(source, Some(Global(_)));
     self
       .bindings
-      .entry(Binding { owner, slot: r })
+      .entry(binding)
       .and_modify(|writes| {
+        writes.requires_call |= requires_call;
+        writes.single_value = false;
         if writes.hint != hint {
           writes.hint = None;
         }
@@ -69,16 +80,19 @@ impl Assignments {
       .or_insert(Assignment {
         first: std::ptr::from_ref(stmt),
         hint,
+        requires_call,
+        single_value: source.is_some(),
       });
   }
 
   fn collect(&mut self, names: &Hints, body: &[Stmt]) {
     for stmt in body {
+      self.inspect_reads(names, stmt);
       match stmt {
         Stmt::Set(to, values) => {
           for (i, lhs) in to.iter().enumerate() {
             if let Reg(r) | RetainedLocal(r) = lhs {
-              self.record(stmt, *r, names.result(*r, values, i));
+              self.record(stmt, *r, names.result(*r, values, i), values.get(i));
             }
           }
         }
@@ -99,12 +113,13 @@ impl Assignments {
             stmt,
             *r,
             (!names.node.readable_syntax()).then(|| Hint::Name("index".into())),
+            None,
           );
           self.collect(names, block);
         }
         Stmt::Each(r, count, _, block, _) => {
           for i in *r..r + count {
-            self.record(stmt, i, None);
+            self.record(stmt, i, None, None);
           }
           self.collect(names, block);
         }
@@ -131,7 +146,6 @@ pub(in crate::render) fn infer(node: &Node, body: &[Stmt], reserved: &HashSet<St
   let names = Hints {
     node,
     readable,
-    callees: AnalyzeCalleeReads.analyze(body),
     exports: if readable && node.f.id == 0 {
       exported_table(node, body)
     } else {
@@ -139,7 +153,20 @@ pub(in crate::render) fn infer(node: &Node, body: &[Stmt], reserved: &HashSet<St
     },
   };
   assignments.collect(&names, body);
-  let bindings = assignments.bindings;
+  let mut bindings = assignments.bindings;
+  let uses = assignments.uses;
+  for (binding, writes) in &mut bindings {
+    if writes.requires_call && !uses.called.contains(binding) {
+      writes.hint = None;
+    }
+    // A field can identify an otherwise unnamed local only when it
+    // holds one value and all of its named stores agree.
+    if writes.single_value && writes.hint.is_none() {
+      if let Some(Some(field)) = uses.fields.get(binding) {
+        writes.hint = Some(Hint::Name(field.clone()));
+      }
+    }
+  }
   // Keep the distinguishing parent of two imports such as net.client
   // and db.client. The usual lexical allocator handles remaining clashes.
   let mut seen = HashSet::new();
@@ -150,7 +177,17 @@ pub(in crate::render) fn infer(node: &Node, body: &[Stmt], reserved: &HashSet<St
     }
   }
   let mut names = Inferred::default();
+  for (r, role) in uses.parameters {
+    if let Some(name) = role {
+      names.defaults.insert(r, name.to_owned());
+    }
+  }
   for (&Binding { owner, slot: r }, writes) in &bindings {
+    // The function header names incoming values. A later assignment to
+    // the same register cannot describe the original parameter.
+    if r < usize::from(node.f.signature.parameters) {
+      continue;
+    }
     let Some(hint) = &writes.hint else { continue };
     let base = hint.short();
     let mut name = base.to_owned();
@@ -183,7 +220,6 @@ pub(in crate::render) fn infer(node: &Node, body: &[Stmt], reserved: &HashSet<St
 struct Hints<'a, 'f> {
   node: &'a Node<'f>,
   readable: bool,
-  callees: Registers,
   exports: Option<usize>,
 }
 
@@ -214,7 +250,7 @@ impl Hints<'_, '_> {
       },
       Method(_, name, _, _) => getter(name),
       Field(_, k) => key(node, k).map(str::to_owned),
-      Global(k) if self.callees.contains(r) => global_name(node.f, *k).map(lower_initial_word),
+      Global(k) => global_name(node.f, *k).map(lower_initial_word),
       Table { .. } if self.exports == Some(r) => Some("exports".into()),
       Unary(UnaryOp::Length, _) if self.readable => Some("length".into()),
       Binary("or", first, fallback, _) if self.readable => {

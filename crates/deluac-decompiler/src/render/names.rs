@@ -285,21 +285,12 @@ impl Scope {
 }
 
 pub(super) struct AnalyzeLocalReads;
-pub(super) struct AnalyzeCalleeReads;
 
 impl Analyze<&[Stmt]> for AnalyzeLocalReads {
   type Facts = Registers;
 
   fn analyze(&self, body: &[Stmt]) -> Registers {
-    ReadKind::All.block(body)
-  }
-}
-
-impl Analyze<&[Stmt]> for AnalyzeCalleeReads {
-  type Facts = Registers;
-
-  fn analyze(&self, body: &[Stmt]) -> Registers {
-    ReadKind::Callee.block(body)
+    Self::block(body)
   }
 }
 
@@ -309,29 +300,21 @@ impl AnalyzeLocalReads {
       .iter()
       .rev()
       .scan(Registers::EMPTY, |reads, statement| {
-        *reads |= ReadKind::All.statement(statement);
+        *reads |= Self::statement(statement);
         Some(*reads)
       })
       .collect()
   }
-}
 
-#[derive(Clone, Copy)]
-enum ReadKind {
-  All,
-  Callee,
-}
-
-impl ReadKind {
-  fn block(self, body: &[Stmt]) -> Registers {
-    body
-      .iter()
-      .fold(Registers::EMPTY, |reads, stmt| reads | self.statement(stmt))
+  fn block(body: &[Stmt]) -> Registers {
+    body.iter().fold(Registers::EMPTY, |reads, stmt| {
+      reads | Self::statement(stmt)
+    })
   }
 
-  fn statement(self, stmt: &Stmt) -> Registers {
-    let block = |body: &[Stmt]| self.block(body);
-    let read = |value: &Expr| self.expression(value);
+  fn statement(stmt: &Stmt) -> Registers {
+    let block = Self::block;
+    let read = Expr::reads;
     let values = |values: &[Expr]| values.iter().map(read).fold(Registers::EMPTY, |a, b| a | b);
     match stmt {
       Stmt::Set(targets, source) => {
@@ -344,13 +327,7 @@ impl ReadKind {
       }
       Stmt::Return { values: source, .. } => values(source),
       Stmt::Call { expression, .. } => read(expression),
-      Stmt::List(table, _, source) => {
-        let receiver = match self {
-          Self::All => slot(*table),
-          Self::Callee => Registers::EMPTY,
-        };
-        receiver | values(source)
-      }
+      Stmt::List(table, _, source) => slot(*table) | values(source),
       Stmt::If(test, yes, no) => read(test) | block(yes) | block(no),
       Stmt::ElseIf(arms, tail) => arms.iter().fold(block(tail), |reads, (test, arm)| {
         reads | read(test) | block(arm)
@@ -365,41 +342,5 @@ impl ReadKind {
         Registers::EMPTY
       }
     }
-  }
-
-  fn expression(self, expr: &Expr) -> Registers {
-    match self {
-      Self::All => expr.reads(),
-      Self::Callee => callee_reads(expr),
-    }
-  }
-}
-
-fn callee_reads(expr: &Expr) -> Registers {
-  let arguments = |first, args: &[Expr]| {
-    args
-      .iter()
-      .fold(first, |reads, arg| reads | callee_reads(arg))
-  };
-  match expr {
-    Expr::Call(callee, args, _) => {
-      let read = match callee.as_ref() {
-        Expr::Reg(r) | Expr::RetainedLocal(r) => slot(*r),
-        _ => callee_reads(callee),
-      };
-      arguments(read, args)
-    }
-    Expr::Method(receiver, _, args, _) => arguments(callee_reads(receiver), args),
-    Expr::Field(left, right) | Expr::Binary(_, left, right, _) => {
-      callee_reads(left) | callee_reads(right)
-    }
-    Expr::Unary(_, value)
-    | Expr::Spread(value)
-    | Expr::SingleResult(value)
-    | Expr::RetainedInitializer(value) => callee_reads(value),
-    Expr::Table { fields, .. } => fields.iter().fold(Registers::EMPTY, |reads, (key, value)| {
-      reads | key.as_ref().map_or(Registers::EMPTY, callee_reads) | callee_reads(value)
-    }),
-    _ => Registers::EMPTY,
   }
 }

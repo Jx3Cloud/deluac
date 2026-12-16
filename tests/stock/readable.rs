@@ -17,6 +17,8 @@ mod names;
 mod padding;
 #[path = "readable/predicates.rs"]
 mod predicates;
+#[path = "readable/roles.rs"]
+mod roles;
 
 pub struct Case {
   pub program: &'static str,
@@ -39,6 +41,7 @@ pub const CASES: &[Case] = &[
   names::CASE,
   padding::CASE,
   predicates::CASE,
+  roles::CASE,
 ];
 
 const PROGRAM: &str = r#"

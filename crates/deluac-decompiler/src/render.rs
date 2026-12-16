@@ -392,15 +392,14 @@ impl<'selection> Render<'selection> {
           .or_else(|| {
             if style.naming_mode != NamingMode::Heuristic {
               None
-            } else if r < usize::from(f.signature.parameters) {
+            } else {
               node
                 .parameter_names
                 .get(r)
                 .copied()
                 .flatten()
                 .map(str::to_owned)
-            } else {
-              inferred.defaults.get(&r).cloned()
+                .or_else(|| inferred.defaults.get(&r).cloned())
             }
           })
           .filter(|name| f.language.can_bind(name))
