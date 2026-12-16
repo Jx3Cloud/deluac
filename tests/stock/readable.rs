@@ -7,6 +7,8 @@ mod initializers;
 mod layout;
 #[path = "readable/names.rs"]
 mod names;
+#[path = "readable/predicates.rs"]
+mod predicates;
 
 pub struct Case {
   pub program: &'static str,
@@ -24,6 +26,7 @@ pub const CASES: &[Case] = &[
   initializers::CASE,
   layout::CASE,
   names::CASE,
+  predicates::CASE,
 ];
 
 const PROGRAM: &str = r#"

@@ -130,6 +130,19 @@ pub(super) fn boolean_choice(test: &Expr, yes: &Expr, no: &Expr, site: ChoiceSit
   } else {
     negate(test.clone())
   };
+  // The bypass edge loads a boolean, but a plain TEST on the first
+  // operand has no preceding NOT. Negating the whole short circuit
+  // keeps that TEST and the single NOT on the evaluated edge.
+  if !guard.is_boolean() {
+    if let Unary(UnaryOp::MaterializedNot, inner) = value {
+      let opposite = if op == "and" { "or" } else { "and" };
+      return Some(negate(binary(
+        opposite,
+        negate(guard),
+        inner.as_ref().clone(),
+      )));
+    }
+  }
   Some(binary(op, boolean(guard), value.clone()))
 }
 

@@ -1,4 +1,5 @@
 //! Normalize expressions while preserving side effects and Lua value semantics.
+use super::predicates::TestValue;
 use crate::func::Constant;
 use crate::ir::{boolean, invert_guard, negate, Expr, UnaryOp};
 use crate::registers::Registers as Live;
@@ -6,6 +7,29 @@ use crate::source::OptimizationLevel;
 use Expr::*;
 
 impl Expr {
+  pub(super) fn for_each_operand(&mut self, mut visit: impl FnMut(&mut Expr)) {
+    match self {
+      Field(a, b) | Binary(_, a, b, _) => {
+        visit(a);
+        visit(b);
+      }
+      Unary(_, a) | Spread(a) | SingleResult(a) => visit(a),
+      Call(f, args, _) | Method(f, _, args, _) => {
+        visit(f);
+        args.iter_mut().for_each(visit);
+      }
+      Table { fields, .. } => {
+        for (key, value) in fields {
+          if let Some(key) = key {
+            visit(key);
+          }
+          visit(value);
+        }
+      }
+      _ => {}
+    }
+  }
+
   // Both operands must refer to one binding. If either needs an existing
   // local, substituting its earlier definition is still unsafe.
   pub(super) fn common_binding(&self, other: &Expr) -> Option<Expr> {
@@ -34,19 +58,11 @@ impl Expr {
       Some(binding) => (binding, &**y),
       None => (y.common_binding(value)?, &**x),
     };
-    let singleton = |e: &Expr| match e {
-      Nil | Bool(_) => Some(e.clone()),
-      K(i) => match constants.get(*i)? {
-        Constant::Nil => Some(Nil),
-        Constant::Bool(b) => Some(Bool(*b)),
-        _ => None,
-      },
-      _ => None,
-    };
-    (singleton(other)? == singleton(literal)?).then_some(binding)
+    (TestValue::literal(other, constants)? == TestValue::literal(literal, constants)?)
+      .then_some(binding)
   }
 
-  fn negations_needed(&self) -> usize {
+  pub(super) fn negations_needed(&self) -> usize {
     match self {
       Unary(UnaryOp::Not, _) | Binary("==" | "~=", _, _, _) => 0,
       Binary("and" | "or", a, b, _) => a.negations_needed() + b.negations_needed(),
@@ -56,7 +72,7 @@ impl Expr {
   // In a truth context De Morgan's laws can cancel existing negations
   // and invert equalities. Keep a single NOT around other predicates.
   // Flipping an ordering comparison would change NaN and metamethod cases.
-  pub(super) fn inverted_test(self) -> Self {
+  pub(crate) fn inverted_test(self) -> Self {
     if self.negations_needed() <= 1 {
       invert_guard(self)
     } else {
@@ -65,15 +81,12 @@ impl Expr {
   }
 
   fn boolean_literal(&self, constants: &[Constant]) -> Option<bool> {
-    match self {
-      Bool(value) => Some(*value),
-      K(index) => match constants.get(*index)? {
-        Constant::Bool(value) => Some(*value),
-        _ => None,
-      },
+    match TestValue::literal(self, constants)? {
+      TestValue::Bool(value) => Some(value),
       _ => None,
     }
   }
+
   pub(super) fn inert(&self) -> bool {
     matches!(
       self,
@@ -163,32 +176,7 @@ pub(crate) fn simplify_expr(
   optimization: OptimizationLevel,
 ) -> bool {
   let mut changed = false;
-  match e {
-    Field(a, b) | Binary(_, a, b, _) => {
-      changed |= simplify_expr(a, pins, constants, optimization);
-      changed |= simplify_expr(b, pins, constants, optimization)
-    }
-    Unary(_, a) | Spread(a) | SingleResult(a) => {
-      changed |= simplify_expr(a, pins, constants, optimization)
-    }
-    Call(f, args, _) | Method(f, _, args, _) => {
-      changed |= simplify_expr(f, pins, constants, optimization);
-      for v in args.iter_mut() {
-        changed |= simplify_expr(v, pins, constants, optimization)
-      }
-    }
-    Table {
-      fields: entries, ..
-    } => {
-      for (k, v) in entries {
-        if let Some(k) = k {
-          changed |= simplify_expr(k, pins, constants, optimization)
-        }
-        changed |= simplify_expr(v, pins, constants, optimization)
-      }
-    }
-    _ => {}
-  }
+  e.for_each_operand(|child| changed |= simplify_expr(child, pins, constants, optimization));
   if optimization == OptimizationLevel::Readable && simplify_boolean(e, constants) {
     return true;
   }
@@ -217,25 +205,8 @@ pub(crate) fn simplify_expr(
       }
     }
   }
-  // Negating a short circuit can yield a literal test followed by
-  // a materialized NOT. Preserve which operand the compiler tests
-  // before it evaluates the right hand side.
-  if optimization == OptimizationLevel::Roundtrip {
-    if let Binary(op @ ("and" | "or"), left, right, None) = e {
-      if let (Unary(UnaryOp::Not, first), Unary(UnaryOp::MaterializedNot, last)) =
-        (&mut **left, &mut **right)
-      {
-        if matches!(**first, K(_) | Bool(_) | Nil) {
-          let original = crate::ir::binary(
-            if *op == "or" { "and" } else { "or" },
-            std::mem::replace(&mut **first, Nil),
-            std::mem::replace(&mut **last, Nil),
-          );
-          *e = Unary(UnaryOp::Not, Box::new(original));
-          return true;
-        }
-      }
-    }
+  if optimization == OptimizationLevel::Roundtrip && preserve_tested_operand(e) {
+    return true;
   }
   if let Unary(UnaryOp::Not, inner) = e {
     if matches!(**inner, Binary("and" | "or", _, _, _)) && inner.negations_needed() == 0 {
@@ -263,6 +234,52 @@ pub(crate) fn simplify_expr(
     }
   }
   changed
+}
+
+// TEST consumes a syntactic NOT. A double conversion around a short
+// circuit can hide the NOT instruction the VM executed before TEST.
+// Move one negation to both operands only when that instruction exists.
+fn preserve_tested_operand(expr: &mut Expr) -> bool {
+  if let Unary(UnaryOp::MaterializedNot, second) = expr {
+    let Unary(UnaryOp::MaterializedNot, terms) = &mut **second else {
+      return false;
+    };
+    let Binary(op @ ("and" | "or"), left, right, None) = &mut **terms else {
+      return false;
+    };
+    if !matches!(**left, Unary(UnaryOp::MaterializedNot, _)) {
+      return false;
+    }
+    let opposite = if *op == "and" { "or" } else { "and" };
+    let first = negate(std::mem::replace(&mut **left, Nil));
+    let last = Unary(
+      UnaryOp::MaterializedNot,
+      std::mem::replace(right, Box::new(Nil)),
+    );
+    **second = crate::ir::binary(opposite, first, last);
+    return true;
+  }
+
+  // A literal on the first edge must remain the tested operand. An
+  // outer NOT leaves the last operand's NOT in the emitted code.
+  let Binary(op @ ("and" | "or"), left, right, None) = expr else {
+    return false;
+  };
+  let (Unary(UnaryOp::Not, first), Unary(UnaryOp::MaterializedNot, last)) =
+    (&mut **left, &mut **right)
+  else {
+    return false;
+  };
+  if !matches!(**first, K(_) | Bool(_) | Nil) {
+    return false;
+  }
+  let original = crate::ir::binary(
+    if *op == "or" { "and" } else { "or" },
+    std::mem::replace(&mut **first, Nil),
+    std::mem::replace(&mut **last, Nil),
+  );
+  *expr = Unary(UnaryOp::Not, Box::new(original));
+  true
 }
 
 fn method_call<'a>(

@@ -13,6 +13,7 @@ mod frame_scopes;
 mod initializers;
 mod iterator_setup;
 mod liveness;
+mod predicates;
 mod propagation;
 mod readability;
 mod rewrite;
@@ -94,6 +95,7 @@ struct Simplification<'a> {
   // Only a full block has comparisons. Standalone operand and
   // constructor folds do not need the compiler's comparison policy.
   dual_rk: bool,
+  entry_nils: crate::dialect::EntryNils,
   // Pool order and size matter for bytecode layout. A value test also
   // needs literals normalized from immediate operands, such as LOADI.
   constants: &'a [Constant],
@@ -119,6 +121,8 @@ impl<'a> Simplification<'a> {
   ) -> Self {
     Self {
       dual_rk: false,
+      // Without a prototype, keep potentially implicit declarations.
+      entry_nils: crate::dialect::EntryNils::Implicit,
       constants,
       literals: constants,
       cells,
@@ -155,6 +159,7 @@ pub(crate) fn block(
   let constants = function.constant_pool();
   let settings = Simplification {
     dual_rk: function.compiler.dual_rk,
+    entry_nils: function.compiler.entry_nils,
     literals: &function.constants,
     try_terminal_assignments: options.terminal_assignments,
     try_register_lifetimes: options.register_lifetimes,

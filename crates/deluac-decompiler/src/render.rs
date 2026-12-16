@@ -2454,6 +2454,9 @@ impl<'selection> Render<'selection> {
         self.line(level, "while true do");
         self.block(setup, n, s, id, level + 1)?;
         let test = match test {
+          loops::ExitTest::ContinueWhen(condition) if n.readable_syntax() => {
+            self.condition(&condition.clone().inverted_test(), n, s, id, level + 1)?
+          }
           // Lua 5.2 and 5.3 branch directly to a break. Invert each
           // term so the last operand can feed that jump without NOT.
           loops::ExitTest::ContinueWhen(condition @ Expr::Binary("and" | "or", ..))

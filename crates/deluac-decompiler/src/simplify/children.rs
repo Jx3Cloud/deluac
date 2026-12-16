@@ -53,7 +53,12 @@ pub(super) fn simplify_children(
           if !yes.is_empty() && !no.is_empty() && test.setup().is_some_and(|r| r.start == 0) =>
         {
           match values.as_slice() {
-            [RetainedLocal(slot)] => bit(*slot),
+            [RetainedLocal(slot)]
+              if parameters.contains(*slot)
+                || settings.entry_nils == crate::dialect::EntryNils::Implicit =>
+            {
+              bit(*slot)
+            }
             _ => Live::EMPTY,
           }
         }
