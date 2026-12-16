@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const packages = {
+  "deluac": ["src/lib.rs"],
   "deluac-cli": ["src/main.rs", "PASSES.md"],
   "deluac-core": ["src/lib.rs"],
   "deluac-decompiler": [
@@ -86,7 +87,7 @@ if (import.meta.main) {
   const members: Member[] = workspace.packages;
   if (!Bun.deepEquals(members.map(p => p.name).sort(), Object.keys(packages).sort()) ||
       new Set(members.map(p => p.version)).size !== 1) {
-    throw new Error("Expected all four release crates with the same version");
+    throw new Error("Expected every release crate with the same version");
   }
   const locked: Locked[] = Bun.TOML.parse(readFileSync("Cargo.lock", "utf8")).package;
   const hashes = new Map<string, string>();

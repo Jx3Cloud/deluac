@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/deluac-core", "crates/deluac-decompiler", "crates/deluac-vm"]
+members = ["crates/deluac", "crates/deluac-core", "crates/deluac-decompiler", "crates/deluac-vm"]
 default-members = [".", "crates/*"]
 resolver = "2"
 
@@ -31,6 +31,8 @@ include = ["/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md", "/PASSES.md",
 [[bin]]
 name = "deluac"
 path = "src/main.rs"
+# The SDK owns target/doc/deluac when documenting the workspace.
+doc = false
 
 [features]
 default = ["lua51", "lua52", "lua53", "lua54", "lua55"]

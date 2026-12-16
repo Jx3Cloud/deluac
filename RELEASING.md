@@ -1,18 +1,16 @@
 # Releasing deluac
 
-The four packages share one version and one release tag. The `deluac-cli` package
-installs the `deluac` executable. The previous `deluac` package has a separate release history.
+The five packages share one version. The `deluac` package provides the Rust SDK.
+The `deluac-cli` package installs the `deluac` executable.
 
-## First workspace release
+## Trusted publishing
 
-Choose an unused version and tag. Follow the preparation steps below through verification.
-[crates.io requires an initial publication](https://crates.io/docs/trusted-publishing)
-for each new package. Run `cargo publish --workspace --locked --dry-run` from the verified
-commit and check all four archives. For the initial upload, use
-`cargo publish --workspace --locked` locally with a credential authorized for new packages.
-Skip step 4 for that version. Pushing its tag would try to publish it again.
+The first workspace release, 0.5.0, uses separate uploads for the four new
+packages and the SDK under its existing name. Leave that version untagged to
+avoid publishing it again. Use one release tag for subsequent releases.
 
-Register the GitHub trusted publisher separately in the settings for
+Check the GitHub trusted publisher separately in the settings for
+[`deluac`](https://crates.io/crates/deluac/settings),
 [`deluac-core`](https://crates.io/crates/deluac-core/settings),
 [`deluac-decompiler`](https://crates.io/crates/deluac-decompiler/settings),
 [`deluac-vm`](https://crates.io/crates/deluac-vm/settings) and
@@ -44,6 +42,6 @@ git push origin "refs/tags/v$version"
 
 The tag must match the manifest version and point to a commit on `main`. The publish job
 compares every crate's SHA-256 with the verified archives before requesting credentials.
-If publication fails, check the versions on crates.io for all four packages first.
+If publication fails, check the versions on crates.io for all five packages first.
 For a transient failure before any upload, rerun the failed job on the original tag.
 If the source needs a fix, prepare a new version and tag.

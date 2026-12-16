@@ -1,0 +1,89 @@
+# deluac
+
+The Rust SDK for Lua 5.1 through 5.5 bytecode. Add `deluac = "0.5"` to
+`[dependencies]` for inspection, lossless encoding and source reconstruction.
+The default build is pure Rust and supports `wasm32-unknown-unknown`.
+
+For the **command-line tool**, run `cargo install deluac-cli --locked`.
+Add `--force` to replace the executable from `deluac` 0.4.x.
+
+## Recover source
+
+`decompile` returns the Lua source as bytes. It never executes the input.
+
+```rust
+# #[cfg(feature = "decompiler")]
+fn recover(bytes: &[u8]) -> deluac::decompiler::Result<Vec<u8>> {
+    deluac::decompile(bytes)
+}
+```
+
+For a decoded chunk, use `render_source` to write to an existing buffer.
+`source::render_source_with_encoding` lets you choose the Lua string encoding
+and output file encoding separately. `source::reconstruct_with_compiler`
+accepts a compiler callback for verification.
+
+## Inspect bytecode
+
+```rust
+use deluac::{Chunk, LuaVersion};
+
+fn inspect(bytes: &[u8]) -> deluac::core::Result<()> {
+    let chunk = Chunk::decode(bytes)?;
+    assert_eq!(chunk.version(), LuaVersion::detect(bytes)?);
+    for name in chunk.globals()?.writes {
+        println!("writes {}", String::from_utf8_lossy(name));
+    }
+    assert_eq!(chunk.encode(chunk.layout)?, bytes);
+    Ok(())
+}
+```
+
+## Choose features
+
+| Feature | Default | Enables |
+| --- | --- | --- |
+| `lua51`, `lua52`, `lua53`, `lua54`, `lua55` | All | The corresponding decoder and, when selected, decompiler dialect |
+| `decompiler` | Yes | Source reconstruction, verification callbacks and export analysis |
+| `vm` | No | Lua 5.1 support and the bundled Lua 5.1.5 runtime via `mlua`. Requires a C toolchain |
+
+For inspection alone, enable just the dialects you need.
+
+```toml
+[dependencies]
+deluac = { version = "0.5", default-features = false, features = ["lua54"] }
+```
+
+With no features, `LuaVersion::detect` still recognizes all supported dialects.
+Cargo can enable more dialects through other dependencies. Check
+`LuaVersion::ENABLED` and `decompiler::supports` for the capabilities of a build.
+
+## Use the Lua 5.1 VM
+
+Enable `vm` with `cargo add deluac --features vm`. Only load trusted bytecode.
+
+```rust
+# #[cfg(feature = "vm")]
+# {
+use deluac::vm::{load_bytecode, prepare, Lua};
+
+let lua = Lua::new();
+let cached = prepare(&lua, "example.lua", b"return 6 * 7")?;
+let function = load_bytecode(&lua, "example.lua", &cached)?;
+assert_eq!(function.call::<_, i64>(())?, 42);
+# }
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Using the individual libraries
+
+`deluac::core`, `deluac::decompiler` and `deluac::vm` re-export
+[`deluac-core`](https://docs.rs/deluac-core),
+[`deluac-decompiler`](https://docs.rs/deluac-decompiler) and
+[`deluac-vm`](https://docs.rs/deluac-vm). Their types and errors are shared
+with direct users of the libraries. For example, a decode failure from
+`decompile` is a `decompiler::Error::Bytecode` containing a `core::Error`.
+
+The 0.4.x module paths `func`, `listing`, `source`, `exports` and `vm` remain
+available with their corresponding features. Enable `vm` explicitly for Lua 5.1
+execution. The compiler label is now `vm::BUNDLED_COMPILER`.

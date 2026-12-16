@@ -26,7 +26,7 @@ test("archive lockfiles pin both sibling packages and external dependencies", ()
 test("only the decompiler ships the Lua runtime", () => {
   checkPackagePaths(entries, name, "1.2.3", sources);
   checkPackagePaths([...entries, `${name}-1.2.3/.cargo_vcs_info.json`], name, "1.2.3", sources);
-  for (const library of ["deluac-core", "deluac-vm"] as const) {
+  for (const library of ["deluac", "deluac-core", "deluac-vm"] as const) {
     const files = [...common, ...sources].map(path => `${library}-1.2.3/${path}`);
     checkPackagePaths(files, library, "1.2.3", sources);
     expect(() => checkPackagePaths([...files, `${library}-1.2.3/${runtime[0]}`], library, "1.2.3", sources))

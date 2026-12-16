@@ -48,21 +48,27 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo test --workspace --locked --all-targets
       - run: cargo test --workspace --locked --doc
+      - name: Test the SDK with the VM and with selected features
+        run: |
+          cargo test --locked -p deluac --all-features
+          cargo test --locked -p deluac --no-default-features --features lua54
+          cargo test --locked -p deluac --no-default-features --features decompiler,lua52,lua55
       - name: Build the libraries without a C compiler
-        run: cargo build --locked -p deluac-core -p deluac-decompiler
+        run: cargo build --locked -p deluac-core -p deluac-decompiler -p deluac
         env:
           CC: /no-c-compiler
           CARGO_TARGET_DIR: target/pure-rust
-      - name: Build core for WebAssembly
+      - name: Build core and the default SDK for WebAssembly
         run: |
           rustup target add wasm32-unknown-unknown
           cargo build --locked -p deluac-core --lib --target wasm32-unknown-unknown
+          cargo build --locked -p deluac --lib --target wasm32-unknown-unknown
         env:
           CC: /no-c-compiler
       - name: Test independent CLI, decompiler and core feature selection
         run: cargo test --locked -p deluac-cli --no-default-features --features lua52,lua54,deluac-core/lua51,deluac-decompiler/lua55 --test features
       - run: bun test ./tests/corpus/run.test.ts ./tools/check-package.test.ts
-      - name: Build and audit the four crates
+      - name: Build and audit the workspace crates
         id: package
         run: |
           cargo package --workspace --locked

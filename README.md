@@ -1,6 +1,6 @@
 # deluac
 
-`deluac` disassembles Lua 5.1 through 5.5 bytecode and reconstructs Lua source. The [`deluac-cli` package](https://crates.io/crates/deluac-cli) installs the `deluac` command. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
+`deluac` disassembles Lua 5.1 through 5.5 bytecode and reconstructs Lua source. Use the [`deluac` SDK](#rust-sdk) in Rust applications. The [`deluac-cli` package](https://crates.io/crates/deluac-cli) installs the `deluac` command. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
 
 ```sh
 cargo install deluac-cli --locked
@@ -19,16 +19,33 @@ Generated local names get an underscore prefix where the renderer can verify tha
 
 Each reconstructed chunk starts with a Lua comment that records the original binary layout and the optimization level. When a compiler is available, the comment names it and reports executable bytecode equality and both indexed and resolved IR equality. Differences name the first affected prototype. Add `--solve` to try alternate layouts before reporting the emitted result.
 
+## Rust SDK
+
+Add the [`deluac` crate](https://crates.io/crates/deluac) for a single entry point to the libraries.
+
+```sh
+cargo add deluac
+```
+
+```rust
+fn recover(bytes: &[u8]) -> deluac::decompiler::Result<Vec<u8>> {
+    deluac::decompile(bytes)
+}
+```
+
+`decompile` returns source bytes without a verification header. To inspect a chunk or choose output settings, decode it once with `deluac::Chunk::decode` and use `deluac::source` on that chunk. The default SDK supports all five dialects in pure Rust, including WebAssembly. Enable `vm` for the bundled Lua 5.1 runtime. See the [SDK feature guide](crates/deluac/README.md#choose-features) for smaller builds.
+
 ## Workspace
 
 | Package | Responsibility | Runtime dependencies within the workspace |
 | --- | --- | --- |
+| [deluac](crates/deluac) | Rust SDK with shared library types and one-call decompilation | Core, optionally decompiler and VM |
 | [deluac-core](crates/deluac-core) | Binary formats, layout conversion, instruction traversal, disassembly and global accesses | None |
 | [deluac-decompiler](crates/deluac-decompiler) | Instruction normalization, IR, source reconstruction, export discovery and verification callbacks | Core |
 | [deluac-vm](crates/deluac-vm) | Bundled Lua 5.1 compilation, layout adaptation and loading with `mlua` | Core |
 | [deluac-cli](src/main.rs) | The `deluac` command, compiler selection, directory handling and JSON reports | Core, decompiler and optionally VM |
 
-Core and the decompiler build in pure Rust for every dialect. The decompiler's Lua 5.1 execution tests use the VM as a development dependency. Run `cargo test --workspace --locked` for all four packages or `cargo test -p deluac-core --locked` for core alone.
+Core and the decompiler build in pure Rust for every dialect. The decompiler's Lua 5.1 execution tests use the VM as a development dependency. Run `cargo test --workspace --locked` for all five packages or `cargo test -p deluac --all-features --locked` for the SDK with VM support.
 
 For WebAssembly, run `cargo build --locked -p deluac-core --target wasm32-unknown-unknown` after installing the target with rustup. [Core](crates/deluac-core) can inspect and convert bytecode without a VM. A matching layout lets `Chunk::convert_layout` borrow the input directly.
 
@@ -36,19 +53,19 @@ For repeated Lua 5.1 loads, [`deluac_vm::prepare`](crates/deluac-vm/README.md#pr
 
 ### Migrating Rust code
 
-- Import `Chunk`, `Function`, `Layout`, `LuaVersion` and other bytecode types from `deluac_core`. The `func` and `listing` modules live there too.
-- Replace `deluac::source` and `deluac::exports` with `deluac_decompiler::source` and `deluac_decompiler::exports`. Use `chunk.globals()?` for static reads and writes. Use `exports::published_names` for the higher-level analysis of records copied into the global table.
-- Replace `deluac::vm` with `deluac_vm`. It re-exports the matching `mlua` types. Only load bytecode you trust.
-- Each library exports its own `Error` and `Result<T>`. Match the variants to handle specific failures. The decompiler and VM convert core errors to `Error::Bytecode` through `?`. Only the CLI depends on `anyhow`.
+- With `deluac = "0.5"`, you can keep the 0.4.x imports `deluac::func`, `deluac::listing`, `deluac::source` and `deluac::exports`. If you disable default features, enable `decompiler` alongside the desired dialects for source reconstruction and exports.
+- Enable `vm` explicitly to use `deluac::vm`. The compiler label moved to `deluac::vm::BUNDLED_COMPILER`. Only load bytecode you trust.
+- `deluac::core`, `deluac::decompiler` and `deluac::vm` re-export `deluac_core`, `deluac_decompiler` and `deluac_vm` respectively. The SDK and direct dependencies share the same types. Use `chunk.globals()?` for static reads and writes and `exports::published_names` for records copied into the global table.
+- Core, the decompiler and the VM each export their own `Error` and `Result<T>`. Match the variants to handle specific failures. The decompiler and VM convert core errors to `Error::Bytecode` through `?`. Only the CLI depends on `anyhow`.
 - `source::solve_roundtrip` returns `Result<SolvedSource, SolveError<E>>`. Match `SolveError::Compiler(e)` to handle an initial compiler failure or `SolveError::Decompile(e)` to inspect a reconstruction failure.
 - `source::reconstruct` and `source::reconstruct_with_optimization` now emit unverified source for every dialect. To retain Lua 5.1 verification, pass a compiler to `source::reconstruct_with_compiler`. The CLI still selects the bundled verifier automatically.
 
 ```rust
-use deluac_core::Chunk;
-use deluac_decompiler::source::{reconstruct_with_compiler, OptimizationLevel};
-use deluac_vm::{Compiler, BUNDLED_COMPILER};
+use deluac::Chunk;
+use deluac::source::{reconstruct_with_compiler, OptimizationLevel};
+use deluac::vm::{Compiler, BUNDLED_COMPILER};
 
-fn recover_lua51(input: &[u8]) -> deluac_decompiler::Result<Vec<u8>> {
+fn recover_lua51(input: &[u8]) -> deluac::decompiler::Result<Vec<u8>> {
     let original = Chunk::decode(input)?;
     let compiler = Compiler::default();
     let mut output = Vec::new();
@@ -69,7 +86,7 @@ cargo build --release --no-default-features --features lua54
 cargo install deluac-cli --locked --no-default-features --features lua52,lua54,lua55
 ```
 
-Only the CLI's `lua51` feature pulls in `deluac-vm`, the bundled Lua 5.1.5 compiler and the C toolchain requirement. It also enables verification with an external Lua 5.1.2 compiler. Both releases share the same chunk format.
+For the CLI, `lua51` pulls in `deluac-vm`, the bundled Lua 5.1.5 compiler and the C toolchain requirement. It also enables verification with an external Lua 5.1.2 compiler. Both releases share the same chunk format. For the SDK, `lua51` stays pure Rust unless you also enable `vm`.
 
 `deluac --help` lists the enabled versions and verification releases. A disabled chunk reports the feature needed to read it. With no features enabled the crate builds and accepts no Lua chunks.
 
@@ -159,8 +176,9 @@ The export preserves each original chunk's serialized layout and copies accompan
 
 ## What's new in 0.5.0
 
-This release splits the former `deluac` package into [four crates](#workspace). The command remains `deluac`. Rust callers should [update their imports and error handling](#migrating-rust-code).
+The [workspace](#workspace) now provides a Rust SDK, three independent libraries and the CLI. The command remains `deluac`. Rust callers should [review feature flags and error handling](#migrating-rust-code).
 
+- [`deluac`](https://crates.io/crates/deluac) is the library-only SDK. Use `deluac::decompile` to recover source in one call, or enable individual capabilities with Cargo features.
 - [`deluac-core`](https://crates.io/crates/deluac-core) decodes and re-encodes bytecode, converts layouts and reports global reads and writes. It builds for WebAssembly. Compatible layouts can borrow the original bytes.
 - [`deluac-decompiler`](https://crates.io/crates/deluac-decompiler) reconstructs source in pure Rust. Pass a compiler callback for verification or round-trip search.
 - [`deluac-vm`](https://crates.io/crates/deluac-vm) prepares cacheable Lua 5.1 bytecode from source or trusted chunks. Optional upvalue name repair fills missing slots in nested functions and preserves existing names.
