@@ -702,6 +702,31 @@ fn forwarding_a_branch_result_respects_the_return_budget() -> Result<()> {
 }
 
 #[test]
+fn a_literal_selection_counts_both_logical_operators() -> Result<()> {
+  let script = "function Rank(flag) if flag then return 0 else return 1 end end";
+  let render = |limit| {
+    source(
+      script,
+      &[
+        "-O3",
+        "--comment",
+        "none",
+        "--return-inline-max-complexity",
+        limit,
+      ],
+    )
+  };
+  let folded = render("2")?;
+  let split = render("1")?;
+  assert!(folded.contains("return arg1 and 0 or 1"), "{folded}");
+  assert!(
+    split.contains("return 0") && split.contains("return 1"),
+    "{split}"
+  );
+  Ok(())
+}
+
+#[test]
 fn inline_limits_keep_temporaries_without_duplicating_side_effects() -> Result<()> {
   for (script, flag, expression) in [
     ("return f(x+y)", "--args-inline-max-complexity", "f(x + y)"),

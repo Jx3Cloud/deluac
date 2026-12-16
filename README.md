@@ -101,6 +101,7 @@ Use `-O3` for simpler Lua when equivalent behavior matters more than reproducing
 - Opposite boolean returns can become `return a < b` for a comparison or `return not not x` for a value of unknown type. A failure guard can leave a success path outside the branch, including calls that return several values.
 - Conditions that lead to the same action in an `if`/`elseif` chain can share it. Two independent `if` statements can both run, so their actions stay separate. A guard with an empty arm still controls which later tests run.
 - A boolean can supply the short-circuit result of a scalar return. For example, `if x == nil then return false else return y end` becomes `return x ~= nil and y`. Returning `true` on any truthy input still requires a boolean result, even when the input is `0` or an empty string.
+- A simple selection between literals can become `local n = ready and 1 or 0`. In Lua, zero and the empty string are truthy. A variable or a call in place of `1` might yield `false` or `nil`, so the same rewrite would incorrectly select `0`.
 - A private local used only to return a result can disappear. For example, `local x = f()` followed by `return x` becomes `return (f())`. The parentheses keep exactly one result even if `f` returns no values or several. A branch can return its value directly when all paths supply the result.
 - A loop that starts with `if not ready() then break end` can put `ready()` in its `while` condition. A call that computes a local used later in the loop stays in the body.
 - A dotted function declaration whose first parameter is named `self` can use method syntax, such as `function t:send(message)`. With stripped names, the receiver stays explicit. A call such as `t.send(t, message)` can become `t:send(message)` when looking up the method cannot reassign the local `t`.
@@ -396,7 +397,7 @@ bun tests/corpus/run.ts all
 
 - `luarocks` covers 10,600 distinct Lua sources from 370 releases. Each compiler checks every source it accepts. The six compilers share 10,221 sources for direct comparisons. [Package releases, compatibility and results](tests/corpus/samples/README.md)
 - `official` requires exact executable bytecode for all 170 source and compiler pairs in five [official Lua test suites](https://www.lua.org/tests/). The runner downloads the selected archives on first use and verifies their SHA-256 checksums on every run. [Compiler mapping, offline use and results](tests/corpus/official/README.md)
-- `generated` compiles 4,780 generated Lua sources. Pass `--seed` with a 32-bit unsigned integer to run a separate set of 1,500 assignment programs. [Generated corpus and seeded checks](tests/corpus/generated/README.md)
+- `generated` compiles 4,790 generated Lua sources. Pass `--seed` with a 32-bit unsigned integer to run a separate set of 1,500 assignment programs. [Generated corpus and seeded checks](tests/corpus/generated/README.md)
 - `fixtures` runs the Rust round-trip and readable integration tests with the bundled compiler, including runtime and solver checks for the 1,139 operand and replay cases. [Fixture sources](tests/corpus/fixtures)
 - `all` runs these four corpora and checks each against its own expectations.
 

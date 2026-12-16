@@ -21973,7 +21973,10 @@ fn terminal_guards_preserve_predicate_evaluation_and_return_arity() -> Result<()
   reconstruct_with_optimization(&original, &mut readable, OptimizationLevel::Readable)?;
   let readable = String::from_utf8(readable)?;
   assert!(readable.contains("return arg1 or arg2"));
-  assert!(readable.contains("if arg1() and arg2(not not arg1()) then"));
+  assert!(
+    readable.contains(r#"return arg1() and arg2(not not arg1()) and "match" or "miss""#),
+    "{readable}"
+  );
   check_executable_roundtrip(sample)
 }
 

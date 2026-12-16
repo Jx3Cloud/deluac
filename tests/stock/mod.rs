@@ -1936,10 +1936,13 @@ print(collect({-1,3,1,4}))"#;
     .chain(reuse::WEAK_REFERENCES)
     .map(|&program| (program, true));
   let iteration_captures = iteration_capture_cases();
-  let readable_case = format!("{}\n{}", readable::PROGRAM, readable::EXERCISE);
+  let readable_cases: Vec<_> = readable::CASES
+    .iter()
+    .map(|case| (format!("{}\n{}", case.program, case.exercise), case.inspect))
+    .collect();
   let programs = cases
     .into_iter()
-    .chain([(readable_case.as_str(), true)])
+    .chain(readable_cases.iter().map(|(code, _)| (code.as_str(), true)))
     .chain(iteration_captures.iter().map(|code| (code.as_str(), true)))
     .chain(
       [
@@ -1991,8 +1994,10 @@ print(collect({-1,3,1,4}))"#;
           render.arg("--solve");
         }
         let bytes = checked(render.arg(&input))?;
-        if opt == "-O3" && code == readable_case {
-          readable::inspect(std::str::from_utf8(&bytes)?, stripped);
+        if opt == "-O3" {
+          if let Some((_, inspect)) = readable_cases.iter().find(|(program, _)| code == program) {
+            inspect(std::str::from_utf8(&bytes)?, stripped);
+          }
         }
         if exact && opt == "-O0" && solve == needs_solver {
           let text = String::from_utf8_lossy(&bytes);

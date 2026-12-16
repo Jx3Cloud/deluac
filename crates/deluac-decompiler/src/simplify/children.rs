@@ -21,7 +21,7 @@ pub(super) fn simplify_children(
 ) {
   let Simplification {
     cells,
-    constants,
+    literals,
     parameters,
     loop_outer_slots,
     iterator_values,
@@ -164,7 +164,7 @@ pub(super) fn simplify_children(
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, b) in arms {
-          simplify_expr(&mut test.expr, pins, constants, optimization);
+          simplify_expr(&mut test.expr, pins, literals, optimization);
           simplify_arm(b, Some(test));
         }
         simplify_arm(tail, None);
@@ -344,6 +344,7 @@ pub(super) fn simplify_children(
             if super::allocation::choice_tests_register(test, *dst)));
       if !exits_loop {
         if let Some(mut choice) = (PlanAssignedChoice {
+          literals,
           pins,
           parameters,
           optimization,

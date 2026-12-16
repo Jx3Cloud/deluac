@@ -1,5 +1,23 @@
 //! Source expectations shared by the embedded and stock VM tests.
-pub const PROGRAM: &str = r#"
+#[path = "readable/choices.rs"]
+mod choices;
+
+pub struct Case {
+  pub program: &'static str,
+  pub exercise: &'static str,
+  pub inspect: fn(&str, bool),
+}
+
+pub const CASES: &[Case] = &[
+  Case {
+    program: PROGRAM,
+    exercise: EXERCISE,
+    inspect,
+  },
+  choices::CASE,
+];
+
+const PROGRAM: &str = r#"
   function Active(x)
     if x then return true else return true end
   end
@@ -255,7 +273,7 @@ pub const PROGRAM: &str = r#"
   end
 "#;
 
-pub const EXERCISE: &str = r##"
+const EXERCISE: &str = r##"
   local log = ""
   function probe(x) log = log .. x return x end
   function use(x, y) log = log .. x .. y end
@@ -401,13 +419,15 @@ pub const EXERCISE: &str = r##"
   return log
 "##;
 
-pub fn inspect(source: &str, stripped: bool) {
-  let function = |name: &str| {
-    source
-      .split("function ")
-      .find(|part| part.starts_with(name))
-      .unwrap_or_else(|| panic!("missing function {name}\n{source}"))
-  };
+fn function<'a>(source: &'a str, name: &str) -> &'a str {
+  source
+    .split("function ")
+    .find(|part| part.strip_prefix(name).is_some_and(|s| s.starts_with('(')))
+    .unwrap_or_else(|| panic!("missing function {name}\n{source}"))
+}
+
+fn inspect(source: &str, stripped: bool) {
+  let function = |name: &str| function(source, name);
   for name in ["Active", "Equal", "Checked"] {
     let body = function(name);
     assert!(

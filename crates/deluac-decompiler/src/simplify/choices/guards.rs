@@ -1,5 +1,6 @@
 //! Simplify control flow once all lexical scopes have been recovered.
 use crate::ir::{Condition, Expr, LocalScopeEnd, Stmt};
+use crate::registers::Registers;
 use crate::render::fits_expression;
 
 // The renderer can spell a lone conditional in an else arm as elseif.
@@ -147,7 +148,22 @@ fn can_move(arm: &[Stmt], at_end: bool) -> bool {
   })
 }
 
-fn take_continuation(stmt: &mut Stmt, at_end: bool) -> Option<Vec<Stmt>> {
+// The next statement consumes this slot on either path. A local private
+// to one arm would have to stay inside its original scope.
+fn supplies_next(action: &[Stmt], next: Option<&Stmt>) -> bool {
+  let ([Stmt::Set(to, values)], Some(next)) = (action, next) else {
+    return false;
+  };
+  let ([Expr::Reg(slot)], [value]) = (to.as_slice(), values.as_slice()) else {
+    return false;
+  };
+  to.attributes.is_empty()
+    && !to.declares_globals
+    && value.inert()
+    && super::super::live_in(next, Registers::EMPTY, Registers::EMPTY).contains(*slot)
+}
+
+fn take_continuation(stmt: &mut Stmt, at_end: bool, next: Option<&Stmt>) -> Option<Vec<Stmt>> {
   if let Stmt::ElseIf(arms, tail) = stmt {
     // Falling through even one earlier arm still skips the fallback.
     return (!tail.is_empty()
@@ -163,7 +179,7 @@ fn take_continuation(stmt: &mut Stmt, at_end: bool) -> Option<Vec<Stmt>> {
   // test, including calls and any observable lookup, ahead of it.
   if matches!(yes.as_slice(), [Stmt::Call { .. } | Stmt::Set(..)])
     && yes == no
-    && can_move(yes, false)
+    && (can_move(yes, false) || supplies_next(yes, next))
   {
     let tail = std::mem::take(no);
     *stmt = super::unused::discard(test);
@@ -187,11 +203,13 @@ fn take_continuation(stmt: &mut Stmt, at_end: bool) -> Option<Vec<Stmt>> {
 pub(super) fn lift_exits(body: &mut Vec<Stmt>, following: &mut Option<Stmt>, preserve_last: bool) {
   let mut edits = Vec::new();
   let end = body.len();
-  for (i, stmt) in body.iter_mut().enumerate() {
+  for i in 0..end {
     if preserve_last && i + 1 == end {
       break;
     }
-    if let Some(tail) = take_continuation(stmt, i + 1 == end) {
+    let (stmt, rest) = body[i..].split_first_mut().unwrap();
+    let next = rest.first().or(following.as_ref());
+    if let Some(tail) = take_continuation(stmt, i + 1 == end, next) {
       if exits(&tail) {
         *following = None;
       }

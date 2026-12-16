@@ -11,7 +11,10 @@ mod readable;
 
 #[test]
 fn readable_source_preserves_effects_and_result_counts() -> Result<()> {
-  check_functions(readable::PROGRAM, readable::EXERCISE, readable::inspect)
+  for case in readable::CASES {
+    check_functions(case.program, case.exercise, case.inspect)?;
+  }
+  Ok(())
 }
 
 fn check(

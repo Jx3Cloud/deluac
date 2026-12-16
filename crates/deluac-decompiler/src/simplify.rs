@@ -94,7 +94,10 @@ struct Simplification<'a> {
   // Only a full block has comparisons. Standalone operand and
   // constructor folds do not need the compiler's comparison policy.
   dual_rk: bool,
+  // Pool order and size matter for bytecode layout. A value test also
+  // needs literals normalized from immediate operands, such as LOADI.
   constants: &'a [Constant],
+  literals: &'a [Constant],
   cells: Live,
   parameters: Live,
   loop_outer_slots: Live,
@@ -117,6 +120,7 @@ impl<'a> Simplification<'a> {
     Self {
       dual_rk: false,
       constants,
+      literals: constants,
       cells,
       parameters,
       loop_outer_slots: Live::EMPTY,
@@ -151,6 +155,7 @@ pub(crate) fn block(
   let constants = function.constant_pool();
   let settings = Simplification {
     dual_rk: function.compiler.dual_rk,
+    literals: &function.constants,
     try_terminal_assignments: options.terminal_assignments,
     try_register_lifetimes: options.register_lifetimes,
     readability: options.readability,

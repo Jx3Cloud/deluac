@@ -164,6 +164,44 @@ const examples: Record<string, Example> = {
   "receiver-capture": {
     body: "local t = {n = row.left}\nfunction t:get() return function() return self.n end end\nlocal read = t:get()\nt.n = probe(row)\nreturn read()",
   },
+  "numeric-choice": {
+    body: "local rank\nif active then rank = 0 else rank = 1 end\nemit(rank)\nreturn rank",
+    assignments: 2,
+  },
+  "string-choice": {
+    body: 'if probe(active) then return "" end\nreturn "no"',
+    assignments: 1,
+  },
+  "choice-subtype": {
+    body: "if active then return 1 else return 1.0 end",
+  },
+  "choice-capture": {
+    body: 'local value\nif probe(row) then value = "active" else value = "inactive" end\nreturn function() return value end',
+    assignments: 2,
+  },
+  "nullable-choice": {
+    body: 'local value\nif active then value = row.initial else value = "other" end\nemit(value)\nreturn value',
+    branches: 1,
+  },
+  "strict-choice": {
+    body: "local value\nif active then value = not not probe(row) else value = false end\nemit(value)\nreturn value",
+    assignments: 2,
+  },
+  "assigned-identity": {
+    body: "local x = row.initial\nlocal result\nif x == false then result = false else result = x end\nemit(result)\nreturn result",
+  },
+  "equal-local-stores": {
+    body: "local x\nif probe(row) then x = 7 else x = 7 end\nemit(x)\nreturn x",
+    assignments: 2,
+  },
+  "observed-choice": {
+    body: "local x\nif row.missing then x = 7 else x = 7 end\nemit(x)\nreturn x",
+    assignments: 2, discarded: 1,
+  },
+  "open-fallback": {
+    body: "if active then return 1 end\nreturn emit(row)",
+    branches: 1,
+  },
   "shared-loop-header": {
     body: `local i = 2
 while true do

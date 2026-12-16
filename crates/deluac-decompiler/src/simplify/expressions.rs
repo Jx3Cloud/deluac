@@ -6,6 +6,46 @@ use crate::source::OptimizationLevel;
 use Expr::*;
 
 impl Expr {
+  // Both operands must refer to one binding. If either needs an existing
+  // local, substituting its earlier definition is still unsafe.
+  pub(super) fn common_binding(&self, other: &Expr) -> Option<Expr> {
+    match (self, other) {
+      (Reg(x), Reg(y)) | (Up(x), Up(y)) if x == y => Some(self.clone()),
+      (Reg(x) | RetainedLocal(x), Reg(y) | RetainedLocal(y)) if x == y => Some(RetainedLocal(*x)),
+      _ => None,
+    }
+  }
+
+  // Equality to nil or a boolean identifies one exact value. If the
+  // other path selects the binding, both paths select the binding.
+  // Equal numbers can differ in subtype or sign, and reading a field
+  // twice can invoke a metamethod twice.
+  pub(super) fn selected_binding(
+    &self,
+    yes: &Expr,
+    no: &Expr,
+    constants: &[Constant],
+  ) -> Option<Expr> {
+    let Binary(op @ ("==" | "~="), x, y, _) = self else {
+      return None;
+    };
+    let (literal, value) = if *op == "==" { (yes, no) } else { (no, yes) };
+    let (binding, other) = match x.common_binding(value) {
+      Some(binding) => (binding, &**y),
+      None => (y.common_binding(value)?, &**x),
+    };
+    let singleton = |e: &Expr| match e {
+      Nil | Bool(_) => Some(e.clone()),
+      K(i) => match constants.get(*i)? {
+        Constant::Nil => Some(Nil),
+        Constant::Bool(b) => Some(Bool(*b)),
+        _ => None,
+      },
+      _ => None,
+    };
+    (singleton(other)? == singleton(literal)?).then_some(binding)
+  }
+
   fn negations_needed(&self) -> usize {
     match self {
       Unary(UnaryOp::Not, _) | Binary("==" | "~=", _, _, _) => 0,
@@ -84,6 +124,19 @@ fn simplify_boolean(expr: &mut Expr, constants: &[Constant]) -> bool {
     }
     "and" | "or" => {
       let identity = *op == "and";
+      // For x == true or x (or x ~= false and x), the bypass
+      // returns exactly the binding's value. Nil does not imply false.
+      if matches!(**left, Binary("==" | "~=", ..)) {
+        let binding = if identity {
+          left.selected_binding(right, &Bool(false), constants)
+        } else {
+          left.selected_binding(&Bool(true), right, constants)
+        };
+        if let Some(value) = binding {
+          *expr = value;
+          return true;
+        }
+      }
       if right.boolean_literal(constants) != Some(identity) {
         return false;
       }
@@ -143,11 +196,9 @@ pub(crate) fn simplify_expr(
     if optimization == OptimizationLevel::Readable {
       // The test and the selected value can carry different binding
       // requirements even when both read the same local.
-      if let (Reg(a), RetainedLocal(b)) | (RetainedLocal(a), Reg(b)) = (&**left, &**right) {
-        if a == b {
-          *e = RetainedLocal(*a);
-          return true;
-        }
+      if let Some(binding) = left.common_binding(right) {
+        *e = binding;
+        return true;
       }
       if left.inert() && left == right {
         *e = std::mem::replace(&mut **left, Nil);
@@ -225,13 +276,10 @@ fn method_call<'a>(
     return None;
   };
   let K(i) = **key else { return None };
-  let (slot, receiver) = match (&**base, first?) {
-    (Reg(r), Reg(arg)) if r == arg => (*r, Reg(*r)),
-    (Reg(r) | RetainedLocal(r), Reg(arg) | RetainedLocal(arg))
-      if r == arg && optimization == OptimizationLevel::Readable =>
-    {
-      (*r, RetainedLocal(*r))
-    }
+  let receiver = base.common_binding(first?)?;
+  let slot = match receiver {
+    Reg(r) => r,
+    RetainedLocal(r) if optimization == OptimizationLevel::Readable => r,
     _ => return None,
   };
   if pins.contains(slot) {

@@ -2,9 +2,7 @@
 use super::suffix::SuffixEdit;
 use crate::func::Constant;
 use crate::ir::results::AnalyzeRegisterResult;
-use crate::ir::{
-  binary, boolean, invert_guard, negate, shared_choice, Condition, Expr, Stmt, UnaryOp,
-};
+use crate::ir::{binary, invert_guard, shared_choice, Condition, Expr, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, slot as bit, Registers as Live};
 use crate::source::OptimizationLevel;
@@ -14,6 +12,9 @@ mod guards;
 mod loops;
 mod results;
 mod unused;
+mod values;
+
+use values::{readable_choice, retained_value, ChoiceSite};
 
 // At a join, each path must reduce to one scalar result. Work on
 // copies so a failed fold leaves the original statements available.
@@ -310,19 +311,21 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldNilFallbackGuard {
 }
 
 // Recover lazy value expressions while retaining explicit scalar assignments.
-pub(super) struct PlanAssignedChoice {
+pub(super) struct PlanAssignedChoice<'a> {
+  pub literals: &'a [Constant],
   pub pins: Live,
   pub parameters: Live,
   pub optimization: OptimizationLevel,
 }
 
-impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice {
+impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice<'_> {
   type Output = Option<Stmt>;
 
   fn plan(&self, (condition, yes, no): (&Condition, &[Stmt], &[Stmt])) -> Self::Output {
     let arms = [yes, no];
     let test = &condition.expr;
     let Self {
+      literals,
       pins,
       parameters,
       optimization,
@@ -383,7 +386,14 @@ impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice {
       || optimization == OptimizationLevel::Roundtrip && matches!((yes, no), (Bool(_), Bool(_)))
     {
       return None;
-    } else if let Some(value) = boolean_choice(test, yes, no) {
+    } else if let Some(value) = match optimization {
+      OptimizationLevel::Roundtrip => {
+        values::boolean_choice(test, yes, no, ChoiceSite::RoundtripAssignment)
+      }
+      OptimizationLevel::Readable => {
+        readable_choice(test, yes, no, literals, ChoiceSite::Assignment)
+      }
+    } {
       value
     } else if matches!(yes, Table { .. } | Closure { .. }) {
       // In "condition and function() ... end or fallback", Lua tests
@@ -408,77 +418,6 @@ impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice {
     };
     Some(Stmt::assigned_choice(dst, value, condition, arms))
   }
-}
-
-// After scope recovery, Reg and RetainedLocal can name the same
-// binding even when one edge needed a separate MOVE in the bytecode.
-fn same_binding(a: &Expr, b: &Expr) -> bool {
-  match (a, b) {
-    (Reg(x) | RetainedLocal(x), Reg(y) | RetainedLocal(y)) | (Up(x), Up(y)) => x == y,
-    _ => false,
-  }
-}
-
-fn retained_value(test: &Expr, yes: &Expr, no: &Expr, level: OptimizationLevel) -> Option<Expr> {
-  // TESTSET can copy the tested register into the result on one edge.
-  // A Lua short-circuit expression returns that exact value on the same edge.
-  let (tested, truthy, falsy) = match test {
-    Unary(UnaryOp::Not, e) => (&**e, no, yes),
-    _ => (test, yes, no),
-  };
-  let is_tested = |value: &Expr| {
-    if level == OptimizationLevel::Readable {
-      same_binding(value, tested)
-    } else {
-      matches!(tested, Reg(_) | RetainedLocal(_)) && value == tested
-    }
-  };
-  if is_tested(truthy) {
-    Some(binary("or", tested.clone(), falsy.clone()))
-  } else if is_tested(falsy) {
-    Some(binary("and", tested.clone(), truthy.clone()))
-  } else {
-    None
-  }
-}
-
-fn boolean_choice(test: &Expr, yes: &Expr, no: &Expr) -> Option<Expr> {
-  let condition = |positive| {
-    boolean(if positive {
-      test.clone()
-    } else {
-      negate(test.clone())
-    })
-  };
-  let choose = |op, positive, value: &Expr| {
-    // Two NOTs on the final value and a boolean on the bypass edge
-    // can express one conversion around the entire logical expression.
-    // Preserve any earlier NOT that the VM executed before its test.
-    if let Unary(UnaryOp::MaterializedNot, inner) = value {
-      if let Unary(UnaryOp::MaterializedNot, operand) = inner.as_ref() {
-        let guard = if positive {
-          test.clone()
-        } else {
-          invert_guard(test.clone())
-        };
-        let expression = binary(op, guard, operand.as_ref().clone());
-        return Unary(
-          UnaryOp::MaterializedNot,
-          Box::new(Unary(UnaryOp::MaterializedNot, Box::new(expression))),
-        );
-      }
-    }
-    binary(op, condition(positive), value.clone())
-  };
-  Some(match (yes, no) {
-    (Bool(a), Bool(b)) if a != b => condition(*a),
-    (Bool(_), Bool(_)) => return None,
-    (Bool(true), rhs) => choose("or", true, rhs),
-    (Bool(false), rhs) => choose("and", false, rhs),
-    (rhs, Bool(true)) => choose("or", false, rhs),
-    (rhs, Bool(false)) => choose("and", true, rhs),
-    _ => return None,
-  })
 }
 
 // Returning a call or varargs can expose zero, one, or many values. A Lua
@@ -692,34 +631,6 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns<'_> {
 
 struct PlanTerminalReturn<'a>(&'a [Constant]);
 
-// Equality to nil or a boolean identifies one exact value. If the
-// other path returns the binding, both paths return the binding.
-// Equal numbers can differ in subtype or sign, and reading a field
-// twice can invoke a metamethod twice.
-fn returned_binding(test: &Expr, yes: &Expr, no: &Expr, constants: &[Constant]) -> Option<Expr> {
-  let Binary(op @ ("==" | "~="), x, y, _) = test else {
-    return None;
-  };
-  let (literal, value) = if *op == "==" { (yes, no) } else { (no, yes) };
-  let other = if same_binding(x, value) {
-    &**y
-  } else if same_binding(y, value) {
-    &**x
-  } else {
-    return None;
-  };
-  let singleton = |e: &Expr| match e {
-    Nil | Bool(_) => Some(e.clone()),
-    K(i) => match constants.get(*i)? {
-      Constant::Nil => Some(Nil),
-      Constant::Bool(b) => Some(Bool(*b)),
-      _ => None,
-    },
-    _ => None,
-  };
-  (singleton(other)? == singleton(literal)?).then(|| value.clone())
-}
-
 impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn<'_> {
   type Output = Option<Expr>;
 
@@ -738,28 +649,12 @@ impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn<'_> {
     }
     let yes = returned_value(yes)?;
     let no = returned_value(no)?;
-    if let Some(value) = retained_value(test, yes, no, OptimizationLevel::Readable)
-      .or_else(|| returned_binding(test, yes, no, self.0))
-    {
-      return Some(value);
-    }
-    // A single boolean arm can use the short-circuit result only when
-    // it is the literal promised by that arm. A bare local can be nil
-    // or any truthy value. Prefer a guard to adding a double negation.
-    let strict = match (yes, no) {
-      (Bool(_), Bool(_)) => true,
-      // Keep false versus nil explicit. "not x and nil" hides the
-      // distinction and a reader can easily miss which path returns nil.
-      (Bool(_), Nil) | (Nil, Bool(_)) => false,
-      (Bool(true), _) | (_, Bool(false)) => test.is_boolean(),
-      (Bool(false), _) | (_, Bool(true)) => {
-        !matches!(&test.expr, Unary(UnaryOp::Not, inner) if !inner.is_boolean())
-      }
-      _ => false,
+    let site = if matches!(statement, Stmt::If(..)) {
+      ChoiceSite::Return
+    } else {
+      ChoiceSite::ElseIf
     };
-    if !strict {
-      return None;
-    }
-    boolean_choice(test, yes, no)
+    retained_value(test, yes, no, OptimizationLevel::Readable)
+      .or_else(|| readable_choice(test, yes, no, self.0, site))
   }
 }
