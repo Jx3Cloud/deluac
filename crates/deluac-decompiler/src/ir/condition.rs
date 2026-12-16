@@ -174,6 +174,15 @@ impl Condition {
     self.origin.as_ref()?.explicit_skip
   }
 
+  // The reserved jump skips precisely the lexical else. After scope
+  // recovery the two arms already encode that edge. The renderer's
+  // private resume label has no other predecessors.
+  pub(crate) fn use_lexical_else(&mut self) {
+    if let Some(site) = self.origin.as_mut() {
+      site.explicit_skip = None;
+    }
+  }
+
   pub fn has_terminal_break(&self) -> bool {
     self
       .origin
@@ -221,7 +230,7 @@ impl Condition {
     self.join("and", right)
   }
 
-  pub(super) fn or(self, right: Self) -> Self {
+  pub fn or(self, right: Self) -> Self {
     self.join("or", right)
   }
 

@@ -278,7 +278,7 @@ impl<'a> Node<'a> {
       // The implicit return still identifies equal exits at function end.
       if target == OptimizationLevel::Readable {
         snapshot("readable", true, body);
-        crate::simplify::simplify_choices(body, Some(readability));
+        crate::simplify::simplify_choices(body, Some((readability, &f.constants)));
         snapshot("readable", false, body);
       }
     }

@@ -378,8 +378,11 @@ impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
           // from a clear that releases an existing reference.
           if lift.optimization == OptimizationLevel::Readable {
             // A single LOADNIL can initialize both live and dead locals.
+            // A closure that is created after a replacement write
+            // cannot read the initial nil. Keep captures already open
+            // on any incoming edge, including earlier iterations.
             let dead =
-              range(first, last + 1) & !(lift.all_captures | lift.live_at(instruction.end));
+              range(first, last + 1) & !(lift.captured_at(pc) | lift.live_at(instruction.end));
             if dead != Registers::EMPTY {
               result.unread.push((pc, dead));
             }
@@ -494,7 +497,7 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
         );
       }
     }
-    scope_initializers(body, outer, reservations);
+    scope_initializers(body, outer, Some(incoming), reservations);
     // The first pass can wrap an initializer in a new block. Revisit its
     // nested statements with the enclosing declarations now known.
     let revisit = roundtrip
@@ -521,6 +524,7 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       scope_initializers(
         body,
         outer & !released_captures,
+        Some(incoming),
         ScopeReservations {
           nil: reservations.nil & !reusable,
           ..reservations

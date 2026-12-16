@@ -37,6 +37,7 @@ struct Render<'a> {
   layout: Layout,
   options: RenderOptions,
   out: String,
+  last_indent: Option<usize>,
   helpers: bool,
   env: bool,
   setlist: bool,
@@ -485,6 +486,7 @@ impl<'selection> Render<'selection> {
     " ".repeat(self.options.generate.indent_width * level)
   }
   fn line(&mut self, indent: usize, s: &str) {
+    self.last_indent = Some(indent);
     self.out.push_str(&self.indent(indent));
     self.out.push_str(s);
     self.out.push('\n')
@@ -600,6 +602,7 @@ impl<'selection> Render<'selection> {
     }
     let scope = self.scope(child, up, s.implicit_arg || compatibility_arg(child));
     let buffer = std::mem::take(&mut self.out);
+    let outer_indent = self.last_indent.take();
     if !frozen.is_empty() {
       writeln!(self.out, "(function({})", frozen.join(", "))?;
       write!(self.out, "{}return ", self.indent(indent + 1))?;
@@ -640,6 +643,7 @@ impl<'selection> Render<'selection> {
         frozen.join(", ")
       )?;
     }
+    self.last_indent = outer_indent;
     Ok(std::mem::replace(&mut self.out, buffer))
   }
   fn expr(&mut self, e: &Expr, n: &Node, s: &Scope, id: &str, level: usize) -> Result<String> {
@@ -1561,14 +1565,25 @@ impl<'selection> Render<'selection> {
     // This test can still call a metamethod or raise. A scoped discard
     // makes that evaluation explicit without shadowing a user's _ or
     // keeping its result alive. Leave room for Lua's 200-local limit.
-    if let [(test, [])] = arms.as_slice() {
+    if let [prefix @ .., (test, [])] = arms.as_slice() {
       if n.readable_syntax()
         && tail.is_empty()
         && test.explicit_skip().is_none()
         && n.f.signature.stack < 200
       {
-        let value = self.expr(test, n, s, id, level)?;
-        self.line(level, &format!("do local _ = {value} end"));
+        if prefix.is_empty() {
+          let value = self.expr(test, n, s, id, level)?;
+          self.line(level, &format!("do local _ = {value} end"));
+        } else {
+          // A trailing unused test is evaluated only after every
+          // preceding guard failed. The else supplies its own scope.
+          let earlier = prefix.iter().map(|(guard, arm)| (&guard.expr, *arm));
+          self.write_if_arms(earlier, true, n, s, id, level)?;
+          self.line(level, "else");
+          let value = self.expr(test, n, s, id, level + 1)?;
+          self.line(level + 1, &format!("local _ = {value}"));
+          self.line(level, "end");
+        }
         return Ok(());
       }
     }
@@ -2204,7 +2219,10 @@ impl<'selection> Render<'selection> {
           {
             let function =
               self.closure(&n.children[*i], s, &id_for(id, *i), up, d, Some(&lhs_text))?;
-            if !self.out.is_empty() && !self.out.ends_with("\n\n") {
+            // Separate sibling definitions, but keep the first one
+            // next to its block header even when indentation is off.
+            let first = n.readable_syntax() && self.last_indent.is_none_or(|level| level < d);
+            if !first && !self.out.is_empty() && !self.out.ends_with("\n\n") {
               self.out.push('\n')
             }
             if local {
@@ -2743,6 +2761,7 @@ impl<'a> Render<'a> {
       layout,
       options,
       out: String::new(),
+      last_indent: None,
       helpers: false,
       env: false,
       setlist: false,

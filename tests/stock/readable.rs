@@ -54,6 +54,107 @@ pub const PROGRAM: &str = r#"
     t.second = b
     return t
   end
+  function Alternatives(a, b, c)
+    if check(1, a) then
+    elseif check(2, b) then
+    elseif check(3, c) then
+      probe(4)
+    end
+  end
+  function Accept(a, b, ...)
+    if not check(1, a) then return nil, ... end
+    if not check(2, b) then return nil, ... end
+    return ...
+  end
+  function Fallback(a, b)
+    if check(1, a) then
+      return 7, a
+    else
+      probe(2)
+      if check(3, b) then probe(4) end
+    end
+  end
+  function Scope(x)
+    if x then return false else
+      local v = probe(4)
+      keep(function() return v end)
+    end
+    local v = 9
+    return v, get()
+  end
+  function Truth(x, y, t)
+    return (x < y) == true, (x == y) == false, t == true, t or false, t and true, t and x and true or false
+  end
+  function Ignore(t, x)
+    if false then error("unreachable") end
+    if probe(6) and false then error("unreachable") end
+    if t then probe(7) elseif x.missing then end
+    if x.flag or false then probe(8) end
+  end
+  function Order(a, b)
+    if a < b then else probe(9) end
+  end
+  function Dispatch(a, b, ...)
+    if check(1, a) then return nil, ...
+    elseif check(2, b) then return nil, ...
+    else probe(3) return ... end
+  end
+  function Late(x)
+    probe(1)
+    local value = nil
+    value = probe(x)
+    return function() return value end
+  end
+  function Early(x)
+    probe(2)
+    local value = nil
+    value = observe(function() return value end, x)
+    return value
+  end
+  function Both(a, b)
+    probe(3)
+    local first, second
+    first, second = a, b
+    return function() return first, second end
+  end
+  function Mutual(a, b)
+    if check(1, a) then probe(3) elseif check(2, b) then probe(3) end
+  end
+  function Separate(a, b)
+    if check(1, a) then probe(3) end
+    if check(2, b) then probe(3) end
+  end
+  function Present(x, y)
+    if x == nil then return false else return y end
+  end
+  function Strict(x, y)
+    if x then return true end
+    return y
+  end
+  function Scalar(x, ...)
+    if x then return false end
+    return (...)
+  end
+  function Passthrough(x)
+    if x ~= nil then return x else return nil end
+  end
+  function NumberKind(x)
+    if x == 0 then return 0 end
+    return x
+  end
+  function Reread(t)
+    if t.x ~= nil then return t.x else return nil end
+  end
+  function Either(x)
+    if check(4, x) then probe(5) else probe(5) end
+  end
+  function Nested(x)
+    local function first() return x end
+    local function second() return first() end
+    if x then
+      function Read() return second() end
+    end
+  end
 "#;
 
 pub const EXERCISE: &str = r##"
@@ -84,6 +185,79 @@ pub const EXERCISE: &str = r##"
   assert(Identity(0) == 0 and Identity(nil) == nil)
   local t = Record(a, false)
   assert(t.first == a and t.second == false and Record(nil, b).second == b)
+  function check(i, value) probe(i) return value end
+  log = ""
+  Alternatives(0, nil, false)
+  Alternatives(false, 0, false)
+  Alternatives(false, nil, 0)
+  assert(log == "1121234", log)
+  log = ""
+  assert(select("#", Accept(false, 1, nil, 2)) == 3)
+  assert(select("#", Accept(1, false)) == 1)
+  assert(select("#", Accept(1, 0, nil, 2)) == 2)
+  assert(log == "11212", log)
+  log = ""
+  assert(select("#", Fallback(0, false)) == 2)
+  assert(select("#", Fallback(false, 1)) == 0)
+  assert(log == "11234", log)
+  function keep(f) get = f end
+  local outer, saved = Scope(false)
+  assert(outer == 9 and saved == 4 and Scope(true) == false)
+  local function truth(t)
+    local less, different, strict, fallback, selected, present = Truth(0, 1, t)
+    assert(less and different and strict == (t == true))
+    assert(fallback == (t or false) and selected == (t and true) and present == not not t)
+  end
+  truth(nil)
+  truth(false)
+  truth(0)
+  truth("")
+  truth(true)
+  log = ""
+  Ignore(false, a)
+  Ignore(true, a)
+  assert(not pcall(Ignore, false, nil))
+  mt.__lt = function() probe(1) return false end
+  mt.__le = function() error("wrong comparison") end
+  Order(a, b)
+  Order(0/0, 1)
+  assert(log == "655867586199", log)
+  log = ""
+  assert(select("#", Dispatch(0, false)) == 1)
+  assert(select("#", Dispatch(false, 0, nil)) == 2)
+  assert(select("#", Dispatch(false, nil, 1, nil)) == 2)
+  assert(log == "112123", log)
+  log = ""
+  function observe(f, value)
+    assert(f() == nil)
+    keep(f)
+    return value
+  end
+  assert(Late(4)() == 4)
+  assert(Early(5) == 5 and get() == 5)
+  local first, second = Both(false, 0)()
+  assert(first == false and second == 0 and log == "1423", log)
+  log = ""
+  Mutual(0, 1)
+  Mutual(false, 0)
+  Separate(0, 1)
+  assert(log == "131231323", log)
+  assert(Present(nil, 3) == false and Present(false, nil) == nil)
+  assert(Present(0, 4) == 4 and Strict(0, false) == true and Strict(nil, 0) == 0)
+  assert(Scalar(0, 2) == false and Scalar(false, 3, 4) == 3)
+  assert(select("#", Scalar(false)) == 1 and select("#", Scalar(false, nil, 2)) == 1)
+  assert(Passthrough(nil) == nil and Passthrough(false) == false and Passthrough(0) == 0)
+  assert(1 / NumberKind(-1 / math.huge) == math.huge)
+  if math.type then assert(math.type(NumberKind(0.0)) == "integer") end
+  local reads = 0
+  local t = setmetatable({}, {__index = function() reads = reads + 1 return reads end})
+  assert(Reread(t) == 2)
+  log = ""
+  Either(false)
+  Either(0)
+  assert(log == "4545", log)
+  Nested(4)
+  assert(Read() == 4)
   return log
 "##;
 
@@ -129,4 +303,69 @@ pub fn inspect(source: &str) {
     "{source}"
   );
   assert!(function("Record").contains("{ first = "), "{source}");
+  for (name, operator) in [
+    ("Alternatives", " and "),
+    ("Accept", " or "),
+    ("Dispatch", " or "),
+  ] {
+    let body = function(name);
+    assert_eq!(body.matches("if ").count(), 1, "{body}");
+    assert!(body.contains(operator) && !body.contains("else"), "{body}");
+  }
+  assert!(!function("Fallback").contains("else"), "{source}");
+  let mutual = function("Mutual");
+  assert!(
+    mutual.contains(" or ") && mutual.matches("probe(3)").count() == 1,
+    "{mutual}"
+  );
+  assert_eq!(
+    function("Separate").matches("probe(3)").count(),
+    2,
+    "{source}"
+  );
+  for name in ["Present", "Scalar"] {
+    let body = function(name);
+    assert!(body.contains(" and ") && !body.contains("if "), "{body}");
+  }
+  assert!(function("Strict").contains("return true"), "{source}");
+  assert!(!function("Passthrough").contains("if "), "{source}");
+  let either = function("Either");
+  assert!(
+    !either.contains("if ") && either.matches("probe(5)").count() == 1,
+    "{either}"
+  );
+  assert!(
+    !source.contains("then\n\n") && !source.contains(")\n\n  local function"),
+    "{source}"
+  );
+  assert!(function("Scope").contains("else"), "{source}");
+  let truth = function("Truth");
+  assert_eq!(truth.matches("== true").count(), 1, "{truth}");
+  assert!(
+    !truth.contains("== false") && !truth.contains("and true or false"),
+    "{truth}"
+  );
+  let ignore = function("Ignore");
+  assert!(
+    !ignore.contains("unreachable") && !ignore.contains("or false"),
+    "{ignore}"
+  );
+  assert_eq!(ignore.matches("probe(6)").count(), 1, "{ignore}");
+  assert!(function("Order").contains("not ("), "{source}");
+  for name in ["Late", "Both"] {
+    let body = function(name);
+    assert!(
+      body
+        .lines()
+        .any(|line| line.trim_start().starts_with("local ") && line.contains(" = ")),
+      "{body}"
+    );
+  }
+  let early = function("Early");
+  assert!(
+    early
+      .lines()
+      .any(|line| line.trim_start().starts_with("local ") && !line.contains('=')),
+    "{early}"
+  );
 }

@@ -32,6 +32,57 @@ const examples: Record<string, Example> = {
   "boolean-result": {
     body: "if probe(row) then return false else return true end",
   },
+  "blank-alternatives": {
+    body: "if active then elseif probe(row) == nil then elseif row.ready then emit(row) end",
+    branches: 1,
+  },
+  "shared-open-exit": {
+    body: "if active then return nil, emit(row) end\nif probe(row) then return nil, emit(row) end\nreturn true",
+    branches: 1,
+  },
+  "unreachable-call": {
+    body: "if probe(row) and false then emit(9) end\nif false then return 1 end\nreturn row.initial",
+  },
+  "exclusive-calls": {
+    body: "if active then emit(row) elseif probe(row) then emit(row) end",
+    branches: 1,
+  },
+  "separate-calls": {
+    body: "if active then emit(row) end\nif probe(row) then emit(row) end",
+    branches: 2,
+  },
+  "exclusive-stores": {
+    body: "if active then row.left = 2 elseif probe(row) then row.left = 2 end",
+    branches: 1, assignments: 2,
+  },
+  "fallthrough": {
+    body: "if active then emit(1) elseif probe(row) then return 3 else emit(2) end\nemit(3)",
+    branches: 2,
+  },
+  "boolean-bypass": {
+    body: "if row.initial == nil then return false else return row.ready end",
+  },
+  "strict-true": {
+    body: "if row.initial then return true end\nreturn emit(row)",
+    branches: 1,
+  },
+  "single-result": {
+    body: "if active then return false end\nreturn (probe(row))",
+  },
+  "open-result": {
+    body: "if active then return false end\nreturn probe(row)",
+    branches: 1,
+  },
+  "late-capture": {
+    body: "probe(row)\nlocal value\nvalue = row.initial\nlocal function read() return value end\nemit(read())\nreturn read()",
+    assignments: 3,
+  },
+  "return-binding": {
+    body: "local value = row.initial\nif value ~= nil then return value end\nreturn nil",
+  },
+  "identical-actions": {
+    body: "if probe(row) then emit(7) else emit(7) end",
+  },
   "merged-clears": {
     body: "probe(row)\nlocal a, b\na = 1\nb = 2\nemit(a, b)\nreturn a, b",
     assignments: 3,

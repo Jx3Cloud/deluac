@@ -1,5 +1,6 @@
 //! Fold branches into value expressions when the selected value and return arity are preserved.
 use super::suffix::SuffixEdit;
+use crate::func::Constant;
 use crate::ir::results::AnalyzeRegisterResult;
 use crate::ir::{
   binary, boolean, invert_guard, negate, shared_choice, Condition, Expr, Stmt, UnaryOp,
@@ -9,12 +10,13 @@ use crate::registers::{slot as bit, Registers as Live};
 use crate::source::{OptimizationLevel, ReadabilityOptions};
 use Expr::*;
 
+mod guards;
 mod unused;
 
 // At a join, each path must reduce to one scalar result. Work on
 // copies so a failed fold leaves the original statements available.
 pub(crate) struct PlanChoiceArm<'a> {
-  pub constants: &'a [crate::func::Constant],
+  pub constants: &'a [Constant],
   pub captured: Live,
   pub parameters: Live,
   pub live: Live,
@@ -478,55 +480,93 @@ fn returned_value(arm: &[Stmt]) -> Option<&Expr> {
 // In a branch only truthiness is observed. This also holds for both sides
 // of a logical operator in that branch, but a comparison or call can observe
 // the operand's actual type, so stop there.
-struct NormalizeTest;
+struct NormalizeTest {
+  readable: bool,
+}
 
 impl Transform<&mut Expr> for NormalizeTest {
   type Output = ();
 
   fn apply(&self, test: &mut Expr) {
+    if self.readable {
+      if let Unary(op @ UnaryOp::MaterializedNot, _) = test {
+        *op = UnaryOp::Not;
+      }
+    }
     match test {
       Unary(UnaryOp::Not, inner) => {
+        self.apply(inner);
         if let Unary(UnaryOp::Not, value) = &mut **inner {
           *test = std::mem::replace(&mut **value, Nil);
-          self.apply(test);
-        } else {
-          self.apply(inner);
+        } else if self.readable && matches!(**inner, Bool(_) | Nil) {
+          *test = Bool(!matches!(**inner, Bool(true)));
         }
       }
-      Binary("and" | "or", left, right, _) => {
+      Binary(op @ ("and" | "or"), left, right, _) => {
         self.apply(left);
         self.apply(right);
+        if self.readable && matches!(**right, Bool(_) | Nil) {
+          let truth = matches!(**right, Bool(true));
+          if truth == (*op == "and") {
+            *test = std::mem::replace(&mut **left, Nil);
+          } else if left.inert() {
+            *test = Bool(truth);
+          }
+        }
       }
       _ => {}
     }
   }
 }
 
-pub(crate) fn simplify_choices(body: &mut Vec<Stmt>, settings: Option<&ReadabilityOptions>) {
-  simplify_choice_block(body, settings, false);
+pub(crate) fn simplify_choices(
+  body: &mut Vec<Stmt>,
+  settings: Option<(&ReadabilityOptions, &[Constant])>,
+) {
+  simplify_choice_block(body, settings, BlockEnd::Ordinary);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockEnd {
+  Ordinary,
+  Alternative,
+  BeforeLoopTest,
 }
 
 fn simplify_choice_block(
   body: &mut Vec<Stmt>,
-  settings: Option<&ReadabilityOptions>,
-  in_chain: bool,
+  settings: Option<(&ReadabilityOptions, &[Constant])>,
+  end: BlockEnd,
 ) {
+  let normalize = NormalizeTest {
+    readable: settings.is_some(),
+  };
   for stmt in body.iter_mut() {
+    if settings.is_some() {
+      guards::collect_alternatives(stmt);
+    }
     match stmt {
       Stmt::If(test, yes, no) => {
-        NormalizeTest.apply(&mut test.expr);
+        normalize.apply(&mut test.expr);
         simplify_choices(yes, settings);
-        simplify_choice_block(no, settings, true);
+        simplify_choice_block(no, settings, BlockEnd::Alternative);
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, arm) in arms {
-          NormalizeTest.apply(&mut test.expr);
+          normalize.apply(&mut test.expr);
           simplify_choices(arm, settings);
         }
-        simplify_choice_block(tail, settings, true);
+        simplify_choice_block(tail, settings, BlockEnd::Alternative);
       }
-      Stmt::While(_, test, b, ..) | Stmt::Repeat(b, test, ..) => {
-        NormalizeTest.apply(&mut test.expr);
+      Stmt::While(setup, test, b, ..) => {
+        if settings.is_some() && !setup.is_empty() {
+          simplify_choice_block(setup, settings, BlockEnd::BeforeLoopTest);
+        }
+        normalize.apply(&mut test.expr);
+        simplify_choices(b, settings);
+      }
+      Stmt::Repeat(b, test, ..) => {
+        normalize.apply(&mut test.expr);
         simplify_choices(b, settings);
       }
       Stmt::For(_, _, b, _) | Stmt::Each(_, _, _, b, _) | Stmt::Locals(_, b, ..) => {
@@ -536,22 +576,30 @@ fn simplify_choice_block(
     }
   }
   // Folding these returns can replace a TEST and branch with TESTSET.
-  if let Some(options) = settings {
-    unused::remove_empty_branches(body);
+  if let Some((options, constants)) = settings {
+    unused::remove_empty_branches(body, end);
+    guards::combine_tests(body);
+    // Loop setup falls through to a test in the same Lua block. A
+    // top-level return or break here would make that test illegal.
+    if end == BlockEnd::BeforeLoopTest {
+      return;
+    }
     FoldTerminalReturns {
+      constants,
       limit: options.return_inline_max_complexity,
-      keep_chain: in_chain && body.len() == 1,
+      keep_chain: end == BlockEnd::Alternative && body.len() == 1,
     }
     .apply(body);
   }
 }
 
-struct FoldTerminalReturns {
+struct FoldTerminalReturns<'a> {
+  constants: &'a [Constant],
   limit: Option<usize>,
   keep_chain: bool,
 }
 
-impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns {
+impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns<'_> {
   type Output = ();
 
   fn apply(&self, body: &mut Vec<Stmt>) {
@@ -559,18 +607,20 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns {
     // Keep a long dispatcher as separate arms so the expression stays readable.
     let mut following = body.pop_if(|s| matches!(s, Stmt::Return { .. }));
     unused::merge_equal_returns(body, &mut following);
+    let mut preserve_last = self.keep_chain;
     for _ in 0..2 {
       let Some(stmt) = body.last_mut() else { break };
-      let Some(value) = PlanTerminalReturn.plan((&*stmt, following.as_slice())) else {
-        if !self.keep_chain {
-          extract_guard(body, &mut following);
-        }
+      let Some(value) = PlanTerminalReturn(self.constants).plan((&*stmt, following.as_slice()))
+      else {
         break;
       };
-      if self
-        .limit
-        .is_some_and(|max| super::readability::complexity(&value) > max)
+      if !crate::render::fits_expression(&value)
+        || self
+          .limit
+          .is_some_and(|max| super::readability::complexity(&value) > max)
       {
+        // Preserve the split returns selected by the caller's budget.
+        preserve_last = true;
         break;
       }
       let result = Stmt::synthetic_return(vec![value]);
@@ -585,48 +635,45 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns {
       body.pop();
       following = Some(result);
     }
+    guards::lift_exits(body, &mut following, preserve_last);
     body.extend(following);
   }
 }
 
-// A short failure exit can guard the remaining straight-line success path.
-// Declarations must end at the same return, never extend into a continuation
-// or across a label. A tail of calls introduces no new bindings.
-fn extract_guard(body: &mut Vec<Stmt>, following: &mut Option<Stmt>) {
-  let Some(Stmt::If(test, yes, no)) = body.last_mut() else {
-    return;
+struct PlanTerminalReturn<'a>(&'a [Constant]);
+
+// Equality to nil or a boolean identifies one exact value. If the
+// other path returns the binding, both paths return the binding.
+// Equal numbers can differ in subtype or sign, and reading a field
+// twice can invoke a metamethod twice.
+fn returned_binding(test: &Expr, yes: &Expr, no: &Expr, constants: &[Constant]) -> Option<Expr> {
+  let Binary(op @ ("==" | "~="), x, y, _) = test else {
+    return None;
   };
-  if test.explicit_skip().is_some() {
-    return;
+  let (literal, value) = if *op == "==" { (yes, no) } else { (no, yes) };
+  if !matches!(value, Reg(_) | RetainedLocal(_) | Up(_)) {
+    return None;
   }
-  let failure = |arm: &[Stmt]| {
-    matches!(arm, [Stmt::Return { values, .. }]
-    if matches!(values.first(), None | Some(Nil | Bool(false))))
+  let other = if **x == *value {
+    &**y
+  } else if **y == *value {
+    &**x
+  } else {
+    return None;
   };
-  let calls = |stmt: &Stmt| matches!(stmt, Stmt::Call { .. });
-  let straight = |arm: &[Stmt]| match arm.split_last() {
-    Some((Stmt::Return { .. }, prefix)) => prefix.iter().all(|s| {
-      calls(s) || matches!(s, Stmt::Set(t, _) if t.attributes.is_empty() && !t.declares_globals)
-    }),
-    Some(_) => arm.iter().all(calls),
-    None => false,
+  let singleton = |e: &Expr| match e {
+    Nil | Bool(_) => Some(e.clone()),
+    K(i) => match constants.get(*i)? {
+      Constant::Nil => Some(Nil),
+      Constant::Bool(b) => Some(Bool(*b)),
+      _ => None,
+    },
+    _ => None,
   };
-  if failure(no) && yes.len() > 1 && straight(yes) {
-    test.expr = negate(std::mem::replace(&mut test.expr, Nil));
-    std::mem::swap(yes, no);
-  } else if !failure(yes) || !straight(no) {
-    return;
-  }
-  if matches!(no.last(), Some(Stmt::Return { .. })) {
-    *following = no.pop();
-  }
-  let mut success = std::mem::take(no);
-  body.append(&mut success);
+  (singleton(other)? == singleton(literal)?).then(|| value.clone())
 }
 
-struct PlanTerminalReturn;
-
-impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn {
+impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn<'_> {
   type Output = Option<Expr>;
 
   fn plan(&self, (statement, following): (&Stmt, &[Stmt])) -> Self::Output {
@@ -644,13 +691,25 @@ impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn {
     }
     let yes = returned_value(yes)?;
     let no = returned_value(no)?;
-    // Opposite boolean arms need a strict boolean even when the test
-    // can produce nil or a truthy non-boolean. Other arms must preserve
-    // the selected value itself.
-    if matches!((yes, no), (Bool(_), Bool(_))) {
-      boolean_choice(test, yes, no)
-    } else {
-      retained_value(test, yes, no)
+    if let Some(value) =
+      retained_value(test, yes, no).or_else(|| returned_binding(test, yes, no, self.0))
+    {
+      return Some(value);
     }
+    // A single boolean arm can use the short-circuit result only when
+    // it is the literal promised by that arm. A bare local can be nil
+    // or any truthy value. Prefer a guard to adding a double negation.
+    let strict = match (yes, no) {
+      (Bool(_), Bool(_)) => true,
+      (Bool(true), _) | (_, Bool(false)) => test.is_boolean(),
+      (Bool(false), _) | (_, Bool(true)) => {
+        !matches!(&test.expr, Unary(UnaryOp::Not, inner) if !inner.is_boolean())
+      }
+      _ => false,
+    };
+    if !strict {
+      return None;
+    }
+    boolean_choice(test, yes, no)
   }
 }

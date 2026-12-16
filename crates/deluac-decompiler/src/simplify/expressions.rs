@@ -1,16 +1,37 @@
 //! Normalize expressions while preserving side effects and Lua value semantics.
 use crate::func::Constant;
-use crate::ir::{boolean, invert_guard, Expr, UnaryOp};
+use crate::ir::{boolean, invert_guard, negate, Expr, UnaryOp};
 use crate::registers::{slot as bit, Registers as Live};
 use crate::source::OptimizationLevel;
 use Expr::*;
 
 impl Expr {
-  fn can_invert_without_not(&self) -> bool {
+  fn negations_needed(&self) -> usize {
     match self {
-      Unary(UnaryOp::Not, _) | Binary("==" | "~=", _, _, _) => true,
-      Binary("and" | "or", a, b, _) => a.can_invert_without_not() && b.can_invert_without_not(),
-      _ => false,
+      Unary(UnaryOp::Not, _) | Binary("==" | "~=", _, _, _) => 0,
+      Binary("and" | "or", a, b, _) => a.negations_needed() + b.negations_needed(),
+      _ => 1,
+    }
+  }
+  // In a truth context De Morgan's laws can cancel existing negations
+  // and invert equalities. Keep a single NOT around other predicates.
+  // Flipping an ordering comparison would change NaN and metamethod cases.
+  pub(super) fn inverted_test(self) -> Self {
+    if self.negations_needed() <= 1 {
+      invert_guard(self)
+    } else {
+      negate(self)
+    }
+  }
+
+  fn boolean_literal(&self, constants: &[Constant]) -> Option<bool> {
+    match self {
+      Bool(value) => Some(*value),
+      K(index) => match constants.get(*index)? {
+        Constant::Bool(value) => Some(*value),
+        _ => None,
+      },
+      _ => None,
     }
   }
   pub(super) fn inert(&self) -> bool {
@@ -31,6 +52,55 @@ impl Expr {
       _ => None,
     }
   }
+}
+
+// A logical operand may be any Lua value. Removing a comparison or a
+// trailing literal must preserve false versus nil and the exact value
+// returned on the other edge. A pair of complementary literals converts
+// either edge to a strict boolean.
+fn simplify_boolean(expr: &mut Expr, constants: &[Constant]) -> bool {
+  let Binary(op, left, right, _) = expr else {
+    return false;
+  };
+  let take = |value: &mut Expr| std::mem::replace(value, Nil);
+  match *op {
+    "==" | "~=" => {
+      let (value, expected) = if let Some(expected) = right.boolean_literal(constants) {
+        (left, expected)
+      } else if let Some(expected) = left.boolean_literal(constants) {
+        (right, expected)
+      } else {
+        return false;
+      };
+      if !value.is_boolean() {
+        return false;
+      }
+      let value = take(value);
+      *expr = if expected == (*op == "==") {
+        value
+      } else {
+        boolean(value.inverted_test())
+      };
+    }
+    "and" | "or" => {
+      let identity = *op == "and";
+      if right.boolean_literal(constants) != Some(identity) {
+        return false;
+      }
+      if left.is_boolean() {
+        *expr = take(left);
+      } else if let Binary(inner @ ("and" | "or"), test, other, _) = &mut **left {
+        if *inner == *op || other.boolean_literal(constants) != Some(!identity) {
+          return false;
+        }
+        *expr = boolean(take(test));
+      } else {
+        return false;
+      }
+    }
+    _ => return false,
+  }
+  true
 }
 
 pub(crate) fn simplify_expr(
@@ -65,6 +135,9 @@ pub(crate) fn simplify_expr(
       }
     }
     _ => {}
+  }
+  if optimization == OptimizationLevel::Readable && simplify_boolean(e, constants) {
+    return true;
   }
   if let Binary(op @ ("and" | "or"), left, right, _) = e {
     if optimization == OptimizationLevel::Readable {
@@ -114,7 +187,7 @@ pub(crate) fn simplify_expr(
     }
   }
   if let Unary(UnaryOp::Not, inner) = e {
-    if matches!(**inner, Binary("and" | "or", _, _, _)) && inner.can_invert_without_not() {
+    if matches!(**inner, Binary("and" | "or", _, _, _)) && inner.negations_needed() == 0 {
       *e = boolean(invert_guard(std::mem::replace(&mut **inner, Nil)));
       return true;
     }

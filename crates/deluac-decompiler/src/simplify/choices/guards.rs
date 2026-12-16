@@ -1,0 +1,191 @@
+//! Simplify control flow once all lexical scopes have been recovered.
+use crate::ir::{Condition, Expr, Stmt};
+use crate::render::fits_expression;
+
+// The renderer can spell a lone conditional in an else arm as elseif.
+// Give all those tests a shared view of the final fallback before
+// deciding whether it can be lifted or folded into a return.
+pub(super) fn collect_alternatives(stmt: &mut Stmt) {
+  let (Stmt::If(_, _, tail) | Stmt::ElseIf(_, tail)) = stmt else {
+    return;
+  };
+  if !matches!(tail.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)]) {
+    return;
+  }
+  let mut current = std::mem::replace(stmt, Stmt::Empty);
+  let mut arms = Vec::new();
+  loop {
+    let mut tail = match current {
+      Stmt::If(test, arm, tail) => {
+        arms.push((test, arm));
+        tail
+      }
+      Stmt::ElseIf(chain, tail) => {
+        arms.extend(chain);
+        tail
+      }
+      _ => unreachable!(),
+    };
+    if !matches!(tail.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)]) {
+      *stmt = Stmt::ElseIf(arms, tail);
+      return;
+    }
+    current = tail.pop().unwrap();
+  }
+}
+
+// An empty outer alternative and a single inner conditional have the
+// same failure path. Neither introduces a binding before the second test.
+pub(super) fn combine_tests(body: &mut Vec<Stmt>) {
+  for stmt in &mut *body {
+    if let Stmt::ElseIf(arms, tail) = stmt {
+      // Sibling arms are mutually exclusive. Unlike consecutive
+      // statements, even a nonterminal action can execute only once.
+      arms.dedup_by(|(right, b), (left, a)| {
+        (same_exit(a, b) || matches!(a.as_slice(), [Stmt::Call { .. } | Stmt::Set(..)]) && a == b)
+          && merge_tests(left, right)
+      });
+      if arms.len() == 1 {
+        let (test, arm) = arms.pop().unwrap();
+        *stmt = Stmt::If(test, arm, std::mem::take(tail));
+      }
+    }
+    let Stmt::If(test, yes, no) = stmt else {
+      continue;
+    };
+    let [Stmt::If(inner, arm, rest)] = yes.as_mut_slice() else {
+      continue;
+    };
+    if no.is_empty() && rest.is_empty() {
+      let combined = test.clone().and(inner.clone());
+      if fits_expression(&combined) {
+        *test = combined;
+        *yes = std::mem::take(arm);
+      }
+    }
+  }
+
+  // The second test is conditional on the first having failed. Merge
+  // only identical exits, retaining the original list of return values.
+  body.dedup_by(|later, earlier| {
+    let (Stmt::If(left, a, no), Stmt::If(right, b, rest)) = (earlier, later) else {
+      return false;
+    };
+    no.is_empty() && rest.is_empty() && same_exit(a, b) && merge_tests(left, right)
+  });
+}
+
+fn same_exit(a: &[Stmt], b: &[Stmt]) -> bool {
+  match (a, b) {
+    ([Stmt::Return { values: a, .. }], [Stmt::Return { values: b, .. }]) => a == b,
+    ([Stmt::Break], [Stmt::Break]) => true,
+    // JumpSite equality includes the closing and escaping upvalues.
+    ([Stmt::Goto { .. }], [Stmt::Goto { .. }]) => a == b,
+    _ => false,
+  }
+}
+
+pub(super) fn merge_tests(left: &mut Condition, right: &Condition) -> bool {
+  let combined = left.clone().or(right.clone());
+  if !fits_expression(&combined) {
+    return false;
+  }
+  *left = combined;
+  true
+}
+
+fn exits(arm: &[Stmt]) -> bool {
+  matches!(arm.last(), Some(Stmt::Return { .. } | Stmt::Break))
+}
+
+// No new declarations may reach a continuation. A terminal return can
+// keep its straight-line setup, since those locals end at the same exit.
+// Nested conditionals and loops retain their own scopes.
+fn can_move(arm: &[Stmt], at_end: bool) -> bool {
+  let returning = at_end && matches!(arm.last(), Some(Stmt::Return { .. }));
+  arm.iter().all(|stmt| match stmt {
+    Stmt::Call { .. }
+    | Stmt::If(..)
+    | Stmt::ElseIf(..)
+    | Stmt::For(..)
+    | Stmt::Each(..)
+    | Stmt::While(..)
+    | Stmt::Repeat(..) => true,
+    Stmt::Set(to, _) => {
+      to.attributes.is_empty()
+        && !to.declares_globals
+        && (returning
+          || to
+            .iter()
+            .all(|t| matches!(t, Expr::Field(..) | Expr::Up(_) | Expr::Global(_))))
+    }
+    Stmt::Return { .. } | Stmt::Break => at_end,
+    _ => false,
+  })
+}
+
+fn take_continuation(stmt: &mut Stmt, at_end: bool) -> Option<Vec<Stmt>> {
+  if let Stmt::ElseIf(arms, tail) = stmt {
+    // Falling through even one earlier arm still skips the fallback.
+    return (!tail.is_empty()
+      && !matches!(tail.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)])
+      && arms.iter().all(|(_, arm)| exits(arm))
+      && can_move(tail, at_end))
+    .then(|| std::mem::take(tail));
+  }
+  let Stmt::If(test, yes, no) = stmt else {
+    return None;
+  };
+  // A shared action is unconditional. Keep the evaluation of the
+  // test, including calls and any observable lookup, ahead of it.
+  if matches!(yes.as_slice(), [Stmt::Call { .. } | Stmt::Set(..)])
+    && yes == no
+    && can_move(yes, false)
+  {
+    let tail = std::mem::take(no);
+    *stmt = super::unused::discard(test);
+    return Some(tail);
+  }
+  // A single nested conditional already prints as an elseif.
+  if yes.is_empty() || no.is_empty() || matches!(no.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)]) {
+    return None;
+  }
+  if no.len() == 1 && exits(no) && (yes.len() > 1 || !exits(yes)) && can_move(yes, at_end) {
+    test.expr = std::mem::replace(&mut test.expr, Expr::Nil).inverted_test();
+    std::mem::swap(yes, no);
+  } else if !exits(yes) || !can_move(no, at_end) {
+    return None;
+  }
+  Some(std::mem::take(no))
+}
+
+// Keep the optional following return separate. Both alternatives can
+// bypass it, even when the compiler appended it to the function.
+pub(super) fn lift_exits(body: &mut Vec<Stmt>, following: &mut Option<Stmt>, preserve_last: bool) {
+  let mut edits = Vec::new();
+  let end = body.len();
+  for (i, stmt) in body.iter_mut().enumerate() {
+    if preserve_last && i + 1 == end {
+      break;
+    }
+    if let Some(tail) = take_continuation(stmt, i + 1 == end) {
+      if exits(&tail) {
+        *following = None;
+      }
+      edits.push((i, tail));
+    }
+  }
+  if edits.is_empty() {
+    return;
+  }
+  let mut original = std::mem::take(body).into_iter();
+  body.reserve(end + edits.iter().map(|(_, tail)| tail.len()).sum::<usize>());
+  let mut offset = 0;
+  for (i, tail) in edits {
+    body.extend(original.by_ref().take(i + 1 - offset));
+    body.extend(tail);
+    offset = i + 1;
+  }
+  body.extend(original);
+  body.retain(|stmt| !matches!(stmt, Stmt::Empty));
+}

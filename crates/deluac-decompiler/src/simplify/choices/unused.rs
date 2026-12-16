@@ -1,6 +1,8 @@
 //! Keep any effects of evaluating a condition whose result is unused.
 
-use crate::ir::{negate, Condition, Expr, Stmt, UnaryOp};
+use super::BlockEnd;
+use crate::ir::{Condition, Expr, LocalScopeEnd, Stmt, UnaryOp};
+use crate::registers::Registers;
 use Expr::*;
 
 // Lua can call __eq for two tables or userdata. Comparing against a
@@ -11,6 +13,7 @@ fn operand(test: &Expr) -> &Expr {
     Unary(UnaryOp::Not | UnaryOp::MaterializedNot, value) | SingleResult(value) => operand(value),
     Binary("==" | "~=", a, b, _) if matches!(**a, Nil | Bool(_) | K(_)) => operand(b),
     Binary("==" | "~=", a, b, _) if matches!(**b, Nil | Bool(_) | K(_)) => operand(a),
+    Binary("and" | "or", a, b, _) if b.inert() => operand(a),
     _ => test,
   }
 }
@@ -39,7 +42,7 @@ fn effects(test: &Expr) -> Option<Stmt> {
         let guard = if *op == "and" {
           *left.clone()
         } else {
-          negate(*left.clone())
+          left.clone().inverted_test()
         };
         Some(Stmt::If(Condition::synthetic(guard), vec![action], vec![]))
       }
@@ -49,27 +52,153 @@ fn effects(test: &Expr) -> Option<Stmt> {
   }
 }
 
-pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>) {
+pub(super) fn discard(test: &Condition) -> Stmt {
+  effects(test)
+    .unwrap_or_else(|| Stmt::If(Condition::synthetic(operand(test).clone()), vec![], vec![]))
+}
+
+// A lexical CLOSE still guides scope recovery. Once declarations
+// and labels have been placed, an arm with no cell updates and no
+// statements inside the scope has no executable work.
+fn empty_arm(body: &[Stmt]) -> bool {
+  body.iter().all(|s| {
+    matches!(
+      s,
+      Stmt::Empty
+        | Stmt::Close {
+          slots: Registers::EMPTY,
+          ..
+        }
+    )
+  })
+}
+
+fn guard(test: Condition, rest: Vec<Stmt>) -> Stmt {
+  if rest.is_empty() {
+    return effects(&test).unwrap_or_else(|| Stmt::If(test, vec![], vec![]));
+  }
+  Stmt::If(test.map_expr(Expr::inverted_test), rest, vec![])
+}
+
+// A known result does not imply a pure test. In `f() and false` the
+// call still runs. Retain its effects before entering the selected arm.
+fn outcome(test: &Expr) -> Option<bool> {
+  match test {
+    Bool(value) => Some(*value),
+    Nil => Some(false),
+    Unary(UnaryOp::Not, value) => Some(!outcome(value)?),
+    Binary(op @ ("and" | "or"), _, right, _) => {
+      let stop = *op == "or";
+      (outcome(right)? == stop).then_some(stop)
+    }
+    _ => None,
+  }
+}
+
+fn has_label(body: &[Stmt]) -> bool {
+  Stmt::any_in(body, |s| matches!(s, Stmt::Label(_)))
+}
+
+// Keep the scope of any declarations. A direct exit can use the
+// enclosing block's return handling unless a loop test follows it.
+fn unconditional(mut body: Vec<Stmt>, end: BlockEnd) -> Stmt {
+  match body.as_slice() {
+    [] => Stmt::Empty,
+    [Stmt::Break | Stmt::Return { .. }] if end != BlockEnd::BeforeLoopTest => body.pop().unwrap(),
+    [Stmt::Call { .. } | Stmt::If(..) | Stmt::ElseIf(..) | Stmt::Locals(..)] => body.pop().unwrap(),
+    _ => Stmt::Locals(Registers::EMPTY, body, LocalScopeEnd::Explicit),
+  }
+}
+
+fn select_arm(
+  test: &Condition,
+  yes: &mut Vec<Stmt>,
+  no: &mut Vec<Stmt>,
+  end: BlockEnd,
+) -> Option<Stmt> {
+  let taken = outcome(test)?;
+  if has_label(yes) || has_label(no) {
+    return None;
+  }
+  let mut arm = std::mem::take(if taken { yes } else { no });
+  let action = discard(test);
+  if !matches!(action, Stmt::Empty) {
+    arm.insert(0, action);
+  }
+  Some(unconditional(arm, end))
+}
+
+type Arm = (Condition, Vec<Stmt>);
+
+fn chain(mut arms: Vec<Arm>, tail: Vec<Stmt>) -> Stmt {
+  if arms.len() == 1 {
+    let (test, yes) = arms.pop().unwrap();
+    Stmt::If(test, yes, tail)
+  } else {
+    Stmt::ElseIf(arms, tail)
+  }
+}
+
+// A blank clause suppresses every later clause on a successful test.
+// Work backwards so each such test guards just the remaining suffix.
+// Keep long dispatchers flat instead of introducing unbounded nesting.
+fn guard_suffix(mut arms: Vec<Arm>, mut rest: Vec<Stmt>) -> Stmt {
+  while let Some(i) = arms.iter().rposition(|(_, yes)| empty_arm(yes)) {
+    let later = arms.split_off(i + 1);
+    if !later.is_empty() {
+      rest = vec![chain(later, rest)];
+    }
+    let (test, _) = arms.pop().unwrap();
+    let action = guard(test, rest);
+    if arms.is_empty() {
+      return action;
+    }
+    rest = match action {
+      Stmt::Empty => vec![],
+      stmt => vec![stmt],
+    };
+  }
+  chain(arms, rest)
+}
+
+pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>, end: BlockEnd) {
   body.retain_mut(|stmt| {
-    if let Stmt::If(test, yes, no) = stmt {
-      if yes.is_empty() && test.explicit_skip().is_none() {
-        if no.is_empty() {
-          if let Some(action) = effects(test) {
-            *stmt = action;
-          }
-        } else if let [Stmt::If(inner, then, tail)] = no.as_mut_slice() {
-          if tail.is_empty() && inner.explicit_skip().is_none() {
-            let left = negate(std::mem::replace(&mut test.expr, Nil));
-            let right = std::mem::replace(&mut inner.expr, Nil);
-            *test = Condition::synthetic(crate::ir::binary("and", left, right));
-            *yes = std::mem::take(then);
-            no.clear();
-          }
-        } else if !matches!(no.as_slice(), [Stmt::ElseIf(..)]) {
-          test.expr = negate(std::mem::replace(&mut test.expr, Nil));
-          std::mem::swap(yes, no);
+    match stmt {
+      Stmt::If(test, yes, no) => {
+        test.use_lexical_else();
+        if empty_arm(no) {
+          no.clear();
+        }
+        if let Some(selected) = select_arm(test, yes, no, end) {
+          *stmt = selected;
+        } else if empty_arm(yes) {
+          let test = std::mem::replace(test, Condition::synthetic(Nil));
+          *stmt = guard(test, std::mem::take(no));
         }
       }
+      Stmt::ElseIf(arms, tail) => {
+        arms.retain(|(test, body)| !matches!(test.expr, Bool(false) | Nil) || has_label(body));
+        for (test, _) in &mut *arms {
+          test.use_lexical_else();
+        }
+        if empty_arm(tail) {
+          tail.clear();
+        }
+        // Consecutive exclusions have the same successor. Group
+        // only as many as can safely fit in one expression.
+        arms.dedup_by(|(right, b), (left, a)| {
+          empty_arm(a) && empty_arm(b) && super::guards::merge_tests(left, right)
+        });
+        let blanks = arms.iter().filter(|(_, yes)| empty_arm(yes)).count();
+        if arms.is_empty() {
+          *stmt = unconditional(std::mem::take(tail), end);
+        } else if arms.len() == 1
+          || blanks != 0 && blanks <= crate::structure::short_circuit::MAX_GUARD_TERMS
+        {
+          *stmt = guard_suffix(std::mem::take(arms), std::mem::take(tail));
+        }
+      }
+      _ => {}
     }
     !matches!(stmt, Stmt::Empty)
   });

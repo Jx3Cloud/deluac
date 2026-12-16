@@ -47,7 +47,7 @@ impl ScopeReservations<'_> {
     };
     self.unread_nils[index].1
       & stmt.local_initializer().unwrap_or_default()
-      & !(occupied | self.entry | self.captured)
+      & !(occupied | self.entry)
   }
 
   fn allow_parallel_initializers(&self, body: &mut [Stmt], mut occupied: Live) {
@@ -61,14 +61,32 @@ impl ScopeReservations<'_> {
     }
   }
 
-  fn trim_unread_nils(&self, stmt: &mut Stmt, occupied: Live) -> bool {
-    let dead = self.unread_slots(stmt, occupied);
+  fn trim_unread_nils(
+    &self,
+    stmt: &mut Stmt,
+    bound: Live,
+    after: SuffixFacts,
+    at_root: bool,
+  ) -> bool {
+    let mut dead = self.unread_slots(stmt, bound | after.live);
     if dead == Live::EMPTY {
       return false;
     }
     let Stmt::Set(targets, _) = stmt else {
       return false;
     };
+    // A write made only in a branch still needs an outer declaration.
+    // Keep such names together with their live siblings. A captured
+    // binding also needs a direct initializer before its first use.
+    let group = reads(targets);
+    if at_root && group & (bound | self.entry) == Live::EMPTY && group & after.live != Live::EMPTY {
+      dead &= !after.surviving_values;
+    } else {
+      dead &= !(self.captured & after.surviving_values);
+    }
+    if dead == Live::EMPTY {
+      return false;
+    }
     let discard = |t: &Expr| matches!(t, Reg(r) if dead.contains(*r));
     targets.regroup().retain(|t| !discard(t));
     targets.is_empty()
@@ -281,13 +299,17 @@ fn mark_recursive_local(statement: &mut Stmt, slot: usize) {
 pub(crate) fn scope_initializers(
   body: &mut Vec<Stmt>,
   mut earlier: Live,
+  incoming: Option<Live>,
   reservations: ScopeReservations<'_>,
 ) {
+  let mut bound = incoming.unwrap_or(earlier | reservations.captured);
   // An explicit inner declaration hides any capture of its register
   // from earlier bindings at this level.
   let occupied = earlier | (reservations.captured & super::captures(body));
   if !reservations.unread_nils.is_empty() {
-    reservations.allow_parallel_initializers(body, earlier);
+    // Earlier includes slots reserved for future captures. Only
+    // declarations that already exist can observe the initial clear.
+    reservations.allow_parallel_initializers(body, bound);
   }
   let suffix = SuffixFacts::analyze(body, reservations.nil & !reservations.entry);
   // Track fresh initializers whose slots can be reused by a later
@@ -298,7 +320,7 @@ pub(crate) fn scope_initializers(
   body.retain_mut(|statement| {
     let after = suffix.next().unwrap();
     if !reservations.unread_nils.is_empty()
-      && reservations.trim_unread_nils(statement, earlier | after.live)
+      && reservations.trim_unread_nils(statement, bound, after, incoming.is_some())
     {
       return false;
     }
@@ -352,7 +374,9 @@ pub(crate) fn scope_initializers(
       release_before_reloaded_arms(statement);
     }
     // A declaration inside a nested block releases its slot when it ends.
-    earlier |= statement.free_registers();
+    let used = statement.free_registers();
+    earlier |= used;
+    bound |= used;
     true
   });
   RecoverFrameScopes {
@@ -649,7 +673,7 @@ fn scope_suffix(
   kind: ScopeKind,
   reservations: ScopeReservations<'_>,
 ) {
-  scope_initializers(body, outside, reservations);
+  scope_initializers(body, outside, None, reservations);
   apply_declarations(body, plan_declarations(body, outside, kind, reservations));
 }
 

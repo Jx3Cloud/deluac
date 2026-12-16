@@ -237,7 +237,7 @@ impl Stmt {
     })
   }
 
-  pub(super) fn any_in(body: &[Stmt], mut test: impl FnMut(&Stmt) -> bool) -> bool {
+  pub(crate) fn any_in(body: &[Stmt], mut test: impl FnMut(&Stmt) -> bool) -> bool {
     fn walk(body: &[Stmt], test: &mut impl FnMut(&Stmt) -> bool) -> bool {
       body.iter().any(|stmt| {
         test(stmt)
