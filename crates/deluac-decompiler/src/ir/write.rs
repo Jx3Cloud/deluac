@@ -17,6 +17,9 @@ pub(crate) enum LocalAttribute {
 pub(crate) struct AssignmentTargets {
   expressions: Vec<Expr>,
   origin: Option<WriteOrigin>,
+  // An unread nil declaration replaced by this write can precede the
+  // instructions that compute its value. Keep both positions distinct.
+  pub declaration: Option<usize>,
   pub attributes: Vec<(usize, LocalAttribute)>,
   pub declares_globals: bool,
 }
@@ -80,6 +83,7 @@ impl AssignmentTargets {
   // Splitting or joining whole stores breaks the one-to-one correspondence.
   pub fn regroup(&mut self) -> &mut Vec<Expr> {
     self.origin = None;
+    self.declaration = None;
     &mut self.expressions
   }
 
@@ -137,6 +141,7 @@ impl Stmt {
       AssignmentTargets {
         expressions: targets,
         origin: None,
+        declaration: None,
         attributes: Vec::new(),
         declares_globals: false,
       },

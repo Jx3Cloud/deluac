@@ -50,14 +50,39 @@ impl ScopeReservations<'_> {
       & !(occupied | self.entry)
   }
 
-  fn allow_parallel_initializers(&self, body: &mut [Stmt], mut occupied: Live) {
-    let mut fresh = Live::EMPTY;
-    for stmt in body {
-      if fresh != Live::EMPTY {
-        stmt.allow_parallel_initializer(fresh);
-      }
-      fresh = self.unread_slots(stmt, occupied);
-      occupied |= stmt.free_registers();
+  // Only an independent write to the complete group can take over a
+  // declaration. A callback in an initializer can observe the old nil.
+  fn transfer_initializer(&self, prior: &Stmt, next: &mut Stmt, occupied: Live) -> bool {
+    let fresh = self.unread_slots(prior, occupied);
+    if fresh == Live::EMPTY {
+      return false;
+    }
+    next.allow_parallel_initializer(fresh);
+    if prior.local_initializer() != Some(fresh) || next.local_initializer() != Some(fresh) {
+      return false;
+    }
+    let (Stmt::Set(declaration, _), Stmt::Set(targets, values)) = (prior, next) else {
+      return false;
+    };
+    if reads(values) & fresh != Live::EMPTY
+      || !targets.attributes.is_empty()
+      || targets.declares_globals
+    {
+      return false;
+    }
+    targets.declaration = declaration.range().map(|range| range.end);
+    true
+  }
+
+  fn prepare_initializers(&self, body: &mut [Stmt], mut occupied: Live) {
+    let mut statements = body.iter_mut();
+    let Some(mut prior) = statements.next() else {
+      return;
+    };
+    for next in statements {
+      self.transfer_initializer(prior, next, occupied);
+      occupied |= prior.free_registers();
+      prior = next;
     }
   }
 
@@ -309,7 +334,7 @@ pub(crate) fn scope_initializers(
   if !reservations.unread_nils.is_empty() {
     // Earlier includes slots reserved for future captures. Only
     // declarations that already exist can observe the initial clear.
-    reservations.allow_parallel_initializers(body, bound);
+    reservations.prepare_initializers(body, bound);
   }
   let suffix = SuffixFacts::analyze(body, reservations.nil & !reservations.entry);
   // Track fresh initializers whose slots can be reused by a later
@@ -543,6 +568,16 @@ fn scope_statement(
         );
         body.extend(suffix);
       } else {
+        // A recovered scope owns the initial nil even when another
+        // closure uses its slot elsewhere. Keep the declaration in
+        // place when the next statement only writes on some paths.
+        if !reservations.unread_nils.is_empty() {
+          if let [first, second, ..] = body.as_mut_slice() {
+            if reservations.transfer_initializer(first, second, !*slots) {
+              body.remove(0);
+            }
+          }
+        }
         scope_suffix(body, outside, ScopeKind::Arm, reservations);
       }
     }
@@ -775,6 +810,9 @@ fn can_reuse_reserved_slots(
   let Stmt::Set(targets, values) = statement else {
     return false;
   };
+  if targets.declaration.is_some() {
+    return true;
+  }
   match values.as_slice() {
     [Nil] => {
       (kind == ScopeKind::Arm

@@ -333,6 +333,19 @@ impl Plan<&[Stmt]> for PlanTerminalBindings {
 
   fn plan(&self, arm: &[Stmt]) -> Self::Output {
     let mut seen = self.incoming | before(arm, Live::EMPTY, Live::ALL);
+    // A recursive closure captures its own cell without reading its old
+    // contents. At the start of a terminal arm this can be the binding's
+    // first use. Keep earlier bindings and any path crossing a label.
+    let recursive = arm.first().and_then(|first| {
+      let r = first.closure_initializer()?;
+      (self.optimization == OptimizationLevel::Readable
+        && !self.incoming.contains(r)
+        && new_captures(first).contains(r)
+        && !Stmt::any_in(arm, |stmt| {
+          matches!(stmt, Stmt::Label(_) | Stmt::Goto { .. })
+        }))
+      .then_some(bit(r))
+    });
     let reused = if self.optimization == OptimizationLevel::Roundtrip {
       captures_reusing_branch_slots(arm, seen, self.bindings)
     } else {
@@ -342,9 +355,13 @@ impl Plan<&[Stmt]> for PlanTerminalBindings {
       .iter()
       .enumerate()
       .filter_map(|(index, stmt)| {
-        let fresh = stmt
-          .local_initializer()
-          .filter(|slots| *slots & seen == Live::EMPTY && *slots & self.bindings != Live::EMPTY);
+        let fresh = if index == 0 && recursive.is_some() {
+          recursive
+        } else {
+          stmt
+            .local_initializer()
+            .filter(|slots| *slots & seen == Live::EMPTY && *slots & self.bindings != Live::EMPTY)
+        };
         seen |= match stmt {
           Stmt::If(..)
           | Stmt::ElseIf(..)

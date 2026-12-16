@@ -299,7 +299,10 @@ pub(super) fn local_initializers(
   choose: impl FnOnce(&Stmt, LayoutChoice) -> bool,
 ) -> usize {
   let Some(first) = body.first() else { return 0 };
-  if first.local_initializer() == Some(slots) && n.can_initialize(first, slots) {
+  // A recovered lexical binding can hold a recursive local function
+  // even on a compiler that can store a closure into an existing slot.
+  let function = n.readable_syntax() && first.closure_initializer().is_some();
+  if (function || first.local_initializer() == Some(slots)) && n.can_initialize(first, slots) {
     return 1;
   }
   if let Some(initializers) = sequential_literal_initializers(body, slots) {

@@ -181,8 +181,13 @@ impl Scope {
         }
         slots &= !slot(r);
         if let Some(name) = targets
-          .range()
-          .and_then(|pc| names.initialized(r, pc, &body[i + 1..]))
+          .declaration
+          .and_then(|start| names.starts.get(&(r, start)))
+          .or_else(|| {
+            targets
+              .range()
+              .and_then(|pc| names.initialized(r, pc, &body[i + 1..]))
+          })
         {
           names.bind(&mut self.regs, r, name);
         }
