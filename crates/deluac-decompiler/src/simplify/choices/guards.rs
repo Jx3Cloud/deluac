@@ -1,5 +1,5 @@
 //! Simplify control flow once all lexical scopes have been recovered.
-use crate::ir::{Condition, Expr, Stmt};
+use crate::ir::{Condition, Expr, LocalScopeEnd, Stmt};
 use crate::render::fits_expression;
 
 // The renderer can spell a lone conditional in an else arm as elseif.
@@ -95,7 +95,30 @@ pub(super) fn merge_tests(left: &mut Condition, right: &Condition) -> bool {
 }
 
 fn exits(arm: &[Stmt]) -> bool {
-  matches!(arm.last(), Some(Stmt::Return { .. } | Stmt::Break))
+  arm.last().is_some_and(leaves_block)
+}
+
+// A break ends the current path only within its own loop. Do not
+// propagate it through the loop statement or past a terminal label.
+fn leaves_block(stmt: &Stmt) -> bool {
+  match stmt {
+    Stmt::Return { .. } | Stmt::Break => true,
+    Stmt::If(_, yes, no) => exits(yes) && exits(no),
+    Stmt::ElseIf(arms, tail) => exits(tail) && arms.iter().all(|(_, arm)| exits(arm)),
+    Stmt::Locals(_, body, end) => !matches!(end, LocalScopeEnd::Label(_)) && exits(body),
+    _ => false,
+  }
+}
+
+// Lua allows another statement after a conditional even when all
+// alternatives exit. A label in that suffix can still have predecessors.
+pub(super) fn trim_unreachable(body: &mut Vec<Stmt>) {
+  if let Some(index) = body.iter().position(leaves_block) {
+    let tail = &body[index + 1..];
+    if !super::unused::has_label(tail) {
+      body.truncate(index + 1);
+    }
+  }
 }
 
 // No new declarations may reach a continuation. A terminal return can

@@ -95,8 +95,13 @@ fn outcome(test: &Expr) -> Option<bool> {
   }
 }
 
-fn has_label(body: &[Stmt]) -> bool {
-  Stmt::any_in(body, |s| matches!(s, Stmt::Label(_)))
+pub(super) fn has_label(body: &[Stmt]) -> bool {
+  Stmt::any_in(body, |s| {
+    matches!(
+      s,
+      Stmt::Label(_) | Stmt::Locals(_, _, LocalScopeEnd::Label(_))
+    )
+  })
 }
 
 // Keep the scope of any declarations. A direct exit can use the

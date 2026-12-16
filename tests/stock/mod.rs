@@ -699,6 +699,18 @@ end
 print(n)"#,
       true,
     ),
+    // A jump over two returning arms can enter the suffix at its label.
+    (
+      r#"local function choose(a, b)
+  if a then goto keep end
+  if b then return false else return nil end
+  error("dead")
+  ::keep::
+  return 7
+end
+print(choose(true, true), choose(false, true), choose(false, false))"#,
+      true,
+    ),
     // The direct branch to add skips an unreachable statement.
     // Losing that arm to the block interpreter changes closure identity.
     (

@@ -664,6 +664,44 @@ fn readable_folds_respect_the_optimization_level_and_return_budget() -> Result<(
 }
 
 #[test]
+fn forwarding_a_branch_result_respects_the_return_budget() -> Result<()> {
+  let script = "local x = 42\nif active then x = read() end\nreturn x";
+  let render = |limit: &str| {
+    source(
+      script,
+      &[
+        "-O3",
+        "--comment",
+        "none",
+        "--return-inline-max-complexity",
+        limit,
+      ],
+    )
+  };
+  let direct = render("1")?;
+  let kept = render("0")?;
+  assert!(
+    direct.contains("return (read())") && direct.contains("return 42"),
+    "{direct}"
+  );
+  assert!(
+    kept.contains("local ") && !kept.contains("return (read())"),
+    "{kept}"
+  );
+  for code in [direct, kept] {
+    let lua = Lua::new();
+    lua.load("function read() return false, 7 end").exec()?;
+    assert_eq!(lua.load(&code).eval::<i64>()?, 42);
+    lua.globals().set("active", true)?;
+    assert_eq!(
+      lua.load(&code).eval::<(bool, Option<i64>)>()?,
+      (false, None)
+    );
+  }
+  Ok(())
+}
+
+#[test]
 fn inline_limits_keep_temporaries_without_duplicating_side_effects() -> Result<()> {
   for (script, flag, expression) in [
     ("return f(x+y)", "--args-inline-max-complexity", "f(x + y)"),

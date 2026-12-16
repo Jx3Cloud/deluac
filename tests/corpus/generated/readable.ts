@@ -83,6 +83,46 @@ const examples: Record<string, Example> = {
   "identical-actions": {
     body: "if probe(row) then emit(7) else emit(7) end",
   },
+  "assigned-call": {
+    body: "local x\nif active then x = probe(row) else x = row.initial end\nreturn x",
+    assignments: 1, branches: 1,
+  },
+  "assigned-or-returned": {
+    body: "local x\nif active then return probe(row) elseif row.ready then x = emit(row) else x = row.initial end\nreturn x",
+    assignments: 1, branches: 2,
+  },
+  "assigned-default": {
+    body: "local x = 42\nif active then x = probe(row) end\nreturn x",
+    assignments: 1, branches: 1,
+  },
+  "assigned-nil": {
+    body: "local x\nif probe(row) then x = emit(row) end\nreturn x",
+    assignments: 1, branches: 1,
+  },
+  "assigned-local": {
+    body: "local x\nif active then x = active else x = row.initial end\nreturn x",
+    assignments: 1,
+  },
+  "observed-default": {
+    body: "local x = probe(row)\nif active then x = emit(row) end\nreturn x",
+    branches: 1,
+  },
+  "assigned-capture": {
+    body: "local x\nlocal function read() return x end\nif active then x = probe(row) else x = 3 end\nreturn x, read()",
+    branches: 1,
+  },
+  "exiting-arms": {
+    body: "local x = probe(row)\nif x ~= nil then return x else return nil end\nemit(9)",
+    assignments: 1,
+  },
+  "nested-fallthrough": {
+    body: "if active then\n  if row.ready then return 1 end\nelse\n  return 2\nend\nreturn emit(row)",
+    branches: 2,
+  },
+  "break-or-return": {
+    body: "for i = 1, 2 do\n  if active then break elseif row.ready then return false else return nil end\n  emit(i)\nend\nreturn 1",
+    branches: 2,
+  },
   "merged-clears": {
     body: "probe(row)\nlocal a, b\na = 1\nb = 2\nemit(a, b)\nreturn a, b",
     assignments: 3,

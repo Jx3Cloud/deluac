@@ -148,6 +148,56 @@ pub const PROGRAM: &str = r#"
   function Either(x)
     if check(4, x) then probe(5) else probe(5) end
   end
+  function Select(a, b, f, ...)
+    local result
+    if a then return f() elseif b then result = ... else result = f() end
+    return result
+  end
+  function Conditional(a, f)
+    local result
+    if a then result = f() end
+    return result
+  end
+  function Initialized(a, f)
+    local result = f(1)
+    if a then result = f(2) end
+    return result
+  end
+  function Captured(a, f)
+    local result
+    keep(function() return result end)
+    if a then result = f() else result = 7 end
+    return result
+  end
+  function FallbackValue(a, b)
+    local result
+    if a then result = a else result = b end
+    return result
+  end
+  function Finished(f)
+    local result = f()
+    if result ~= nil then return result else return nil end
+    unreachable()
+  end
+  function Stop(a, b)
+    for i = 1, 2 do
+      if a then break elseif b then return false else return nil end
+      unreachable()
+    end
+    return 1
+  end
+  function Continue(a, b)
+    if a then
+      if b then return 1 end
+    else
+      return 2
+    end
+    return probe(3)
+  end
+  function FalseOrNil(a)
+    if a then return false end
+    return nil
+  end
   function Nested(x)
     local function first() return x end
     local function second() return first() end
@@ -258,6 +308,26 @@ pub const EXERCISE: &str = r##"
   assert(log == "4545", log)
   Nested(4)
   assert(Read() == 4)
+  local function none() end
+  assert(select("#", Select(true, true, produce)) == 2)
+  assert(select("#", Select(false, true, produce, nil, 8)) == 1)
+  assert(select("#", Select(false, false, produce)) == 1)
+  assert(select("#", Select(false, false, none)) == 1)
+  assert(select("#", Conditional(false, produce)) == 1)
+  assert(select("#", Conditional(true, none)) == 1)
+  assert(Conditional(false, error) == nil)
+  log = ""
+  assert(Initialized(false, probe) == 1 and Initialized(true, probe) == 2)
+  assert(Captured(false, probe) == 7 and get() == 7)
+  assert(Captured(true, function() return false, 3 end) == false and get() == false)
+  assert(FallbackValue(false, nil) == nil and FallbackValue(0, false) == 0)
+  assert(log == "112", log)
+  assert(select("#", Finished(none)) == 1 and Finished(produce) == nil)
+  assert(Finished(function() return false, true end) == false)
+  assert(Stop(true, 1) == 1 and Stop(false, 1) == false and Stop(false, false) == nil)
+  assert(Continue(true, true) == 1 and Continue(false, true) == 2)
+  assert(Continue(1, false) == 3 and log == "1123")
+  assert(FalseOrNil(0) == false and FalseOrNil(false) == nil)
   return log
 "##;
 
@@ -337,6 +407,25 @@ pub fn inspect(source: &str) {
   assert!(
     !source.contains("then\n\n") && !source.contains(")\n\n  local function"),
     "{source}"
+  );
+  for name in ["Select", "Conditional"] {
+    let body = function(name);
+    assert!(
+      !body.contains("local ") && body.contains("return ("),
+      "{body}"
+    );
+  }
+  assert!(function("FallbackValue").contains(" or "), "{source}");
+  let finished = function("Finished");
+  assert!(
+    !finished.contains("if ") && !finished.contains("local "),
+    "{finished}"
+  );
+  assert!(!source.contains("unreachable()"), "{source}");
+  let distinct = function("FalseOrNil");
+  assert!(
+    distinct.contains("return false") && distinct.contains("return nil"),
+    "{distinct}"
   );
   assert!(function("Scope").contains("else"), "{source}");
   let truth = function("Truth");

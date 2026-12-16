@@ -6,11 +6,12 @@ use crate::ir::{
   binary, boolean, invert_guard, negate, shared_choice, Condition, Expr, Stmt, UnaryOp,
 };
 use crate::pass::{Analyze, Plan, Transform};
-use crate::registers::{slot as bit, Registers as Live};
-use crate::source::{OptimizationLevel, ReadabilityOptions};
+use crate::registers::{range, slot as bit, Registers as Live};
+use crate::source::OptimizationLevel;
 use Expr::*;
 
 mod guards;
+mod results;
 mod unused;
 
 // At a join, each path must reduce to one scalar result. Work on
@@ -375,7 +376,7 @@ impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice {
     {
       return None;
     }
-    let value = if let Some(value) = retained_value(test, yes, no) {
+    let value = if let Some(value) = retained_value(test, yes, no, optimization) {
       value
     } else if keeps_dst
       || optimization == OptimizationLevel::Roundtrip && matches!((yes, no), (Bool(_), Bool(_)))
@@ -408,16 +409,28 @@ impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice {
   }
 }
 
-fn retained_value(test: &Expr, yes: &Expr, no: &Expr) -> Option<Expr> {
+// After scope recovery, Reg and RetainedLocal can name the same
+// binding even when one edge needed a separate MOVE in the bytecode.
+fn same_binding(a: &Expr, b: &Expr) -> bool {
+  match (a, b) {
+    (Reg(x) | RetainedLocal(x), Reg(y) | RetainedLocal(y)) | (Up(x), Up(y)) => x == y,
+    _ => false,
+  }
+}
+
+fn retained_value(test: &Expr, yes: &Expr, no: &Expr, level: OptimizationLevel) -> Option<Expr> {
   // TESTSET can copy the tested register into the result on one edge.
   // A Lua short-circuit expression returns that exact value on the same edge.
   let (tested, truthy, falsy) = match test {
     Unary(UnaryOp::Not, e) => (&**e, no, yes),
     _ => (test, yes, no),
   };
-  let is_tested = |value: &Expr| match (value, tested) {
-    (Reg(value), Reg(tested)) | (RetainedLocal(value), RetainedLocal(tested)) => value == tested,
-    _ => false,
+  let is_tested = |value: &Expr| {
+    if level == OptimizationLevel::Readable {
+      same_binding(value, tested)
+    } else {
+      matches!(tested, Reg(_) | RetainedLocal(_)) && value == tested
+    }
   };
   if is_tested(truthy) {
     Some(binary("or", tested.clone(), falsy.clone()))
@@ -519,10 +532,29 @@ impl Transform<&mut Expr> for NormalizeTest {
   }
 }
 
-pub(crate) fn simplify_choices(
-  body: &mut Vec<Stmt>,
-  settings: Option<(&ReadabilityOptions, &[Constant])>,
-) {
+#[derive(Clone, Copy)]
+pub(crate) struct ReadableChoices<'a> {
+  pub constants: &'a [Constant],
+  pub reserved: Live,
+  pub implicit_nil: Live,
+  pub return_limit: Option<usize>,
+}
+
+impl ReadableChoices<'_> {
+  fn reserve(mut self, bound: Live) -> Self {
+    self.reserved |= bound;
+    self
+  }
+
+  fn allows_return(&self, value: &Expr) -> bool {
+    crate::render::fits_expression(value)
+      && self
+        .return_limit
+        .is_none_or(|max| super::readability::complexity(value) <= max)
+  }
+}
+
+pub(crate) fn simplify_choices(body: &mut Vec<Stmt>, settings: Option<ReadableChoices<'_>>) {
   simplify_choice_block(body, settings, BlockEnd::Ordinary);
 }
 
@@ -535,12 +567,18 @@ enum BlockEnd {
 
 fn simplify_choice_block(
   body: &mut Vec<Stmt>,
-  settings: Option<(&ReadabilityOptions, &[Constant])>,
+  settings: Option<ReadableChoices<'_>>,
   end: BlockEnd,
 ) {
   let normalize = NormalizeTest {
     readable: settings.is_some(),
   };
+  // Entry values belong to the root block. A loop, for example,
+  // can reach a nested return with a value from an earlier iteration.
+  let mut nested = settings.map(|options| ReadableChoices {
+    implicit_nil: Live::EMPTY,
+    ..options
+  });
   for stmt in body.iter_mut() {
     if settings.is_some() {
       guards::collect_alternatives(stmt);
@@ -548,35 +586,48 @@ fn simplify_choice_block(
     match stmt {
       Stmt::If(test, yes, no) => {
         normalize.apply(&mut test.expr);
-        simplify_choices(yes, settings);
-        simplify_choice_block(no, settings, BlockEnd::Alternative);
+        simplify_choices(yes, nested);
+        simplify_choice_block(no, nested, BlockEnd::Alternative);
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, arm) in arms {
           normalize.apply(&mut test.expr);
-          simplify_choices(arm, settings);
+          simplify_choices(arm, nested);
         }
-        simplify_choice_block(tail, settings, BlockEnd::Alternative);
+        simplify_choice_block(tail, nested, BlockEnd::Alternative);
       }
       Stmt::While(setup, test, b, ..) => {
         if settings.is_some() && !setup.is_empty() {
-          simplify_choice_block(setup, settings, BlockEnd::BeforeLoopTest);
+          simplify_choice_block(setup, nested, BlockEnd::BeforeLoopTest);
         }
         normalize.apply(&mut test.expr);
-        simplify_choices(b, settings);
+        let inner = nested.map(|opts| {
+          opts.reserve(
+            setup
+              .iter()
+              .fold(Live::EMPTY, |set, stmt| set | stmt.free_registers()),
+          )
+        });
+        simplify_choices(b, inner);
       }
       Stmt::Repeat(b, test, ..) => {
         normalize.apply(&mut test.expr);
-        simplify_choices(b, settings);
+        simplify_choices(b, nested);
       }
-      Stmt::For(_, _, b, _) | Stmt::Each(_, _, _, b, _) | Stmt::Locals(_, b, ..) => {
-        simplify_choices(b, settings)
+      Stmt::For(i, _, b, _) => simplify_choices(b, nested.map(|opts| opts.reserve(bit(*i)))),
+      Stmt::Each(i, count, _, b, _) => {
+        simplify_choices(b, nested.map(|opts| opts.reserve(range(*i, *i + *count))))
       }
+      Stmt::Locals(_, b, ..) => simplify_choices(b, nested),
       _ => {}
+    }
+    // A write in a nested arm may refer to an existing outer local.
+    if let Some(opts) = &mut nested {
+      opts.reserved |= stmt.free_registers();
     }
   }
   // Folding these returns can replace a TEST and branch with TESTSET.
-  if let Some((options, constants)) = settings {
+  if let Some(options) = settings {
     unused::remove_empty_branches(body, end);
     guards::combine_tests(body);
     // Loop setup falls through to a test in the same Lua block. A
@@ -584,9 +635,9 @@ fn simplify_choice_block(
     if end == BlockEnd::BeforeLoopTest {
       return;
     }
+    guards::trim_unreachable(body);
     FoldTerminalReturns {
-      constants,
-      limit: options.return_inline_max_complexity,
+      options,
       keep_chain: end == BlockEnd::Alternative && body.len() == 1,
     }
     .apply(body);
@@ -594,8 +645,7 @@ fn simplify_choice_block(
 }
 
 struct FoldTerminalReturns<'a> {
-  constants: &'a [Constant],
-  limit: Option<usize>,
+  options: ReadableChoices<'a>,
   keep_chain: bool,
 }
 
@@ -606,19 +656,17 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns<'_> {
     // Only a terminal branch can become a return statement in Lua source.
     // Keep a long dispatcher as separate arms so the expression stays readable.
     let mut following = body.pop_if(|s| matches!(s, Stmt::Return { .. }));
-    unused::merge_equal_returns(body, &mut following);
     let mut preserve_last = self.keep_chain;
     for _ in 0..2 {
+      self.options.forward_result(body, &mut following);
+      unused::merge_equal_returns(body, &mut following);
       let Some(stmt) = body.last_mut() else { break };
-      let Some(value) = PlanTerminalReturn(self.constants).plan((&*stmt, following.as_slice()))
+      let Some(value) =
+        PlanTerminalReturn(self.options.constants).plan((&*stmt, following.as_slice()))
       else {
         break;
       };
-      if !crate::render::fits_expression(&value)
-        || self
-          .limit
-          .is_some_and(|max| super::readability::complexity(&value) > max)
-      {
+      if !self.options.allows_return(&value) {
         // Preserve the split returns selected by the caller's budget.
         preserve_last = true;
         break;
@@ -651,12 +699,9 @@ fn returned_binding(test: &Expr, yes: &Expr, no: &Expr, constants: &[Constant]) 
     return None;
   };
   let (literal, value) = if *op == "==" { (yes, no) } else { (no, yes) };
-  if !matches!(value, Reg(_) | RetainedLocal(_) | Up(_)) {
-    return None;
-  }
-  let other = if **x == *value {
+  let other = if same_binding(x, value) {
     &**y
-  } else if **y == *value {
+  } else if same_binding(y, value) {
     &**x
   } else {
     return None;
@@ -691,8 +736,8 @@ impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn<'_> {
     }
     let yes = returned_value(yes)?;
     let no = returned_value(no)?;
-    if let Some(value) =
-      retained_value(test, yes, no).or_else(|| returned_binding(test, yes, no, self.0))
+    if let Some(value) = retained_value(test, yes, no, OptimizationLevel::Readable)
+      .or_else(|| returned_binding(test, yes, no, self.0))
     {
       return Some(value);
     }
@@ -701,6 +746,9 @@ impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn<'_> {
     // or any truthy value. Prefer a guard to adding a double negation.
     let strict = match (yes, no) {
       (Bool(_), Bool(_)) => true,
+      // Keep false versus nil explicit. "not x and nil" hides the
+      // distinction and a reader can easily miss which path returns nil.
+      (Bool(_), Nil) | (Nil, Bool(_)) => false,
       (Bool(true), _) | (_, Bool(false)) => test.is_boolean(),
       (Bool(false), _) | (_, Bool(true)) => {
         !matches!(&test.expr, Unary(UnaryOp::Not, inner) if !inner.is_boolean())

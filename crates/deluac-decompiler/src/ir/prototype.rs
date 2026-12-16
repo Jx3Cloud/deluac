@@ -278,7 +278,23 @@ impl<'a> Node<'a> {
       // The implicit return still identifies equal exits at function end.
       if target == OptimizationLevel::Readable {
         snapshot("readable", true, body);
-        crate::simplify::simplify_choices(body, Some((readability, &f.constants)));
+        let reserved = if optimization == OptimizationLevel::Readable {
+          Registers::below(incoming) | cells | lift.all_captures
+        } else {
+          // A layout-preserving retry still needs the original writes.
+          Registers::ALL
+        };
+        let choices = crate::simplify::ReadableChoices {
+          constants: &f.constants,
+          reserved,
+          implicit_nil: if f.compiler.entry_nils == EntryNils::Implicit {
+            lift.live_at(0) & !reserved
+          } else {
+            Registers::EMPTY
+          },
+          return_limit: readability.return_inline_max_complexity,
+        };
+        crate::simplify::simplify_choices(body, Some(choices));
         snapshot("readable", false, body);
       }
     }

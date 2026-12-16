@@ -267,17 +267,24 @@ fn preserves_nil_seen_on_a_branch_or_through_a_capture() -> Result<()> {
       return initial, read()
     end
   "#;
-  let exercise = r#"
+  let exercise = r##"
     function before() end
     local a, b = Capture()
+    assert(select("#", Maybe(false)) == 1 and Maybe(false) == nil)
+    assert(Maybe(true) == 1 and a == nil and b == 1)
     return tostring(Maybe(false)) .. Maybe(true) .. tostring(a) .. b
-  "#;
+  "##;
   check_functions(program, exercise, |source| {
-    let declarations = source
+    let (maybe, capture) = source.split_once("function Capture(").unwrap();
+    assert!(
+      !maybe.contains("local ") && maybe.contains("return nil"),
+      "{maybe}"
+    );
+    let declarations = capture
       .lines()
       .map(str::trim)
       .filter(|line| line.starts_with("local ") && !line.contains('=') && !line.contains('('));
-    assert_eq!(declarations.count(), 2, "{source}");
+    assert_eq!(declarations.count(), 1, "{capture}");
   })
 }
 
