@@ -1331,6 +1331,7 @@ impl Lift<'_> {
         (lift.all_captures != Registers::EMPTY).then(|| ConditionalScope {
           first_local: lift.f.incoming_registers(),
           captures: Box::new(IterationCaptures {
+            body_start: head,
             base: lift.f.incoming_registers(),
             label: None,
             shared_close: crate::registers::Registers::EMPTY,

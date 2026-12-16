@@ -63,8 +63,10 @@ pub(crate) enum Expr {
   },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct IterationCaptures {
+  // Entry of the user-written body, after the loop binds its variables.
+  pub body_start: usize,
   // Original frame base. In a for loop the compiler may reuse a
   // control slot for the first variable visible inside the body.
   pub base: usize,
@@ -77,6 +79,20 @@ pub(crate) struct IterationCaptures {
   // Slots captured elsewhere can hold private locals in this iterator.
   pub reusable: Registers,
   pub live_at_exit: Registers,
+}
+
+// As with assignment origins, the location identifies debug names but
+// does not change the effect of the loop.
+impl PartialEq for IterationCaptures {
+  fn eq(&self, other: &Self) -> bool {
+    self.base == other.base
+      && self.label == other.label
+      && self.shared_close == other.shared_close
+      && self.lexical == other.lexical
+      && self.carried == other.carried
+      && self.reusable == other.reusable
+      && self.live_at_exit == other.live_at_exit
+  }
 }
 
 #[derive(Debug, PartialEq)]

@@ -109,6 +109,8 @@ Use `-O3` for simpler Lua when equivalent behavior matters more than reproducing
 
 Some functions need their original register layout to preserve captures, to-be-closed locals or global bindings. If structured recovery fails, deluac also retries that function with layout preservation before falling back to executable basic blocks. The `readable` pass can still simplify conditions and returns in structured functions after scope and label recovery. Use `-O3 --dump-pass readable` to inspect this step. Both optimization levels apply to single files, directory reconstruction and `--roundtrip`.
 
+With debug information, `-O3` can give separate names to locals that share a register. For example, one loop can use `i, item` and the next can use `key, value`. The renderer checks when each binding begins and avoids hiding a global, upvalue or enclosing local.
+
 Generated local names get an underscore prefix where the renderer can verify that the binding has no reads in its scope. The prefix retains the binding and all of its writes.
 
 By default, each reconstructed chunk starts with a Lua comment that records the original binary layout and the optimization level. When a compiler is available, the comment names it and reports executable bytecode equality and both indexed and resolved IR equality. Differences name the first affected prototype. Add `--solve` to try alternate layouts before reporting the emitted result.

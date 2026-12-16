@@ -2280,6 +2280,7 @@ fn a_lower_call_frame_separates_the_declarations_of_successive_loops() {
       vec![K(0), K(1), K(0)],
       vec![],
       Box::new(IterationCaptures {
+        body_start: 0,
         base,
         label: None,
         shared_close: Live::EMPTY,

@@ -602,6 +602,7 @@ impl<'a> Lift<'a> {
   ) -> Box<IterationCaptures> {
     let (start, latch) = (region.start, region.end);
     let mut captures = Box::new(IterationCaptures {
+      body_start: start,
       base,
       label: None,
       shared_close: crate::registers::Registers::EMPTY,

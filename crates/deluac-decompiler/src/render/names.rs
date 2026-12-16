@@ -1,8 +1,195 @@
-//! Track reads when naming a generated Lua local.
+//! Choose local names from lexical lifetimes and reads.
 
-use crate::ir::{Expr, Stmt};
+use super::{choose_name, Scope};
+use crate::ir::{Capture, Expr, Node, Stmt};
 use crate::pass::Analyze;
 use crate::registers::{slot, Registers};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+struct Local<'a> {
+  name: &'a str,
+  start: u64,
+  end: u64,
+}
+
+#[derive(Default)]
+pub(super) struct DebugLocals<'a> {
+  slots: Vec<Vec<Local<'a>>>,
+}
+
+#[derive(Default)]
+pub(super) struct DeclarationNames {
+  reserved: HashSet<String>,
+  slots: Registers,
+  starts: HashMap<(usize, usize), String>,
+}
+
+impl<'a> DebugLocals<'a> {
+  pub fn new(node: &Node<'a>) -> Self {
+    let mut result = Self::default();
+    let mut active = Vec::new();
+    for &(name, start, end) in &node.f.locals {
+      active.retain(|to| *to > start);
+      let r = active.len();
+      if r < usize::from(node.f.signature.stack) {
+        if let Some(name) = node.f.language.field_identifier(name) {
+          if result.slots.len() <= r {
+            result.slots.resize_with(r + 1, Vec::new);
+          }
+          result.slots[r].push(Local { name, start, end });
+        }
+      }
+      // Compiler-generated names also occupy slots, including loop controls.
+      active.push(end);
+    }
+    result
+  }
+
+  pub fn unique(&self, r: usize) -> Option<&'a str> {
+    let (first, rest) = self.slots.get(r)?.split_first()?;
+    rest
+      .iter()
+      .all(|local| local.name == first.name)
+      .then_some(first.name)
+  }
+
+  // Different source locals can occupy one slot in disjoint blocks.
+  // Keep the names at their declaration points until a scope binds them.
+  pub fn declarations(
+    &self,
+    node: &Node,
+    reserved: HashSet<String>,
+  ) -> Option<Rc<DeclarationNames>> {
+    if !node.readable_syntax() {
+      return None;
+    }
+    let mut names = DeclarationNames {
+      reserved,
+      ..DeclarationNames::default()
+    };
+    for (r, locals) in self
+      .slots
+      .iter()
+      .enumerate()
+      .skip(node.f.incoming_registers())
+    {
+      if locals.len() < 2
+        || self.unique(r).is_some()
+        || node.cells.contains(r)
+        || node.environments.contains(&Capture::Local(r))
+      {
+        continue;
+      }
+      for local in locals {
+        if local.start >= local.end
+          || local.end > node.f.code.len() as u64
+          || !node.f.language.can_bind(local.name)
+        {
+          continue;
+        }
+        names.slots |= slot(r);
+        names
+          .starts
+          .insert((r, local.start as usize), local.name.to_owned());
+      }
+    }
+    (!names.starts.is_empty()).then(|| Rc::new(names))
+  }
+}
+
+impl DeclarationNames {
+  // Globals, upvalues, helpers, and register defaults are reserved for
+  // the entire function. A name chosen in a sibling scope is free again.
+  fn bind(&self, regs: &mut [String], r: usize, name: &str) {
+    if regs[r] != name {
+      regs[r] = choose_name(name.to_owned(), |candidate| {
+        !self.reserved.contains(candidate) && !regs.iter().any(|current| current == candidate)
+      });
+    }
+  }
+
+  // Lua records all the names in `local a, b = x, y` at the end of
+  // the final write. The lifter can have separated those initializers
+  // into nested scopes. Follow only contiguous writes to successive slots.
+  fn initialized(
+    &self,
+    r: usize,
+    pc: &std::ops::Range<usize>,
+    mut rest: &[Stmt],
+  ) -> Option<&String> {
+    let mut end = pc.end;
+    let mut next = r + 1;
+    loop {
+      if let Some(name) = self.starts.get(&(r, end)) {
+        return Some(name);
+      }
+      while let [Stmt::Locals(locals, inner, _), ..] = rest {
+        if !locals.contains(next) {
+          return None;
+        }
+        rest = inner;
+      }
+      let [Stmt::Set(targets, _), tail @ ..] = rest else {
+        return None;
+      };
+      let range = targets.range()?;
+      if range.start != end
+        || targets.is_empty()
+        || !targets
+          .iter()
+          .enumerate()
+          .all(|(i, t)| matches!(t, Expr::Reg(slot) if *slot == next + i))
+      {
+        return None;
+      }
+      end = range.end;
+      next += targets.len();
+      rest = tail;
+    }
+  }
+}
+
+impl Scope {
+  pub(super) fn name_loop_bindings(&mut self, slots: Registers, body_start: usize) {
+    let Some(names) = &self.declarations else {
+      return;
+    };
+    for r in (slots & names.slots).iter() {
+      if let Some(name) = names.starts.get(&(r, body_start)) {
+        names.bind(&mut self.regs, r, name);
+      }
+    }
+  }
+
+  pub(super) fn name_declarations(&mut self, mut slots: Registers, body: &[Stmt]) {
+    let Some(names) = &self.declarations else {
+      return;
+    };
+    // Only rebind newly declared locals. Assignments to a variable which
+    // is already in scope must keep the spelling chosen at its declaration.
+    slots &= names.slots;
+    for (i, stmt) in body.iter().enumerate() {
+      if slots == Registers::EMPTY {
+        break;
+      }
+      let Stmt::Set(targets, _) = stmt else { break };
+      for target in targets.iter() {
+        let Expr::Reg(r) = *target else { continue };
+        if !slots.contains(r) {
+          continue;
+        }
+        slots &= !slot(r);
+        if let Some(name) = targets
+          .range()
+          .and_then(|pc| names.initialized(r, pc, &body[i + 1..]))
+        {
+          names.bind(&mut self.regs, r, name);
+        }
+      }
+    }
+  }
+}
 
 pub(super) struct AnalyzeLocalReads;
 pub(super) struct AnalyzeCalleeReads;

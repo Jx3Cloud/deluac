@@ -1206,6 +1206,7 @@ fn captured_bindings_start_after_an_independent_loop_local() {
         vec![K(0), bound, K(0)],
         vec![write(5)],
         Box::new(crate::ir::IterationCaptures {
+          body_start: 0,
           base: 1,
           label: None,
           shared_close: crate::registers::Registers::EMPTY,

@@ -17,6 +17,61 @@ fn readable_source_preserves_effects_and_result_counts() -> Result<()> {
   Ok(())
 }
 
+#[test]
+fn a_debug_name_must_start_at_its_declaration() -> Result<()> {
+  let lua = Lua::new();
+  let bytes = lua
+    .load(
+      r#"
+    if enabled then
+      local client = open(1)
+      use(client)
+      use(client)
+    else
+      local server = open(2)
+      use(server)
+      use(server)
+    end
+  "#,
+    )
+    .into_function()?
+    .dump(false);
+  let mut chunk = Chunk::decode(&bytes)?;
+  let render = |chunk: &Chunk, optimization| -> Result<String> {
+    let options = SourceOptions {
+      optimization,
+      ..Default::default()
+    };
+    let mut text = Vec::new();
+    Normalized::new(chunk, 0, &options)?
+      .lift()
+      .render(&mut text)?;
+    Ok(String::from_utf8(text)?)
+  };
+  let roundtrip = render(&chunk, OptimizationLevel::Roundtrip)?;
+  let readable = render(&chunk, OptimizationLevel::Readable)?;
+  assert!(
+    readable.contains("local client") && readable.contains("local server"),
+    "{readable}"
+  );
+  // A plausible spelling with a lifetime that starts inside a call is
+  // insufficient evidence. Keep the other arm's independently verified name.
+  chunk.main.locals[0].1 += 1;
+  let changed = render(&chunk, OptimizationLevel::Readable)?;
+  assert!(
+    !changed.contains("client") && changed.contains("local server"),
+    "{changed}"
+  );
+  assert_eq!(render(&chunk, OptimizationLevel::Roundtrip)?, roundtrip);
+  let compile = |text: &str| -> Result<Chunk> {
+    Ok(Chunk::decode(&lua.load(text).into_function()?.dump(false))?)
+  };
+  assert!(compile(&readable)?
+    .main
+    .same_prototype_code(&compile(&changed)?.main));
+  Ok(())
+}
+
 fn check(
   program: &str,
   execute: impl Fn(&[u8]) -> Result<String>,

@@ -1,6 +1,8 @@
 //! Source expectations shared by the embedded and stock VM tests.
 #[path = "readable/choices.rs"]
 mod choices;
+#[path = "readable/names.rs"]
+mod names;
 
 pub struct Case {
   pub program: &'static str,
@@ -15,6 +17,7 @@ pub const CASES: &[Case] = &[
     inspect,
   },
   choices::CASE,
+  names::CASE,
 ];
 
 const PROGRAM: &str = r#"

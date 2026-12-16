@@ -135,6 +135,7 @@ struct Scope {
   implicit_arg: bool,
   regs: Vec<String>,
   unread_names: Rc<[Option<String>]>,
+  declarations: Option<Rc<names::DeclarationNames>>,
   cells: HashMap<usize, String>,
   up: Vec<Binding>,
   locals: Registers,
@@ -213,17 +214,20 @@ impl Scope {
     &self,
     n: &Node,
     slots: std::ops::Range<usize>,
+    body_start: usize,
     iter: &[Expr],
     body: &[Stmt],
     naming: NamingMode,
   ) -> Result<(String, Scope)> {
-    let mut names = self
+    let mut inner = self.clone();
+    let bindings = range(slots.start, slots.end);
+    inner.name_loop_bindings(bindings, body_start);
+    let mut names = inner
       .regs
       .get(slots.clone())
       .ok_or(Error::InvalidIterator(slots.clone()))?
       .to_vec();
-    let mut inner = self.clone();
-    inner.locals |= range(slots.start, slots.end);
+    inner.locals |= bindings;
     if naming == NamingMode::Heuristic && n.f.locals.is_empty() {
       let mut taken = reserved_names(n);
       taken.extend(self.regs.iter().chain(self.cells.values()).cloned());
@@ -335,12 +339,15 @@ fn iterator_roles(n: &Node, iter: &[Expr]) -> &'static [&'static str] {
   }
 }
 fn allocate(base: String, names: &mut HashSet<String>) -> String {
-  if names.insert(base.clone()) {
+  choose_name(base, |name| names.insert(name.to_owned()))
+}
+fn choose_name(base: String, mut available: impl FnMut(&str) -> bool) -> String {
+  if available(&base) {
     return base;
   }
   for n in 2.. {
     let s = format!("{base}_{n}");
-    if names.insert(s.clone()) {
+    if available(&s) {
       return s;
     }
   }
@@ -368,15 +375,7 @@ impl<'selection> Render<'selection> {
     let mut used = reserved_names(node);
     used.extend(up.iter().map(|u| u.name().to_owned()));
     let f = node.f;
-    let mut names: HashMap<usize, HashSet<&str>> = HashMap::new();
-    let mut active = Vec::new();
-    for (name, start, end) in &f.locals {
-      active.retain(|to| to > start);
-      if let Some(name) = f.language.field_identifier(name) {
-        names.entry(active.len()).or_default().insert(name);
-      }
-      active.push(*end);
-    }
+    let names = names::DebugLocals::new(node);
     let mut inferred = HashMap::new();
     if let Some(body) = node
       .body
@@ -397,10 +396,8 @@ impl<'selection> Render<'selection> {
           return String::from("arg");
         }
         let base = names
-          .get(&r)
-          .filter(|v| v.len() == 1)
-          .and_then(|v| v.iter().next())
-          .map(|s| s.to_string())
+          .unique(r)
+          .map(str::to_owned)
           .or_else(|| {
             if style.naming_mode != NamingMode::Heuristic {
               None
@@ -464,6 +461,7 @@ impl<'selection> Render<'selection> {
       });
     Scope {
       implicit_arg,
+      declarations: names.declarations(node, used),
       regs,
       unread_names,
       cells,
@@ -860,6 +858,7 @@ impl<'selection> Render<'selection> {
     };
     let reads = names::AnalyzeLocalReads::suffix_reads(body);
     scope.name_unread_locals(n, entry, reads.last().copied().unwrap_or_default());
+    scope.name_declarations(entry, body);
     self.declare_locals(&scope, entry, level);
     scope.locals |= entry;
     let mut declarations = lifetime::PendingDeclarations::default();
@@ -924,6 +923,7 @@ impl<'selection> Render<'selection> {
       }
       let inline = n.can_initialize(stmt, plan.slots);
       scope.name_unread_locals(n, plan.slots, read);
+      scope.name_declarations(plan.slots, &body[index..]);
       if !inline {
         self.declare_locals(&scope, plan.slots, level);
         scope.locals |= plan.slots;
@@ -1049,6 +1049,7 @@ impl<'selection> Render<'selection> {
     if let Some(reads) = continuation_reads {
       inner.name_unread_locals(n, slots, reads | names::AnalyzeLocalReads.analyze(body));
     }
+    inner.name_declarations(slots, body);
     for r in (n.local_environments(body) & slots).iter() {
       inner.regs[r] = "_ENV".into();
     }
@@ -2320,12 +2321,16 @@ impl<'selection> Render<'selection> {
         if vals.last().is_some_and(|x| x == "1") {
           vals.pop();
         }
-        self.line(d, &format!("for {} = {} do", s.regs[*r], vals.join(", ")));
         let mut inner = s.clone();
+        inner.name_loop_bindings(slot(*r), captures.body_start);
+        self.line(
+          d,
+          &format!("for {} = {} do", inner.regs[*r], vals.join(", ")),
+        );
         inner.locals |= slot(*r);
         inner.cells.retain(|r, _| !captures.lexical.contains(*r));
         if let Some(cell) = inner.cells.get(r) {
-          self.line(d + 1, &format!("{cell}[1] = {}", s.regs[*r]));
+          self.line(d + 1, &format!("{cell}[1] = {}", inner.regs[*r]));
         }
         self.iteration_body(body, n, &inner, id, d + 1, captures.label)?;
         "end".into()
@@ -2334,6 +2339,7 @@ impl<'selection> Render<'selection> {
         let (vars, mut inner) = s.iterator_bindings(
           n,
           *r..r + count,
+          captures.body_start,
           iter,
           body,
           self.options.generate.naming_mode,

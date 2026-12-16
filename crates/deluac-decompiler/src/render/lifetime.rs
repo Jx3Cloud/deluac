@@ -1276,6 +1276,7 @@ fn a_loop_initializer_cannot_bind_a_read_after_the_loop() {
     vec![Expr::K(1), Expr::K(2), Expr::K(1)],
     vec![pair()],
     Box::new(crate::ir::IterationCaptures {
+      body_start: 0,
       base: 0,
       label: None,
       shared_close: crate::registers::Registers::EMPTY,
