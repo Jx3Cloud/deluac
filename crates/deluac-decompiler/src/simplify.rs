@@ -32,8 +32,7 @@ pub(super) use capture_setup::{CapturedCallOperands, PlanCapturedCallOperands};
 pub(super) use captures::captures;
 use captures::{expression_captures, new_captures, operand_captures};
 use children::simplify_children;
-use choices::simplify_choices;
-pub(super) use choices::PlanChoiceArm;
+pub(super) use choices::{simplify_choices, PlanChoiceArm};
 pub(super) use constructors::constructor_frame;
 pub(super) use expressions::simplify_expr;
 pub(super) use frame_scopes::{RecoverCapturedFrameScopes, RecoverLiteralFrameScopes};
@@ -194,7 +193,9 @@ pub(crate) fn block(
     }
   }
   scopes::prune_unused_closes(body, cells);
-  simplify_choices(body, &settings);
+  if optimization == OptimizationLevel::Roundtrip {
+    simplify_choices(body, None);
+  }
 }
 fn simplify_capture_scope(
   body: &mut Vec<Stmt>,

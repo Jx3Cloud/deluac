@@ -122,7 +122,10 @@ local function exercise(path, family, name, scenario)
       record("invoke", second())
     end
   end
-  if family == "guards" then
+  if family == "readable" then
+    setmetatable(row, {__index = function(_, key) record("index", key) end})
+    returned(run(row, ready, callback("probe", v), emit))
+  elseif family == "guards" then
     if env.Audit then
       returned(env.Audit({mode = 1, weight = 7, priority = 8}, ready))
     else

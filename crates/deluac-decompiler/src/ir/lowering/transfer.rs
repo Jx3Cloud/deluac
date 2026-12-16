@@ -8,7 +8,6 @@ use super::schedule::ScheduledInstruction;
 use super::{Boundary, GroupInput, PublishStatement, StatementEdit};
 use crate::bytecode::Operation;
 use crate::pass::{Analyze, Transform};
-use crate::source::OptimizationLevel;
 
 pub(super) struct LowerControlTransfer;
 
@@ -27,8 +26,8 @@ impl<'code> Transform<(GroupInput<'_, 'code>, ScheduledInstruction<'code>)>
       state,
     } = context;
     let instruction = entry.instruction;
-    let roundtrip = lift.optimization == OptimizationLevel::Roundtrip;
-    state.begin_instruction(entry, lift.tracks_assignment_operands())?;
+    let track_assignments = lift.tracks_assignment_operands();
+    state.begin_instruction(entry, track_assignments)?;
     let (statement, next) = match instruction.operation {
       Operation::Jump => {
         match lift.lift_jump(instruction, bounds, &mut state.body, &mut state.offsets)? {
@@ -65,7 +64,7 @@ impl<'code> Transform<(GroupInput<'_, 'code>, ScheduledInstruction<'code>)>
             lift.push_statement(&mut state.body, statement, continuation, bounds.end)
           }
           BranchOutput::OperandValue(statement) => {
-            if roundtrip && matches!(statement, Stmt::Set(..)) {
+            if track_assignments && matches!(statement, Stmt::Set(..)) {
               state
                 .origins
                 .materialized_operand(instruction.pc, continuation, state.body.len());
@@ -73,7 +72,7 @@ impl<'code> Transform<(GroupInput<'_, 'code>, ScheduledInstruction<'code>)>
             state.body.push(track(statement));
           }
           BranchOutput::GroupedValue(group) => {
-            if roundtrip {
+            if track_assignments {
               state.origins.materialized_operand(
                 group.instructions.start,
                 group.instructions.end,

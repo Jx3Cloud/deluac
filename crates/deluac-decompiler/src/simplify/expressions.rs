@@ -68,6 +68,18 @@ pub(crate) fn simplify_expr(
   }
   if let Binary(op @ ("and" | "or"), left, right, _) = e {
     if optimization == OptimizationLevel::Readable {
+      // The test and the selected value can carry different binding
+      // requirements even when both read the same local.
+      if let (Reg(a), RetainedLocal(b)) | (RetainedLocal(a), Reg(b)) = (&**left, &**right) {
+        if a == b {
+          *e = RetainedLocal(*a);
+          return true;
+        }
+      }
+      if left.inert() && left == right {
+        *e = std::mem::replace(&mut **left, Nil);
+        return true;
+      }
       if let Some(truth) = left.truth(constants) {
         // A truthy constructor can still evaluate fields with side effects.
         // Discard the tested operand only when its evaluation is inert.

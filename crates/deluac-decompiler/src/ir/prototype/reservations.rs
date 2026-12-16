@@ -22,7 +22,7 @@ pub(super) struct NilReservations {
   implicit: Registers,
   explicit: Registers,
   writes: [usize; 256],
-  unread: Vec<usize>,
+  unread: Vec<(usize, Registers)>,
 }
 
 pub(super) struct AnalyzeEntryNilAfterPrefix;
@@ -376,12 +376,13 @@ impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
           // Prove the value dead across all successors, including loop
           // back edges. Scope recovery will distinguish a fresh declaration
           // from a clear that releases an existing reference.
-          if lift.optimization == OptimizationLevel::Readable
-            && first == last
-            && !lift.all_captures.contains(first)
-            && !lift.live_at(instruction.end).contains(first)
-          {
-            result.unread.push(pc);
+          if lift.optimization == OptimizationLevel::Readable {
+            // A single LOADNIL can initialize both live and dead locals.
+            let dead =
+              range(first, last + 1) & !(lift.all_captures | lift.live_at(instruction.end));
+            if dead != Registers::EMPTY {
+              result.unread.push((pc, dead));
+            }
           }
           if assignment_nils.contains(&pc)
             || AnalyzeNilOperands.analyze((lift, pc, first..=last))
@@ -481,6 +482,18 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       Registers::EMPTY
     };
     let outer = outer & !reused;
+    // Lua 5.1 can leave the initial nils implicit. Only the first store
+    // can use this proof, before control flow or a call can expose a slot.
+    if !roundtrip
+      && nil.implicit != Registers::EMPTY
+      && lift.f.compiler.entry_nils != EntryNils::Explicit
+    {
+      if let Some(first) = body.first_mut() {
+        first.allow_parallel_initializer(
+          nil.implicit & !(outer | lift.all_captures | lift.live_at(0)),
+        );
+      }
+    }
     scope_initializers(body, outer, reservations);
     // The first pass can wrap an initializer in a new block. Revisit its
     // nested statements with the enclosing declarations now known.

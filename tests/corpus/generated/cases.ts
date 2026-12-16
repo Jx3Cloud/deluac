@@ -1,3 +1,5 @@
+import { readableSamples } from "./readable";
+
 export type GeneratedSample = { path: string; source: string };
 
 function* matrix<A, B, C>(
@@ -20,6 +22,7 @@ function* matrix<A, B, C>(
 }
 
 export function* generatedSamples(): Generator<GeneratedSample> {
+  yield* readableSamples();
   yield {
     path: "generated/guards/skipped-returns.lua",
     source: `

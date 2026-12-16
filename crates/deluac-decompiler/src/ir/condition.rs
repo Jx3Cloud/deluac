@@ -168,6 +168,8 @@ impl Condition {
     }
   }
 
+  // This jump is carried by the test itself. A terminal break, in
+  // contrast, is a layout hint and still needs a Break in the arm.
   pub fn explicit_skip(&self) -> Option<usize> {
     self.origin.as_ref()?.explicit_skip
   }

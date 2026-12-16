@@ -6,8 +6,10 @@ use crate::ir::{
 };
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{slot as bit, Registers as Live};
-use crate::source::OptimizationLevel;
+use crate::source::{OptimizationLevel, ReadabilityOptions};
 use Expr::*;
+
+mod unused;
 
 // At a join, each path must reduce to one scalar result. Work on
 // copies so a failed fold leaves the original statements available.
@@ -500,20 +502,28 @@ impl Transform<&mut Expr> for NormalizeTest {
   }
 }
 
-pub(super) fn simplify_choices(body: &mut Vec<Stmt>, settings: &super::Simplification<'_>) {
+pub(crate) fn simplify_choices(body: &mut Vec<Stmt>, settings: Option<&ReadabilityOptions>) {
+  simplify_choice_block(body, settings, false);
+}
+
+fn simplify_choice_block(
+  body: &mut Vec<Stmt>,
+  settings: Option<&ReadabilityOptions>,
+  in_chain: bool,
+) {
   for stmt in body.iter_mut() {
     match stmt {
       Stmt::If(test, yes, no) => {
         NormalizeTest.apply(&mut test.expr);
         simplify_choices(yes, settings);
-        simplify_choices(no, settings);
+        simplify_choice_block(no, settings, true);
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, arm) in arms {
           NormalizeTest.apply(&mut test.expr);
           simplify_choices(arm, settings);
         }
-        simplify_choices(tail, settings);
+        simplify_choice_block(tail, settings, true);
       }
       Stmt::While(_, test, b, ..) | Stmt::Repeat(b, test, ..) => {
         NormalizeTest.apply(&mut test.expr);
@@ -526,9 +536,11 @@ pub(super) fn simplify_choices(body: &mut Vec<Stmt>, settings: &super::Simplific
     }
   }
   // Folding these returns can replace a TEST and branch with TESTSET.
-  if settings.optimization == OptimizationLevel::Readable {
+  if let Some(options) = settings {
+    unused::remove_empty_branches(body);
     FoldTerminalReturns {
-      limit: settings.readability.return_inline_max_complexity,
+      limit: options.return_inline_max_complexity,
+      keep_chain: in_chain && body.len() == 1,
     }
     .apply(body);
   }
@@ -536,6 +548,7 @@ pub(super) fn simplify_choices(body: &mut Vec<Stmt>, settings: &super::Simplific
 
 struct FoldTerminalReturns {
   limit: Option<usize>,
+  keep_chain: bool,
 }
 
 impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns {
@@ -545,18 +558,12 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns {
     // Only a terminal branch can become a return statement in Lua source.
     // Keep a long dispatcher as separate arms so the expression stays readable.
     let mut following = body.pop_if(|s| matches!(s, Stmt::Return { .. }));
+    unused::merge_equal_returns(body, &mut following);
     for _ in 0..2 {
       let Some(stmt) = body.last_mut() else { break };
       let Some(value) = PlanTerminalReturn.plan((&*stmt, following.as_slice())) else {
-        // Keep a failure return as a guard. The success path remains a
-        // separate return so calls and varargs retain their original arity.
-        if let Stmt::If(_, yes, no) = stmt {
-          if matches!(yes.as_slice(), [Stmt::Return { values, .. }]
-            if matches!(values.first(), None | Some(Nil | Bool(false))))
-            && matches!(no.as_slice(), [Stmt::Return { .. }])
-          {
-            following = no.pop();
-          }
+        if !self.keep_chain {
+          extract_guard(body, &mut following);
         }
         break;
       };
@@ -582,6 +589,41 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns {
   }
 }
 
+// A short failure exit can guard the remaining straight-line success path.
+// Declarations must end at the same return, never extend into a continuation
+// or across a label. A tail of calls introduces no new bindings.
+fn extract_guard(body: &mut Vec<Stmt>, following: &mut Option<Stmt>) {
+  let Some(Stmt::If(test, yes, no)) = body.last_mut() else {
+    return;
+  };
+  if test.explicit_skip().is_some() {
+    return;
+  }
+  let failure = |arm: &[Stmt]| {
+    matches!(arm, [Stmt::Return { values, .. }]
+    if matches!(values.first(), None | Some(Nil | Bool(false))))
+  };
+  let calls = |stmt: &Stmt| matches!(stmt, Stmt::Call { .. });
+  let straight = |arm: &[Stmt]| match arm.split_last() {
+    Some((Stmt::Return { .. }, prefix)) => prefix.iter().all(|s| {
+      calls(s) || matches!(s, Stmt::Set(t, _) if t.attributes.is_empty() && !t.declares_globals)
+    }),
+    Some(_) => arm.iter().all(calls),
+    None => false,
+  };
+  if failure(no) && yes.len() > 1 && straight(yes) {
+    test.expr = negate(std::mem::replace(&mut test.expr, Nil));
+    std::mem::swap(yes, no);
+  } else if !failure(yes) || !straight(no) {
+    return;
+  }
+  if matches!(no.last(), Some(Stmt::Return { .. })) {
+    *following = no.pop();
+  }
+  let mut success = std::mem::take(no);
+  body.append(&mut success);
+}
+
 struct PlanTerminalReturn;
 
 impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn {
@@ -597,6 +639,9 @@ impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn {
       _ => return None,
     };
     let no = if no.is_empty() { following } else { no };
+    if test.explicit_skip().is_some() {
+      return None;
+    }
     let yes = returned_value(yes)?;
     let no = returned_value(no)?;
     // Opposite boolean arms need a strict boolean even when the test

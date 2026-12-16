@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { assignmentSamples } from "./generated/assignments";
 import { generatedSamples } from "./generated/cases";
+import { checkReadableExamples } from "./generated/readable";
 import generatedLua512Differences from "./generated/known-differences-5.1.2.json";
 import generatedLua524Differences from "./generated/known-differences-5.2.4.json";
 import generatedLua536Differences from "./generated/known-differences-5.3.6.json";
@@ -10,7 +11,7 @@ import generatedLua549Differences from "./generated/known-differences-5.4.9.json
 import generatedLua551Differences from "./generated/known-differences-5.5.1.json";
 import generatedDifferences from "./generated/known-differences.json";
 import {
-  checkReadable, differenceKinds, readRoundtripRows, summarizeSources, type DifferenceCounts, type Report,
+  checkReadable, differenceKinds, readRoundtripRows, summarizeReadability, summarizeSources, type DifferenceCounts, type Report,
 } from "../../tools/roundtrip-report";
 import { selectCompilers, selectInterpreter, versions, type LuaVersion } from "./compilers";
 import { loadSamples, samplesFor } from "./compatibility";
@@ -77,7 +78,12 @@ type Suite =
 type SourceCorpus = Suite["name"];
 type Check = "roundtrip" | "solve" | "readable";
 type DifferenceGroup = Differences & { samples: string[]; solved?: Differences };
-type RoundtripInput = { chunks: string; expected?: Map<string, Differences>; common?: Set<string> };
+type RoundtripInput = {
+  chunks: string;
+  expected?: Map<string, Differences>;
+  common?: Set<string>;
+  checkExamples?: boolean;
+};
 
 const exact: Differences = {
   prototypes: [],
@@ -161,7 +167,7 @@ async function compileSamples(
   const common = suite.name === "luarocks"
     ? new Set([...suite.rocks].filter(([, releases]) => releases.length === versions.length).map(([path]) => path))
     : undefined;
-  return { chunks, expected, common };
+  return { chunks, expected, common, checkExamples: suite.name === "generated" && suite.seed === undefined };
 }
 
 function readReport(rows: Report) {
@@ -214,7 +220,7 @@ async function runRoundtrip(
   const scratch = await mkdtemp(join(working, "run-"));
   const output = join(working, report);
   try {
-    const { chunks, expected, common } = await prepare(scratch);
+    const { chunks, expected, common, checkExamples } = await prepare(scratch);
     const recovered = join(scratch, "recompiled");
     const child = Bun.spawn([
       "cargo", "run", "--quiet", "--locked", "--release", "--",
@@ -237,6 +243,9 @@ async function runRoundtrip(
     const rows = readRoundtripRows(text);
     if (check === "readable") {
       checkReadable(rows, expected?.keys());
+      if (checkExamples) checkReadableExamples(rows);
+      const stats = summarizeReadability(rows);
+      if (!stats || stats.chunks !== rows.size) throw new Error("Missing -O3 readability statistics");
       if (compiler?.release) {
         const summary = summarizeSources(rows);
         if (!summary) throw new Error("Expected both debug and stripped chunks for each source");
@@ -255,6 +264,10 @@ async function runRoundtrip(
       } else {
         console.log(`${rows.size} chunks structured and recompiled.`);
       }
+      console.log(`Across ${stats.chunks} chunks and ${stats.prototypes} prototypes, `
+        + `${stats.layoutRequired} required layout preservation and ${stats.layoutRetries} retried it. `
+        + `${stats.sourceLines} lines, ${stats.parallelAssignments}/${stats.assignments} parallel assignments, `
+        + `${stats.branches} branch arms, ${stats.discardedTests} discarded tests.`);
       return;
     }
     const actual = readReport(rows);

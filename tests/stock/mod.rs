@@ -1,4 +1,5 @@
 //! Exercise the shared language subset against each stock compiler and VM.
+mod readable;
 mod reuse;
 
 use anyhow::{ensure, Context, Result};
@@ -1880,8 +1881,10 @@ print(collect({-1,3,1,4}))"#;
     .chain(reuse::WEAK_REFERENCES)
     .map(|&program| (program, true));
   let iteration_captures = iteration_capture_cases();
+  let readable_case = format!("{}\n{}", readable::PROGRAM, readable::EXERCISE);
   let programs = cases
     .into_iter()
+    .chain([(readable_case.as_str(), true)])
     .chain(iteration_captures.iter().map(|code| (code.as_str(), true)))
     .chain(
       [
@@ -1933,6 +1936,9 @@ print(collect({-1,3,1,4}))"#;
           render.arg("--solve");
         }
         let bytes = checked(render.arg(&input))?;
+        if opt == "-O3" && code == readable_case {
+          readable::inspect(std::str::from_utf8(&bytes)?);
+        }
         if exact && opt == "-O0" && solve == needs_solver {
           let text = String::from_utf8_lossy(&bytes);
           assert!(text.contains("-- Executable bytecode: identical"), "{text}");

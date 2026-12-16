@@ -52,9 +52,8 @@ impl Transform<LoopEntryInput<'_, '_>> for LiftLoopEntry {
     let RegionBounds { end, depth, .. } = *bounds;
     // The compiler may send a branch straight to the enclosing while
     // header. Keep the remaining arms in the same iteration and scope.
-    let threaded = lift.optimization == OptimizationLevel::Roundtrip
-      && head == bounds.start
-      && bounds.target(head) == end;
+    let threaded =
+      lift.recover_threaded_headers() && head == bounds.start && bounds.target(head) == end;
     if !waiting_for_open_values {
       if let Some((statement, continuation)) = lift.raise_loop_at(head, end, depth + 1, threaded) {
         return Some(LoopEntry::Lifted {
@@ -624,11 +623,18 @@ impl Lift<'_> {
       })
   }
 
+  // In readable mode prefer a direct loop, especially a repeat-until.
+  // If that fails, the bounded retry can use the outer back edge to
+  // recover branches that jump straight to the shared loop header.
+  fn recover_threaded_headers(&self) -> bool {
+    self.optimization == OptimizationLevel::Roundtrip || self.attempt.threaded_loops
+  }
+
   // A loop with multiple back edges can be planned as a smaller loop
   // ending at the first arm. Prefer a complete pre-test loop when the
   // graph has one, unless it drops a terminal break or return.
   pub(super) fn threaded_latch(&self, head: usize, latch: usize) -> bool {
-    if self.optimization != OptimizationLevel::Roundtrip || latch <= head + 1 {
+    if !self.recover_threaded_headers() || latch <= head + 1 {
       return false;
     }
     let exit = latch + 1;

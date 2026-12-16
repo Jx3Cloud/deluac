@@ -4,7 +4,6 @@ use crate::bytecode::{Operand, Operation, RegisterValue};
 use crate::ir::Lift;
 use crate::pass::Analyze;
 use crate::registers::{range, slot, Registers};
-use crate::source::OptimizationLevel;
 use crate::structure::AnalyzeValueRegion;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -265,19 +264,14 @@ impl Analyze<(&Lift<'_>, usize)> for AnalyzeStagedResult {
     }
     let discarded_test = first > start && lift.plain_jump_target(first - 1) == Some(first);
     let earlier = lift.continues_assignment(pc - 1, pc, end);
-    if !earlier {
-      if lift.optimization != OptimizationLevel::Roundtrip {
+    // Even a lone store can have a previous operand. A saved address
+    // below its source identifies the conflict before the choice.
+    if !earlier && first == staged && result == top && !discarded_test {
+      let address = result.checked_sub(1)?;
+      if !lift.staged_at(first)?.target_reads.contains(address) {
         return None;
       }
-      // Even a lone store can have a previous operand. A saved address
-      // below its source identifies the conflict before the choice.
-      if first == staged && result == top && !discarded_test {
-        let address = result.checked_sub(1)?;
-        if !lift.staged_at(first)?.target_reads.contains(address) {
-          return None;
-        }
-        lift.saved_address(first, pc, address)?;
-      }
+      lift.saved_address(first, pc, address)?;
     }
     if lift.has_external_entry(start, pc) {
       return None;

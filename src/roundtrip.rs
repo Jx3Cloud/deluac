@@ -127,7 +127,7 @@ fn compare(
   } else {
     Some(original.encode(original.layout)? == bytes)
   };
-  let mut block_prototypes = Vec::new();
+  let mut readable = None;
   let (recompiled, solver) = if args.solve {
     let result = compiler
       .solve(&original, &settings.source, path)
@@ -141,16 +141,14 @@ fn compare(
     {
       let input = Normalized::new(&original, 0, &settings.source).context("normalize Lua chunk")?;
       let structured = input.lift();
-      if settings.source.optimization == OptimizationLevel::Readable {
-        structured.visit(|id, body| {
-          if body.is_none() {
-            block_prototypes.push(id);
-          }
-        });
-      }
       structured
         .render(&mut source)
         .context("reconstruct Lua source")?;
+      if settings.source.optimization == OptimizationLevel::Readable {
+        let lines = source.iter().filter(|&&b| b == b'\n').count()
+          + usize::from(!source.is_empty() && !source.ends_with(b"\n"));
+        readable = Some((structured.statistics(), lines));
+      }
     }
     let recompiled = compiler
       .compile(&source, path)
@@ -211,8 +209,18 @@ fn compare(
   if let Some(solver) = solver {
     row["solver"] = solver;
   }
-  if settings.source.optimization == OptimizationLevel::Readable {
-    row["block_prototypes"] = json!(block_prototypes);
+  if let Some((stats, lines)) = readable {
+    row["block_prototypes"] = json!(stats.block_prototypes);
+    row["readability"] = json!({
+      "prototypes": stats.prototypes,
+      "layout_required": stats.layout_required,
+      "layout_retries": stats.layout_retries,
+      "assignments": stats.assignments,
+      "parallel_assignments": stats.parallel_assignments,
+      "branches": stats.branches,
+      "discarded_tests": stats.discarded_tests,
+      "source_lines": lines,
+    });
   }
   if args.compare_ir {
     let result = compare_ir(&original, &recompiled, settings.source.optimization);

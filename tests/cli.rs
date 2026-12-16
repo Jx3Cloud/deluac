@@ -71,6 +71,56 @@ fn readable_verification_reports_the_prototype_using_the_block_interpreter() -> 
   let report: Value = serde_json::from_str(&row)?;
   assert_eq!(report["status"], "different");
   assert_eq!(report["block_prototypes"], json!([2]));
+  assert_eq!(report["readability"]["layout_retries"], json!([2]));
+  assert_eq!(report["readability"]["prototypes"], 4);
+  Ok(())
+}
+
+#[test]
+fn readable_statistics_cover_the_rendered_tree() -> Result<()> {
+  let input = compile(
+    r#"
+    function test(a, b)
+      local x, y = nil, nil
+      x, y = a, b
+      use(x, y)
+      use(x, y)
+      if x then return true else return true end
+    end
+  "#,
+  )?;
+  let source = text(pipe(&["-O3", "--comment", "none", "-"], &input)?)?;
+  let report = text(pipe(
+    &["-O3", "--roundtrip", "--comment", "none", "-"],
+    &input,
+  )?)?;
+  let row: Value = serde_json::from_str(&report)?;
+  assert_eq!(
+    row["readability"],
+    json!({
+      "prototypes": 2, "layout_retries": [], "layout_required": [],
+      "assignments": 2, "parallel_assignments": 1,
+      "branches": 0, "discarded_tests": 0, "source_lines": source.lines().count(),
+    })
+  );
+  let exact: Value = serde_json::from_str(&text(pipe(&["--roundtrip", "-"], &input)?)?)?;
+  assert_eq!(exact["status"], "identical");
+  assert!(exact.get("readability").is_none());
+  let dump = text(pipe(
+    &[
+      "-O3",
+      "--dump-pass",
+      "readable",
+      "--proto-depth",
+      "all",
+      "-",
+    ],
+    &input,
+  )?)?;
+  assert!(
+    dump.contains("readable before") && dump.contains("readable after"),
+    "{dump}"
+  );
   Ok(())
 }
 

@@ -1398,6 +1398,41 @@ print(pcall(execute,"x"))"##,
 ];
 
 fn check_modern(release: &str, extra: &[(&str, bool)]) -> Result<()> {
+  let (version, _) = release.rsplit_once('.').unwrap();
+  let dir = tempfile::tempdir()?;
+  let source = dir.path().join("close.lua");
+  fs::write(
+    &source,
+    r#"
+    local flag = ...
+    do local x <close> = open() consume(x) end
+    if flag then return true else return true end
+  "#,
+  )?;
+  let compiler = std::env::var_os(format!("LUAC{}", version.replace('.', "")))
+    .unwrap_or_else(|| format!("luac{version}").into());
+  let report = stock::checked(
+    Command::new(env!("CARGO_BIN_EXE_deluac"))
+      .args([
+        "--roundtrip",
+        "-O3",
+        "--lua-version",
+        release,
+        "-D",
+        version,
+        "--luac",
+      ])
+      .arg(compiler)
+      .arg("-s")
+      .arg(source),
+  )?;
+  let row: serde_json::Value = serde_json::from_slice(&report)?;
+  assert_eq!(
+    row["readability"]["layout_required"],
+    serde_json::json!([0])
+  );
+  assert_eq!(row["readability"]["layout_retries"], serde_json::json!([]));
+  assert_eq!(row["readability"]["branches"], 0);
   let mut wide = String::from("for i = 1, 2 do local n = i * 2 print(n) end\n");
   for n in 0..199 {
     wide.push_str(&format!("local n{n} = {n}\n"));

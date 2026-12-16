@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkReadable, readRoundtripRows, summarizeSources } from "../../tools/roundtrip-report";
+import { checkReadable, readRoundtripRows, summarizeReadability, summarizeSources } from "../../tools/roundtrip-report";
 import { scanSources, sourceVersions } from "./compatibility";
 import { selectCompilers, versions } from "./compilers";
+import { checkReadableExamples, readableSamples } from "./generated/readable";
 import { officialSamples, officialSuites } from "./official/suites";
 
 test("keep both package paths but measure byte-identical Lua sources once", () => {
@@ -156,6 +157,50 @@ test("readable checks require structured output in both builds and allow executa
   expect(() => check(row(stripped))).toThrow("expected a report from -O3");
   expect(() => check("")).toThrow("Missing chunk");
   expect(() => check(entry("stripped/b.luac", []))).toThrow("Unexpected chunk");
+});
+
+test("readability counts distinguish required layouts, retries and block interpreters", () => {
+  const stats = {
+    prototypes: 3, layout_required: [0], layout_retries: [1, 2],
+    assignments: 4, parallel_assignments: 2, branches: 1, discarded_tests: 0, source_lines: 12,
+  };
+  const entry = (path: string, changes = {}) => JSON.stringify({
+    path, status: "different", binary_identical: true,
+    block_prototypes: [2], readability: { ...stats, ...changes },
+  });
+  const rows = readRoundtripRows(entry("debug/a") + "\n" + entry("stripped/a", { layout_required: [] }));
+  expect(summarizeReadability(rows)).toEqual({
+    chunks: 2, prototypes: 6, layoutRequired: 1, layoutRetries: 4, blockPrototypes: 2,
+    assignments: 8, parallelAssignments: 4, branches: 2, discardedTests: 0, sourceLines: 24,
+  });
+  expect(() => checkReadable(rows)).toThrow("block interpreter");
+  for (const change of [
+    { layout_required: [2] }, { layout_required: [3] }, { layout_retries: [1, 1] },
+    { parallel_assignments: 5 }, { assignments: -1 }, { branches: 0.5 }, { source_lines: undefined },
+  ]) {
+    expect(() => readRoundtripRows(entry("test", change))).toThrow("Invalid readability");
+  }
+});
+
+test("recompilation alone cannot pass the readable examples", () => {
+  const rows = readRoundtripRows([...readableSamples()].flatMap(({ path }) =>
+    ["debug", "stripped"].map(build => JSON.stringify({
+      path: `${build}/${path}c`, status: "identical", binary_identical: true, block_prototypes: [],
+      readability: {
+        prototypes: 2, layout_required: [], layout_retries: [], assignments: 1,
+        parallel_assignments: 1, branches: 0, discarded_tests: 0, source_lines: 2,
+      },
+    })),
+  ).join("\n"));
+  expect(() => checkReadableExamples(rows)).not.toThrow();
+  const equal = rows.get("stripped/generated/readable/equal-returns.luac")!.readability!;
+  equal.branches++;
+  expect(() => checkReadable(rows)).not.toThrow();
+  expect(() => checkReadableExamples(rows)).toThrow("stripped/generated/readable/equal-returns");
+  equal.branches--;
+  const pair = rows.get("debug/generated/readable/entry-pair.luac")!.readability!;
+  pair.parallel_assignments = 0;
+  expect(() => checkReadableExamples(rows)).toThrow("debug/generated/readable/entry-pair");
 });
 
 test.skipIf(!Bun.which("lua"))("generated traces detect changes in values, calls and stores", () => {

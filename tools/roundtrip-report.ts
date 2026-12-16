@@ -1,6 +1,14 @@
 export const differenceKinds = ["signature", "instructions", "constants", "child_count"] as const;
 export type DifferenceCounts = Record<(typeof differenceKinds)[number], number>;
 
+const structureCounts = [
+  "prototypes", "assignments", "parallel_assignments", "branches", "discarded_tests", "source_lines",
+] as const;
+type Readability = Record<(typeof structureCounts)[number], number> & {
+  layout_required: number[];
+  layout_retries: number[];
+};
+
 type RoundtripRow = {
   path: string;
   status: "identical" | "different" | "different_number_model" | "error";
@@ -8,6 +16,7 @@ type RoundtripRow = {
   differences?: DifferenceCounts;
   prototype_differences?: { prototype: string }[];
   block_prototypes?: number[];
+  readability?: Readability;
   ir?: { indexed_match: boolean; resolved_match: boolean };
   solver?: { attempts: number; solved: boolean };
 };
@@ -15,6 +24,11 @@ type RoundtripRow = {
 export type Report = Map<string, RoundtripRow>;
 
 const statuses = new Set(["identical", "different", "different_number_model", "error"]);
+
+function prototypeIds(ids: number[], count = Number.MAX_SAFE_INTEGER) {
+  return Array.isArray(ids) && ids.every(id => Number.isSafeInteger(id) && id >= 0 && id < count)
+    && new Set(ids).size === ids.length;
+}
 
 export function readRoundtripRows(text: string): Report {
   const rows: Report = new Map();
@@ -31,9 +45,17 @@ export function readRoundtripRows(text: string): Report {
         (typeof row.ir?.indexed_match !== "boolean" || typeof row.ir?.resolved_match !== "boolean")) {
       throw new Error(`Invalid IR result for ${path}`);
     }
-    if (row.block_prototypes !== undefined && (!Array.isArray(row.block_prototypes) ||
-        row.block_prototypes.some(id => !Number.isSafeInteger(id) || id < 0))) {
+    if (row.block_prototypes !== undefined && !prototypeIds(row.block_prototypes, row.readability?.prototypes)) {
       throw new Error(`Invalid block prototype IDs for ${path}`);
+    }
+    const stats = row.readability;
+    if (stats !== undefined && (!stats || !row.block_prototypes ||
+        !structureCounts.every(key => Number.isSafeInteger(stats[key]) && stats[key] >= 0)
+        || stats.prototypes < 1 || stats.parallel_assignments > stats.assignments
+        || !prototypeIds(stats.layout_retries, stats.prototypes)
+        || !prototypeIds(stats.layout_required, stats.prototypes)
+        || stats.layout_retries.some(id => stats.layout_required.includes(id)))) {
+      throw new Error(`Invalid readability statistics for ${path}`);
     }
     if (row.solver !== undefined &&
         (typeof row.solver?.solved !== "boolean" || !Number.isInteger(row.solver.attempts) ||
@@ -72,6 +94,30 @@ export function checkReadable(rows: Report, expected?: Iterable<string>) {
     }
   }
   if (failures.length) throw new Error(failures.join("\n"));
+}
+
+// These are raw counts across the compiled chunks, including both builds
+// when present. Source coverage is still measured once per source pair.
+export function summarizeReadability(rows: Report) {
+  const totals = {
+    chunks: 0, prototypes: 0, layoutRequired: 0, layoutRetries: 0, blockPrototypes: 0,
+    sourceLines: 0, assignments: 0, parallelAssignments: 0, branches: 0, discardedTests: 0,
+  };
+  for (const row of rows.values()) {
+    const stats = row.readability;
+    if (!stats) continue;
+    totals.chunks++;
+    totals.prototypes += stats.prototypes;
+    totals.layoutRequired += stats.layout_required.length;
+    totals.layoutRetries += stats.layout_retries.length;
+    totals.blockPrototypes += row.block_prototypes!.length;
+    totals.sourceLines += stats.source_lines;
+    totals.assignments += stats.assignments;
+    totals.parallelAssignments += stats.parallel_assignments;
+    totals.branches += stats.branches;
+    totals.discardedTests += stats.discarded_tests;
+  }
+  return totals.chunks ? totals : undefined;
 }
 
 // Only source suites have paired paths. An arbitrary bytecode tree may contain
@@ -120,6 +166,7 @@ function summarize(report: Report) {
     statuses: statusCounts,
     identicalSerialization,
     differentSerialization,
+    readability: summarizeReadability(report),
     ir: ir.compared ? ir : undefined,
   };
 }
@@ -161,6 +208,8 @@ function compare(before: Report, after: Report) {
     exactBytecode: matchChanges(before, after, (row) => row.status === "identical"),
     binarySerialization: matchChanges(before, after, (row) => row.binary_identical),
     successfulRoundtrip: matchChanges(before, after, (row) => row.status === "identical" || row.status === "different"),
+    structured: matchChanges(before, after, row => row.block_prototypes && row.block_prototypes.length === 0),
+    withoutLayoutRetry: matchChanges(before, after, row => row.readability && row.readability.layout_retries.length === 0),
     indexedIr: matchChanges(before, after, (row) => row.ir?.indexed_match),
     resolvedIr: matchChanges(before, after, (row) => row.ir?.resolved_match),
     newlyDifferingPrototypes,

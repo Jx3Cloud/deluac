@@ -20,26 +20,84 @@ pub(crate) struct ScopeReservations<'a> {
   pub copied_results: &'a [usize],
   pub captured: Live,
   pub keep_nil_declarations: bool,
-  pub unread_nils: &'a [usize],
+  pub unread_nils: &'a [(usize, Live)],
 }
 
 impl ScopeReservations<'_> {
-  fn redundant_nil(&self, stmt: &Stmt, occupied: Live) -> bool {
+  fn unread_slots(&self, stmt: &Stmt, occupied: Live) -> Live {
     // Even a dead nil store can drop the last strong reference to a
     // value. Only discard a private binding's first, unobserved write.
     let Stmt::Set(targets, values) = stmt else {
+      return Live::EMPTY;
+    };
+    if !matches!(values.as_slice(), [Nil])
+      || !targets.attributes.is_empty()
+      || targets.declares_globals
+    {
+      return Live::EMPTY;
+    }
+    let Some(span) = targets.range().filter(|span| span.len() == 1) else {
+      return Live::EMPTY;
+    };
+    let Ok(index) = self
+      .unread_nils
+      .binary_search_by_key(&span.start, |&(pc, _)| pc)
+    else {
+      return Live::EMPTY;
+    };
+    self.unread_nils[index].1
+      & stmt.local_initializer().unwrap_or_default()
+      & !(occupied | self.entry | self.captured)
+  }
+
+  fn allow_parallel_initializers(&self, body: &mut [Stmt], mut occupied: Live) {
+    let mut fresh = Live::EMPTY;
+    for stmt in body {
+      if fresh != Live::EMPTY {
+        stmt.allow_parallel_initializer(fresh);
+      }
+      fresh = self.unread_slots(stmt, occupied);
+      occupied |= stmt.free_registers();
+    }
+  }
+
+  fn trim_unread_nils(&self, stmt: &mut Stmt, occupied: Live) -> bool {
+    let dead = self.unread_slots(stmt, occupied);
+    if dead == Live::EMPTY {
+      return false;
+    }
+    let Stmt::Set(targets, _) = stmt else {
       return false;
     };
-    let ([Reg(r)], [Nil]) = (targets.as_slice(), values.as_slice()) else {
-      return false;
+    let discard = |t: &Expr| matches!(t, Reg(r) if dead.contains(*r));
+    targets.regroup().retain(|t| !discard(t));
+    targets.is_empty()
+  }
+}
+
+impl Stmt {
+  // A parallel store normally needs its destinations to be declared first.
+  // When it immediately overwrites fresh nils, it can declare the names
+  // itself. Restore that choice before RetainedLocal contributes to liveness.
+  pub(crate) fn allow_parallel_initializer(&mut self, fresh: Live) {
+    let Stmt::Set(targets, values) = self else {
+      return;
     };
-    let Some(span) = targets.range() else {
-      return false;
-    };
-    !(occupied | self.entry | self.captured).contains(*r)
-      && targets.attributes.is_empty()
-      && span.len() == 1
-      && self.unread_nils.binary_search(&span.start).is_ok()
+    if !targets.attributes.is_empty()
+      || targets.declares_globals
+      || !targets
+        .iter()
+        .all(|t| matches!(t, RetainedLocal(r) if fresh.contains(*r)))
+      || reads(targets).count() != targets.len()
+      || reads(values) & fresh != Live::EMPTY
+    {
+      return;
+    }
+    for target in targets.as_mut_slice() {
+      if let RetainedLocal(r) = target {
+        *target = Reg(*r);
+      }
+    }
   }
 }
 
@@ -228,6 +286,9 @@ pub(crate) fn scope_initializers(
   // An explicit inner declaration hides any capture of its register
   // from earlier bindings at this level.
   let occupied = earlier | (reservations.captured & super::captures(body));
+  if !reservations.unread_nils.is_empty() {
+    reservations.allow_parallel_initializers(body, earlier);
+  }
   let suffix = SuffixFacts::analyze(body, reservations.nil & !reservations.entry);
   // Track fresh initializers whose slots can be reused by a later
   // guard. An assignment to an existing local cannot start such a scope.
@@ -237,7 +298,7 @@ pub(crate) fn scope_initializers(
   body.retain_mut(|statement| {
     let after = suffix.next().unwrap();
     if !reservations.unread_nils.is_empty()
-      && reservations.redundant_nil(statement, earlier | after.live)
+      && reservations.trim_unread_nils(statement, earlier | after.live)
     {
       return false;
     }

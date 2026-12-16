@@ -23,10 +23,18 @@ impl LabelPlan {
   }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum FlowRecovery {
+  Direct,
+  ShareTails(usize),
+  ThreadedLoops(usize),
+}
+
 #[derive(Default)]
 pub(super) struct LoweringAttempt {
   pub possible_cells: Registers,
   pub graph_budget: Option<usize>,
+  pub threaded_loops: bool,
   // Only populated on the pass that admits explicit jumps between blocks.
   pub labels: Option<LabelPlan>,
   // Compiler-reserved argument and iterator slots cannot be source locals.
@@ -75,12 +83,16 @@ impl Lift<'_> {
   pub(super) fn lower_function(
     &mut self,
     possible_cells: Registers,
-    graph_budget: Option<usize>,
+    recovery: FlowRecovery,
     labels: Option<LabelPlan>,
   ) -> Option<FunctionOutput> {
     self.attempt = LoweringAttempt {
       possible_cells,
-      graph_budget,
+      graph_budget: match recovery {
+        FlowRecovery::Direct => None,
+        FlowRecovery::ShareTails(n) | FlowRecovery::ThreadedLoops(n) => Some(n),
+      },
+      threaded_loops: matches!(recovery, FlowRecovery::ThreadedLoops(_)),
       labels,
       ..LoweringAttempt::new(self.f)
     };
@@ -144,7 +156,11 @@ mod tests {
     let mut lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let hidden = lift.attempt.hidden_slots;
     lift
-      .lower_function(Registers::EMPTY, Some(30), Some(LabelPlan::default()))
+      .lower_function(
+        Registers::EMPTY,
+        FlowRecovery::ShareTails(30),
+        Some(LabelPlan::default()),
+      )
       .unwrap();
     let schedule = Rc::clone(lift.lowering.get().unwrap());
     lift
@@ -155,7 +171,9 @@ mod tests {
     lift.attempt.assignment_nils.push(0);
     lift.attempt.entry_assignment_base = Some(0);
 
-    lift.lower_function(slot(1), None, None).unwrap();
+    lift
+      .lower_function(slot(1), FlowRecovery::Direct, None)
+      .unwrap();
     assert!(Rc::ptr_eq(lift.lowering.get().unwrap(), &schedule));
     assert_eq!(lift.attempt.possible_cells, slot(1));
     assert_eq!(lift.attempt.graph_budget, None);

@@ -199,7 +199,7 @@ pub struct DebugArgs {
   #[arg(long, value_enum, default_value = "generate")]
   pub stop_after: Stage,
   /// Show before and after snapshots of selected passes.
-  #[arg(long, value_delimiter=',', value_parser=["normalize","simplify","expose-labels","trim-return"])]
+  #[arg(long, value_delimiter=',', value_parser=["normalize","simplify","expose-labels","readable","trim-return"])]
   pub dump_pass: Vec<String>,
   /// Limit child expansion in debug dumps to N levels, or all.
   #[arg(long, value_name="N|all", value_parser=depth)]

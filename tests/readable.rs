@@ -2,8 +2,17 @@
 
 use anyhow::Result;
 use deluac_core::Chunk;
-use deluac_decompiler::source::{render_source, OptimizationLevel};
+use deluac_decompiler::inspection::Normalized;
+use deluac_decompiler::source::{OptimizationLevel, SourceOptions};
 use deluac_vm::Lua;
+
+#[path = "stock/readable.rs"]
+mod readable;
+
+#[test]
+fn readable_source_preserves_effects_and_result_counts() -> Result<()> {
+  check_functions(readable::PROGRAM, readable::EXERCISE, readable::inspect)
+}
 
 fn check(
   program: &str,
@@ -18,7 +27,16 @@ fn check(
     let expected = execute(&bytes)?;
     for level in [OptimizationLevel::Roundtrip, OptimizationLevel::Readable] {
       let mut source = Vec::new();
-      render_source(&chunk, &mut source, level)?;
+      let options = SourceOptions {
+        optimization: level,
+        ..Default::default()
+      };
+      let input = Normalized::new(&chunk, 0, &options)?;
+      let tree = input.lift();
+      let stats = tree.statistics();
+      assert!(stats.block_prototypes.is_empty(), "{stats:?}");
+      assert!(stats.layout_retries.is_empty(), "{stats:?}");
+      tree.render(&mut source)?;
       let source = String::from_utf8(source)?;
       assert_eq!(execute(source.as_bytes())?, expected, "{level:?}\n{source}");
       if level == OptimizationLevel::Readable {
@@ -73,10 +91,74 @@ fn a_loop_with_an_early_return_needs_only_the_original_globals() -> Result<()> {
       Ok(env.get("output")?)
     },
     |source| {
-      assert!(source.contains("while "), "{source}");
+      assert!(source.contains("while true do\n  local "), "{source}");
+      assert!(!source.contains("repeat"), "{source}");
       assert!(!source.contains("local code ="), "{source}");
     },
   )
+}
+
+#[test]
+fn a_shared_loop_exit_still_evaluates_the_comparisons_once() -> Result<()> {
+  let program = r#"
+    function Run(read, a, b)
+      local i = 0
+      local x
+      while true do
+        x = read()
+        if x == 1 then
+          i = i + 1
+        elseif x == a or x == b then
+          break
+        else
+          break
+        end
+      end
+      return i
+    end
+  "#;
+  let exercise = r#"
+    local log = ""
+    local mt = { __eq = function(x, y) log = log .. y.id return x.id == y.id end }
+    local function item(id) return setmetatable({id = id}, mt) end
+    for _, id in ipairs({"a", "b", "c"}) do
+      local n = 0
+      local function read()
+        n = n + 1
+        if n == 1 then return 1 end
+        assert(n == 2)
+        return item(id)
+      end
+      assert(Run(read, item("a"), item("b")) == 1)
+    end
+    assert(log == "aabab", log)
+    return log
+  "#;
+  check_functions(program, exercise, |source| {
+    assert!(source.contains("do local _ = "), "{source}");
+    assert!(!source.contains("then\n  end"), "{source}");
+  })
+}
+
+#[test]
+fn a_direct_post_test_loop_stays_compact() -> Result<()> {
+  let program = r#"
+    function Run(n)
+      while true do
+        n = n - 1
+        if n < 0 then return -1 end
+        if n == 0 then break end
+      end
+      return n
+    end
+  "#;
+  check_functions(program, "return Run(0) .. ',' .. Run(3)", |source| {
+    assert!(
+      source.contains("repeat\n") && source.contains("until "),
+      "{source}"
+    );
+    assert!(!source.contains("break"), "{source}");
+  })
 }
 
 #[test]
@@ -106,6 +188,68 @@ fn a_fresh_nil_can_be_replaced_with_the_first_value() -> Result<()> {
 }
 
 #[test]
+fn a_shared_nil_instruction_can_declare_live_and_dead_bindings() -> Result<()> {
+  let program = r#"
+    function Both()
+      before()
+      local a, b = nil, nil
+      a, b = 1, 2
+      use(a, b)
+      use(a, b)
+    end
+    function Partial(flag)
+      before()
+      local a, b = nil, nil
+      a = 1
+      if flag then b = 2 end
+      use(a, b)
+      use(a, b)
+    end
+    function Capture()
+      before()
+      local a, b = nil, nil
+      local function read() return b end
+      a = 1
+      use(a, read())
+      b = 2
+      use(a, read())
+    end
+    function ReadBeforeWrite()
+      before()
+      local a, b = nil, nil
+      a, b = 1, a
+      use(a, b)
+    end
+  "#;
+  let exercise = r#"
+    local log = ""
+    function before() log = log .. "/" end
+    function use(a, b) log = log .. tostring(a) .. tostring(b) end
+    Both()
+    Partial(false)
+    Partial(true)
+    Capture()
+    ReadBeforeWrite()
+    return log
+  "#;
+  check_functions(program, exercise, |source| {
+    let local = || {
+      source
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("local "))
+    };
+    assert!(local().any(|l| l.ends_with(" = 1, 2")), "{source}");
+    assert_eq!(
+      local().filter(|l| l.ends_with(" = 1")).count(),
+      2,
+      "{source}"
+    );
+    assert!(!local().any(|l| l.ends_with(" = nil")), "{source}");
+  })
+}
+
+#[test]
 fn preserves_nil_seen_on_a_branch_or_through_a_capture() -> Result<()> {
   let program = r#"
     function Maybe(flag)
@@ -129,7 +273,11 @@ fn preserves_nil_seen_on_a_branch_or_through_a_capture() -> Result<()> {
     return tostring(Maybe(false)) .. Maybe(true) .. tostring(a) .. b
   "#;
   check_functions(program, exercise, |source| {
-    assert!(source.contains("nil"), "{source}");
+    let declarations = source
+      .lines()
+      .map(str::trim)
+      .filter(|line| line.starts_with("local ") && !line.contains('=') && !line.contains('('));
+    assert_eq!(declarations.count(), 2, "{source}");
   })
 }
 

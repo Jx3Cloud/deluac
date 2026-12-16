@@ -255,6 +255,13 @@ impl Stmt {
     walk(body, &mut test)
   }
 
+  pub(crate) fn visit(body: &[Stmt], mut visit: impl FnMut(&Stmt)) {
+    Self::any_in(body, |statement| {
+      visit(statement);
+      false
+    });
+  }
+
   // Synthetic consumers participate in substitution without borrowing
   // allocation evidence from any of the original exits.
   pub(crate) fn synthetic_return(values: Vec<Expr>) -> Self {
@@ -403,11 +410,17 @@ pub(super) fn retained_repeat_test_base(test: &Expr) -> Option<usize> {
   }
 }
 
+pub(crate) enum LayoutRecovery {
+  Required,
+  Retry,
+}
+
 pub(crate) struct Node<'a> {
   pub f: &'a NormalizedPrototype<'a>,
   // A jump that leaves a capture open can make the register layout
   // observable. Rendering must follow the same policy as this lift.
   pub optimization: crate::source::OptimizationLevel,
+  pub layout_recovery: Option<LayoutRecovery>,
   pub body: Option<Vec<Stmt>>,
   pub children: Vec<Node<'a>>,
   pub cells: Registers,
@@ -429,6 +442,11 @@ pub(crate) struct Node<'a> {
 }
 
 impl Node<'_> {
+  pub fn readable_syntax(&self) -> bool {
+    self.optimization == crate::source::OptimizationLevel::Readable
+      || self.layout_recovery.is_some()
+  }
+
   pub(crate) fn reserved_after_test(&self, test: usize) -> Registers {
     self.test_reservations.at(test)
   }

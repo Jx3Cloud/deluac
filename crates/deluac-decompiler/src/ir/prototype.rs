@@ -1,7 +1,8 @@
 //! Lift a function and its children, then recover lexical scope and entry locals.
 
-use super::attempt::LabelPlan;
+use super::attempt::{FlowRecovery, LabelPlan};
 use super::lowering::{FunctionEnd, FunctionOutput};
+use super::LayoutRecovery;
 use super::{
   closed_slots, global_name, names, AssignmentWindowRecovery, Expr, Lift, LocalScopeEnd, Node, Stmt,
 };
@@ -113,7 +114,13 @@ impl<'a> Node<'a> {
       Some(graph) => Lift::with_graph(f, optimization, options, graph),
       None => Lift::with_options(f, optimization, options),
     };
-    let node = Self::lift_function(lift, children, readability, trace.as_deref_mut());
+    let node = Self::lift_function(
+      lift,
+      children,
+      optimization,
+      readability,
+      trace.as_deref_mut(),
+    );
     if node.body.is_some() || node.optimization == OptimizationLevel::Roundtrip {
       return node;
     }
@@ -123,6 +130,7 @@ impl<'a> Node<'a> {
     Self::lift_function(
       Lift::with_options(f, OptimizationLevel::Roundtrip, options),
       node.children,
+      optimization,
       readability,
       trace,
     )
@@ -131,9 +139,11 @@ impl<'a> Node<'a> {
   fn lift_function(
     mut lift: Lift<'a>,
     children: Vec<Self>,
+    target: OptimizationLevel,
     readability: &ReadabilityOptions,
     mut trace: Option<&mut Trace<'a, '_>>,
   ) -> Self {
+    let retry = target != lift.optimization;
     let f = lift.f;
     let options = lift.options;
     let mut globals: HashSet<_> = children
@@ -212,6 +222,13 @@ impl<'a> Node<'a> {
     let mut node = Self {
       f,
       optimization,
+      layout_recovery: if retry {
+        Some(LayoutRecovery::Retry)
+      } else if target != optimization {
+        Some(LayoutRecovery::Required)
+      } else {
+        None
+      },
       body,
       children,
       cells,
@@ -256,6 +273,14 @@ impl<'a> Node<'a> {
         expose_labels(&lift, body, None);
         snapshot("expose-labels", false, body);
       }
+      // Keep the original edges through lexical scope and label recovery.
+      // Even layout-preserving functions can now simplify their choices.
+      // The implicit return still identifies equal exits at function end.
+      if target == OptimizationLevel::Readable {
+        snapshot("readable", true, body);
+        crate::simplify::simplify_choices(body, Some(readability));
+        snapshot("readable", false, body);
+      }
     }
     if let Some(body) = &node.body {
       node.entry_locals = node.entry_nil_slots(
@@ -273,7 +298,7 @@ impl<'a> Node<'a> {
         node.entry_locals = Registers::EMPTY;
       } else if matches!(end, FunctionEnd::Implicit) {
         snapshot("trim-return", true, body);
-        trim_implicit_return(f, body, optimization);
+        trim_implicit_return(f, body, target);
         snapshot("trim-return", false, body);
         if optimization == OptimizationLevel::Roundtrip {
           // Captured parameters remain in scope when entry locals end.
@@ -536,15 +561,24 @@ fn recover_function_body(
 
 fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<FunctionOutput> {
   let f = lift.f;
-  let direct = lift.lower_function(possible_cells, None, None);
+  let direct = lift.lower_function(possible_cells, FlowRecovery::Direct, None);
   let needs_sharing = direct.is_none();
   // Sharing a tail can repeat work. Bound that pass.
-  let shared = Some(256 + 8 * f.code.len());
+  let budget = 256 + 8 * f.code.len();
+  let shared = FlowRecovery::ShareTails(budget);
   let structured = direct.or_else(|| lift.lower_function(possible_cells, shared, None));
-  if !f.language.goto_keyword
-    || lift.optimization != OptimizationLevel::Roundtrip
-    || lift.attempt.graph_budget == Some(0)
-  {
+  if lift.attempt.graph_budget == Some(0) {
+    return structured;
+  }
+  if lift.optimization == OptimizationLevel::Readable {
+    return structured.or_else(|| {
+      if lift.loop_headers().is_empty() {
+        return None;
+      }
+      lift.lower_function(possible_cells, FlowRecovery::ThreadedLoops(budget), None)
+    });
+  }
+  if !f.language.goto_keyword {
     return structured;
   }
   let candidates = labels::candidates(
@@ -557,13 +591,13 @@ fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<Function
     return structured;
   }
   let saved = std::mem::take(&mut lift.attempt);
-  let labeled = |lift: &mut Lift<'_>, budget, plan| {
+  let labeled = |lift: &mut Lift<'_>, recovery, plan| {
     lift
-      .lower_function(possible_cells, budget, Some(plan))
+      .lower_function(possible_cells, recovery, Some(plan))
       .filter(|body| labels::resolved(&body.statements))
   };
   for targets in candidates {
-    if let Some(body) = labeled(lift, None, LabelPlan::new(targets)) {
+    if let Some(body) = labeled(lift, FlowRecovery::Direct, LabelPlan::new(targets)) {
       return Some(body);
     }
   }
@@ -582,7 +616,7 @@ fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<Function
         return Some(body);
       }
     }
-    if let Some(body) = labeled(lift, None, expanded) {
+    if let Some(body) = labeled(lift, FlowRecovery::Direct, expanded) {
       return Some(body);
     }
     let expanded = lift.attempt.labels.take()?;

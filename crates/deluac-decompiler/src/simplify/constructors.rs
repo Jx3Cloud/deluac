@@ -231,10 +231,11 @@ pub(super) struct PlanStagedConstructor<'a> {
   pub optimization: OptimizationLevel,
 }
 
-// Collect only consecutive stores into a fresh, private record. String
+// Collect consecutive stores into a fresh, private record. Previously
+// allocated locals and literals need no intervening evaluation. String
 // keys cannot overlap list indices. Repeated keys, computed operands and
 // self-references keep their explicit order outside the constructor.
-fn literal_fields(owner: usize, tail: &[(Stmt, Live)], constants: &[Constant]) -> usize {
+fn private_fields(owner: usize, tail: &[(Stmt, Live)], constants: &[Constant]) -> usize {
   let mut names = std::collections::HashSet::new();
   for (stmt, _) in tail.iter().rev() {
     let Some((Field(base, key), value)) = single_store(stmt) else {
@@ -246,9 +247,10 @@ fn literal_fields(owner: usize, tail: &[(Stmt, Live)], constants: &[Constant]) -
     let Some(name) = constants.get(*index).and_then(Constant::as_string) else {
       break;
     };
-    let literal = matches!(value, Bool(_))
+    let simple = matches!(value, Reg(slot) | RetainedLocal(slot) if *slot < owner)
+      || matches!(value, Bool(_))
       || matches!(value, K(i) if constants.get(*i).is_some_and(|v| !matches!(v, Constant::Nil)));
-    if *r != owner || !literal || !names.insert(name) {
+    if *r != owner || !simple || !names.insert(name) {
       break;
     }
   }
@@ -294,7 +296,7 @@ impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
       && fields.is_empty()
       && *remaining_records == 0
     {
-      let count = literal_fields(*owner, tail, constants);
+      let count = private_fields(*owner, tail, constants);
       if count > 0 {
         return Some(ConstructorPlan::Records(count));
       }

@@ -35,8 +35,8 @@ use lowering::{LowerRegion, LoweringSchedule, RegionInput, RegionOutput, RetainD
 use nodes::retained_repeat_test_base;
 pub(super) use nodes::{bindings_reach_repeat_test, repeat_test_bindings};
 pub(crate) use nodes::{
-  CloseKind, ConditionalScope, Expr, IterationCaptures, JumpSite, LocalScopeEnd, Node, ReturnSite,
-  ScopeExit, Stmt, UnaryOp,
+  CloseKind, ConditionalScope, Expr, IterationCaptures, JumpSite, LayoutRecovery, LocalScopeEnd,
+  Node, ReturnSite, ScopeExit, Stmt, UnaryOp,
 };
 use prototype::entry_method_setup;
 pub(crate) use prototype::{LiftAlternatives, LiftOptions};

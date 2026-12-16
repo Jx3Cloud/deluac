@@ -1558,6 +1558,20 @@ impl<'selection> Render<'selection> {
   ) -> Result<()> {
     use conditional::Plan;
     let (arms, tail) = branch_arms(stmt);
+    // This test can still call a metamethod or raise. A scoped discard
+    // makes that evaluation explicit without shadowing a user's _ or
+    // keeping its result alive. Leave room for Lua's 200-local limit.
+    if let [(test, [])] = arms.as_slice() {
+      if n.readable_syntax()
+        && tail.is_empty()
+        && test.explicit_skip().is_none()
+        && n.f.signature.stack < 200
+      {
+        let value = self.expr(test, n, s, id, level)?;
+        self.line(level, &format!("do local _ = {value} end"));
+        return Ok(());
+      }
+    }
     if arms
       .iter()
       .any(|(guard, _)| guard.explicit_skip().is_some())
@@ -2165,6 +2179,16 @@ impl<'selection> Render<'selection> {
           return Ok(());
         }
         let lhs_text = self.values(lhs, n, s, id, d, true)?.join(", ");
+        if local
+          && n.readable_syntax()
+          && matches!(rhs.as_slice(), [Nil])
+          && lhs
+            .iter()
+            .all(|t| matches!(t, Reg(r) if !s.cells.contains_key(r)))
+        {
+          self.line(d, &format!("local {lhs_text}"));
+          return Ok(());
+        }
         if let [Closure {
           prototype: i,
           captures: up,

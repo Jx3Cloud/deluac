@@ -12,7 +12,6 @@ use crate::ir::{
 };
 use crate::pass::{Analyze, Plan};
 use crate::registers::{range, slot, Registers};
-use crate::source::OptimizationLevel;
 use crate::structure::AnalyzeValueRegion;
 use std::ops::Range;
 
@@ -39,8 +38,7 @@ impl Plan<&Lift<'_>> for PlanRejoinedWrite<'_> {
   fn plan(&self, lift: &Lift<'_>) -> Self::Output {
     let Self { test, prefix, end } = *self;
     let start = test.raw_jump;
-    if lift.optimization != OptimizationLevel::Roundtrip
-      || test.jump != start
+    if test.jump != start
       || start < test.fallthrough()
       || start >= end
       || lift.plain_jump_target(test.last + 1)? != start

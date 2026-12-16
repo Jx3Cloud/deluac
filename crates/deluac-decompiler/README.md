@@ -23,10 +23,12 @@ and marks the output as unverified. Pass a matching compiler callback to
 `source::solve_roundtrip` can search for an exact layout using that compiler.
 
 Choose `OptimizationLevel::Readable` to simplify initializers, table
-construction, conditions and returns. Recompiling this output can produce
-different instructions. If a simplified function cannot be structured, the
-decompiler retries it with `OptimizationLevel::Roundtrip` before using
-executable basic blocks. Other functions retain their own recovery results.
+construction, conditions and returns. For example, equal returns can share
+one exit while a call in the condition still runs. Recompiling this output
+can produce different instructions. If a function cannot be structured,
+the decompiler retries it with layout preservation before using executable
+basic blocks. The `readable` pass can still simplify branches in structured
+functions that kept their original layout.
 
 Use `source::render_source_with_options` to choose generation settings,
 optimization and encodings. `source::solve_roundtrip_with_options` applies
@@ -44,28 +46,38 @@ the final statements and rendered source.
 
 ```rust
 use deluac_core::Chunk;
-use deluac_decompiler::{inspection::Normalized, source::SourceOptions};
+use deluac_decompiler::{inspection::Normalized, source::SourceOptions, OptimizationLevel};
 
 fn inspect(chunk: &Chunk) -> deluac_decompiler::Result<Vec<u8>> {
-    let normalized = Normalized::new(chunk, 0, &SourceOptions::default())?;
-    let analysis = normalized.analyze();
-    for (id, graph) in analysis.graphs() {
-        println!("function {id} has {} instructions", graph.iter().count());
+  let options = SourceOptions {
+    optimization: OptimizationLevel::Readable,
+    ..Default::default()
+  };
+  let normalized = Normalized::new(chunk, 0, &options)?;
+  let analysis = normalized.analyze();
+  for (id, graph) in analysis.graphs() {
+    println!("function {id} has {} instructions", graph.iter().count());
+  }
+  let structured = analysis.lift(|event| {
+    if event.pass == "readable" && !event.before {
+      println!("function {} has {} statements", event.id, event.count);
     }
-    let structured = analysis.lift(|event| {
-        if event.pass == "simplify" && !event.before {
-            println!("function {} has {} statements", event.id, event.count);
-        }
-    });
-    let mut source = Vec::new();
-    structured.render(&mut source)?;
-    Ok(source)
+  });
+  let stats = structured.statistics();
+  println!("{} branches in {} functions", stats.branches, stats.prototypes);
+  let mut source = Vec::new();
+  structured.render(&mut source)?;
+  Ok(source)
 }
 ```
 
-`Structured::visit` identifies functions that fall back to executable basic
-blocks. The statement debug output is for inspection and can change between
-versions.
+`Structured::statistics` counts the statements before formatting. Its
+`layout_required` and `layout_retries` fields distinguish functions that had
+to keep their layout for scope from functions that retried after a failed
+lift. `block_prototypes` lists the functions that use executable basic
+blocks, including failed retries. All three lists use `Chunk::prototypes`
+IDs. Use `Structured::visit` to inspect each function's statements. Their
+debug representation can change between versions.
 
 ## Errors
 

@@ -103,10 +103,7 @@ impl Analyze<(&Lift<'_>, &[Stmt], usize)> for AnalyzeStagedTail {
   type Facts = Option<UnchangedTarget>;
 
   fn analyze(&self, (lift, body, count): (&Lift<'_>, &[Stmt], usize)) -> Self::Facts {
-    if lift.optimization != OptimizationLevel::Roundtrip
-      || self.first_temporary < lift.f.argument_slots()
-      || self.first_temporary == 0
-    {
+    if self.first_temporary < lift.f.argument_slots() || self.first_temporary == 0 {
       return None;
     }
     let first = self.end.checked_sub(count)?;
@@ -131,6 +128,12 @@ impl Analyze<(&Lift<'_>, &[Stmt], usize)> for AnalyzeStagedTail {
     if let Some(saved) = target.saved_address {
       // Later reuse above the copy identifies an independent local.
       return (!self.reused || self.first_temporary <= saved).then_some(target);
+    }
+    // Reinstating the final local forces Lua to save an overlapping key
+    // or receiver before the RHS can change it. Without that evidence
+    // an omitted self-copy is only useful for matching bytecode.
+    if lift.optimization != OptimizationLevel::Roundtrip {
+      return None;
     }
     self.verify_direct_operand(lift, first, store, count)?;
     Some(target)

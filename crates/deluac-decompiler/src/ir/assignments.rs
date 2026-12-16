@@ -182,14 +182,9 @@ impl Lift<'_> {
       pc,
       end,
     };
-    // Staged writes to adjacent fields need their temporary released
-    // at the end of the assignment even in readable output.
-    let field_stores = matches!(self.ins(pc), Some((Op::SetTable | Op::SetTabUp, ..)))
-      && pc > 0
-      && matches!(self.ins(pc - 1), Some((Op::SetTable | Op::SetTabUp, ..)));
-    let frame = (self.optimization == OptimizationLevel::Roundtrip || field_stores)
-      .then(|| analysis.analyze(next))
-      .flatten();
+    // An assignment can mix locals, fields and upvalues. Preserve the
+    // operand frame until we have accounted for all reversed stores.
+    let frame = analysis.analyze(next);
     let reused_base = frame
       .as_ref()
       .filter(|frame| frame.reused)
@@ -489,7 +484,7 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
         if lift.optimization == OptimizationLevel::Roundtrip {
           order::retain_choice_input(&body[..start], targets, values, references, first);
         }
-        if frame.reused && lift.optimization == OptimizationLevel::Roundtrip {
+        if frame.reused {
           targets.retain_address_bindings(base);
         }
         for target in targets.iter().filter(|t| matches!(t, Expr::Field(..))) {

@@ -3,7 +3,7 @@
 //! debug representation may change between releases.
 use crate::{
   bytecode::{InstructionGraph, NormalizedCode, NormalizedPrototype},
-  ir::Node,
+  ir::{LayoutRecovery, Node, Stmt},
   render,
   source::{RenderOptions, SourceOptions},
   Error, Result,
@@ -136,13 +136,44 @@ pub struct Structured<'a> {
   root: Node<'a>,
 }
 
+/// Recovery decisions and statement counts for a lifted prototype tree.
+/// IDs use the original [Chunk::prototypes] numbering. Counts describe
+/// the structured statements before formatting and declaration placement.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StructureStats {
+  /// Includes the selected prototype and all its descendants.
+  pub prototypes: usize,
+  /// Readable mode kept the layout because lexical scope is observable.
+  pub layout_required: Vec<usize>,
+  /// Readable mode retried these prototypes with layout preservation.
+  /// A retry may still result in a block interpreter.
+  pub layout_retries: Vec<usize>,
+  /// Prototypes without structured statements.
+  pub block_prototypes: Vec<usize>,
+  /// Single and multiple assignments, including initializers.
+  pub assignments: usize,
+  /// Assignments with more than one destination.
+  pub parallel_assignments: usize,
+  /// Conditional arms, excluding tests evaluated only for their effects.
+  pub branches: usize,
+  /// Tests with no remaining arm or jump.
+  pub discarded_tests: usize,
+}
+
 impl Structured<'_> {
-  /// Inspect top-level statements by function. A missing statement list
-  /// means the renderer uses executable basic blocks for that function.
-  pub fn visit(&self, mut visit: impl FnMut(usize, Option<(usize, &dyn Debug)>)) {
+  fn visit_nodes(&self, mut visit: impl FnMut(&Node<'_>)) {
     let mut pending = vec![&self.root];
     while let Some(node) = pending.pop() {
       pending.extend(node.children.iter().rev());
+      visit(node);
+    }
+  }
+
+  /// Inspect top-level statements by function. A missing statement list
+  /// means the renderer uses executable basic blocks for that function.
+  pub fn visit(&self, mut visit: impl FnMut(usize, Option<(usize, &dyn Debug)>)) {
+    self.visit_nodes(|node| {
       visit(
         node.f.id,
         node
@@ -150,7 +181,39 @@ impl Structured<'_> {
           .as_ref()
           .map(|body| (body.len(), body as &dyn Debug)),
       );
-    }
+    });
+  }
+
+  /// Summarize this lift without rendering or reconstructing it again.
+  pub fn statistics(&self) -> StructureStats {
+    let mut stats = StructureStats::default();
+    self.visit_nodes(|node| {
+      stats.prototypes += 1;
+      match node.layout_recovery {
+        Some(LayoutRecovery::Retry) => stats.layout_retries.push(node.f.id),
+        Some(LayoutRecovery::Required) => stats.layout_required.push(node.f.id),
+        None => {}
+      }
+      let Some(body) = &node.body else {
+        stats.block_prototypes.push(node.f.id);
+        return;
+      };
+      Stmt::visit(body, |stmt| match stmt {
+        Stmt::Set(targets, _) => {
+          stats.assignments += 1;
+          stats.parallel_assignments += usize::from(targets.len() > 1);
+        }
+        Stmt::If(test, yes, no)
+          if yes.is_empty() && no.is_empty() && test.explicit_skip().is_none() =>
+        {
+          stats.discarded_tests += 1;
+        }
+        Stmt::If(..) => stats.branches += 1,
+        Stmt::ElseIf(arms, _) => stats.branches += arms.len(),
+        _ => {}
+      });
+    });
+    stats
   }
 
   /// Write the complete script or the selected anonymous function expression.
