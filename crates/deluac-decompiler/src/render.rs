@@ -725,9 +725,7 @@ impl<'selection> Render<'selection> {
         self.layout_at(n, level, offset).infix(&left, op, &right)
       }
       Field(t, k) => {
-        // Parentheses force the upvalue read to precede a computed
-        // key or right-hand side can replace it.
-        let table = if n.f.language.uses_environment_upvalue() && matches!(t.as_ref(), Up(_)) {
+        let table = if matches!(t.as_ref(), Up(_)) && group_upvalue(n, k) {
           format!("({})", sub(t, offset + 1)?)
         } else {
           prefix(t, sub(t, offset)?)
@@ -2708,6 +2706,26 @@ pub(super) fn fits_expression(value: &Expr) -> bool {
   }
   fits(value, 1, 0, 0)
 }
+// Parentheses capture the current table before evaluating a computed
+// key or a right-hand side that can replace the upvalue. Lua 5.4 and
+// later already load it before the RHS for non-string constant keys
+// and keys in registers. A computed key can still run first.
+fn group_upvalue(n: &Node, key: &Expr) -> bool {
+  use Expr::*;
+  if !n.f.language.uses_environment_upvalue() {
+    return false;
+  }
+  if !n.readable_syntax() || !n.f.compiler.computed_upvalue_keys {
+    return true;
+  }
+  match key {
+    Reg(r) | RetainedLocal(r) => n.cells.contains(*r),
+    Bool(_) | Nil | Up(_) => false,
+    K(i) => !n.f.constants.get(*i).is_some_and(Constant::is_number),
+    _ => true,
+  }
+}
+
 fn is_prefix(e: &Expr) -> bool {
   matches!(
     e,
