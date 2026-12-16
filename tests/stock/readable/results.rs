@@ -1,0 +1,155 @@
+//! Forward a local's last write only where Lua still returns exactly one value.
+use super::{function, Case};
+
+pub(super) const CASE: Case = Case {
+  program: r#"
+  function Small(read)
+    local n = read()
+    return n < 5
+  end
+  function Sized(read)
+    local list = read()
+    return #list >= 1
+  end
+  function Pair(read, ...)
+    local x = read()
+    return x, ...
+  end
+  function Reuse(read)
+    local x = read()
+    return x, x.key
+  end
+  function Unchanged(value)
+    local function change()
+      value = 4
+      return 3
+    end
+    local old = value
+    return old == change()
+  end
+  function Apply(x, action)
+    if x then x = action(x) end
+    return x
+  end
+  function Read(input, fallback)
+    local result = input()
+    return result or fallback
+  end
+  function Scalar(x, action)
+    x = action(x)
+    return x
+  end
+  function First(x, ...)
+    x = ...
+    return x
+  end
+  function Branch(flag, input, fallback)
+    if flag then
+      local x = input()
+      return x or fallback
+    end
+    return 7
+  end
+  function Default(flag, a, b)
+    local result = a
+    if flag then result = b end
+    return result
+  end
+  function Saved(x, action, save)
+    save(function() return x end)
+    x = action(x)
+    return x
+  end
+  function Snapshot(a, b)
+    local function change() a = b return false end
+    local choice = a
+    if change() then choice = 1 end
+    return choice
+  end
+  function Twice(probe)
+    local x = probe()
+    return x and x.field
+  end
+  function ProbeFirst(x, probe, test)
+    x = probe()
+    return test() and x
+  end
+"#,
+  exercise: r#"
+  assert(Small(function() return 3, 7 end))
+  assert(Sized(function() return {false} end))
+  local function pair(...)
+    assert(select('#', ...) == 3)
+    local a, b, c = ...
+    assert(a == nil and b == 1 and c == false)
+  end
+  pair(Pair(function() end, 1, false))
+  local obj = {key = 3}
+  local same, key = Reuse(function() return obj end)
+  assert(same == obj and key == 3)
+  assert(Unchanged(3))
+  local log = ""
+  local function effect(x)
+    log = log .. "a"
+    return x, 5
+  end
+  local function single(expected, ...)
+    assert(select('#', ...) == 1)
+    assert(expected == (...))
+  end
+  single(nil, Apply(nil, effect))
+  single(false, Apply(false, effect))
+  single(0, Apply(0, effect))
+  single(nil, Scalar(1, function() end))
+  single(false, Scalar(false, effect))
+  single(8, First(4, 8, 6))
+  single(nil, First(4))
+  local function empty()
+    log = log .. "z"
+    return false, 5
+  end
+  single(9, Read(empty, 9))
+  single(false, Branch(true, empty, false))
+  single(7, Branch(false, empty, false))
+  single(false, Default(false, false, 3))
+  single(nil, Default(true, false, nil))
+  local read
+  single(3, Saved(2, function(x) return x + 1, x end, function(fn) read = fn end))
+  assert(read() == 3)
+  single(false, Snapshot(false, 4))
+  single(12, Twice(function() log = log .. "b" return {field = 12} end))
+  single(false, ProbeFirst(1, empty, function() log = log .. "c" return false end))
+  assert(log == "aazzbzc")
+  return log
+"#,
+  inspect,
+};
+fn inspect(source: &str, stripped: bool) {
+  let body = |name| function(source, name);
+  for name in [
+    "Apply", "Read", "Scalar", "First", "Branch", "Default", "Small", "Sized", "Pair",
+  ] {
+    let part = body(name);
+    assert!(!part.contains("local ") && !part.contains(" = "), "{part}");
+  }
+  assert!(body("First").contains("return (...)"), "{source}");
+  assert!(body("Scalar").contains("return ("), "{source}");
+  assert!(body("Twice").contains("local "), "{source}");
+  if !stripped {
+    for code in [
+      "return read() < 5",
+      "return #read() >= 1",
+      "return read(), ...",
+      "return x, x.key",
+      "local old = value",
+      "return x and action(x)",
+      "return input() or fallback",
+      "x = action(x)\n  return x",
+      "local choice = a",
+      "return x and x.field",
+      "x = probe()\n  return test() and x",
+    ] {
+      assert!(source.contains(code), "missing {code}\n{source}");
+    }
+  }
+}

@@ -810,6 +810,31 @@ fn readable_folds_respect_the_optimization_level_and_return_budget() -> Result<(
 }
 
 #[test]
+fn returning_a_short_circuit_respects_the_combined_cost() -> Result<()> {
+  let script = "function Probe(read, alt) local x = read() return x or alt end";
+  let render = |limit| {
+    source(
+      script,
+      &[
+        "-O3",
+        "--comment",
+        "none",
+        "--return-inline-max-complexity",
+        limit,
+      ],
+    )
+  };
+  let kept = render("1")?;
+  let direct = render("2")?;
+  assert!(
+    kept.contains("local ") && !kept.contains("return arg1() or"),
+    "{kept}"
+  );
+  assert!(direct.contains("return arg1() or arg2"), "{direct}");
+  Ok(())
+}
+
+#[test]
 fn forwarding_a_branch_result_respects_the_return_budget() -> Result<()> {
   let script = "local x = 42\nif active then x = read() end\nreturn x";
   let render = |limit: &str| {

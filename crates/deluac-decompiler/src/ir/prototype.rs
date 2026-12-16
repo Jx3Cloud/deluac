@@ -279,14 +279,16 @@ impl<'a> Node<'a> {
       // The implicit return still identifies equal exits at function end.
       if target == OptimizationLevel::Readable {
         snapshot("readable", true, body);
-        let reserved = if optimization == OptimizationLevel::Readable {
-          Registers::below(incoming) | cells | lift.all_captures
+        let observable = if optimization == OptimizationLevel::Readable {
+          cells | lift.all_captures
         } else {
           // A layout-preserving retry still needs the original writes.
           Registers::ALL
         };
+        let reserved = Registers::below(incoming) | observable;
         let choices = crate::simplify::ReadableChoices {
           constants: &f.constants,
+          observable,
           reserved,
           implicit_nil: if f.compiler.entry_nils == EntryNils::Implicit {
             lift.live_at(0) & !reserved

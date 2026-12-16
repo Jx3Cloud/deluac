@@ -476,6 +476,8 @@ impl Transform<&mut Expr> for NormalizeTest {
 pub(crate) struct ReadableChoices<'a> {
   pub constants: &'a [Constant],
   pub reserved: Live,
+  // Captured or cell-backed writes can be observed even after we return.
+  pub observable: Live,
   pub implicit_nil: Live,
   pub return_limit: Option<usize>,
 }
@@ -558,7 +560,19 @@ fn simplify_choice_block(
       Stmt::Each(i, count, _, b, _) => {
         simplify_choices(b, nested.map(|opts| opts.reserve(range(*i, *i + *count))))
       }
-      Stmt::Locals(_, b, ..) => simplify_choices(b, nested),
+      Stmt::Locals(slots, b, end) => {
+        simplify_choices(b, nested);
+        // A terminal block can lose its sole initializer when a return
+        // consumes the value. Keep every binding used by the return.
+        if let (Some(opts), [ret @ Stmt::Return { .. }]) = (nested, b.as_slice()) {
+          if matches!(
+            end,
+            crate::ir::LocalScopeEnd::Inferred | crate::ir::LocalScopeEnd::Shared
+          ) {
+            *slots &= opts.observable | ret.free_registers();
+          }
+        }
+      }
       _ => {}
     }
     // A write in a nested arm may refer to an existing outer local.
