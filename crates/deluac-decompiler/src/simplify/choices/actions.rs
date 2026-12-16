@@ -1,6 +1,6 @@
 //! Share a call or store when its branches select just one scalar operand.
 use super::{readable_choice, retained_value, ChoiceSite, ReadableChoices};
-use crate::ir::{Expr, Stmt, UnaryOp};
+use crate::ir::{binary, Expr, Stmt, UnaryOp};
 use crate::simplify::readability::{compact_result, complexity};
 use crate::source::OptimizationLevel;
 use Expr::*;
@@ -67,6 +67,39 @@ impl ReadableChoices<'_> {
       .then_some(call)
   }
 
+  // Captures and upvalues are still live after scope recovery. A skipped
+  // write to the tested binding can store its own value without invoking
+  // user code. A global or table field could have __index or __newindex.
+  fn guarded_write(&self, test: &Expr, assignment: &Stmt) -> Option<Stmt> {
+    let Stmt::Set(to, values) = assignment else {
+      return None;
+    };
+    let ([binding @ (Reg(_) | Up(_))], [value]) = (to.as_slice(), values.as_slice()) else {
+      return None;
+    };
+    if to.declares_globals
+      || !to.attributes.is_empty()
+      || to.declaration.is_some()
+      || matches!(value, Nil | PaddedNil | RetainedInitializer(_) | Spread(_))
+    {
+      return None;
+    }
+    if value.common_binding(binding).is_some() {
+      return None;
+    }
+    let (op, tested) = match test {
+      Unary(UnaryOp::Not, x) => ("or", x.as_ref()),
+      _ => ("and", test),
+    };
+    let result = binary(op, tested.common_binding(binding)?, value.clone());
+    if !matches!(value, Table { fields, .. } if fields.is_empty())
+      && !compact_result(&result, &self.function.constants)
+    {
+      return None;
+    }
+    Some(Stmt::Set(to.clone(), vec![result]))
+  }
+
   pub(super) fn shared_action(&self, stmt: &Stmt) -> Option<Stmt> {
     let Stmt::If(test, yes, no) = stmt else {
       return None;
@@ -75,6 +108,7 @@ impl ReadableChoices<'_> {
       return None;
     }
     match (yes.as_slice(), no.as_slice()) {
+      ([assignment], []) => self.guarded_write(test, assignment),
       (
         [Stmt::Call {
           base,

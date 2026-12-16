@@ -9,6 +9,8 @@ mod bindings;
 mod choices;
 #[path = "readable/declarations.rs"]
 mod declarations;
+#[path = "readable/defaults.rs"]
+mod defaults;
 #[path = "readable/exits.rs"]
 mod exits;
 #[path = "readable/imports.rs"]
@@ -57,6 +59,7 @@ pub const CASES: &[Case] = &[
   bindings::CASE,
   choices::CASE,
   declarations::CASE,
+  defaults::CASE,
   exits::CASE,
   imports::CASE,
   initializers::CASE,
