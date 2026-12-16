@@ -1397,15 +1397,61 @@ pub(crate) fn parallel_assignment(
 }
 
 fn use_assignment_padding(values: &mut Vec<Expr>, count: usize) {
-  while values.len() > 1 && matches!(values.last(), Some(Nil)) {
+  trim_trailing_nils(values, &[]);
+  pad_assignment(values, count);
+}
+
+// A fixed-width list supplies nil for missing results. A call that
+// moves to the last position must still supply just one result, even
+// when it returns a control variable or a fourth, closing iterator value.
+pub(super) fn simplify_padding(stmt: &mut Stmt, constants: &[Constant]) {
+  match stmt {
+    Stmt::Set(targets, values) => {
+      simplify_assignment_padding(values, targets.len(), constants);
+    }
+    Stmt::Each(_, _, controls, ..) => {
+      if trim_trailing_nils(controls, constants) {
+        keep_one_result(controls);
+      }
+    }
+    _ => {}
+  }
+}
+
+pub(crate) fn simplify_assignment_padding(
+  values: &mut Vec<Expr>,
+  count: usize,
+  constants: &[Constant],
+) {
+  if trim_trailing_nils(values, constants) {
+    pad_assignment(values, count);
+  }
+}
+
+fn trim_trailing_nils(values: &mut Vec<Expr>, constants: &[Constant]) -> bool {
+  let original = values.len();
+  while let [_, .., last] = values.as_slice() {
+    if !matches!(last, Nil | PaddedNil)
+      && !matches!(last, K(k) if constants.get(*k) == Some(&Constant::Nil))
+    {
+      break;
+    }
     values.pop();
   }
-  if values.len() < count {
-    if let Some(last @ (Call(..) | Method(..) | Varargs)) = values.last_mut() {
-      *last = SingleResult(Box::new(std::mem::replace(last, Nil)));
-    }
+  original != values.len()
+}
+
+fn keep_one_result(values: &mut [Expr]) {
+  if let Some(last @ (Call(..) | Method(..) | Varargs)) = values.last_mut() {
+    *last = SingleResult(Box::new(std::mem::replace(last, Nil)));
   }
-  if matches!(values.as_slice(), [Nil]) && count > 1 {
+}
+
+fn pad_assignment(values: &mut [Expr], count: usize) {
+  if values.len() < count {
+    keep_one_result(values);
+  }
+  if matches!(values, [Nil]) && count > 1 {
     values[0] = PaddedNil;
   }
 }

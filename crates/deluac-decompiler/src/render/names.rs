@@ -27,6 +27,7 @@ pub(super) struct DeclarationNames {
   reserved: HashSet<String>,
   slots: Registers,
   starts: HashMap<(usize, usize), String>,
+  groups: HashMap<usize, Registers>,
 }
 
 impl<'a> DebugLocals<'a> {
@@ -126,12 +127,12 @@ impl<'a> DebugLocals<'a> {
       .skip(node.f.incoming_registers())
     {
       if locals.is_empty()
-        || self.unique(r).is_some()
         || node.cells.contains(r)
         || node.environments.contains(&Capture::Local(r))
       {
         continue;
       }
+      let needs_name = self.unique(r).is_none();
       for local in locals {
         if local.start >= local.end
           || local.end > node.f.code.len() as u64
@@ -139,17 +140,24 @@ impl<'a> DebugLocals<'a> {
         {
           continue;
         }
-        names.slots |= slot(r);
-        names
-          .starts
-          .insert((r, local.start as usize), local.name.to_owned());
+        let start = local.start as usize;
+        *names.groups.entry(start).or_default() |= slot(r);
+        if needs_name {
+          names.slots |= slot(r);
+          names.starts.insert((r, start), local.name.to_owned());
+        }
       }
     }
-    (!names.starts.is_empty()).then(|| Rc::new(names))
+    names.groups.retain(|_, slots| slots.count() > 1);
+    (!names.starts.is_empty() || !names.groups.is_empty()).then(|| Rc::new(names))
   }
 }
 
 impl DeclarationNames {
+  pub(super) fn together(&self, slots: Registers, start: usize) -> bool {
+    self.groups.get(&start) == Some(&slots)
+  }
+
   // Globals, upvalues, helpers, and register defaults are reserved for
   // the entire function. A name chosen in a sibling scope is free again.
   fn bind(&self, regs: &mut [String], r: usize, name: &str) {

@@ -1,6 +1,8 @@
 //! Source expectations shared by the embedded and stock VM tests.
 #[path = "readable/choices.rs"]
 mod choices;
+#[path = "readable/declarations.rs"]
+mod declarations;
 #[path = "readable/imports.rs"]
 mod imports;
 #[path = "readable/initializers.rs"]
@@ -9,6 +11,8 @@ mod initializers;
 mod layout;
 #[path = "readable/names.rs"]
 mod names;
+#[path = "readable/padding.rs"]
+mod padding;
 #[path = "readable/predicates.rs"]
 mod predicates;
 
@@ -25,10 +29,12 @@ pub const CASES: &[Case] = &[
     inspect,
   },
   choices::CASE,
+  declarations::CASE,
   imports::CASE,
   initializers::CASE,
   layout::CASE,
   names::CASE,
+  padding::CASE,
   predicates::CASE,
 ];
 

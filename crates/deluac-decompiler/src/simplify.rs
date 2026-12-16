@@ -26,6 +26,7 @@ pub(super) use allocation::{
 };
 pub(super) use assignments::{
   assignment_constants_in_order, parallel_assignment, retained_staged_stores,
+  simplify_assignment_padding,
 };
 use assignments::{is_staged_result, store_field_function};
 use capture_setup::{capture_setup_start, fold_captured_calls, retain_surplus_initializers};

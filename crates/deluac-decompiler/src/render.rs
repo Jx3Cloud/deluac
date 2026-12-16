@@ -4,6 +4,7 @@ mod assignment;
 mod block;
 mod conditional;
 mod continuation;
+mod declarations;
 mod fallback;
 mod guard;
 mod layout;
@@ -873,6 +874,21 @@ impl<'selection> Render<'selection> {
     let final_frame = n.f.final_local_count().map(Registers::below);
     let mut statements = body.iter().zip(reads.into_iter().rev()).enumerate();
     while let Some((index, (stmt, read))) = statements.next() {
+      if let Some((inner, rest)) = self.local_group(
+        &body[index..],
+        n,
+        &scope,
+        id,
+        level,
+        declarations::Site::Function { reads: read },
+      )? {
+        scope = inner;
+        let consumed = body.len() - index - rest.len();
+        for _ in 1..consumed {
+          statements.next();
+        }
+        continue;
+      }
       if let Some(consumed) = self.write_block_prefix(&body[index..], n, &mut scope, id, level)? {
         if consumed == 2 {
           statements.next();
@@ -1143,6 +1159,11 @@ impl<'selection> Render<'selection> {
       return self.iteration_body(body, n, s, id, level, Some(*target));
     }
     if let [statement @ Stmt::Locals(slots, body, end)] = b {
+      if let Some((inner, rest)) =
+        self.local_group(b, n, s, id, level, declarations::Site::Branch)?
+      {
+        return self.branch(rest, n, &inner, id, level);
+      }
       // Moving declarations down to their first write can leave an
       // empty wrapper. Its suffix still shares the branch's closing edge.
       if *slots == Registers::EMPTY && n.optimization == OptimizationLevel::Roundtrip {
@@ -2214,7 +2235,7 @@ impl<'selection> Render<'selection> {
         let lhs_text = self.values(lhs, n, s, id, d, true)?.join(", ");
         if local
           && n.readable_syntax()
-          && matches!(rhs.as_slice(), [Nil])
+          && matches!(rhs.as_slice(), [Nil | PaddedNil])
           && lhs
             .iter()
             .all(|t| matches!(t, Reg(r) if !s.cells.contains_key(r)))

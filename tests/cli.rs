@@ -677,6 +677,10 @@ fn readable_layout_accounts_for_prefixes_and_keeps_executable_code() -> Result<(
       inspect(request)
       return first, request, last, finish(alpha, beta, gamma, delta)
     end
+    function Coordinates(point)
+      local horizontal, vertical = point.horizontal, point.vertical
+      return horizontal, vertical
+    end
   "#;
   let input = compile(script)?;
   let formatted = |width: &str, indent: &str| {
@@ -700,6 +704,18 @@ fn readable_layout_accounts_for_prefixes_and_keeps_executable_code() -> Result<(
   assert!(
     wide.contains("local request = create(alpha, beta, gamma, delta)"),
     "{wide}"
+  );
+  assert!(
+    wide.contains("local horizontal, vertical = point.horizontal, point.vertical"),
+    "{wide}"
+  );
+  assert!(
+    narrow.contains("local horizontal = point.horizontal"),
+    "{narrow}"
+  );
+  assert!(
+    narrow.contains("local vertical = point.vertical"),
+    "{narrow}"
   );
   assert!(narrow.contains("function Build(\n   "), "{narrow}");
   assert!(
