@@ -1,4 +1,4 @@
-//! Use a name only when all surviving assignments to the slot agree.
+//! Use a name only when all surviving assignments to a binding agree.
 
 use super::AnalyzeCalleeReads;
 use crate::dialect::constant_text;
@@ -24,22 +24,109 @@ impl Hint {
   }
 }
 
-pub(in crate::render) fn infer(
-  node: &Node,
-  body: &[Stmt],
-  reserved: &HashSet<String>,
-) -> HashMap<usize, String> {
-  let mut hints = HashMap::new();
-  let mut record = |r, hint: Option<Hint>| {
-    hints
-      .entry(r)
-      .and_modify(|old| {
-        if *old != hint {
-          *old = None;
+#[derive(Default)]
+pub(in crate::render) struct Inferred {
+  pub defaults: HashMap<usize, String>,
+  pub locals: HashMap<(*const Stmt, usize), String>,
+}
+
+// Each nested Locals block creates fresh bindings. Its first statement
+// identifies the scope even after the original writes have been folded.
+// These pointers are only keys for the duration of this render.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Binding {
+  owner: Option<*const Stmt>,
+  slot: usize,
+}
+
+struct Assignment {
+  first: *const Stmt,
+  hint: Option<Hint>,
+}
+
+#[derive(Default)]
+struct Assignments {
+  scopes: Vec<(Registers, *const Stmt)>,
+  scoped: Registers,
+  bindings: HashMap<Binding, Assignment>,
+}
+
+impl Assignments {
+  fn record(&mut self, stmt: &Stmt, r: usize, hint: Option<Hint>) {
+    let owner = self
+      .scopes
+      .iter()
+      .rev()
+      .find_map(|(slots, start)| slots.contains(r).then_some(*start));
+    self
+      .bindings
+      .entry(Binding { owner, slot: r })
+      .and_modify(|writes| {
+        if writes.hint != hint {
+          writes.hint = None;
         }
       })
-      .or_insert(hint);
-  };
+      .or_insert(Assignment {
+        first: std::ptr::from_ref(stmt),
+        hint,
+      });
+  }
+
+  fn collect(&mut self, names: &Hints, body: &[Stmt]) {
+    for stmt in body {
+      match stmt {
+        Stmt::Set(to, values) => {
+          for (i, lhs) in to.iter().enumerate() {
+            if let Reg(r) | RetainedLocal(r) = lhs {
+              self.record(stmt, *r, names.result(*r, values, i));
+            }
+          }
+        }
+        Stmt::Locals(slots, block, _) => {
+          let Some(first) = block.first() else { continue };
+          if names.readable {
+            self.scoped |= *slots;
+            self.scopes.push((*slots, std::ptr::from_ref(first)));
+          }
+          self.collect(names, block);
+          if names.readable {
+            self.scopes.pop();
+          }
+        }
+        // Readable loops allocate their index at the loop itself.
+        Stmt::For(r, _, block, _) => {
+          self.record(
+            stmt,
+            *r,
+            (!names.node.readable_syntax()).then(|| Hint::Name("index".into())),
+          );
+          self.collect(names, block);
+        }
+        Stmt::Each(r, count, _, block, _) => {
+          for i in *r..r + count {
+            self.record(stmt, i, None);
+          }
+          self.collect(names, block);
+        }
+        Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => {
+          self.collect(names, a);
+          self.collect(names, b);
+        }
+        Stmt::ElseIf(arms, tail) => {
+          for (_, arm) in arms {
+            self.collect(names, arm);
+          }
+          self.collect(names, tail);
+        }
+        Stmt::Repeat(block, ..) => self.collect(names, block),
+        _ => {}
+      }
+    }
+  }
+}
+
+pub(in crate::render) fn infer(node: &Node, body: &[Stmt], reserved: &HashSet<String>) -> Inferred {
+  let mut assignments = Assignments::default();
   let readable = node.readable_syntax() && node.f.locals.is_empty();
   let names = Hints {
     node,
@@ -51,38 +138,20 @@ pub(in crate::render) fn infer(
       None
     },
   };
-  Stmt::visit(body, |stmt| match stmt {
-    Stmt::Set(to, values) => {
-      for (i, lhs) in to.iter().enumerate() {
-        if let Reg(r) | RetainedLocal(r) = lhs {
-          record(*r, names.result(*r, values, i));
-        }
-      }
-    }
-    // Readable loops allocate their index at the loop itself.
-    Stmt::For(r, ..) => record(
-      *r,
-      (!node.readable_syntax()).then(|| Hint::Name("index".into())),
-    ),
-    Stmt::Each(r, count, ..) => {
-      for i in *r..r + count {
-        record(i, None);
-      }
-    }
-    _ => {}
-  });
+  assignments.collect(&names, body);
+  let bindings = assignments.bindings;
   // Keep the distinguishing parent of two imports such as net.client
   // and db.client. The usual lexical allocator handles remaining clashes.
   let mut seen = HashSet::new();
   let mut repeated = HashSet::new();
-  for hint in hints.values().flatten() {
+  for hint in bindings.values().filter_map(|writes| writes.hint.as_ref()) {
     if !seen.insert(hint.short()) {
       repeated.insert(hint.short());
     }
   }
-  let mut names = HashMap::new();
-  for (&r, hint) in &hints {
-    let Some(hint) = hint else { continue };
+  let mut names = Inferred::default();
+  for (&Binding { owner, slot: r }, writes) in &bindings {
+    let Some(hint) = &writes.hint else { continue };
     let base = hint.short();
     let mut name = base.to_owned();
     if let Hint::Import(path) = hint {
@@ -95,7 +164,18 @@ pub(in crate::render) fn infer(
         }
       }
     }
-    names.insert(r, name);
+    // An unrelated inner binding must not inherit a frame-level hint.
+    // Defer the outer name too when a scope reuses its register.
+    if let Some(start) = owner.or_else(|| assignments.scoped.contains(r).then_some(writes.first)) {
+      if node.f.language.can_bind(&name)
+        && !node.cells.contains(r)
+        && !node.environments.contains(&crate::ir::Capture::Local(r))
+      {
+        names.locals.insert((start, r), name);
+      }
+    } else {
+      names.defaults.insert(r, name);
+    }
   }
   names
 }

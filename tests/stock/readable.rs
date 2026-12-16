@@ -1,4 +1,6 @@
 //! Source expectations shared by the embedded and stock VM tests.
+#[path = "readable/bindings.rs"]
+mod bindings;
 #[path = "readable/choices.rs"]
 mod choices;
 #[path = "readable/declarations.rs"]
@@ -28,6 +30,7 @@ pub const CASES: &[Case] = &[
     exercise: EXERCISE,
     inspect,
   },
+  bindings::CASE,
   choices::CASE,
   declarations::CASE,
   imports::CASE,

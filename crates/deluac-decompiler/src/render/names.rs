@@ -28,6 +28,7 @@ pub(super) struct DeclarationNames {
   slots: Registers,
   starts: HashMap<(usize, usize), String>,
   groups: HashMap<usize, Registers>,
+  inferred: HashMap<(*const Stmt, usize), String>,
 }
 
 impl<'a> DebugLocals<'a> {
@@ -112,12 +113,14 @@ impl<'a> DebugLocals<'a> {
     &self,
     node: &Node,
     reserved: HashSet<String>,
+    inferred: HashMap<(*const Stmt, usize), String>,
   ) -> Option<Rc<DeclarationNames>> {
     if !node.readable_syntax() {
       return None;
     }
     let mut names = DeclarationNames {
       reserved,
+      inferred,
       ..DeclarationNames::default()
     };
     for (r, locals) in self
@@ -149,7 +152,8 @@ impl<'a> DebugLocals<'a> {
       }
     }
     names.groups.retain(|_, slots| slots.count() > 1);
-    (!names.starts.is_empty() || !names.groups.is_empty()).then(|| Rc::new(names))
+    (!names.starts.is_empty() || !names.groups.is_empty() || !names.inferred.is_empty())
+      .then(|| Rc::new(names))
   }
 }
 
@@ -242,6 +246,16 @@ impl Scope {
     };
     // Only rebind newly declared locals. Assignments to a variable which
     // is already in scope must keep the spelling chosen at its declaration.
+    if !names.inferred.is_empty() {
+      if let Some(first) = body.first() {
+        for r in slots.iter() {
+          if let Some(name) = names.inferred.get(&(std::ptr::from_ref(first), r)) {
+            names.bind(&mut self.regs, r, name);
+          }
+        }
+      }
+      return;
+    }
     slots &= names.slots;
     for (i, stmt) in body.iter().enumerate() {
       if slots == Registers::EMPTY {

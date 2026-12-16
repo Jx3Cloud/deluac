@@ -74,6 +74,8 @@ fn inspect(source: &str, stripped: bool) {
   assert_eq!(shadow.matches("local ").count(), 2, "{shadow}");
   assert_eq!(fields.matches("local ").count(), 2, "{fields}");
   if stripped {
+    assert!(fields.contains("local left, right = "), "{fields}");
+    assert!(fields.contains("local x, y = "), "{fields}");
     assert!(pair.contains("local x, y = arg1.x, arg1.y"), "{pair}");
     assert!(apart.contains("local x, y = arg1.x, arg1.y"), "{apart}");
     assert_eq!(apart.matches("local ").count(), 3, "{apart}");

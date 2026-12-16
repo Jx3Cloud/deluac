@@ -1653,6 +1653,12 @@ fn scope_closes(
       next = close + 1;
     }
     if let Some(plan) = analyze_close_scope(body, close, nil_prefix, open, position, settings) {
+      if matches!(position, ClosePosition::Function)
+        && settings.optimization == OptimizationLevel::Readable
+        && !plan.can_enclose(body)
+      {
+        continue;
+      }
       next = plan.start + 1;
       plan.apply(body, settings.optimization);
     }
@@ -1914,6 +1920,32 @@ fn analyze_close_scope(
 }
 
 impl CloseScopePlan {
+  // A late scope may only hide its private writes. Moving a temporary
+  // or a neighbouring local inside the block would force an unrelated
+  // declaration before it. Keep explicit jumps on their original side.
+  fn can_enclose(&self, body: &[Stmt]) -> bool {
+    let Stmt::Close {
+      base,
+      kind: CloseKind::Scope(_),
+      ..
+    } = &body[self.close]
+    else {
+      return false;
+    };
+    let inner = &body[self.start..self.close];
+    let allowed = Live::below(*base) | self.slots;
+    self.prepared.is_none()
+      && inner
+        .iter()
+        .all(|stmt| stmt.free_registers() & !allowed == Live::EMPTY)
+      && !Stmt::any_in(inner, |stmt| {
+        matches!(
+          stmt,
+          Stmt::Close { .. } | Stmt::Goto { .. } | Stmt::Label(_)
+        )
+      })
+  }
+
   fn apply(self, body: &mut Vec<Stmt>, optimization: OptimizationLevel) {
     let Self {
       start,
@@ -2325,9 +2357,9 @@ fn a_lower_call_frame_separates_the_declarations_of_successive_loops() {
   }
 }
 
-pub(super) fn prune_unused_closes(body: &mut Vec<Stmt>, cells: Live) {
+pub(super) fn finish_function_closes(body: &mut Vec<Stmt>, settings: &Simplification<'_>) {
   if body.iter().any(|s| matches!(s, Stmt::Close { .. })) {
-    let mut later = cells;
+    let mut later = settings.cells;
     for stmt in body.iter_mut().rev() {
       if let Stmt::Close { slots, .. } = stmt {
         *slots &= later;
@@ -2336,5 +2368,15 @@ pub(super) fn prune_unused_closes(body: &mut Vec<Stmt>, cells: Live) {
       }
     }
     body.retain(|s| !matches!(s, Stmt::Close { slots, .. } if *slots == Live::EMPTY));
+    if settings.optimization == OptimizationLevel::Readable {
+      // Only reintroduce a lexical boundary when another binding really
+      // needs the register. The earlier folds can remove all later uses.
+      scope_closes(
+        body,
+        settings.cells | settings.parameters,
+        ClosePosition::Function,
+        settings,
+      );
+    }
   }
 }

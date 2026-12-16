@@ -203,7 +203,7 @@ pub(crate) fn block(
       windows::SimplifyCaptureWindows.apply((plan, body, &settings));
     }
   }
-  scopes::prune_unused_closes(body, cells);
+  scopes::finish_function_closes(body, &settings);
   if optimization == OptimizationLevel::Roundtrip {
     simplify_choices(body, None);
   }

@@ -400,7 +400,7 @@ impl<'selection> Render<'selection> {
                 .flatten()
                 .map(str::to_owned)
             } else {
-              inferred.get(&r).cloned()
+              inferred.defaults.get(&r).cloned()
             }
           })
           .filter(|name| f.language.can_bind(name))
@@ -452,7 +452,7 @@ impl<'selection> Render<'selection> {
       });
     Scope {
       implicit_arg,
-      declarations: names.declarations(node, used),
+      declarations: names.declarations(node, used, inferred.locals),
       regs,
       unread_names,
       cells,
