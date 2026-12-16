@@ -1,13 +1,13 @@
 # deluac
 
-`deluac` disassembles Lua 5.1 through 5.5 bytecode and reconstructs Lua source. Install the CLI from the workspace root. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
+`deluac` disassembles Lua 5.1 through 5.5 bytecode and reconstructs Lua source. The [`deluac-cli` package](https://crates.io/crates/deluac-cli) installs the `deluac` command. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
 
 ```sh
-cargo install --path . --locked
+cargo install deluac-cli --locked
 deluac --source script.luac > recovered.lua
 ```
 
-Use `cargo run -- --source script.luac` to run directly. The CLI package is now named `deluac-cli` and still installs the `deluac` command. For the previous single-crate release, use `cargo install deluac --version 0.4.2 --locked`.
+To replace the executable installed by the previous `deluac` package, run `cargo install deluac-cli --locked --force`. From a checkout, use `cargo install --path . --locked` or run `cargo run -- --source script.luac` directly.
 
 Omit `--source` for the instruction listing. The reader takes endianness, integer widths, instruction width and number format from each chunk header. The decompiler lifts functions into an intermediate representation, follows register uses and renders structured Lua. A function with unrecognized control flow uses explicit basic blocks. Its neighbors can still use ordinary Lua syntax.
 
@@ -66,7 +66,7 @@ Cargo enables `lua51`, `lua52`, `lua53`, `lua54` and `lua55` by default. Feature
 
 ```sh
 cargo build --release --no-default-features --features lua54
-cargo install --path . --locked --no-default-features --features lua52,lua54,lua55
+cargo install deluac-cli --locked --no-default-features --features lua52,lua54,lua55
 ```
 
 Only the CLI's `lua51` feature pulls in `deluac-vm`, the bundled Lua 5.1.5 compiler and the C toolchain requirement. It also enables verification with an external Lua 5.1.2 compiler. Both releases share the same chunk format.
@@ -156,6 +156,17 @@ cargo run --release -- --roundtrip --roundtrip-details \
 ```
 
 The export preserves each original chunk's serialized layout and copies accompanying files byte for byte. If the compiler uses a different Lua number model or a chunk cannot fit its original layout, the export reports the error and removes the partial tree.
+
+## What's new in 0.5.0
+
+This release splits the former `deluac` package into [four crates](#workspace). The command remains `deluac`. Rust callers should [update their imports and error handling](#migrating-rust-code).
+
+- [`deluac-core`](https://crates.io/crates/deluac-core) decodes and re-encodes bytecode, converts layouts and reports global reads and writes. It builds for WebAssembly. Compatible layouts can borrow the original bytes.
+- [`deluac-decompiler`](https://crates.io/crates/deluac-decompiler) reconstructs source in pure Rust. Pass a compiler callback for verification or round-trip search.
+- [`deluac-vm`](https://crates.io/crates/deluac-vm) prepares cacheable Lua 5.1 bytecode from source or trusted chunks. Optional upvalue name repair fills missing slots in nested functions and preserves existing names.
+- [`deluac-cli`](https://crates.io/crates/deluac-cli) provides the command and selects verification compilers automatically.
+
+The three libraries expose typed errors. Callers can inspect decode offsets, instruction positions and solver failures without parsing diagnostic text.
 
 ## What's new in 0.4.2
 
