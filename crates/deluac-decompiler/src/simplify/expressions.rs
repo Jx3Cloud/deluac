@@ -40,7 +40,7 @@ impl Expr {
     }
   }
 
-  // Equality to nil or a boolean identifies one exact value. If the
+  // Equality to nil, a boolean or a string identifies an exact value. If the
   // other path selects the binding, both paths select the binding.
   // Equal numbers can differ in subtype or sign, and reading a field
   // twice can invoke a metamethod twice.
@@ -58,6 +58,11 @@ impl Expr {
       Some(binding) => (binding, &**y),
       None => (y.common_binding(value)?, &**x),
     };
+    if let (K(i), K(j)) = (other, literal) {
+      if let Some(text) = constants.get(*i)?.as_string() {
+        return (Some(text) == constants.get(*j)?.as_string()).then_some(binding);
+      }
+    }
     (TestValue::literal(other, constants)? == TestValue::literal(literal, constants)?)
       .then_some(binding)
   }

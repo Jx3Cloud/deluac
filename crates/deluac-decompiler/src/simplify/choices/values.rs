@@ -55,6 +55,9 @@ pub(super) fn readable_choice(
   if let Some(binding) = test.selected_binding(yes, no, constants) {
     return Some(binding);
   }
+  if let Some(value) = crate::simplify::predicates::choice(test, yes, no, constants) {
+    return Some(value);
+  }
   if let Some(value) = boolean_choice(test, yes, no, site) {
     return Some(value);
   }

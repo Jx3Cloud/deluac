@@ -85,17 +85,18 @@ impl Needed {
   }
 
   fn combine(self, and: bool, left: &Expr, right: &Expr, constants: &[Constant]) -> Option<Expr> {
-    let (a, first) = outcomes(left, constants)?;
-    let (b, next) = outcomes(right, constants)?;
+    let mut inputs = Inputs::new(constants);
+    let (a, first) = inputs.outcomes(left)?;
+    let (b, next) = inputs.outcomes(right)?;
     let binding = a.common_binding(b)?;
-    let results: [TestValue; 4] = std::array::from_fn(|i| {
+    let results: Outcomes = std::array::from_fn(|i| {
       if first[i].truth() == and {
         next[i]
       } else {
         first[i]
       }
     });
-    let matches = |candidate: [TestValue; 4]| {
+    let matches = |candidate: Outcomes| {
       results.into_iter().zip(candidate).all(|(a, b)| {
         let exact = if a.truth() { self.truthy } else { self.falsy };
         a == b || !exact && a.truth() == b.truth()
@@ -105,7 +106,7 @@ impl Needed {
       return Some(binding);
     }
     for v in [TestValue::Bool(false), TestValue::Bool(true)] {
-      if matches([v; 4]) {
+      if matches([v; INPUTS.len()]) {
         return Some(Bool(v.truth()));
       }
     }
@@ -127,27 +128,74 @@ impl Needed {
   }
 }
 
-// Comparing with nil or a boolean cannot dispatch __eq. These four
-// inputs distinguish every possible result of those tests. The last
-// stands for the original value, including zero, strings, tables and NaN.
-// Never compare two unknown values, or assume field reads are stable.
+// For a branch that supplies one result, compare the selected value
+// on every input. A guard can make a repeated predicate redundant,
+// even if the guard alone would not give the right boolean result.
+pub(super) fn choice<'a>(
+  test: &'a Expr,
+  yes: &'a Expr,
+  no: &'a Expr,
+  constants: &[Constant],
+) -> Option<Expr> {
+  let mut inputs = Inputs::new(constants);
+  let (source, condition) = inputs.outcomes(test)?;
+  let mut arm = |value: &'a Expr| {
+    if let Some(v) = TestValue::literal(value, constants) {
+      return Some((source, [v; INPUTS.len()]));
+    }
+    inputs.outcomes(value)
+  };
+  let (a, first) = arm(yes)?;
+  let (b, other) = arm(no)?;
+  let binding = source.common_binding(a)?.common_binding(b)?;
+  let selected: Outcomes = std::array::from_fn(|i| {
+    if condition[i].truth() {
+      first[i]
+    } else {
+      other[i]
+    }
+  });
+  if selected == INPUTS {
+    return Some(binding);
+  }
+  for (input, expr, result) in [(source, test, condition), (a, yes, first), (b, no, other)] {
+    if *input == binding && selected == result {
+      return Some(expr.clone());
+    }
+  }
+  if let TestValue::Bool(v) = selected[0] {
+    if selected.iter().all(|r| *r == TestValue::Bool(v)) {
+      return Some(Bool(v));
+    }
+  }
+  None
+}
+
+// Primitive literal comparisons cannot dispatch __eq. Distinguish
+// nil, both booleans and any other value. One extra case covers values
+// equal to the same numeric or string literal on either side. It still
+// means the original input, including its numeric subtype and sign.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TestValue {
   Nil,
   Bool(bool),
+  Equal,
   Other,
 }
 
-const INPUTS: [TestValue; 4] = [
+type Outcomes = [TestValue; 5];
+
+const INPUTS: Outcomes = [
   TestValue::Nil,
   TestValue::Bool(false),
   TestValue::Bool(true),
+  TestValue::Equal,
   TestValue::Other,
 ];
 
 impl TestValue {
   fn truth(self) -> bool {
-    matches!(self, Self::Bool(true) | Self::Other)
+    !matches!(self, Self::Nil | Self::Bool(false))
   }
 
   pub(super) fn literal(expr: &Expr, constants: &[Constant]) -> Option<Self> {
@@ -164,25 +212,51 @@ impl TestValue {
   }
 }
 
-fn outcomes<'a>(expr: &'a Expr, constants: &[Constant]) -> Option<(&'a Expr, [TestValue; 4])> {
-  match expr {
-    Reg(_) | RetainedLocal(_) | Up(_) => Some((expr, INPUTS)),
-    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) => {
-      let (binding, values) = outcomes(inner, constants)?;
-      Some((binding, values.map(|v| TestValue::Bool(!v.truth()))))
+// Compare one distinct numeric or string literal at a time. Two
+// immediate operands can occupy different slots after normalization.
+struct Inputs<'a> {
+  constants: &'a [Constant],
+  compared: Option<&'a Constant>,
+}
+
+impl<'a> Inputs<'a> {
+  fn new(constants: &'a [Constant]) -> Self {
+    Self {
+      constants,
+      compared: None,
     }
-    Binary(op @ ("==" | "~="), a, b, _) => {
-      let (value, literal) = if let Some(k) = TestValue::literal(b, constants) {
-        (a, k)
-      } else {
-        (b, TestValue::literal(a, constants)?)
-      };
-      let (binding, values) = outcomes(value, constants)?;
-      Some((
-        binding,
-        values.map(|v| TestValue::Bool((v == literal) == (*op == "=="))),
-      ))
+  }
+
+  fn comparison(&mut self, expr: &Expr) -> Option<TestValue> {
+    if let K(i) = expr {
+      let k = self.constants.get(*i)?;
+      if k.is_truthy_literal() {
+        return (*self.compared.get_or_insert(k) == k).then_some(TestValue::Equal);
+      }
     }
-    _ => None,
+    TestValue::literal(expr, self.constants)
+  }
+
+  fn outcomes<'e>(&mut self, expr: &'e Expr) -> Option<(&'e Expr, Outcomes)> {
+    match expr {
+      Reg(_) | RetainedLocal(_) | Up(_) => Some((expr, INPUTS)),
+      Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) => {
+        let (binding, values) = self.outcomes(inner)?;
+        Some((binding, values.map(|v| TestValue::Bool(!v.truth()))))
+      }
+      Binary(op @ ("==" | "~="), a, b, _) => {
+        let (value, literal) = if let Some(k) = self.comparison(b) {
+          (a, k)
+        } else {
+          (b, self.comparison(a)?)
+        };
+        let (binding, values) = self.outcomes(value)?;
+        Some((
+          binding,
+          values.map(|v| TestValue::Bool((v == literal) == (*op == "=="))),
+        ))
+      }
+      _ => None,
+    }
   }
 }
