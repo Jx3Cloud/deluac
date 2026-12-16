@@ -181,6 +181,10 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
       return ScalarChange::Unchanged;
     };
     if through(consumer, live_out, window.on_break).contains(register)
+      || !window
+        .settings
+        .readability
+        .allows_inline(consumer, register, value)
       || keeps_consumed_binding(
         &register,
         value,

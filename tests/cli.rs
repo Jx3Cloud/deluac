@@ -1,0 +1,800 @@
+#![cfg(feature = "lua51")]
+//! Exercise the public CLI with chunks compiled from small, self-contained scripts.
+use anyhow::{ensure, Result};
+use deluac_core::Chunk;
+use deluac_vm::Lua;
+use serde_json::{json, Value};
+use std::{
+  fs,
+  io::Write,
+  process::{Command, Output, Stdio},
+};
+
+fn command() -> Command {
+  Command::new(env!("CARGO_BIN_EXE_deluac"))
+}
+
+fn pipe(args: &[&str], bytes: &[u8]) -> Result<Output> {
+  let mut child = command()
+    .args(args)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()?;
+  child.stdin.take().unwrap().write_all(bytes)?;
+  Ok(child.wait_with_output()?)
+}
+
+fn text(output: Output) -> Result<String> {
+  ensure!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  Ok(String::from_utf8(output.stdout)?)
+}
+
+fn source(script: &str, flags: &[&str]) -> Result<String> {
+  let mut args = vec!["-D", "lua51", "-s", "-"];
+  args.extend(flags);
+  text(pipe(&args, script.as_bytes())?)
+}
+
+fn compile(script: &str) -> Result<Vec<u8>> {
+  Ok(
+    Lua::new()
+      .load(script)
+      .set_name("@example.lua")
+      .into_function()?
+      .dump(false),
+  )
+}
+
+const NESTED: &str = r#"local offset = 7
+local function outer(amount)
+  return function(delta)
+    return amount + delta + offset, "inner"
+  end
+end
+return outer, function(n) return n + 1 end"#;
+
+#[test]
+fn positional_and_input_decompile_by_default_and_disassemble_on_request() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let file = dir.path().join("example.luac");
+  let bytes = compile(NESTED)?;
+  fs::write(&file, &bytes)?;
+  let normal = text(command().arg(&file).output()?)?;
+  assert!(
+    normal.contains("local offset = 7") && normal.contains("lines=2-6"),
+    "{normal}"
+  );
+  assert!(normal.contains("-- Executable bytecode: identical"));
+  assert_eq!(normal, text(pipe(&["-i", "-"], &bytes)?)?);
+  assert_eq!(normal, text(pipe(&["-", "-o", "-"], &bytes)?)?);
+  let output = dir.path().join("result.lua");
+  let result = command()
+    .arg("--input")
+    .arg(&file)
+    .arg("-o")
+    .arg(&output)
+    .output()?;
+  assert!(text(result)?.is_empty());
+  assert_eq!(fs::read_to_string(output)?, normal);
+
+  let listing = text(pipe(&["--disassemble", "-"], &bytes)?)?;
+  assert!(listing.contains("CLOSURE") && listing.contains("LOADK"));
+  let selected = text(pipe(&["--disassemble", "--proto", "2", "-"], &bytes)?)?;
+  assert!(selected.contains("function proto#2") && !selected.contains("CLOSURE"));
+  let line = text(pipe(&["--line", "3", "-"], &bytes)?)?;
+  assert!(line.contains("lines 3..5") && !line.contains("lines 2..6"));
+  Ok(())
+}
+
+#[test]
+fn source_input_compiles_without_running_and_has_explicit_debug_policy() -> Result<()> {
+  let code =
+    "\u{feff}#!/usr/bin/env lua\nlocal valuable = 41\nerror('must not run')\nreturn valuable + 1";
+  let stripped = source(code, &["--list-protos", "--format", "json"])?;
+  let stripped: Value = serde_json::from_str(&stripped)?;
+  assert_eq!(stripped["source"], Value::Null);
+  assert!(stripped["protos"][0]["strings"]
+    .as_array()
+    .unwrap()
+    .contains(&json!("must not run")));
+  let debug = source(code, &["--strip", "false", "--comment", "none"])?;
+  assert!(debug.contains("valuable"), "{debug}");
+  let ignored = source(
+    code,
+    &["--strip=false", "--ignore-debug", "--comment", "false"],
+  )?;
+  assert!(!ignored.contains("valuable"));
+  assert_eq!(ignored, source(code, &["--strip", "--comment", "none"])?);
+  let input = compile("return 1")?;
+  assert!(!pipe(&["--source", "-", "-D", "lua5.1"], &input)?
+    .status
+    .success());
+  assert!(!pipe(&["--source", "-"], b"return 1")?.status.success());
+  let exact = text(pipe(
+    &["--source", "-", "--lua-version", "5.1.5"],
+    b"return 42",
+  )?)?;
+  assert!(exact.contains("return 42"));
+  Ok(())
+}
+
+#[test]
+fn json_and_prototype_ids_follow_preorder_and_keep_captures() -> Result<()> {
+  let bytes = compile(NESTED)?;
+  let listing: Value =
+    serde_json::from_slice(&pipe(&["--format", "json", "--list-protos", "-"], &bytes)?.stdout)?;
+  assert_eq!(listing["dialect"], "lua5.1");
+  assert_eq!(listing["source"], "@example.lua");
+  let protos = &listing["protos"];
+  assert_eq!(protos[0]["children"], json!([1, 3]));
+  assert_eq!(protos[1]["children"], json!([2]));
+  assert_eq!(protos[2]["parent"], 1);
+  assert_eq!(protos[2]["depth"], 2);
+  assert_eq!(protos[2]["strings"], json!(["inner"]));
+  assert_eq!(protos[2]["params"], 1);
+  assert_eq!(protos[2]["upvalues"], 2);
+  assert_eq!(protos[2]["lineStart"], 3);
+  let report: Value = serde_json::from_slice(
+    &pipe(
+      &["--format", "json", "--proto", "2", "--comment", "none", "-"],
+      &bytes,
+    )?
+    .stdout,
+  )?;
+  assert_eq!(report["kind"], "source");
+  assert_eq!(report["protoId"], 2);
+  assert_eq!(report["protoCount"], 4);
+  assert_eq!(report["failedProtos"], json!([]));
+  let selected = report["source"].as_str().unwrap();
+  assert!(selected.starts_with("function(delta)"), "{selected}");
+  let wrapped = format!("local offset, amount = 7, 30\nlocal f = {selected}\nreturn f(5)");
+  let observed: (i64, String) = Lua::new().load(&wrapped).eval()?;
+  assert_eq!(observed, (42, "inner".into()));
+  assert!(!pipe(&["--proto", "4", "-"], &bytes)?.status.success());
+  let hidden: Value = serde_json::from_slice(
+    &pipe(
+      &["--ignore-debug", "--list-protos", "--format", "json", "-"],
+      &bytes,
+    )?
+    .stdout,
+  )?;
+  assert_eq!(hidden["source"], Value::Null);
+  assert_eq!(hidden["protos"][1]["lineStart"], 0);
+  let no_names = source(
+    NESTED,
+    &["--naming-mode", "debug-like", "--comment", "true"],
+  )?;
+  for id in 1..=3 {
+    assert!(no_names.contains(&format!("proto#{id} ")), "{no_names}");
+    assert!(no_names.contains(&format!("p{id}_0")), "{no_names}");
+  }
+  let simple = source(
+    NESTED,
+    &["-n", "simple", "--proto", "3", "--comment", "none"],
+  )?;
+  assert!(simple.starts_with("function(arg1)"));
+  let plain = source(
+    NESTED,
+    &[
+      "--proto",
+      "3",
+      "--preset",
+      "exact",
+      "--debug-like-include-function",
+      "false",
+      "--comment",
+      "none",
+    ],
+  )?;
+  assert!(plain.starts_with("function(p0)") && !plain.contains("--"));
+  Ok(())
+}
+
+#[test]
+fn parse_modes_keep_validation_and_failed_writes_leave_files_intact() -> Result<()> {
+  let bytes = compile("return 42")?;
+  let padded = [bytes.as_slice(), b"trailing"].concat();
+  assert!(!pipe(&["-p", "strict", "-"], &padded)?.status.success());
+  let prefix = text(pipe(&["--parse-mode", "permissive", "-"], &padded)?)?;
+  assert_eq!(prefix, text(pipe(&["-"], &bytes)?)?);
+  assert!(
+    !pipe(&["-p", "permissive", "-"], &bytes[..bytes.len() - 1])?
+      .status
+      .success()
+  );
+  let dir = tempfile::tempdir()?;
+  let path = dir.path().join("input");
+  let dest = dir.path().join("output");
+  fs::write(&path, &bytes)?;
+  let status = command().arg(&path).arg("-o").arg(&path).output()?;
+  assert!(!status.status.success());
+  assert_eq!(fs::read(&path)?, bytes);
+  fs::write(&dest, b"previous")?;
+  fs::write(&path, &padded)?;
+  let status = command().arg(&path).arg("--output").arg(&dest).output()?;
+  assert!(!status.status.success());
+  assert_eq!(fs::read(&dest)?, b"previous");
+  assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+  Ok(())
+}
+
+#[test]
+fn pipeline_dumps_respect_stop_stage_depth_and_detail() -> Result<()> {
+  let bytes = compile(NESTED)?;
+  let output = text(pipe(
+    &[
+      "--dump",
+      "parse,transform,analysis,ast",
+      "--stop-after",
+      "ast",
+      "--proto",
+      "1",
+      "--proto-depth",
+      "all",
+      "--detail",
+      "verbose",
+      "-c",
+      "never",
+      "--timing",
+      "-",
+    ],
+    &bytes,
+  )?)?;
+  for part in [
+    "Dump Parser",
+    "Dump Transformer",
+    "Dump Analysis",
+    "Dump AST",
+    "proto#1",
+    "proto#2",
+    "origin=",
+    "reads=",
+    "statements=",
+    "pipeline stopped after ast",
+    "ast total=",
+  ] {
+    assert!(output.contains(part), "missing {part} in {output}");
+  }
+  for part in ["proto#0", "proto#3", "generate total=", "\x1b["] {
+    assert!(!output.contains(part), "{output}");
+  }
+  let root = text(pipe(
+    &["--dump", "parser", "--detail", "summary", "-"],
+    &bytes,
+  )?)?;
+  assert!(root.contains("proto#0") && root.contains("proto#1") && !root.contains("proto#2"));
+  assert!(!root.contains("CLOSURE"));
+  let color = text(pipe(
+    &["-d", "--color", "always", "--proto", "2", "-"],
+    &bytes,
+  )?)?;
+  assert!(color.contains("\x1b[") && color.contains("function(delta)"));
+  let details = text(pipe(
+    &[
+      "--dump-pass",
+      "normalize,simplify,trim-return",
+      "--dump",
+      "generate",
+      "-t",
+      "--format",
+      "json",
+      "-",
+    ],
+    &bytes,
+  )?)?;
+  let json: Value = serde_json::from_str(&details)?;
+  let labels: Vec<_> = json["dumps"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|dump| dump["label"].as_str().unwrap())
+    .collect();
+  assert!(labels.contains(&"normalize before") && labels.contains(&"normalize after"));
+  assert!(labels.contains(&"simplify before") && labels.contains(&"simplify after"));
+  assert_eq!(labels.last(), Some(&"Dump Generate"));
+  assert!(json["timingMs"]["generate"].is_number());
+  let timed = text(pipe(&["--stop-after", "analysis", "-t", "-"], &bytes)?)?;
+  assert!(timed.contains("analysis total=") && !timed.contains("ast total="));
+  Ok(())
+}
+
+#[test]
+fn diagnostic_generation_is_explicit_and_never_reports_success() -> Result<()> {
+  let mut chunk = Chunk::decode(&compile("return 42")?)?;
+  // Keep the instruction shape valid but point LOADK at a missing constant.
+  chunk.main.code[0] = 1 | (123 << 14);
+  let malformed = chunk.encode(chunk.layout)?;
+  let rejected = pipe(&["-g", "strict", "-"], &malformed)?;
+  assert!(!rejected.status.success() && rejected.stdout.is_empty());
+  let diagnostic = pipe(
+    &["--generate-mode", "permissive", "--format", "json", "-"],
+    &malformed,
+  )?;
+  assert_eq!(diagnostic.status.code(), Some(2), "{:?}", diagnostic);
+  let data: Value = serde_json::from_slice(&diagnostic.stdout)?;
+  assert_eq!(data["kind"], "diagnostic-pseudocode");
+  assert_eq!(data["failedProtos"], json!([0]));
+  assert!(data["source"].as_str().unwrap().contains("LOADK"));
+  let dir = tempfile::tempdir()?;
+  let input = dir.path().join("invalid.luac");
+  let existing = dir.path().join("recovered.lua");
+  let fresh = dir.path().join("diagnostic.txt");
+  fs::write(&input, &malformed)?;
+  fs::write(&existing, b"return 42")?;
+  for output in [&existing, &fresh] {
+    let result = command().arg(&input).arg("-o").arg(output).output()?;
+    assert_eq!(result.status.code(), Some(2));
+  }
+  assert_eq!(fs::read(&existing)?, b"return 42");
+  assert!(fs::read_to_string(&fresh)?.contains("LOADK"));
+  // The failure is in generation. Earlier stages must be independently usable.
+  let parsed = text(pipe(
+    &["--stop-after", "parser", "--dump", "parser", "-"],
+    &malformed,
+  )?)?;
+  assert!(parsed.contains("LOADK"));
+  Ok(())
+}
+
+#[test]
+fn formatting_preserves_escaped_bytes_integer_values_and_multibyte_trails() -> Result<()> {
+  let code =
+    r#"return 255, -42, 1.25, "say \"hello\"", "don't", "\\\"'\000\010", "\214\208", "\129\092""#;
+  let original = compile(code)?;
+  let expected = Chunk::decode(&original)?;
+  for quote in ["prefer-single", "prefer-double", "min-escape"] {
+    for encoding in ["utf-8", "gb18030"] {
+      let output = pipe(
+        &[
+          "--input",
+          "-",
+          "--comment",
+          "none",
+          "--number-format",
+          "hex",
+          "--quote-style",
+          quote,
+          "--string-encoding",
+          "gb18030",
+          "--output-encoding",
+          encoding,
+        ],
+        &original,
+      )?;
+      assert!(output.status.success(), "{:?}", output.stderr);
+      let regenerated = Lua::new().load(&output.stdout).into_function()?.dump(true);
+      let actual = Chunk::decode(&regenerated)?;
+      assert!(
+        expected.matches_after_resolving_references(&actual),
+        "{quote} {encoding}"
+      );
+      if encoding == "utf-8" {
+        let text = String::from_utf8(output.stdout)?;
+        assert!(text.contains("0xff, -0x2a, 1.25"), "{text}");
+        if quote != "prefer-double" {
+          assert!(text.contains(r#"'say "hello"'"#), "{text}");
+        }
+        if quote != "prefer-single" {
+          assert!(text.contains(r#""don't""#), "{text}");
+        }
+      }
+    }
+  }
+  let raw = source(
+    "return '中文'",
+    &["--readable-strings", "false", "--comment", "none"],
+  )?;
+  assert!(raw.contains(r"\228\184\173\230\150\135") && !raw.contains("中文"));
+  let readable = source(
+    "return '中文'",
+    &[
+      "--preset",
+      "exact",
+      "--readable-strings=true",
+      "--comment",
+      "none",
+    ],
+  )?;
+  assert!(readable.contains("中文"));
+  let signed = source(
+    "return -0",
+    &["--number-format", "hex", "--comment", "none"],
+  )?;
+  // mlua may convert an integral numeric result to i64. Observe the sign
+  // inside Lua and check the exact bits in the recompiled constant pool.
+  let bytes = compile(&signed)?;
+  let chunk = Chunk::decode(&bytes)?;
+  assert!(
+    matches!(chunk.main.constants.as_slice(), [deluac_core::Constant::Number(n)] if *n == (-0.0_f64).to_bits())
+  );
+  let inverse: f64 = Lua::new()
+    .load(format!(
+      "local function value() {signed} end return 1/value()"
+    ))
+    .eval()?;
+  assert_eq!(inverse, f64::NEG_INFINITY, "{signed}");
+  Ok(())
+}
+
+#[test]
+fn metadata_and_source_resolve_ambiguous_strings_the_same_way() -> Result<()> {
+  // The first string is valid under either codec. The second one votes for GB18030.
+  let bytes = compile(r#"return "\194\169", "\214\208""#)?;
+  let automatic: Value =
+    serde_json::from_slice(&pipe(&["--list-protos", "--format", "json", "-"], &bytes)?.stdout)?;
+  assert_eq!(automatic["protos"][0]["strings"], json!(["漏", "中"]));
+  let utf8: Value = serde_json::from_slice(
+    &pipe(
+      &[
+        "--list-protos",
+        "--format",
+        "json",
+        "--string-encoding",
+        "utf8",
+        "-",
+      ],
+      &bytes,
+    )?
+    .stdout,
+  )?;
+  assert_eq!(utf8["protos"][0]["strings"][0], "©");
+  let rendered = text(pipe(&["-"], &bytes)?)?;
+  assert!(rendered.contains("漏") && rendered.contains("中"));
+  Ok(())
+}
+
+#[test]
+fn constructor_layout_overrides_presets_and_preserves_non_list_keys() -> Result<()> {
+  let code = "return {a=1,longer=2,q=3}";
+  let expanded = source(
+    code,
+    &[
+      "--preset",
+      "ai",
+      "--comment",
+      "none",
+      "--indent-width",
+      "4",
+      "--table-style",
+      "expanded",
+    ],
+  )?;
+  assert_eq!(
+    expanded,
+    "return {\n    a = 1,\n    longer = 2,\n    q = 3\n}\n"
+  );
+  let compact = source(
+    code,
+    &[
+      "--table-style",
+      "compact",
+      "--comment",
+      "none",
+      "--max-line-length",
+      "8",
+    ],
+  )?;
+  assert_eq!(compact, "return { a = 1, longer = 2, q = 3 }\n");
+  let aligned = source(
+    code,
+    &[
+      "--preset",
+      "readable",
+      "--table-align-width",
+      "12",
+      "--comment",
+      "none",
+    ],
+  )?;
+  assert!(aligned.contains("a      = 1"), "{aligned}");
+  for args in [
+    ["--table-align-eq", "false"],
+    ["--table-align-eq-max-spaces", "2"],
+  ] {
+    let unaligned = source(
+      code,
+      &[
+        "--table-style",
+        "aligned",
+        "--table-align-width",
+        "12",
+        "--comment",
+        "none",
+        args[0],
+        args[1],
+      ],
+    )?;
+    assert!(unaligned.contains("  a = 1,"), "{unaligned}");
+  }
+  let safe = "return { [1]=1, [2]=2, [3]=false, [4]='4' }";
+  assert!(source(safe, &["--table-drop-index-keys"])?.contains(r#"{ 1, 2, false, "4" }"#));
+  let unsafe_keys = "return { [1]=nil, [2]=2 },{[1]=t,[2]=false},{[1]=1,[3]=3}";
+  let result = source(unsafe_keys, &["--table-drop-index-keys", "true"])?;
+  assert_eq!(result.matches("[1] =").count(), 3);
+  let original = source(
+    safe,
+    &["--preset", "readable", "--table-drop-index-keys", "false"],
+  )?;
+  assert!(original.contains("[1] = 1"));
+  let grid = "return {1,123,4,56,7,89}, {'a','ab','c','d','efg'}";
+  let aligned = |cells, width| {
+    source(
+      grid,
+      &[
+        "--table-style",
+        "aligned",
+        "--table-align-width",
+        "16",
+        "--table-align-cells",
+        cells,
+        "--table-align-string-width",
+        width,
+        "--comment",
+        "none",
+      ],
+    )
+  };
+  let right = aligned("right", "16")?;
+  let left = aligned("left", "16")?;
+  let auto = aligned("auto", "16")?;
+  assert!(right.contains("  1, 123") && left.contains("1  , 123"));
+  assert!(
+    auto.contains("  1, 123") && auto.contains(r#""a"  , "ab""#),
+    "{auto}"
+  );
+  let no_grid = aligned("auto", "2")?;
+  assert!(no_grid.contains("\"a\",\n  \"ab\""), "{no_grid}");
+  let wrapped = source(
+    "return send(first,second,third)",
+    &[
+      "--max-line-length",
+      "12",
+      "--indent-width",
+      "3",
+      "--comment",
+      "none",
+    ],
+  )?;
+  assert!(
+    wrapped.contains("send(\n   first,\n   second,"),
+    "{wrapped}"
+  );
+  Ok(())
+}
+
+#[test]
+fn inline_limits_keep_temporaries_without_duplicating_side_effects() -> Result<()> {
+  for (script, flag, expression) in [
+    ("return f(x+y)", "--args-inline-max-complexity", "f(x + y)"),
+    ("return a[b+c]", "--index-inline-max-complexity", "a[b + c]"),
+    (
+      "return get().field",
+      "--access-base-inline-max-complexity",
+      "get().field",
+    ),
+    (
+      "return get().field",
+      "--return-inline-max-complexity",
+      "return get().field",
+    ),
+  ] {
+    let inline = source(script, &["--comment", "none", flag, "100"])?;
+    assert!(inline.contains(expression), "{inline}");
+    let kept = source(script, &["--comment", "none", flag, "0"])?;
+    assert!(
+      !kept.contains(expression) && kept.contains("local "),
+      "{flag}\n{kept}"
+    );
+    let lua = Lua::new();
+    lua.load("x,y,b,c = 20,22,1,2\na={[3]=42}\ncalls=0\nfunction get() calls=calls+1 return {field=42} end\nfunction f(v) return v, v+1 end").exec()?;
+    let result: (i64, Option<i64>) = lua.load(&kept).eval()?;
+    assert_eq!(result, (42, script.contains("f(").then_some(43)));
+    assert_eq!(
+      lua.globals().get::<_, i64>("calls")?,
+      i64::from(script.contains("get()"))
+    );
+  }
+  Ok(())
+}
+
+#[test]
+fn verification_reports_stdin_and_compiled_source_distinctly() -> Result<()> {
+  let bytes = compile("return 40 + 2")?;
+  let report = text(pipe(
+    &[
+      "-i",
+      "-",
+      "--roundtrip",
+      "--solve",
+      "--require-identical",
+      "--compare-ir",
+      "--number-format",
+      "hex",
+    ],
+    &bytes,
+  )?)?;
+  let row: Value = serde_json::from_str(&report)?;
+  assert_eq!(row["path"], "stdin.luac");
+  assert_eq!(row["status"], "identical");
+  assert_eq!(row["binary_identical"], true);
+  assert_eq!(row["ir"]["resolved_match"], true);
+  assert!(row["solver"]["attempts"].is_number());
+  let report = source("return 42", &["--roundtrip", "--require-identical"])?;
+  let row: Value = serde_json::from_str(&report)?;
+  assert_eq!(row["binary_identical"], Value::Null);
+  assert_eq!(row["status"], "identical");
+  let dir = tempfile::tempdir()?;
+  let invalid = dir.path().join("broken");
+  fs::write(&invalid, &bytes[..9])?;
+  let report = dir.path().join("report.jsonl");
+  let status = command()
+    .arg(&invalid)
+    .arg("--roundtrip")
+    .arg("-o")
+    .arg(&report)
+    .output()?;
+  assert!(!status.status.success());
+  let error: Value = serde_json::from_slice(&fs::read(report)?)?;
+  assert_eq!(error["status"], "error");
+  Ok(())
+}
+
+#[test]
+fn parallel_tree_jobs_match_single_worker_output_and_roll_back_errors() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let input = dir.path().join("input");
+  fs::create_dir_all(input.join("sub"))?;
+  let nested = compile(NESTED)?;
+  for file in ["one", "two", "sub/three", "sub/four"] {
+    fs::write(input.join(file), &nested)?;
+  }
+  fs::write(input.join("sub/plain.lua"), b"return 'source'")?;
+  let run = |jobs: &str, name: &str| {
+    command()
+      .arg(&input)
+      .args(["-j", jobs, "--format", "json", "--comment", "none", "-o"])
+      .arg(dir.path().join(name))
+      .output()
+  };
+  for (jobs, dir_name) in [("1", "serial"), ("3", "parallel")] {
+    let summary: Value = serde_json::from_str(&text(run(jobs, dir_name)?)?)?;
+    assert_eq!(
+      summary,
+      json!({"total":5,"succeeded":4,"copied":1,"failed":0})
+    );
+    assert_eq!(
+      fs::read(dir.path().join(dir_name).join("sub/plain.lua"))?,
+      b"return 'source'"
+    );
+  }
+  for file in ["one", "two", "sub/three", "sub/four"] {
+    let single = fs::read(dir.path().join("serial").join(file))?;
+    assert!(single.starts_with(b"local offset"));
+    assert_eq!(single, fs::read(dir.path().join("parallel").join(file))?);
+  }
+  let report = dir.path().join("results.jsonl");
+  let verify = |out: &std::path::Path| {
+    command()
+      .arg("--roundtrip")
+      .arg(&input)
+      .arg("-o")
+      .arg(out)
+      .output()
+  };
+  assert!(text(verify(&report)?)?.is_empty());
+  assert_eq!(fs::read_to_string(report)?.lines().count(), 4);
+  let inside = input.join("results.jsonl");
+  assert!(!verify(&inside)?.status.success() && !inside.exists());
+  fs::write(input.join("sub/broken"), &nested[..11])?;
+  assert!(!run("4", "incomplete")?.status.success());
+  assert!(!dir.path().join("incomplete").exists());
+  Ok(())
+}
+
+#[test]
+fn contradictory_modes_and_unsupported_dialects_are_rejected() -> Result<()> {
+  for args in [
+    &["--input", "-", "other"][..],
+    &["--source", "-", "-D", "lua51", "--input", "-"],
+    &["--dump", "ast", "--stop-after", "parser", "-"],
+    &["--dump-pass", "simplify", "--stop-after", "analysis", "-"],
+    &["--roundtrip", "--ignore-debug", "-"],
+    &["--roundtrip", "--parse-mode", "permissive", "-"],
+    &["--proto-depth", "1", "-"],
+    &["--proto", "1", "--list-protos", "-"],
+    &["--disassemble", "--roundtrip", "-"],
+    &["--debug", "--roundtrip", "-"],
+    &["-D", "luajit", "-"],
+    &["-D", "luau", "-"],
+    &["--strip", "false", "-"],
+    &["-j", "2", "-"],
+    &["-j", "0", "-"],
+    &["--indent-width", "65", "-"],
+    &["--format", "json", "--output-encoding", "gb18030", "-"],
+  ] {
+    let output = command().args(args).stdin(Stdio::null()).output()?;
+    assert!(
+      !output.status.success() && !output.stderr.is_empty(),
+      "{args:?}"
+    );
+  }
+  #[cfg(feature = "lua52")]
+  {
+    let rejected = pipe(&["-D", "lua52", "-"], &compile("return 42")?)?;
+    assert!(
+      !rejected.status.success()
+        && String::from_utf8(rejected.stderr)?.contains("expected Lua 5.2")
+    );
+  }
+  Ok(())
+}
+
+#[test]
+#[ignore = "requires luac5.1.2 and luac5.1 on PATH"]
+fn both_stock_51_compilers_strip_debug_like_the_cli() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let input = dir.path().join("example.lua");
+  let output = dir.path().join("stripped.luac");
+  fs::write(&input, NESTED)?;
+  for (release, compiler) in [("5.1.2", "luac5.1.2"), ("5.1.5", "luac5.1")] {
+    let build = |strip: bool| -> Result<Vec<u8>> {
+      let mut c = Command::new(compiler);
+      if strip {
+        c.arg("-s");
+      }
+      let result = c.arg("-o").arg(&output).arg(&input).output()?;
+      ensure!(result.status.success(), "{compiler} failed");
+      Ok(fs::read(&output)?)
+    };
+    let mut chunk = Chunk::decode(&build(false)?)?;
+    chunk.strip_debug();
+    let expected = build(true)?;
+    assert_eq!(chunk.encode(chunk.layout)?, expected);
+    let via_source = text(
+      command()
+        .args([
+          "--lua-version",
+          release,
+          "--luac",
+          compiler,
+          "--comment",
+          "none",
+          "-s",
+        ])
+        .arg(&input)
+        .output()?,
+    )?;
+    let via_bytecode = text(pipe(&["--comment", "none", "-"], &expected)?)?;
+    assert_eq!(via_source, via_bytecode);
+  }
+  Ok(())
+}
+
+#[test]
+fn focused_function_keeps_its_own_setlist_helper() -> Result<()> {
+  // A SETLIST into an existing table cannot be folded into a constructor.
+  let mut chunk = Chunk::decode(&compile("return function(t) return t end")?)?;
+  chunk.strip_debug();
+  let child = &mut chunk.main.children[0];
+  child.constants = vec![deluac_core::Constant::Number(42.0f64.to_bits())];
+  child.code = vec![
+    1 | (1 << 6),               // LOADK R1 K0
+    34 | (1 << 23) | (1 << 14), // SETLIST R0 1 1
+    30 | (2 << 23),             // RETURN R0 2
+    30 | (1 << 23),             // RETURN R0 1
+  ];
+  let bytes = chunk.encode(chunk.layout)?;
+  let fragment = text(pipe(
+    &["--proto", "1", "--comment", "none", "-g", "strict", "-"],
+    &bytes,
+  )?)?;
+  assert!(fragment.contains("__lua_setlist"), "{fragment}");
+  let wrapped = format!("local f = {fragment}\nlocal t = {{}}\nassert(f(t) == t)\nreturn t[1]");
+  assert_eq!(Lua::new().load(&wrapped).eval::<i64>()?, 42);
+  Ok(())
+}

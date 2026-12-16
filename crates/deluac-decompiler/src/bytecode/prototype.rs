@@ -8,6 +8,8 @@ use crate::Result;
 use std::borrow::Cow;
 
 pub(crate) struct NormalizedPrototype<'a> {
+  /// Preorder ID in the original chunk, retained when rendering a subtree.
+  pub id: usize,
   /// Width in bytes of lua_Number, including synthetic float constants.
   pub number: u8,
   pub compiler: CompilerProfile,
@@ -31,9 +33,18 @@ impl<'a> NormalizedPrototype<'a> {
   }
 
   pub fn from_function(f: &'a Function, number: u8) -> Result<Self> {
+    Self::with_environment(f, f.main_environment(), number, 0)
+  }
+
+  pub fn with_environment(
+    f: &'a Function,
+    environment: Option<usize>,
+    number: u8,
+    mut id: usize,
+  ) -> Result<Self> {
     crate::require_enabled(f.version())?;
     let language = SourceDialect::for_version(f.version());
-    Self::build(f, language, f.main_environment(), number)
+    Self::build(f, language, environment, number, &mut id)
   }
 
   fn build(
@@ -41,7 +52,10 @@ impl<'a> NormalizedPrototype<'a> {
     language: SourceDialect,
     environment: Option<usize>,
     number: u8,
+    next: &mut usize,
   ) -> Result<Self> {
+    let id = *next;
+    *next += 1;
     let signature = Signature::decode(f)?;
     let compiler = CompilerProfile::for_version(f.version());
     let constants = Cow::Borrowed(f.constants.as_slice());
@@ -96,10 +110,11 @@ impl<'a> NormalizedPrototype<'a> {
           );
         }
         let inherited = child.inherited_environment(environment);
-        Self::build(child, language, inherited, number)
+        Self::build(child, language, inherited, number, next)
       })
       .collect::<Result<_>>()?;
     Ok(Self {
+      id,
       number,
       compiler,
       language,

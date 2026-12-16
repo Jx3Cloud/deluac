@@ -14,6 +14,7 @@ mod initializers;
 mod iterator_setup;
 mod liveness;
 mod propagation;
+mod readability;
 mod rewrite;
 mod scopes;
 mod suffix;
@@ -50,7 +51,7 @@ use crate::func::Constant;
 use crate::ir::{Expr, Stmt};
 use crate::pass::{Analyze, Transform};
 use crate::registers::{slot as bit, Registers as Live};
-use crate::source::OptimizationLevel;
+use crate::source::{OptimizationLevel, ReadabilityOptions};
 use Expr::*;
 
 /// A leading SETUPVAL or RETURN can read a fresh slot without any preceding
@@ -103,6 +104,7 @@ struct Simplification<'a> {
   try_terminal_assignments: bool,
   try_capture_scopes: bool,
   try_register_lifetimes: bool,
+  readability: ReadabilityOptions,
   optimization: OptimizationLevel,
 }
 
@@ -124,25 +126,35 @@ impl<'a> Simplification<'a> {
       try_terminal_assignments: false,
       try_capture_scopes: false,
       try_register_lifetimes: false,
+      readability: ReadabilityOptions::default(),
       optimization,
     }
   }
 }
 
-pub fn block(
+/// Structural probes use the default policy. Apply user constraints only to
+/// real statement lists, never to synthetic returns used during recognition.
+#[derive(Default)]
+pub(crate) struct BlockOptions {
+  pub terminal_assignments: bool,
+  pub register_lifetimes: bool,
+  pub readability: ReadabilityOptions,
+}
+
+pub(crate) fn block(
   body: &mut Vec<Stmt>,
   function: &crate::bytecode::NormalizedPrototype<'_>,
   cells: Live,
   parameters: Live,
   optimization: OptimizationLevel,
-  try_terminal_assignments: bool,
-  try_register_lifetimes: bool,
+  options: BlockOptions,
 ) {
   let constants = function.constant_pool();
   let settings = Simplification {
     dual_rk: function.compiler.dual_rk,
-    try_terminal_assignments,
-    try_register_lifetimes,
+    try_terminal_assignments: options.terminal_assignments,
+    try_register_lifetimes: options.register_lifetimes,
+    readability: options.readability,
     ..Simplification::new(constants, cells, parameters, optimization)
   };
   fold_captured_calls(body, Live::EMPTY, Live::EMPTY, &settings);

@@ -8,6 +8,6 @@ pub mod listing;
 pub mod registers;
 
 pub use error::{Error, Result};
-pub use func::{Chunk, Constant, Function, Layout, LuaVersion, UpvalueBinding, LUA};
+pub use func::{Chunk, Constant, Function, Layout, LuaVersion, Prototype, UpvalueBinding, LUA};
 pub use globals::{GlobalAccess, GlobalAccessKind, Globals};
 pub use instruction::{Argument, Instruction, Opcode};

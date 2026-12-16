@@ -10,11 +10,12 @@ use crate::bytecode::{
   Values, Varargs,
 };
 use crate::dialect::EntryNils;
+use crate::inspection::{Snapshot, Trace};
 use crate::ir::ReturnSite;
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
 use crate::simplify::{PropagateInitialNil, RecoverCloseScopes, ScopeTerminalCaptures};
-use crate::source::OptimizationLevel;
+use crate::source::{OptimizationLevel, ReadabilityOptions};
 use crate::structure::{AnalyzeLoopRegions, ControlFlowGraph};
 use std::collections::{HashMap, HashSet};
 use Expr::Reg;
@@ -76,25 +77,32 @@ fn attributes_fit(body: &[Stmt], f: &NormalizedPrototype<'_>, cells: Registers) 
 
 impl<'a> Node<'a> {
   pub fn lift(f: &'a NormalizedPrototype<'a>, optimization: OptimizationLevel) -> Self {
-    Self::lift_with_alternatives(f, optimization, None)
+    Self::lift_observed(f, optimization, &ReadabilityOptions::default(), None, None)
   }
 
-  pub(crate) fn lift_with_alternatives(
+  pub(crate) fn lift_observed(
     f: &'a NormalizedPrototype<'a>,
     optimization: OptimizationLevel,
+    readability: &ReadabilityOptions,
     choices: Option<(&LiftAlternatives, &str)>,
+    mut trace: Option<&mut Trace<'a, '_>>,
   ) -> Self {
+    // Consume analysis in preorder. Reconstruct children before their parent
+    // so the parent can see captured registers and global references.
+    let graph = trace.as_mut().and_then(|t| t.graphs.next());
     let children: Vec<_> = f
       .children
       .iter()
       .enumerate()
       .map(|(index, child)| match choices {
-        Some((enabled, path)) => Self::lift_with_alternatives(
+        Some((enabled, path)) => Self::lift_observed(
           child,
           optimization,
+          readability,
           Some((enabled, &format!("{path}.{index}"))),
+          trace.as_deref_mut(),
         ),
-        None => Self::lift(child, optimization),
+        None => Self::lift_observed(child, optimization, readability, None, trace.as_deref_mut()),
       })
       .collect();
     let mut globals: HashSet<_> = children
@@ -105,7 +113,10 @@ impl<'a> Node<'a> {
       .and_then(|(enabled, path)| enabled.get(path))
       .copied()
       .unwrap_or_default();
-    let mut lift = Lift::with_options(f, optimization, options);
+    let mut lift = match graph {
+      Some(graph) => Lift::with_graph(f, optimization, options, graph),
+      None => Lift::with_options(f, optimization, options),
+    };
     let mut possible_cells = Registers::EMPTY;
     let mut has_explicit_close = false;
     let mut has_tests = false;
@@ -150,6 +161,7 @@ impl<'a> Node<'a> {
     let incoming = f.incoming_registers();
     let mut layout = PrototypeLayout {
       incoming,
+      readability: *readability,
       optimization: lift.optimization,
       terminal_assignments: options.terminal_assignments,
       capture_scopes: options.capture_scopes,
@@ -214,10 +226,25 @@ impl<'a> Node<'a> {
       returned_entry_locals(f, body, optimization)
     });
     let entry_after_prefix = reservations::AnalyzeEntryNilAfterPrefix.analyze(&lift);
+    let mut snapshot = |pass, before, body: &[Stmt]| {
+      if let Some(t) = trace.as_mut() {
+        (t.observe)(Snapshot {
+          id: f.id,
+          pass,
+          before,
+          count: body.len(),
+          statements: &body,
+        });
+      }
+    };
     if let Some(body) = &mut node.body {
+      snapshot("simplify", true, body);
       layout.simplify_body(&lift, body, cells, returned_local, entry_after_prefix);
+      snapshot("simplify", false, body);
       if f.language.goto_keyword {
+        snapshot("expose-labels", true, body);
         expose_labels(&lift, body, None);
+        snapshot("expose-labels", false, body);
       }
     }
     if let Some(body) = &node.body {
@@ -235,7 +262,9 @@ impl<'a> Node<'a> {
         node.cells = Registers::EMPTY;
         node.entry_locals = Registers::EMPTY;
       } else if matches!(end, FunctionEnd::Implicit) {
+        snapshot("trim-return", true, body);
         trim_implicit_return(f, body, optimization);
+        snapshot("trim-return", false, body);
         if optimization == OptimizationLevel::Roundtrip {
           // Captured parameters remain in scope when entry locals end.
           if node.captured & !Registers::below(incoming) == Registers::EMPTY {
@@ -559,6 +588,7 @@ fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<Function
 }
 
 struct PrototypeLayout {
+  readability: ReadabilityOptions,
   incoming: usize,
   optimization: OptimizationLevel,
   terminal_assignments: bool,
@@ -662,8 +692,7 @@ impl PrototypeLayout {
         cells,
         Registers::below(incoming),
         optimization,
-        false,
-        false,
+        Default::default(),
       );
       body.splice(..0, setup);
     }
@@ -686,8 +715,11 @@ impl PrototypeLayout {
       cells,
       Registers::below(f.signature.parameters as usize) | returned_local,
       optimization,
-      self.terminal_assignments,
-      self.register_lifetimes,
+      crate::simplify::BlockOptions {
+        terminal_assignments: self.terminal_assignments,
+        register_lifetimes: self.register_lifetimes,
+        readability: self.readability,
+      },
     );
     body.splice(..0, initial);
     crate::simplify::restore_retained_initializers(body);

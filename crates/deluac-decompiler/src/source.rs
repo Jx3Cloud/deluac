@@ -4,15 +4,24 @@
 mod blocks;
 mod encoding;
 mod metadata;
+mod options;
 mod solve;
 
 pub(super) use blocks::prototype;
-pub(super) use encoding::LiteralEncoding;
+pub(super) use encoding::RenderOptions;
 
 pub use crate::ir::compare::{compare_ir, IrComparison};
-pub use encoding::{legacy_path_alternative, EncodingOptions, OutputEncoding, StringEncoding};
+pub use encoding::{
+  legacy_path_alternative, EncodingOptions, OutputEncoding, StringDecoder, StringEncoding,
+};
 pub use metadata::write_verified_source;
-pub use solve::{solve_roundtrip, solve_roundtrip_with_encoding, SolvedSource};
+pub use options::{
+  FunctionComments, GenerateOptions, NamingMode, NumberFormat, QuoteStyle, ReadabilityOptions,
+  SourceOptions, TableCellAlign, TableStyle,
+};
+pub use solve::{
+  solve_roundtrip, solve_roundtrip_with_encoding, solve_roundtrip_with_options, SolvedSource,
+};
 
 use crate::func::{Chunk, Constant, Layout};
 use crate::listing::literal;
@@ -49,9 +58,19 @@ pub fn write_unverified_source(
   optimization: OptimizationLevel,
   encoding: EncodingOptions,
 ) -> Result<()> {
+  write_unverified_header(chunk, optimization, out)?;
+  render_source_with_encoding(chunk, out, optimization, encoding)
+}
+
+/// Annotate already rendered source when no matching compiler is available.
+pub fn write_unverified_header(
+  chunk: &Chunk,
+  optimization: OptimizationLevel,
+  out: &mut impl Write,
+) -> Result<()> {
   metadata::write_header(chunk, optimization, out)?;
   writeln!(out, "-- Verification skipped (no matching compiler).")?;
-  render_source_with_encoding(chunk, out, optimization, encoding)
+  Ok(())
 }
 
 /// Verify using a caller-supplied compiler. A compiler failure is recorded
@@ -113,13 +132,41 @@ pub fn render_source_with_encoding(
   optimization: OptimizationLevel,
   encoding: EncodingOptions,
 ) -> Result<()> {
-  let main = crate::bytecode::NormalizedPrototype::from_chunk(chunk)?;
-  let root = crate::ir::Node::lift(&main, optimization);
-  let encoding = LiteralEncoding::new(&chunk.main, encoding);
-  crate::render::write_node(chunk.layout, &root, out, encoding, None).map(|_| ())
+  render_source_with_options(
+    chunk,
+    out,
+    &SourceOptions {
+      optimization,
+      encoding,
+      ..Default::default()
+    },
+  )
 }
 
-pub(super) fn lua_literal(k: &Constant, layout: Layout, encoding: LiteralEncoding) -> String {
+/// Write Lua source using the selected dialect's renderer without running Lua.
+pub fn render_source_with_options(
+  chunk: &Chunk,
+  out: &mut impl Write,
+  options: &SourceOptions,
+) -> Result<()> {
+  render_prototype(chunk, 0, out, options)
+}
+
+/// Render one prototype by its [Chunk::prototypes] ID. The main prototype
+/// produces a complete script. A child produces an anonymous function expression
+/// with its upvalues left free in the enclosing scope.
+pub fn render_prototype(
+  chunk: &Chunk,
+  id: usize,
+  out: &mut impl Write,
+  options: &SourceOptions,
+) -> Result<()> {
+  crate::inspection::Normalized::new(chunk, id, options)?
+    .lift()
+    .render(out)
+}
+
+pub(super) fn lua_literal(k: &Constant, layout: Layout, encoding: &RenderOptions) -> String {
   // Lua parses the decimal magnitude of the minimum signed integer
   // as a float. The hexadecimal representation uses integer wraparound.
   match (k, layout.integer) {
@@ -128,6 +175,13 @@ pub(super) fn lua_literal(k: &Constant, layout: Layout, encoding: LiteralEncodin
     _ => {}
   }
   let value = literal(k, layout);
+  if encoding.generate.number_format == NumberFormat::Hex && k.is_number() && value != "-0" {
+    // Keep the decimal point of floats on dialects with a distinct integer type.
+    if let Ok(number) = value.parse::<i64>() {
+      let sign = if number < 0 { "-" } else { "" };
+      return format!("{sign}0x{:x}", number.unsigned_abs());
+    }
+  }
   if matches!(k, Constant::Number(_)) {
     return match value.as_str() {
       // A decimal exponent can overflow directly to infinity on every

@@ -22,6 +22,46 @@ and marks the output as unverified. Pass a matching compiler callback to
 `source::reconstruct_with_compiler` for bytecode and IR verification.
 `source::solve_roundtrip` can search for an exact layout using that compiler.
 
+Use `source::render_source_with_options` to choose generation settings,
+optimization and encodings. `source::solve_roundtrip_with_options` applies
+the same formatting and inlining limits to every candidate. For a single
+function, `source::render_prototype` accepts an ID from `Chunk::prototypes`.
+Function zero produces a script. A child produces an expression whose free
+upvalues need bindings in the surrounding Lua scope.
+
+## Inspect reconstruction
+
+The `inspection` module separates normalization, analysis, lifting and
+rendering. Analysis retains a graph per function for reuse while lifting.
+Use ordinary rendering for lower memory use when you do not need the graphs.
+
+```rust
+use deluac_core::Chunk;
+use deluac_decompiler::{inspection::Normalized, source::SourceOptions};
+
+fn inspect(chunk: &Chunk) -> deluac_decompiler::Result<Vec<u8>> {
+    let normalized = Normalized::new(chunk, 0, &SourceOptions::default())?;
+    let analysis = normalized.analyze();
+    for (id, graph) in analysis.graphs() {
+        println!("function {id} has {} instructions", graph.iter().count());
+    }
+    let structured = analysis.lift(|event| {
+        if event.pass == "simplify" && !event.before {
+            println!("function {} has {} statements", event.id, event.count);
+        }
+    });
+    let mut source = Vec::new();
+    structured.render(&mut source)?;
+    Ok(source)
+}
+```
+
+`Structured::visit` identifies functions that fall back to executable basic
+blocks. The statement debug output is for inspection and can change between
+versions.
+
+## Errors
+
 Match `deluac_decompiler::Error` for reconstruction and encoding errors.
 `Error::Bytecode` wraps a `deluac_core::Error`, and `Error::Io` retains the
 writer's error. The solver returns `SolveError<E>` so `SolveError::Compiler(e)`

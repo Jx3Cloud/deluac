@@ -279,11 +279,11 @@ fn the_chunk_selects_the_dialect_even_without_a_compiler() -> Result<()> {
         .arg(&path)
         .output()
     };
-    let output = run(&["--source"])?;
+    let output = run(&[])?;
     let text = String::from_utf8(output.stdout)?;
     assert!(output.status.success() && text.contains("Verification skipped"));
     assert!(text.contains(&format!("Reconstructed Lua {dialect}")));
-    let solve = run(&["--source", "--solve"])?;
+    let solve = run(&["--solve"])?;
     assert!(!solve.status.success());
     assert!(String::from_utf8(solve.stderr)?.contains(&format!("luac{dialect}")));
     #[cfg(feature = "lua51")]

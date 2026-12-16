@@ -63,8 +63,7 @@ fn closing_declaration(lift: &Lift<'_>, body: &[Stmt], slot: usize) -> Option<(u
     Registers::EMPTY,
     Registers::below(slot),
     lift.optimization,
-    false,
-    false,
+    Default::default(),
   );
   let [Stmt::Return { values, .. }] = setup.as_mut_slice() else {
     return None;

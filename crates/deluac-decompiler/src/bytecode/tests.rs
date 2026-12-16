@@ -353,7 +353,7 @@ fn structured_and_fallback_sources_execute_the_same_block_operations() -> TestRe
   let main = NormalizedPrototype::from_chunk(&chunk)?;
   let mut root = Node::lift(&main, OptimizationLevel::Roundtrip);
   assert!(root.body.is_some());
-  let encoding = crate::source::LiteralEncoding::new(&chunk.main, Default::default());
+  let encoding = crate::source::RenderOptions::new(&chunk.main, Default::default());
   let mut structured = Vec::new();
   crate::render::write_node(chunk.layout, &root, &mut structured, encoding, None)?;
 

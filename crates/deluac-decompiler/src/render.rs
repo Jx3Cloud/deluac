@@ -11,6 +11,7 @@ mod loops;
 mod names;
 mod operand;
 mod sites;
+mod table;
 mod terminal;
 mod value;
 
@@ -20,7 +21,9 @@ use crate::func::{Constant, Layout};
 use crate::ir::{global_name, logical_terms, Capture, Condition, Expr, Node, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan};
 use crate::registers::{range, slot, Registers};
-use crate::source::{lua_literal, prototype, LiteralEncoding, OptimizationLevel};
+use crate::source::{
+  lua_literal, prototype, FunctionComments, NamingMode, OptimizationLevel, RenderOptions,
+};
 use crate::{Error, Result};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -32,7 +35,7 @@ pub(crate) use sites::{RenderSelection, RenderSite};
 
 struct Render<'a> {
   layout: Layout,
-  encoding: LiteralEncoding,
+  options: RenderOptions,
   out: String,
   helpers: bool,
   env: bool,
@@ -211,6 +214,7 @@ impl Scope {
     slots: std::ops::Range<usize>,
     iter: &[Expr],
     body: &[Stmt],
+    naming: NamingMode,
   ) -> Result<(String, Scope)> {
     let mut names = self
       .regs
@@ -219,7 +223,7 @@ impl Scope {
       .to_vec();
     let mut inner = self.clone();
     inner.locals |= range(slots.start, slots.end);
-    if n.f.locals.is_empty() {
+    if naming == NamingMode::Heuristic && n.f.locals.is_empty() {
       let mut taken = reserved_names(n);
       taken.extend(self.regs.iter().chain(self.cells.values()).cloned());
       taken.extend(self.up.iter().map(|u| u.name().to_owned()));
@@ -359,6 +363,7 @@ impl<'selection> Render<'selection> {
   }
 
   fn scope(&self, node: &Node, up: Vec<Binding>, implicit_arg: bool) -> Scope {
+    let style = &self.options.generate;
     let mut used = reserved_names(node);
     used.extend(up.iter().map(|u| u.name().to_owned()));
     let f = node.f;
@@ -372,7 +377,11 @@ impl<'selection> Render<'selection> {
       active.push(*end);
     }
     let mut inferred = HashMap::new();
-    if let Some(body) = &node.body {
+    if let Some(body) = node
+      .body
+      .as_ref()
+      .filter(|_| style.naming_mode == NamingMode::Heuristic)
+    {
       let callees = names::AnalyzeCalleeReads.analyze(body);
       infer_names(node, body, callees, &mut inferred);
     }
@@ -392,7 +401,9 @@ impl<'selection> Render<'selection> {
           .and_then(|v| v.iter().next())
           .map(|s| s.to_string())
           .or_else(|| {
-            if r < usize::from(f.signature.parameters) {
+            if style.naming_mode != NamingMode::Heuristic {
+              None
+            } else if r < usize::from(f.signature.parameters) {
               node
                 .parameter_names
                 .get(r)
@@ -405,7 +416,18 @@ impl<'selection> Render<'selection> {
           })
           .filter(|name| f.language.can_bind(name))
           .unwrap_or_else(|| {
-            if r < (f.signature.parameters as usize) {
+            if style.naming_mode == NamingMode::DebugLike {
+              let role = if r < usize::from(f.signature.parameters) {
+                "p"
+              } else {
+                "r"
+              };
+              if style.debug_like_include_function {
+                format!("{role}{}_{r}", f.id)
+              } else {
+                format!("{role}{r}")
+              }
+            } else if r < (f.signature.parameters as usize) {
               format!("arg{}", r + 1)
             } else {
               generated_names |= slot(r);
@@ -459,8 +481,11 @@ impl<'selection> Render<'selection> {
         || !f.constants.contains(&Constant::Number(0)),
     }
   }
+  fn indent(&self, level: usize) -> String {
+    " ".repeat(self.options.generate.indent_width * level)
+  }
   fn line(&mut self, indent: usize, s: &str) {
-    self.out.push_str(&"  ".repeat(indent));
+    self.out.push_str(&self.indent(indent));
     self.out.push_str(s);
     self.out.push('\n')
   }
@@ -476,7 +501,7 @@ impl<'selection> Render<'selection> {
         lua_literal(
           node.f.constants.get(k).ok_or(Error::UnknownGlobal(k))?,
           self.layout,
-          self.encoding
+          &self.options
         )
       ));
     }
@@ -486,7 +511,7 @@ impl<'selection> Render<'selection> {
       lua_literal(
         node.f.constants.get(k).ok_or(Error::UnknownGlobal(k))?,
         self.layout,
-        self.encoding
+        &self.options
       )
     ))
   }
@@ -496,6 +521,55 @@ impl<'selection> Render<'selection> {
       Capture::Up(i) => s.up.get(*i).cloned().ok_or(Error::InvalidCapture(*i)),
     }
   }
+  fn function_comment(&self, n: &Node) -> String {
+    let f = n.f;
+    let style = &self.options.generate;
+    let lines = style.use_definition_lines && (f.first_line != 0 || f.last_line != 0);
+    let mut comment = match style.function_comments {
+      FunctionComments::None => return String::new(),
+      FunctionComments::Lines if !lines => return String::new(),
+      FunctionComments::Lines => String::new(),
+      FunctionComments::Full => format!(
+        "proto#{} params={} locals={} upvalues={}",
+        f.id,
+        f.signature.parameters,
+        f.locals.len(),
+        f.signature.upvalues,
+      ),
+    };
+    if lines {
+      if !comment.is_empty() {
+        comment.push(' ');
+      }
+      comment.push_str(&format!("lines={}-{}", f.first_line, f.last_line));
+    }
+    format!(" --[[{comment}]]")
+  }
+
+  fn block_closure(&mut self, child: &Node, child_id: &str, up: &[Binding]) -> String {
+    self.env = true;
+    let cells = up
+      .iter()
+      .enumerate()
+      .map(|(i, u)| {
+        if let Binding::Cell(cell) = u {
+          return format!("[{i}] = {{{cell}, 1}}");
+        }
+        let u = u.name();
+        // A setter would itself be an illegal assignment for a
+        // read-only capture (including Lua 5.5 loop variables).
+        if child.f.upvalue_kinds.get(i).is_some_and(|&kind| kind != 0) {
+          return format!("[{i}] = {{{{ {u} }}, 1}}");
+        }
+        let get = format!("function() return {u} end");
+        let set = format!("function(__captured) {u} = __captured end");
+        format!("[{i}] = H.reference({get}, {set})")
+      })
+      .collect::<Vec<_>>()
+      .join(", ");
+    format!("H.closure(\"{child_id}\", {{{cells}}}, __lua_env(1))")
+  }
+
   fn closure(
     &mut self,
     child: &Node,
@@ -510,29 +584,7 @@ impl<'selection> Render<'selection> {
       .map(|c| self.binding(s, c))
       .collect::<Result<Vec<_>>>()?;
     if child.body.is_none() {
-      self.env = true;
-      let cells = up
-        .iter()
-        .enumerate()
-        .map(|(i, u)| {
-          if let Binding::Cell(cell) = u {
-            return format!("[{i}] = {{{cell}, 1}}");
-          }
-          let u = u.name();
-          // A setter would itself be an illegal assignment for a
-          // read-only capture (including Lua 5.5 loop variables).
-          if child.f.upvalue_kinds.get(i).is_some_and(|&kind| kind != 0) {
-            return format!("[{i}] = {{{{ {u} }}, 1}}");
-          }
-          let get = format!("function() return {u} end");
-          let set = format!("function(__captured) {u} = __captured end");
-          format!("[{i}] = H.reference({get}, {set})")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-      return Ok(format!(
-        "H.closure(\"{child_id}\", {{{cells}}}, __lua_env(1))"
-      ));
+      return Ok(self.block_closure(child, child_id, &up));
     }
     // Capture the current cell by value. A later CLOSE rebinds the
     // parent's cell while sibling closures keep sharing its old contents.
@@ -550,14 +602,15 @@ impl<'selection> Render<'selection> {
     let buffer = std::mem::take(&mut self.out);
     if !frozen.is_empty() {
       writeln!(self.out, "(function({})", frozen.join(", "))?;
-      write!(self.out, "{}return ", "  ".repeat(indent + 1))?;
+      write!(self.out, "{}return ", self.indent(indent + 1))?;
     }
     let inner = indent + usize::from(!frozen.is_empty());
     write!(
       self.out,
-      "function{}({})",
+      "function{}({}){}",
       name.map(|n| format!(" {n}")).unwrap_or_default(),
-      params(child, &scope)
+      params(child, &scope),
+      self.function_comment(child)
     )?;
     let header_end = self.out.len();
     self.out.push('\n');
@@ -565,7 +618,8 @@ impl<'selection> Render<'selection> {
     // debug.getinfo can observe a call on its function's definition line.
     // The prototype keeps its line range even in stripped chunks.
     let body = self.out[header_end..].trim();
-    if child.f.first_line != 0
+    if self.options.generate.use_definition_lines
+      && child.f.first_line != 0
       && child.f.first_line == child.f.last_line
       && !body.contains(['\n', '\r'])
     {
@@ -576,13 +630,13 @@ impl<'selection> Render<'selection> {
       }
       self.out.push_str(" end");
     } else {
-      write!(self.out, "{}end", "  ".repeat(inner))?;
+      write!(self.out, "{}end", self.indent(inner))?;
     }
     if !frozen.is_empty() {
       write!(
         self.out,
         "\n{}end)({})",
-        "  ".repeat(indent),
+        self.indent(indent),
         frozen.join(", ")
       )?;
     }
@@ -600,7 +654,7 @@ impl<'selection> Render<'selection> {
         if s.signed_zero_literal && value::is_negative_zero(self.layout, value) {
           "(-0.0)".into()
         } else {
-          lua_literal(value, self.layout, self.encoding)
+          lua_literal(value, self.layout, &self.options)
         }
       }
       Global(k) => self.global(n, *k, s)?,
@@ -637,7 +691,20 @@ impl<'selection> Render<'selection> {
         let ((left_level, group_left), (right_level, group_right)) = binary_operands(op, prec);
         let left = operand(l, sub(l)?, left_level, group_left);
         let right = operand(r, sub(r)?, right_level, group_right);
-        format!("{left} {op} {right}")
+        let width =
+          level * self.options.generate.indent_width + left.len() + op.len() + right.len() + 2;
+        if self
+          .options
+          .generate
+          .max_line_length
+          .is_some_and(|max| width > max)
+          && !left.contains('\n')
+          && !right.contains('\n')
+        {
+          format!("{left}\n{}{op} {right}", self.indent(level + 1))
+        } else {
+          format!("{left} {op} {right}")
+        }
       }
       Field(t, k) => {
         // Parentheses force the upvalue read to precede a computed
@@ -655,55 +722,15 @@ impl<'selection> Render<'selection> {
       }
       Call(f, args, _) => {
         let func = prefix(f, sub(f)?);
-        format!(
-          "{func}({})",
-          self.values(args, n, s, id, level, false)?.join(", ")
-        )
+        let args = self.values(args, n, s, id, level, false)?;
+        self.call(&func, args, level)
       }
       Method(obj, name, args, _) => {
         let obj = prefix(obj, sub(obj)?);
-        format!(
-          "{obj}:{name}({})",
-          self.values(args, n, s, id, level, false)?.join(", ")
-        )
+        let args = self.values(args, n, s, id, level, false)?;
+        self.call(&format!("{obj}:{name}"), args, level)
       }
-      Table {
-        fields: entries, ..
-      } => {
-        let mut items = Vec::new();
-        for (k, v) in entries {
-          let key = match k {
-            Some(k) => {
-              if let Some(name) = key(n, k) {
-                format!("{name} = ")
-              } else {
-                format!("[{}] = ", self.expr(k, n, s, id, level + 1)?)
-              }
-            }
-            None => String::new(),
-          };
-          let mut vstr = self.expr(v, n, s, id, level + 1)?;
-          if k.is_none() && matches!(v, Call(..) | Method(..) | Varargs) {
-            vstr = format!("({vstr})")
-          }
-          items.push(format!("{key}{vstr}"));
-        }
-        if items.is_empty() {
-          "{}".into()
-        } else if items.iter().map(String::len).sum::<usize>() + items.len() * 2 < 85
-          && !items.iter().any(|s| s.contains('\n'))
-        {
-          format!("{{ {} }}", items.join(", "))
-        } else {
-          let sep = format!(",\n{}", "  ".repeat(level + 1));
-          format!(
-            "{{\n{}{}\n{}}}",
-            "  ".repeat(level + 1),
-            items.join(&sep),
-            "  ".repeat(level)
-          )
-        }
-      }
+      Table { fields, .. } => self.table(fields, n, s, id, level)?,
       Closure {
         prototype: i,
         captures: up,
@@ -711,6 +738,39 @@ impl<'selection> Render<'selection> {
       } => self.closure(&n.children[*i], s, &id_for(id, *i), up, level, None)?,
     })
   }
+  fn wrap_list(&self, prefix: usize, parts: &[String], level: usize) -> bool {
+    let width = level * self.options.generate.indent_width
+      + prefix
+      + parts.iter().map(String::len).sum::<usize>()
+      + 2 * parts.len().saturating_sub(1);
+    parts.len() > 1
+      && self
+        .options
+        .generate
+        .max_line_length
+        .is_some_and(|max| width > max)
+      && !parts.iter().any(|s| s.contains('\n'))
+  }
+
+  fn call(&self, func: &str, args: Vec<String>, level: usize) -> String {
+    if self.wrap_list(func.len() + 2, &args, level) {
+      let inner = self.indent(level + 1);
+      let joined = args.join(&format!(",\n{inner}"));
+      format!("{func}(\n{inner}{joined}\n{})", self.indent(level))
+    } else {
+      format!("{func}({})", args.join(", "))
+    }
+  }
+
+  fn returns(&self, values: Vec<String>, level: usize) -> String {
+    if self.wrap_list("return ".len(), &values, level) {
+      let sep = format!(",\n{}", self.indent(level + 1));
+      format!("return {}", values.join(&sep))
+    } else {
+      format!("return {}", values.join(", "))
+    }
+  }
+
   fn values(
     &mut self,
     v: &[Expr],
@@ -1452,10 +1512,12 @@ impl<'selection> Render<'selection> {
         ))
       })
       .collect::<Result<Vec<_>>>()?;
-    let width =
-      2 * d + 8 + parts.iter().map(String::len).sum::<usize>() + (parts.len() - 1) * (op.len() + 2);
-    let separator = if width > 100 {
-      format!("\n{}{op} ", "  ".repeat(d + 2))
+    let width = self.options.generate.indent_width * d
+      + 8
+      + parts.iter().map(String::len).sum::<usize>()
+      + (parts.len() - 1) * (op.len() + 2);
+    let separator = if width > self.options.generate.max_line_length.unwrap_or(100) {
+      format!("\n{}{op} ", self.indent(d + 2))
     } else {
       format!(" {op} ")
     };
@@ -1905,8 +1967,8 @@ impl<'selection> Render<'selection> {
         self.line(level, &format!("return {name}"));
       }
       value::ReturnPlan::Values(values) => {
-        let values = self.values(&values, n, s, id, level, false)?.join(", ");
-        self.line(level, &format!("return {values}"));
+        let values = self.values(&values, n, s, id, level, false)?;
+        self.line(level, &self.returns(values, level));
       }
     }
     Ok(())
@@ -2185,10 +2247,8 @@ impl<'selection> Render<'selection> {
         if values.is_empty() {
           "return".into()
         } else {
-          format!(
-            "return {}",
-            self.values(values, n, s, id, d, false)?.join(", ")
-          )
+          let values = self.values(values, n, s, id, d, false)?;
+          self.returns(values, d)
         }
       }
       Stmt::List(r, offset, v) => {
@@ -2218,7 +2278,13 @@ impl<'selection> Render<'selection> {
         "end".into()
       }
       Stmt::Each(r, count, iter, body, captures) => {
-        let (vars, mut inner) = s.iterator_bindings(n, *r..r + count, iter, body)?;
+        let (vars, mut inner) = s.iterator_bindings(
+          n,
+          *r..r + count,
+          iter,
+          body,
+          self.options.generate.naming_mode,
+        )?;
         let vals = self.values(iter, n, s, id, d, true)?.join(", ");
         self.line(d, &format!("for {vars} in {vals} do"));
         inner.cells.retain(|r, _| !captures.lexical.contains(*r));
@@ -2342,7 +2408,7 @@ impl<'selection> Render<'selection> {
         id,
         "basic blocks",
         self.layout,
-        self.encoding,
+        self.options,
         &mut bytes,
       )?;
       self.out.push_str(std::str::from_utf8(&bytes)?);
@@ -2352,7 +2418,14 @@ impl<'selection> Render<'selection> {
         .collect();
       let scope = self.scope(n, up, compatibility_arg(n));
       self.line(0, &format!("functions[\"{id}\"] = function(__lua_up)"));
-      self.line(1, &format!("return function({})", params(n, &scope)));
+      self.line(
+        1,
+        &format!(
+          "return function({}){}",
+          params(n, &scope),
+          self.function_comment(n)
+        ),
+      );
       self.body(n, &scope, id, 2)?;
       self.line(1, "end");
       self.line(0, "end");
@@ -2640,26 +2713,91 @@ fn prefix(e: &Expr, s: String) -> String {
     format!("({s})")
   }
 }
+impl<'a> Render<'a> {
+  fn new(layout: Layout, options: RenderOptions) -> Self {
+    Self {
+      layout,
+      options,
+      out: String::new(),
+      helpers: false,
+      env: false,
+      setlist: false,
+      legacy_args: false,
+      choices: None,
+    }
+  }
+}
+
+pub(super) fn write_function(
+  layout: Layout,
+  root: &Node,
+  out: &mut impl Write,
+  options: RenderOptions,
+  proto: deluac_core::Prototype<'_>,
+) -> Result<()> {
+  let mut renderer = Render::new(layout, options);
+  let id = proto.id.to_string();
+  renderer.factories(root, &id, false)?;
+  let factories = std::mem::take(&mut renderer.out);
+  let mut taken = reserved_names(root);
+  let up = (0..usize::from(root.f.signature.upvalues))
+    .map(|i| {
+      if Some(i) == proto.environment {
+        return Binding::Value("_ENV".into());
+      }
+      let name = proto
+        .function
+        .upvalues
+        .get(i)
+        .and_then(|raw| root.f.language.field_identifier(raw))
+        .filter(|name| root.f.language.can_bind(name))
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("upvalue{}", i + 1));
+      Binding::Value(allocate(name, &mut taken))
+    })
+    .collect();
+  if root.body.is_some() {
+    let scope = renderer.scope(root, up, compatibility_arg(root));
+    renderer.line(
+      0,
+      &format!(
+        "function({}){}",
+        params(root, &scope),
+        renderer.function_comment(root)
+      ),
+    );
+    renderer.body(root, &scope, &id, 1)?;
+    renderer.line(0, "end");
+  } else {
+    renderer.out = renderer.block_closure(root, &id, &up);
+    renderer.out.push('\n');
+  }
+  // A focused prototype is an expression. Bind any required runtime helpers
+  // inside a factory, keeping the original upvalues free in its outer scope.
+  let wrapper = renderer.helpers || renderer.env || renderer.setlist || renderer.legacy_args;
+  if wrapper {
+    writeln!(out, "(function()")?;
+    write_runtime(&mut renderer, root, &factories, false, out)?;
+    write!(out, "return ")?;
+  }
+  options.output.write(out, &renderer.out)?;
+  if wrapper {
+    writeln!(out, "end)()")?;
+  }
+  Ok(())
+}
+
 pub(super) fn write_node(
   layout: Layout,
   root: &Node,
   out: &mut impl Write,
-  encoding: LiteralEncoding,
+  encoding: RenderOptions,
   selected: Option<RenderSelection<'_>>,
 ) -> Result<Vec<RenderSite>> {
-  let mut r = Render {
-    layout,
-    encoding,
-    out: String::new(),
-    helpers: false,
-    env: false,
-    setlist: false,
-    legacy_args: false,
-    choices: selected.map(|selected| RenderChoices::new(root, selected)),
-  };
+  let mut r = Render::new(layout, encoding);
+  r.choices = selected.map(|selected| RenderChoices::new(root, selected));
   r.factories(root, "0", false)?;
   let factories = std::mem::take(&mut r.out);
-  let uses_env = root.f.language.uses_environment_upvalue();
   let environment = root.f.environment;
   if root.body.is_some() {
     let mut taken = reserved_names(root);
@@ -2712,6 +2850,20 @@ pub(super) fn write_node(
       &format!("return H.closure(\"0\", {{{cells}}}, __lua_env(1))(...)"),
     );
   }
+  write_runtime(&mut r, root, &factories, root.body.is_some(), out)?;
+  encoding.output.write(out, &r.out)?;
+  Ok(r.choices.map_or_else(Vec::new, RenderChoices::into_sites))
+}
+
+fn write_runtime(
+  r: &mut Render<'_>,
+  root: &Node,
+  factories: &str,
+  wrap_main: bool,
+  out: &mut impl Write,
+) -> Result<()> {
+  let uses_env = root.f.language.uses_environment_upvalue();
+  let encoding = r.options.output;
   if r.legacy_args {
     writeln!(out, "local __lua_select = select")?;
   }
@@ -2736,12 +2888,12 @@ end
   }
   if r.helpers {
     writeln!(out, "local functions, H = {{}}, {{}}")?;
-    if root.body.is_some() {
-      encoding.output.write(out, &r.out)?;
+    if wrap_main {
+      encoding.write(out, &r.out)?;
       r.out.clear();
       r.line(0, "return __lua_main(...)");
     }
-    encoding.output.write(out, &factories)?;
+    encoding.write(out, factories)?;
     // Isolate helper locals from script globals such as 'type' and 'unpack'.
     writeln!(out, "do")?;
     if uses_env {
@@ -2767,6 +2919,5 @@ end
     }
     writeln!(out, "end\n")?;
   }
-  encoding.output.write(out, &r.out)?;
-  Ok(r.choices.map_or_else(Vec::new, RenderChoices::into_sites))
+  Ok(())
 }

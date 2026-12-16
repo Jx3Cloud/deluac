@@ -1,11 +1,16 @@
 #![doc = include_str!("../README.md")]
 
-pub use deluac_core::{self as core, func, listing, Chunk, Constant, Function, Layout, LuaVersion};
+pub use deluac_core::{
+  self as core, func, listing, Chunk, Constant, Function, Layout, LuaVersion, Prototype,
+};
 
 #[cfg(feature = "decompiler")]
 pub use deluac_decompiler::{
-  self as decompiler, exports, reconstruct, render_source, source, OptimizationLevel,
+  self as decompiler, exports, inspection, reconstruct, render_source, source, OptimizationLevel,
 };
+
+#[cfg(feature = "decompiler")]
+pub use source::{render_source_with_options, GenerateOptions, SourceOptions};
 
 #[cfg(feature = "vm")]
 pub use deluac_vm as vm;
@@ -17,8 +22,17 @@ pub use deluac_vm as vm;
 /// buffer or [source::render_source_with_encoding] to select the encodings.
 #[cfg(feature = "decompiler")]
 pub fn decompile(bytes: &[u8]) -> decompiler::Result<Vec<u8>> {
+  decompile_with_options(bytes, &SourceOptions::default())
+}
+
+/// Decode and decompile bytecode with explicit formatting and encoding settings.
+#[cfg(feature = "decompiler")]
+pub fn decompile_with_options(
+  bytes: &[u8],
+  options: &SourceOptions,
+) -> decompiler::Result<Vec<u8>> {
   let chunk = Chunk::decode(bytes)?;
   let mut output = Vec::new();
-  render_source(&chunk, &mut output, OptimizationLevel::Roundtrip)?;
+  render_source_with_options(&chunk, &mut output, options)?;
   Ok(output)
 }

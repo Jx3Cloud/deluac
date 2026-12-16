@@ -1,4 +1,4 @@
-use super::{EncodingOptions, LiteralEncoding, OptimizationLevel};
+use super::{EncodingOptions, OptimizationLevel, RenderOptions};
 use crate::bytecode::NormalizedPrototype;
 use crate::func::{Chunk, Function, Layout};
 use crate::ir::{AssignmentWindowRecovery, LiftAlternatives, LiftOptions, Node};
@@ -102,11 +102,32 @@ pub fn solve_roundtrip<E>(
 pub fn solve_roundtrip_with_encoding<E>(
   original: &Chunk,
   encoding: EncodingOptions,
+  compile: impl FnMut(&[u8]) -> std::result::Result<Chunk, E>,
+) -> std::result::Result<SolvedSource, SolveError<E>> {
+  solve_roundtrip_with_options(
+    original,
+    encoding,
+    &super::GenerateOptions::default(),
+    compile,
+  )
+}
+
+/// Search at round-trip optimization, using the same style for every compiler trial.
+pub fn solve_roundtrip_with_options<E>(
+  original: &Chunk,
+  encoding: EncodingOptions,
+  generate: &super::GenerateOptions,
   mut compile: impl FnMut(&[u8]) -> std::result::Result<Chunk, E>,
 ) -> std::result::Result<SolvedSource, SolveError<E>> {
-  let encoding = LiteralEncoding::new(&original.main, encoding);
+  let encoding = RenderOptions::resolve(&original.main, encoding, *generate)?;
   let main = NormalizedPrototype::from_chunk(original)?;
-  let root = Node::lift(&main, OptimizationLevel::Roundtrip);
+  let root = Node::lift_observed(
+    &main,
+    OptimizationLevel::Roundtrip,
+    &generate.readability,
+    None,
+    None,
+  );
   let initial = render(original.layout, &root, &[], encoding)?;
   let compiled = compile(&initial.source).map_err(SolveError::Compiler)?;
   if original.version() != compiled.version() {
@@ -147,7 +168,7 @@ fn render(
   layout: Layout,
   root: &Node<'_>,
   selected: &[RenderSite],
-  encoding: LiteralEncoding,
+  encoding: RenderOptions,
 ) -> Result<Rendered> {
   render_selection(layout, root, selected, encoding, false)
 }
@@ -156,7 +177,7 @@ fn render_selection(
   layout: Layout,
   root: &Node<'_>,
   selected: &[RenderSite],
-  encoding: LiteralEncoding,
+  encoding: RenderOptions,
   iteration_scopes: bool,
 ) -> Result<Rendered> {
   let mut source = Vec::new();
@@ -175,7 +196,7 @@ fn render_selection(
 
 struct Search<'a, Compile> {
   original: &'a Chunk,
-  encoding: LiteralEncoding,
+  encoding: RenderOptions,
   compile: Compile,
   // Only verified changes can replace the source and its compiled chunk.
   // A more speculative partial match can still guide the next trial.
@@ -192,7 +213,7 @@ impl<'a, E, Compile: FnMut(&[u8]) -> std::result::Result<Chunk, E>> Search<'a, C
   fn new(
     original: &'a Chunk,
     root: Node<'a>,
-    encoding: LiteralEncoding,
+    encoding: RenderOptions,
     compile: Compile,
     result: SolvedSource,
   ) -> Self {
@@ -236,10 +257,12 @@ impl<'a, E, Compile: FnMut(&[u8]) -> std::result::Result<Chunk, E>> Search<'a, C
   }
 
   fn lift(&self, choices: &LiftAlternatives) -> Node<'a> {
-    Node::lift_with_alternatives(
+    Node::lift_observed(
       self.root.f,
       OptimizationLevel::Roundtrip,
+      &self.encoding.generate.readability,
       Some((choices, "0")),
+      None,
     )
   }
 
@@ -636,7 +659,7 @@ mod tests {
     let main = NormalizedPrototype::from_chunk(&chunk)?;
     let first = Node::lift(&main, OptimizationLevel::Roundtrip);
     let second = Node::lift(&main, OptimizationLevel::Roundtrip);
-    let encoding = LiteralEncoding::new(&chunk.main, EncodingOptions::default());
+    let encoding = RenderOptions::new(&chunk.main, EncodingOptions::default());
     let defaults = render(chunk.layout, &first, &[], encoding)?;
     assert_eq!(
       defaults.sites,
@@ -685,7 +708,7 @@ mod tests {
     let mut search = Search::new(
       &original,
       Node::lift(&main, OptimizationLevel::Roundtrip),
-      LiteralEncoding::new(&original.main, EncodingOptions::default()),
+      RenderOptions::new(&original.main, EncodingOptions::default()),
       compile,
       SolvedSource {
         source: baseline.to_vec(),
@@ -738,7 +761,7 @@ mod tests {
     let mut search = Search::new(
       &original,
       Node::lift(&main, OptimizationLevel::Roundtrip),
-      LiteralEncoding::new(&original.main, EncodingOptions::default()),
+      RenderOptions::new(&original.main, EncodingOptions::default()),
       |_: &[u8]| {
         calls.set(calls.get() + 1);
         Err("candidate did not compile")

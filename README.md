@@ -1,15 +1,94 @@
 # deluac
 
-`deluac` disassembles Lua 5.1 through 5.5 bytecode and reconstructs Lua source. Use the [`deluac` SDK](#rust-sdk) in Rust applications. The [`deluac-cli` package](https://crates.io/crates/deluac-cli) installs the `deluac` command. Building the bundled Lua 5.1.5 compiler requires a C toolchain.
+`deluac` recovers Lua source from Lua 5.1 through 5.5 bytecode. Use the [Rust SDK](#rust-sdk) in an application or install the [CLI](https://crates.io/crates/deluac-cli) for the `deluac` command. The bundled Lua 5.1.5 compiler requires a C toolchain.
+
+## Command line
+
+**The CLI examples below use the unreleased checkout.** Install it from the repository root or use `cargo run --` in place of `deluac`.
 
 ```sh
-cargo install deluac-cli --locked
-deluac --source script.luac > recovered.lua
+cargo install --path . --locked
+deluac script.luac
+deluac script.luac -o recovered.lua
+deluac --disassemble script.luac
+deluac -D lua51 --source script.lua
 ```
 
-To replace the executable installed by the previous `deluac` package, run `cargo install deluac-cli --locked --force`. From a checkout, use `cargo install --path . --locked` or run `cargo run -- --source script.luac` directly.
+### Migrating from the 0.5.0 CLI
 
-Omit `--source` for the instruction listing. The reader takes endianness, integer widths, instruction width and number format from each chunk header. The decompiler lifts functions into an intermediate representation, follows register uses and renders structured Lua. A function with unrecognized control flow uses explicit basic blocks. Its neighbors can still use ordinary Lua syntax.
+Use `cargo install deluac-cli --locked` to install the latest published CLI. Add `--force` to replace a binary installed by the old `deluac` package.
+
+| Task | 0.5.0 | This checkout |
+| --- | --- | --- |
+| Recover Lua source | `deluac --source file.luac` | `deluac file.luac` |
+| List instructions | `deluac file.luac` | `deluac --disassemble file.luac` |
+| Recover a directory | `deluac --source scripts --output-dir out` | `deluac scripts -o out` |
+| Compile source and decompile the result | Compile separately | `deluac -D lua54 -s file.lua` |
+
+Use one input per invocation. A positional path and `-i/--input` both read bytecode. `-s/--source` takes **Lua text** and compiles it without executing it. Select a source dialect with `-D/--dialect` (`lua5.1`, `lua51` or `5.1` through 5.5) or select an exact [compiler release](#selecting-the-verification-compiler) with `--lua-version`. A dialect given with bytecode must match its header. Source compilation strips optional debug tables by default. Add `--strip false` to keep names and line tables. `--ignore-debug` ignores debug names and source locations after decoding.
+
+Use `-` for stdin or stdout. For a single input, `-o/--output` writes to a temporary file beside the destination and replaces the destination on success. A diagnostic listing can be written to a new file but never replaces an existing file. The input and output files must differ.
+
+```sh
+deluac -i - --comment none < script.luac > recovered.lua
+deluac -s - -D lua5.2 --strip false < script.lua
+deluac -i script.luac --format json -o recovered.json
+```
+
+The default `-p/--parse-mode strict` requires one complete chunk. `permissive` allows trailing bytes after that chunk. It still validates the header, prototypes and debug tables. For single-file generation, `-g/--generate-mode permissive` can emit a marked diagnostic listing and exit with status 2 if source reconstruction fails. `strict` reports the error without a listing. The renderer can recover some unstructured control flow as executable Lua using explicit basic blocks in either mode.
+
+`--format json` wraps a single result in an object with `dialect`, `kind`, `protoId`, `protoCount`, `failedProtos` and `source`. The kind is `source`, `disassembly` or `diagnostic-pseudocode`. JSON source requires UTF-8 output. Directory runs produce a summary and `--roundtrip` always emits JSON Lines.
+
+### Inspect functions and passes
+
+```sh
+deluac --list-protos --format json script.luac
+deluac --proto 1 --comment none script.luac
+deluac --disassemble --proto 1 script.luac
+deluac --line 42 script.luac
+deluac --dump parser,transformer,analysis,ast --stop-after ast -t script.luac
+deluac --proto 1 --proto-depth all --dump-pass simplify --dump ast script.luac
+```
+
+`--list-protos` numbers functions in preorder, starting with the script at ID 0. Its JSON form includes each function's children, source range and string constants. `--proto N` selects a subtree for source generation. A child renders as an anonymous function expression with free upvalues. With `--disassemble` it selects just that function's instructions. `--line N` lists functions whose definitions start on that line.
+
+| Stage | What the dump contains |
+| --- | --- |
+| `parser` or `parse` | Chunk layout, constants and original instructions |
+| `transformer` or `transform` | Normalized register instructions |
+| `analysis` | Basic blocks, successors and register effects |
+| `ast` | Structured statements or an indication that the function uses basic blocks |
+| `generate` | Recovered Lua |
+
+Use `-d/--debug` to dump the final requested stage. `--stop-after` stops at a stage even without a dump. `--dump-pass` accepts `normalize`, `simplify`, `expose-labels` and `trim-return`, separated by commas. It records the input and output of passes that actually run. `-t/--timing` reports elapsed time for each completed stage. `--detail summary|normal|verbose`, `-c/--color auto|always|never` and `--proto-depth N|all` control the display. Depth defaults to zero, with one-line summaries of direct children. Generated Lua always includes the selected function's nested definitions. Treat the statement dumps as diagnostics whose representation can change.
+
+### Customize recovered Lua
+
+```sh
+deluac --preset readable --indent-width 4 --quote-style min-escape script.luac
+deluac --preset exact --comment none --number-format hex script.luac
+deluac --table-style aligned --table-align-width 80 --table-align-cells auto script.luac
+```
+
+Explicit options override preset defaults regardless of their order.
+
+| Preset | Settings |
+| --- | --- |
+| `readable` | Heuristic names, minimal comments and aligned tables with eligible integer keys omitted |
+| `exact` | Strict parsing and generation, numbered fallback names, full comments, escaped string bytes and balanced tables with explicit keys |
+| `ai` | Heuristic names, minimal comments and compact tables with eligible integer keys omitted |
+
+`--preset exact` chooses a style. Use `--roundtrip --require-identical` to enforce executable equality.
+
+- `-n/--naming-mode heuristic|simple|debug-like` controls fallback names. Usable debug names take precedence. `--debug-like-include-function false` omits the function ID from numbered parameters and registers.
+- `--comment minimal` includes the verification header and function line ranges. `full` adds per-function statistics. `none` omits these annotations and skips automatic verification unless `--solve` is requested. `true` and `false` alias `full` and `none`.
+- `--indent-width` sets spaces per level, from 0 to 64. `--max-line-length` sets a preferred width for breakable expressions and tables. `--quote-style` accepts `prefer-double`, `prefer-single` and `min-escape`. `--number-format decimal|hex` formats integer literals and preserves the float subtype on Lua 5.3 and later. `--readable-strings false` uses escapes for non-ASCII bytes.
+- `--table-style compact|balanced|aligned|expanded` controls constructor layout. In aligned tables, `--table-align-eq` and `--table-align-eq-max-spaces` control key padding. `--table-align-width`, `--table-align-string-width` and `--table-align-cells auto|left|right` control grids. `--table-drop-index-keys` can replace a complete sequence of explicit `[1]` through `[n]` fields with list entries when every value is a non-nil scalar literal. This can change allocation instructions.
+- `--return-inline-max-complexity`, `--index-inline-max-complexity`, `--args-inline-max-complexity` and `--access-base-inline-max-complexity` can keep a temporary in its original position when combining expressions would exceed a limit. Operators, lookups, calls and constructed fields each cost one. A limit of zero keeps even a single operation separate when a temporary is available.
+
+Boolean options with optional values accept `true` or `false`. A bare option means `true`. Place it after the positional input or before another option.
+
+### Optimization and verification
 
 The [analysis and transform inventory](PASSES.md) describes the rules used during lifting, simplification and source layout, with their code entry points. The decompiler code uses the [MIT license](LICENSE). The third-party corpus sources have their own [licenses and attributions](tests/corpus/samples/README.md).
 
@@ -17,7 +96,7 @@ The default, `-O0`, favors bytecode roundtrips. It preserves explicit return bra
 
 Generated local names get an underscore prefix where the renderer can verify that the binding has no reads in its scope. The prefix retains the binding and all of its writes.
 
-Each reconstructed chunk starts with a Lua comment that records the original binary layout and the optimization level. When a compiler is available, the comment names it and reports executable bytecode equality and both indexed and resolved IR equality. Differences name the first affected prototype. Add `--solve` to try alternate layouts before reporting the emitted result.
+By default, each reconstructed chunk starts with a Lua comment that records the original binary layout and the optimization level. When a compiler is available, the comment names it and reports executable bytecode equality and both indexed and resolved IR equality. Differences name the first affected prototype. Add `--solve` to try alternate layouts before reporting the emitted result.
 
 ## Rust SDK
 
@@ -33,7 +112,7 @@ fn recover(bytes: &[u8]) -> deluac::decompiler::Result<Vec<u8>> {
 }
 ```
 
-`decompile` returns source bytes without a verification header. To inspect a chunk or choose output settings, decode it once with `deluac::Chunk::decode` and use `deluac::source` on that chunk. The default SDK supports all five dialects in pure Rust, including WebAssembly. Enable `vm` for the bundled Lua 5.1 runtime. See the [SDK feature guide](crates/deluac/README.md#choose-features) for smaller builds.
+`decompile` returns source bytes without a verification header. In this checkout, `deluac::decompile_with_options` accepts `SourceOptions` for formatting, optimization and encoding. To inspect a chunk or choose output settings, decode it once with `deluac::Chunk::decode` and use `deluac::source` on that chunk. The default SDK supports all five dialects in pure Rust, including WebAssembly. Enable `vm` for the bundled Lua 5.1 runtime. See the [SDK feature guide](crates/deluac/README.md#choose-features) for smaller builds.
 
 ## Workspace
 
@@ -105,7 +184,7 @@ The CLI detects the Lua version from each chunk, including in mixed directories.
 | `lua54` | `--lua-version 5.4.9` | `luac5.4` on `PATH`, also the default program for Lua 5.4 |
 | `lua55` | `--lua-version 5.5.1` | `luac5.5` on `PATH`, also the default program for Lua 5.5 |
 
-Use `--luac PROGRAM` to supply a compiler path. The CLI checks its output against the input dialect and checks its reported release when you specify `--lua-version`. If automatic selection cannot find the external compiler, `--source` still emits source in the input dialect with a verification warning. Both `--solve` and `--roundtrip` require a matching compiler.
+Use `--luac PROGRAM` to supply a compiler path. The CLI checks its output against the input dialect and checks its reported release when you specify `--lua-version`. If automatic selection cannot find the external compiler, bytecode input still produces reconstructed Lua with a verification warning. Source input, `--solve` and `--roundtrip` require a matching compiler.
 
 For other patch releases of a supported dialect, pass the matching compiler directly. For example, use `deluac --roundtrip --luac /opt/lua-5.4.4/bin/luac input.luac`. Omit `--lua-version` in that case. Patch releases can encode unused varargs and constants differently.
 
@@ -117,27 +196,29 @@ For Lua 5.4 and later, the renderer uses `<close>` to preserve cleanup on normal
 
 Use `--string-encoding ENCODING` to choose how to interpret the string bytes stored in the chunk. The default, `auto`, uses unambiguous strings in the chunk to decide how to display strings that are valid in both UTF-8 and GB18030. Explicit names and aliases come from `encoding_rs`, including `big5`, `shift_jis`, and `windows-1252`. The alias `iso-8859-1` selects Windows-1252. [Encoding names and aliases](https://encoding.spec.whatwg.org/#names-and-labels)
 
-Use `--output-encoding ENCODING` to choose the reconstructed file's encoding. It accepts ASCII-compatible `encoding_rs` codecs and defaults to UTF-8. UTF-16 and ISO-2022-JP are available for interpreting strings. The renderer writes readable text directly in a literal when Lua reads it back as the original bytes. Otherwise it uses byte escapes and includes a readable comment when possible. Both options work with `--source` and `--roundtrip`, including `--solve`.
+Use `--output-encoding ENCODING` to choose the reconstructed file's encoding. It accepts ASCII-compatible `encoding_rs` codecs and defaults to UTF-8. UTF-16 and ISO-2022-JP are available for interpreting strings. The renderer writes readable text directly in a literal when Lua reads it back as the original bytes. Otherwise it uses byte escapes and includes a readable comment when possible. Both options work for bytecode and source input, including `--roundtrip` and `--solve`. Source input is passed to the selected compiler as bytes.
 
 ```sh
-cargo run -- --source --string-encoding shift_jis --output-encoding shift_jis script.luac > recovered.lua
+cargo run -- --string-encoding shift_jis --output-encoding shift_jis script.luac -o recovered.lua
 ```
 
-To reconstruct a directory of scripts, run the same tool on the local files.
+### Reconstruct a directory
+
+Use `-j/--jobs` to select a worker count. The default follows the available CPU count.
 
 ```sh
-cargo run --release -- --source scripts --output-dir recovered
+cargo run --release -- scripts --output recovered --jobs 4 --format json
 ```
 
-The command identifies compiled chunks by their Lua signature, including chunks with unusual extensions. It preserves relative paths and copies text scripts and supporting assets byte for byte. Choose a new output directory outside the input tree, with an existing parent. An unreadable chunk or a symbolic link inside the tree reports the input path and discards the partial output.
+The command identifies compiled chunks by their Lua signature, including chunks with unusual extensions. It preserves relative paths and copies text scripts and supporting assets byte for byte. Choose a new output directory outside the input tree, with an existing parent. An unreadable chunk or a symbolic link inside the tree reports the input path and discards the partial output. The JSON summary counts files in `total`, `succeeded`, `copied` and `failed`. Recovered files in the tree remain Lua source.
 
 ## Round-trip samples
 
 ```sh
-cargo run --release -- --roundtrip scripts > roundtrip.jsonl
+cargo run --release -- --roundtrip scripts -o roundtrip.jsonl
 ```
 
-Each report row records the Lua dialect, the compiler, whether decoding and re-encoding reproduced the input bytes, and whether recompiling the reconstructed source reproduced the executable structure. The executable comparison ignores debug metadata and checks function signatures, instructions, constants and child prototypes. It also checks upvalue bindings starting in Lua 5.2 and capture kinds starting in Lua 5.4. Add `--require-identical` to make any executable difference fail the command. A chunk using a different Lua number model receives its own status.
+Use a report path outside the input tree. The report remains available when `--require-identical` fails. For source input, `binary_identical` is `null` because the original input has no serialized chunk. For bytecode from a file or stdin, each report row records the Lua dialect, the compiler, whether decoding and re-encoding reproduced the input bytes, and whether recompiling the reconstructed source reproduced the executable structure. The executable comparison ignores debug metadata and checks function signatures, instructions, constants and child prototypes. It also checks upvalue bindings starting in Lua 5.2 and capture kinds starting in Lua 5.4. Add `--require-identical` to make any executable difference fail the command. A chunk using a different Lua number model receives its own status.
 
 Patch releases can emit different instructions for the same expression. One example is `value and true or false` on Lua 5.1.2 and 5.1.5.
 
@@ -161,7 +242,7 @@ Add `--compare-ir` to include an `ir` field with indexed and resolved comparison
 Add `--solve` at `-O0` to search layout choices with the selected compiler. The renderer can keep a computed field receiver in a local, combine staged stores into a parallel assignment, or return a short-circuit expression that shares a fallback. It can also move a terminal return inside a loop or scope temporary locals so a later declaration can reuse their registers. It tries combinations of layout choices within each function, starting with the fewest changes. The solver uses up to 32 additional compilations per chunk. A partial match that preserves earlier exact matches can guide the next attempt. The solver emits a changed function only when its bytecode, its nested functions and all enclosing functions match. This lets independent functions improve while preserving the bindings of unverified closures. Roundtrip reports include the number of attempts and whether the search found a new form that matches every prototype.
 
 ```sh
-target/release/deluac -O0 --source --solve \
+target/release/deluac -O0 --solve \
   --luac /path/to/lua-5.1.2/src/luac script.luac > recovered.lua
 ```
 

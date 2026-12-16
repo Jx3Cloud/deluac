@@ -1,14 +1,15 @@
-use crate::compiler::{missing_compiler, CompilerVersion, Compilers};
+use crate::args::{Args, Settings};
+use crate::compiler::{missing_compiler, Compilers};
+use crate::input;
 use anyhow::{ensure, Context, Result};
 use deluac_core::{Function, LUA};
-use deluac_decompiler::source::{
-  compare_ir, render_source_with_encoding, EncodingOptions, OptimizationLevel,
-};
+use deluac_decompiler::source::{compare_ir, render_source_with_options};
 use serde_json::{json, Value};
 use std::{
   fs::{self, File},
-  io::{self, BufWriter, Read, Write},
+  io::{self, Read, Write},
   path::Path,
+  process::ExitCode,
 };
 
 #[derive(Default)]
@@ -111,16 +112,23 @@ fn compare(
   path: &Path,
   bytes: &[u8],
   export: Option<&Path>,
-  options: &Options<'_>,
+  args: &Args,
+  settings: Settings,
 ) -> Result<Value> {
-  let original = crate::decode_input(bytes).context("decode original chunk")?;
+  let original = input::chunk(bytes, args, settings, compilers).context("read original chunk")?;
   let compiler = compilers
     .for_chunk(&original)?
     .with_context(|| missing_compiler(original.version()))?;
-  let binary_identical = original.encode(original.layout)? == bytes;
-  let (recompiled, solver) = if options.solve {
+  // Compare against the actual input bytes, including when reading a pipe.
+  // Source text has no original binary representation to compare.
+  let binary_identical = if args.source.is_some() {
+    None
+  } else {
+    Some(original.encode(original.layout)? == bytes)
+  };
+  let (recompiled, solver) = if args.solve {
     let result = compiler
-      .solve(&original, options.encoding, path)
+      .solve(&original, &settings.source, path)
       .context("solve Lua source layout")?;
     (
       result.compiled,
@@ -128,13 +136,8 @@ fn compare(
     )
   } else {
     let mut source = Vec::new();
-    render_source_with_encoding(
-      &original,
-      &mut source,
-      options.optimization,
-      options.encoding,
-    )
-    .context("reconstruct Lua source")?;
+    render_source_with_options(&original, &mut source, &settings.source)
+      .context("reconstruct Lua source")?;
     let recompiled = compiler
       .compile(&source, path)
       .context("compile reconstructed Lua source")?;
@@ -156,7 +159,7 @@ fn compare(
       .write_all(&data)?;
   }
   let mut diff = Differences {
-    prototypes: options.details.then(Vec::new),
+    prototypes: args.roundtrip_details.then(Vec::new),
     ..Default::default()
   };
   diff.compare(
@@ -194,8 +197,8 @@ fn compare(
   if let Some(solver) = solver {
     row["solver"] = solver;
   }
-  if options.compare_ir {
-    let result = compare_ir(&original, &recompiled, options.optimization);
+  if args.compare_ir {
+    let result = compare_ir(&original, &recompiled, settings.source.optimization);
     row["ir"] = json!({"indexed_match": result.indexed_match,
       "resolved_match": result.resolved_match, "first_difference": result.first_difference});
   }
@@ -211,39 +214,41 @@ struct Counts {
   errors: usize,
 }
 
-pub struct Options<'a> {
-  pub dest: Option<&'a Path>,
-  pub require_identical: bool,
-  pub details: bool,
-  pub optimization: OptimizationLevel,
-  pub encoding: EncodingOptions,
-  pub luac: Option<&'a Path>,
-  pub lua_version: Option<CompilerVersion>,
-  pub compare_ir: bool,
-  pub solve: bool,
-}
-
-pub fn run(input: &Path, options: Options<'_>) -> Result<()> {
-  let compiler = Compilers::select(options.luac, options.lua_version)?;
-  let metadata = fs::symlink_metadata(input).with_context(|| input.display().to_string())?;
-  let root = if metadata.is_dir() {
+pub fn run(args: &Args, settings: Settings, out: &mut dyn Write) -> Result<ExitCode> {
+  let compiler = Compilers::select(args.luac.as_deref(), args.lua_version)?;
+  let input = args.input();
+  let stream = input::stdin(input) || args.source.is_some();
+  let kind = if stream {
+    None
+  } else {
+    Some(
+      fs::symlink_metadata(input)
+        .with_context(|| input.display().to_string())?
+        .file_type(),
+    )
+  };
+  let directory = kind.is_some_and(|kind| kind.is_dir());
+  let root = if directory {
     input
   } else {
     input.parent().unwrap_or(Path::new(""))
   };
-  let output = if let Some(dest) = options.dest {
-    let source = metadata.is_dir().then(|| root.canonicalize()).transpose()?;
+  let output = if let Some(dest) = &args.recompiled_dir {
+    let source = directory.then(|| root.canonicalize()).transpose()?;
     Some(crate::tree::reserve_output(dest, source.as_deref())?)
   } else {
     None
   };
-  let mut paths = vec![(input.to_owned(), metadata.file_type())];
-  let mut out = BufWriter::new(io::stdout().lock());
+  let mut paths = vec![(input.to_owned(), kind)];
   let mut counts = Counts::default();
   while let Some((path, kind)) = paths.pop() {
-    let name = path.strip_prefix(root).unwrap_or(&path);
+    let name = if input::stdin(&path) {
+      Path::new("stdin.luac")
+    } else {
+      path.strip_prefix(root).unwrap_or(&path)
+    };
     let target = output.as_ref().map(|temp| temp.path().join(name));
-    if kind.is_dir() {
+    if kind.is_some_and(|k| k.is_dir()) {
       if let Some(path) = &target {
         if !name.as_os_str().is_empty() {
           fs::create_dir(path).with_context(|| path.display().to_string())?;
@@ -252,19 +257,23 @@ pub fn run(input: &Path, options: Options<'_>) -> Result<()> {
       let mut children = Vec::new();
       for entry in fs::read_dir(&path).with_context(|| path.display().to_string())? {
         let entry = entry?;
-        children.push((entry.path(), entry.file_type()?));
+        children.push((entry.path(), Some(entry.file_type()?)));
       }
       children.sort_unstable_by(|a, b| b.0.cmp(&a.0));
       paths.extend(children);
       continue;
     }
     let result = (|| {
+      let Some(kind) = kind else {
+        let bytes = input::read(&path)?;
+        return compare(&compiler, name, &bytes, target.as_deref(), args, settings).map(Some);
+      };
       ensure!(kind.is_file(), "expected a regular file or directory");
       let mut file = File::open(&path)?;
       let mut bytes = Vec::new();
       (&mut file).take(LUA.len() as u64).read_to_end(&mut bytes)?;
       if bytes != LUA {
-        ensure!(metadata.is_dir(), "missing Lua signature");
+        ensure!(directory, "missing Lua signature");
         if let Some(path) = &target {
           let mut copied = File::create_new(path).with_context(|| path.display().to_string())?;
           copied.write_all(&bytes)?;
@@ -273,7 +282,7 @@ pub fn run(input: &Path, options: Options<'_>) -> Result<()> {
         return Ok(None);
       }
       file.read_to_end(&mut bytes)?;
-      compare(&compiler, name, &bytes, target.as_deref(), &options).map(Some)
+      compare(&compiler, name, &bytes, target.as_deref(), args, settings).map(Some)
     })();
     let mut row = match result {
       Ok(Some(row)) => {
@@ -294,7 +303,7 @@ pub fn run(input: &Path, options: Options<'_>) -> Result<()> {
       }
     };
     row["path"] = json!(name.to_string_lossy());
-    serde_json::to_writer(&mut out, &row)?;
+    serde_json::to_writer(&mut *out, &row)?;
     writeln!(out)?;
   }
   out.flush()?;
@@ -302,16 +311,18 @@ pub fn run(input: &Path, options: Options<'_>) -> Result<()> {
     "{} identical, {} different, {} different number models, {} binary serialization differences, {} errors",
     counts.identical, counts.different, counts.different_number_model, counts.binary_different, counts.errors,
   );
-  ensure!(
-    counts.errors + counts.binary_different == 0,
-    "some chunks failed round-trip verification"
-  );
-  ensure!(
-    !options.require_identical || counts.different + counts.different_number_model == 0,
-    "some recompiled chunks differ from the original"
-  );
+  // Preserve the completed report on verification failures. The optional
+  // recompiled tree is kept only when every requested check passed.
+  if counts.errors + counts.binary_different != 0 {
+    eprintln!("some chunks failed round-trip verification");
+    return Ok(ExitCode::FAILURE);
+  }
+  if args.require_identical && counts.different + counts.different_number_model != 0 {
+    eprintln!("some recompiled chunks differ from the original");
+    return Ok(ExitCode::FAILURE);
+  }
   if let Some(output) = output {
     let _ = output.keep();
   }
-  Ok(())
+  Ok(ExitCode::SUCCESS)
 }

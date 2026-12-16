@@ -174,16 +174,12 @@ fn verification_requires_the_input_dialect() -> Result<()> {
     assert_eq!(row["status"], "error");
     assert!(row["error"].as_str().unwrap().contains("Lua 5.2 chunk"));
   }
-  let result = command()
-    .env("PATH", dir.path())
-    .arg("--source")
-    .arg(&path)
-    .output()?;
+  let result = command().env("PATH", dir.path()).arg(&path).output()?;
   assert!(result.status.success());
   assert!(String::from_utf8(result.stdout)?.contains("Verification skipped"));
   let result = command()
     .env("PATH", dir.path())
-    .args(["--source", "--solve"])
+    .args(["--solve"])
     .arg(&path)
     .output()?;
   assert!(!result.status.success());

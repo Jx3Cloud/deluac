@@ -307,8 +307,7 @@ fn fold_terminal_call_setups(
         Live::EMPTY,
         used,
         optimization,
-        false,
-        false,
+        Default::default(),
       );
       arm.splice(index..index, setup);
     }

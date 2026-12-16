@@ -4,7 +4,7 @@
 use anyhow::{ensure, Context, Result};
 use clap::{builder::PossibleValue, ValueEnum};
 use deluac_core::{Chunk, Function, LuaVersion};
-use deluac_decompiler::source::{solve_roundtrip_with_encoding, EncodingOptions, SolvedSource};
+use deluac_decompiler::source::{solve_roundtrip_with_options, SolvedSource, SourceOptions};
 use deluac_decompiler::SolveError;
 #[cfg(feature = "lua51")]
 use deluac_vm::{Compiler as BundledCompiler, BUNDLED_COMPILER};
@@ -142,7 +142,30 @@ impl Compilers {
   }
 
   pub(super) fn for_chunk(&self, chunk: &Chunk) -> Result<Option<&Compiler>> {
-    let version = chunk.version();
+    self.for_version(chunk.version())
+  }
+
+  // Validate an explicit compiler even when the mode skips verification.
+  // Do not probe automatic compilers for listings or unannotated output.
+  pub(super) fn check_selection(&self, chunk: &Chunk) -> Result<()> {
+    if matches!(self, Self::Selected(_)) {
+      self.for_chunk(chunk)?;
+    }
+    Ok(())
+  }
+
+  pub(super) fn for_source(&self, requested: Option<LuaVersion>) -> Result<&Compiler> {
+    let version = match (requested, self) {
+      (Some(v), _) => v,
+      (None, Self::Selected(compiler)) => compiler.version,
+      _ => anyhow::bail!("choose --dialect for source input"),
+    };
+    self
+      .for_version(version)?
+      .with_context(|| missing_compiler(version))
+  }
+
+  fn for_version(&self, version: LuaVersion) -> Result<Option<&Compiler>> {
     let compiler = match self {
       Self::Selected(compiler) => compiler,
       Self::Auto(defaults) => {
@@ -206,6 +229,10 @@ impl Compiler {
       .compile(b"return")
       .with_context(|| format!("check Lua compiler at {}", program.display()))?;
     let version = probe.version();
+    ensure!(
+      enabled_versions().any(|v| v == version),
+      deluac_core::Error::VersionDisabled(version)
+    );
     let detected = luac.release();
     if let Some(requested) = requested {
       ensure!(
@@ -235,15 +262,16 @@ impl Compiler {
   pub(super) fn solve(
     &self,
     chunk: &Chunk,
-    encoding: EncodingOptions,
+    options: &SourceOptions,
     name: &Path,
   ) -> Result<SolvedSource> {
-    solve_roundtrip_with_encoding(chunk, encoding, |source| self.compile(source, name)).map_err(
-      |error| match error {
-        SolveError::Compiler(error) => error,
-        SolveError::Decompile(error) => error.into(),
-      },
-    )
+    solve_roundtrip_with_options(chunk, options.encoding, &options.generate, |source| {
+      self.compile(source, name)
+    })
+    .map_err(|error| match error {
+      SolveError::Compiler(error) => error,
+      SolveError::Decompile(error) => error.into(),
+    })
   }
 
   pub(super) fn compile(&self, source: &[u8], name: &Path) -> Result<Chunk> {

@@ -16,6 +16,10 @@ pub enum Error {
     expected: LuaVersion,
     actual: LuaVersion,
   },
+  #[error("prototype {0} does not exist in this chunk")]
+  MissingPrototype(usize),
+  #[error("indent width must be at most 64 spaces")]
+  InvalidIndentWidth,
   #[error("unknown or unsupported encoding {0:?}")]
   UnknownEncoding(String),
   #[error("{0} cannot encode Lua source because it is not ASCII-compatible")]

@@ -919,8 +919,7 @@ impl Lift<'_> {
       captured,
       Registers::below(base),
       self.optimization,
-      false,
-      false,
+      Default::default(),
     );
     let [Stmt::Return { values, .. }] = setup.as_mut_slice() else {
       return None;

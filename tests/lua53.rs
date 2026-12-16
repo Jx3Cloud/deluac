@@ -371,12 +371,9 @@ fn verification_requires_a_compatible_compiler() -> Result<()> {
     command.env("PATH", dir.path());
     command
   };
-  let source = stock::checked(command().arg("--source").arg(&input))?;
+  let source = stock::checked(command().arg(&input))?;
   assert!(String::from_utf8(source)?.contains("Verification skipped"));
-  let solve = command()
-    .args(["--source", "--solve"])
-    .arg(&input)
-    .output()?;
+  let solve = command().args(["--solve"]).arg(&input).output()?;
   assert!(!solve.status.success());
   assert!(String::from_utf8(solve.stderr)?.contains("luac5.3"));
   #[cfg(feature = "lua51")]

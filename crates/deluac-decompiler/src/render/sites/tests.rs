@@ -4,7 +4,7 @@ use crate::ir::{invert_guard, Expr, Node, Stmt};
 use crate::registers::slot;
 use crate::render::{guard::terminal_break_arm, lifetime::while_assignment};
 use crate::render::{write_node, RenderSelection};
-use crate::source::{LiteralEncoding, OptimizationLevel};
+use crate::source::{OptimizationLevel, RenderOptions};
 use crate::TestResult;
 use deluac_vm::mlua::Lua;
 
@@ -32,7 +32,7 @@ fn node_choices(chunk: &Chunk, node: &Node) -> TestResult<Vec<LayoutChoice>> {
     chunk.layout,
     node,
     &mut source,
-    LiteralEncoding::new(&chunk.main, Default::default()),
+    RenderOptions::new(&chunk.main, Default::default()),
     Some(RenderSelection {
       sites: &[],
       iteration_scopes: false,

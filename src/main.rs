@@ -1,203 +1,53 @@
+mod args;
 mod compiler;
+mod debug;
+mod input;
+mod output;
+mod prototypes;
 mod roundtrip;
 mod tree;
 
 use anyhow::{ensure, Context, Result};
+use args::{Args, Format};
 use clap::Parser;
-use deluac_core::{listing::listing, Chunk, LuaVersion};
-use deluac_decompiler::source::{
-  reconstruct_with_compiler_and_encoding, write_unverified_source, write_verified_source,
-  EncodingOptions, OptimizationLevel, OutputEncoding, StringEncoding,
-};
-use std::io::{self, BufWriter, Write};
-use std::path::PathBuf;
+use serde_json::json;
+use std::process::ExitCode;
 
-/// Disassemble Lua bytecode or reconstruct source from local scripts.
-#[derive(Parser)]
-#[command(name = "deluac", version, after_help = version_help())]
-#[command(group(clap::ArgGroup::new("reconstruction").args(["source", "roundtrip"])))]
-struct Args {
-  /// Compiled chunk, or a directory of extracted files.
-  name: PathBuf,
-  /// Emit reconstructed source for the input Lua version.
-  #[arg(long, conflicts_with = "line")]
-  source: bool,
-  /// Write a local input tree to this new directory, preserving relative paths.
-  #[arg(long, requires = "source")]
-  output_dir: Option<PathBuf>,
-  /// Show functions that start on this source line.
-  #[arg(long)]
-  line: Option<u64>,
-  /// Recompile recovered source and emit a JSON Lines comparison against the original.
-  #[arg(long, conflicts_with_all = ["source", "line"])]
-  roundtrip: bool,
-  /// Fail if any recompiled chunk has a different executable structure.
-  #[arg(long, requires = "roundtrip")]
-  require_identical: bool,
-  /// Write recompiled chunks in their original layout to this new directory.
-  #[arg(long, requires = "roundtrip", value_name = "NEW_DIRECTORY")]
-  recompiled_dir: Option<PathBuf>,
-  /// Include the path and first mismatch for each differing prototype.
-  #[arg(long, requires = "roundtrip")]
-  roundtrip_details: bool,
-  /// Include a structured IR comparison in the roundtrip report.
-  #[arg(long, requires = "roundtrip")]
-  compare_ir: bool,
-  /// Search source layout choices and emit a candidate verified by the compiler.
-  #[arg(long, requires = "reconstruction")]
-  solve: bool,
-  /// Choose the patch release for verification. The header determines the bytecode dialect.
-  #[arg(long, value_enum, requires = "reconstruction")]
-  lua_version: Option<compiler::CompilerVersion>,
-  /// Use this compiler to check reconstructed source.
-  #[arg(long, requires = "reconstruction", value_name = "PROGRAM")]
-  luac: Option<PathBuf>,
-  /// Source optimization level. 0 favors roundtrips. 3 also folds return branches and removes unused scalar initializers.
-  #[arg(short = 'O', long, value_parser = ["0", "3"], requires = "reconstruction")]
-  opt_level: Option<String>,
-  /// Assume an encoding_rs codec for string bytes, or use auto for UTF-8 and GB18030 detection.
-  #[arg(
-    long,
-    value_name = "ENCODING",
-    default_value = "auto",
-    requires = "reconstruction"
-  )]
-  string_encoding: StringEncoding,
-  /// Write reconstructed Lua source with an ASCII-compatible encoding_rs codec.
-  #[arg(
-    long,
-    value_name = "ENCODING",
-    default_value = "utf-8",
-    requires = "reconstruction"
-  )]
-  output_encoding: OutputEncoding,
-}
-
-fn version_help() -> String {
-  let names = compiler::enabled_versions()
-    .map(|v| v.to_string())
-    .collect::<Vec<_>>();
-  if names.is_empty() {
-    return "No Lua versions enabled. Rebuild with a version feature such as --features lua54."
-      .into();
-  }
-  format!("Enabled Lua versions: {}", names.join(", "))
-}
-
-fn decode_input(bytes: &[u8]) -> Result<Chunk> {
-  let version = LuaVersion::detect(bytes)?;
-  ensure!(
-    compiler::enabled_versions().any(|v| v == version),
-    deluac_core::Error::VersionDisabled(version)
-  );
-  Ok(Chunk::decode(bytes)?)
-}
-
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
   let args = Args::parse();
-  let optimization = if args.opt_level.as_deref() == Some("3") {
-    OptimizationLevel::Readable
-  } else {
-    OptimizationLevel::Roundtrip
-  };
-  ensure!(
-    !args.solve || optimization == OptimizationLevel::Roundtrip,
-    "--solve requires -O0"
-  );
-  let encoding = EncodingOptions {
-    strings: args.string_encoding,
-    output: args.output_encoding,
-  };
+  let settings = args.settings()?;
   if args.roundtrip {
-    return roundtrip::run(
-      &args.name,
-      roundtrip::Options {
-        dest: args.recompiled_dir.as_deref(),
-        require_identical: args.require_identical,
-        details: args.roundtrip_details,
-        optimization,
-        encoding,
-        luac: args.luac.as_deref(),
-        lua_version: args.lua_version,
-        compare_ir: args.compare_ir,
-        solve: args.solve,
-      },
+    return output::write(&args, |out| roundtrip::run(&args, settings, out));
+  }
+  if !input::stdin(args.input()) && args.input().is_dir() {
+    let dest = args
+      .output
+      .as_deref()
+      .context("directory input requires --output")?;
+    ensure!(
+      !input::stdin(dest),
+      "directory output requires a new directory path"
     );
+    let counts = tree::reconstruct_tree(&args, settings, dest)?;
+    match args.format {
+      Format::Text => eprintln!(
+        "Reconstructed {} chunks and copied {} other files.",
+        counts.chunks, counts.copied
+      ),
+      Format::Json => println!(
+        "{}",
+        json!({
+          "total": counts.chunks + counts.copied,
+          "succeeded": counts.chunks,
+          "copied": counts.copied,
+          "failed": 0,
+        })
+      ),
+    }
+    return Ok(ExitCode::SUCCESS);
   }
-  let compiler = args
-    .source
-    .then(|| compiler::Compilers::select(args.luac.as_deref(), args.lua_version))
-    .transpose()?;
-  if let (Some(dest), Some(compiler)) = (args.output_dir, compiler.as_ref()) {
-    let counts = tree::reconstruct_tree(&args.name, &dest, |chunk, name, out| {
-      write_source(
-        chunk,
-        name,
-        out,
-        optimization,
-        encoding,
-        compiler,
-        args.solve,
-      )
-    })?;
-    eprintln!(
-      "Reconstructed {} chunks and copied {} other files.",
-      counts.chunks, counts.copied
-    );
-    return Ok(());
-  }
-  ensure!(
-    !args.name.is_dir(),
-    "for a directory, use --source --output-dir <NEW_DIRECTORY>"
-  );
-  let bytes = std::fs::read(&args.name).with_context(|| args.name.display().to_string())?;
-  let mut out = BufWriter::new(io::stdout().lock());
-  let chunk = decode_input(&bytes)?;
-  if let Some(compiler) = compiler.as_ref() {
-    write_source(
-      &chunk,
-      &args.name,
-      &mut out,
-      optimization,
-      encoding,
-      compiler,
-      args.solve,
-    )?;
-  } else {
-    listing(&chunk, args.line, &mut out)?;
-  }
-  Ok(out.flush()?)
-}
-
-fn write_source(
-  chunk: &Chunk,
-  path: &std::path::Path,
-  out: &mut impl Write,
-  optimization: OptimizationLevel,
-  encoding: EncodingOptions,
-  compilers: &compiler::Compilers,
-  solve: bool,
-) -> Result<()> {
-  let Some(compiler) = compilers.for_chunk(chunk)? else {
-    ensure!(!solve, "{}", compiler::missing_compiler(chunk.version()));
-    write_unverified_source(chunk, out, optimization, encoding)?;
-    return Ok(());
-  };
-  let label = compiler.label();
-  if solve {
-    let result = compiler.solve(chunk, encoding, path)?;
-    write_verified_source(
-      chunk,
-      &result.source,
-      Some(&result.compiled),
-      label,
-      optimization,
-      out,
-    )?;
-  } else {
-    reconstruct_with_compiler_and_encoding(chunk, out, optimization, encoding, label, |source| {
-      compiler.compile(source, path)
-    })?;
-  }
-  Ok(())
+  let compilers = compiler::Compilers::select(args.luac.as_deref(), args.lua_version)?;
+  output::write(&args, |out| {
+    output::single(&args, settings, &compilers, out)
+  })
 }

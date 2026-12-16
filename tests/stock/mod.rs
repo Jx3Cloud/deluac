@@ -222,6 +222,43 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   let input = dir.path().join("input.luac");
   let recovered = dir.path().join("recovered.lua");
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
+
+  // Select a child that inherits _ENV after another capture, including on
+  // stripped inputs where the environment can only be found via descriptors.
+  fs::write(
+    &source,
+    "local base = 40\nreturn function(x) return base + math.abs(x) end",
+  )?;
+  checked(Command::new(&compiler).arg("-o").arg(&input).arg(&source))?;
+  let mut stripped = deluac_core::Chunk::decode(&fs::read(&input)?)?;
+  let expected_env = stripped.prototypes().nth(1).unwrap().environment;
+  assert_eq!(expected_env, Some(1));
+  stripped.strip_debug();
+  checked(
+    Command::new(&compiler)
+      .args(["-s", "-o"])
+      .arg(&input)
+      .arg(&source),
+  )?;
+  assert_eq!(stripped.encode(stripped.layout)?, fs::read(&input)?);
+  for strip in ["true", "false"] {
+    let fragment = checked(
+      command()
+        .args(["--lua-version", release, "-D", version, "--luac"])
+        .arg(&compiler)
+        .args(["--proto", "1", "--comment", "none", "--strip", strip, "-s"])
+        .arg(&source),
+    )?;
+    let expr = std::str::from_utf8(&fragment)?;
+    assert!(expr.contains("math.abs("), "{expr}");
+    let context = if strip == "true" { "upvalue1" } else { "base" };
+    fs::write(
+      &recovered,
+      format!("local {context} = 40\nlocal f = {expr}\nprint(f(-2))"),
+    )?;
+    assert_eq!(execute(lua, &recovered)?, b"42\n");
+  }
+
   let cases = [
     // Stripping removes the current instruction's line, but both
     // endpoints of the function's source range survive.
@@ -1891,7 +1928,7 @@ print(collect({-1,3,1,4}))"#;
         .chain(needs_solver.then_some(("-O0", true)))
       {
         let mut render = command();
-        render.args(["--source", opt, "--luac"]).arg(&compiler);
+        render.args([opt, "--luac"]).arg(&compiler);
         if solve {
           render.arg("--solve");
         }

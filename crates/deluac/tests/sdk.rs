@@ -64,3 +64,89 @@ fn prepared_bytecode_works_across_the_sdk() -> Result<(), Box<dyn std::error::Er
   }
   Ok(())
 }
+
+#[cfg(all(feature = "vm", feature = "decompiler"))]
+#[test]
+fn inspection_and_options_share_the_source_pipeline() -> Result<(), Box<dyn std::error::Error>> {
+  use deluac::decompiler::inspection::Normalized;
+  use deluac::source::{self, GenerateOptions, NumberFormat, QuoteStyle, SourceOptions};
+  use deluac::vm::{prepare, Compiler, Lua};
+
+  let lua = Lua::new();
+  let bytes = prepare(
+    &lua,
+    "sample.lua",
+    b"local k = 40\nreturn function(y) return k+y,'ok' end",
+  )?;
+  let combined = [bytes.as_slice(), b"suffix"].concat();
+  assert!(matches!(
+    Chunk::decode(&combined),
+    Err(core::Error::TrailingBytes(6))
+  ));
+  let (mut chunk, rest) = Chunk::decode_prefix(&combined)?;
+  assert_eq!(rest, b"suffix");
+  assert_eq!(chunk.encode(chunk.layout)?, bytes);
+  assert_eq!(
+    chunk
+      .prototypes()
+      .map(|p| (p.id, p.parent, p.depth))
+      .collect::<Vec<_>>(),
+    [(0, None, 0), (1, Some(0), 1)]
+  );
+
+  let mut options = SourceOptions {
+    generate: GenerateOptions {
+      number_format: NumberFormat::Hex,
+      quote_style: QuoteStyle::PreferSingle,
+      ..Default::default()
+    },
+    ..Default::default()
+  };
+  let via_sdk = deluac::decompile_with_options(&bytes, &options)?;
+  let text = std::str::from_utf8(&via_sdk)?;
+  assert!(text.contains("0x28") && text.contains("'ok'"));
+  let program = Normalized::new(&chunk, 0, &options)?;
+  assert_eq!(
+    program.codes().map(|(id, _)| id).collect::<Vec<_>>(),
+    [0, 1]
+  );
+  let analysis = program.analyze();
+  assert!(analysis.graphs().all(|(_, graph)| graph.iter().count() > 0));
+  let mut events = Vec::new();
+  let lifted = analysis.lift(|s| events.push((s.id, s.pass, s.before)));
+  assert!(events.contains(&(1, "simplify", true)) && events.contains(&(1, "simplify", false)));
+  let mut names = Vec::new();
+  lifted.visit(|id, body| names.push((id, body.is_some())));
+  assert_eq!(names, [(0, true), (1, true)]);
+  let mut via_inspection = Vec::new();
+  lifted.render(&mut via_inspection)?;
+  assert_eq!(via_inspection, via_sdk);
+  let compiler = Compiler::default();
+  let solved =
+    source::solve_roundtrip_with_options(&chunk, options.encoding, &options.generate, |body| {
+      compiler.compile(body, "recovered")
+    })?;
+  assert_eq!(via_sdk, solved.source);
+  assert!(chunk.matches_after_resolving_references(&solved.compiled));
+  assert!(matches!(
+    source::render_prototype(&chunk, 2, &mut Vec::new(), &options),
+    Err(deluac::decompiler::Error::MissingPrototype(2))
+  ));
+  options.generate.indent_width = 65;
+  assert!(matches!(
+    deluac::decompile_with_options(&bytes, &options),
+    Err(deluac::decompiler::Error::InvalidIndentWidth)
+  ));
+
+  chunk.strip_debug();
+  assert!(chunk.prototypes().all(|p| p.function.source.is_empty()
+    && p.function.locals.is_empty()
+    && p.function.upvalues.is_empty()
+    && p.function.lines.is_empty()));
+  let stripped = chunk.encode(chunk.layout)?;
+  assert_eq!(Chunk::decode(&stripped)?.encode(chunk.layout)?, stripped);
+  let captured: deluac::vm::mlua::Function = lua.load(&stripped).eval()?;
+  assert_eq!(captured.call::<_, (i64, String)>(2)?, (42, "ok".into()));
+  assert!(Chunk::decode(&bytes)?.matches_after_resolving_references(&chunk));
+  Ok(())
+}

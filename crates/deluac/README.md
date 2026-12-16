@@ -23,6 +23,32 @@ For a decoded chunk, use `render_source` to write to an existing buffer.
 and output file encoding separately. `source::reconstruct_with_compiler`
 accepts a compiler callback for verification.
 
+The checkout also provides `decompile_with_options`. Use the same options
+with `render_source_with_options` if you have already decoded a chunk.
+
+```rust
+# #[cfg(feature = "decompiler")]
+fn format_lua(bytes: &[u8]) -> deluac::decompiler::Result<Vec<u8>> {
+    use deluac::{GenerateOptions, SourceOptions};
+    use deluac::source::{QuoteStyle, TableStyle};
+
+    let options = SourceOptions {
+        generate: GenerateOptions {
+            indent_width: 4,
+            quote_style: QuoteStyle::MinEscape,
+            table_style: TableStyle::Expanded,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    deluac::decompile_with_options(bytes, &options)
+}
+```
+
+Use `chunk.prototypes()` to enumerate the script and nested functions,
+then `source::render_prototype` to render one function by ID. For a child,
+the result is a function expression with free references to its upvalues.
+
 ## Inspect bytecode
 
 ```rust

@@ -287,7 +287,20 @@ impl<'a> Lift<'a> {
     optimization: OptimizationLevel,
     options: LiftOptions,
   ) -> Self {
-    let graph = InstructionGraph::for_code(&f.code);
+    Self::with_graph(
+      f,
+      optimization,
+      options,
+      InstructionGraph::for_code(&f.code),
+    )
+  }
+
+  fn with_graph(
+    f: &'a NormalizedPrototype<'a>,
+    optimization: OptimizationLevel,
+    options: LiftOptions,
+    graph: InstructionGraph<'a>,
+  ) -> Self {
     Self {
       f,
       attempt: LoweringAttempt::new(f),

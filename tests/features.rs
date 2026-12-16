@@ -33,7 +33,7 @@ fn cli_advertises_only_its_own_versions() -> Result<()> {
       assert_eq!(help.contains(release), enabled, "{help}");
       if !enabled {
         let rejected = Command::new(binary)
-          .args(["--source", "--lua-version", release, "input.luac"])
+          .args(["--lua-version", release, "input.luac"])
           .output()?;
         assert_eq!(rejected.status.code(), Some(2));
         assert!(String::from_utf8(rejected.stderr)?.contains(release));

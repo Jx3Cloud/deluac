@@ -4,6 +4,14 @@ Decode, inspect and re-encode Lua 5.1 through 5.5 bytecode in pure Rust.
 The `lua51`, `lua52`, `lua53`, `lua54` and `lua55` Cargo features are additive and enabled by default.
 Version detection works with any selection of features.
 
+Use `Chunk::decode` for a single file. `Chunk::decode_prefix` validates a
+complete chunk and returns it with the untouched remainder of the input.
+`chunk.prototypes()` visits functions in preorder with IDs starting at zero.
+Each entry includes the parent ID, nesting depth, inherited environment slot
+and a borrowed function. `chunk.strip_debug()` removes optional names and
+line tables recursively. It preserves definition ranges, executable upvalue
+counts and closure bindings, as a stock stripping compiler does.
+
 Build just this library for WebAssembly without a Lua VM, C compiler or CLI dependencies.
 
 ```sh

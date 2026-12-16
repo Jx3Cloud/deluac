@@ -184,8 +184,7 @@ impl Transform<(&Lift<'_>, Vec<Stmt>, Expr)> for FoldConstructorOperand {
       self.captured,
       Registers::below(usize::from(lift.f.signature.parameters)),
       lift.optimization,
-      false,
-      false,
+      Default::default(),
     );
     let [Stmt::Return { values, .. }] = setup.as_mut_slice() else {
       return None;

@@ -1,3 +1,4 @@
+use super::{GenerateOptions, QuoteStyle};
 use crate::func::Function;
 use crate::listing::{matches_quoted_bytes, quoted_text};
 use crate::{Error, Result};
@@ -78,11 +79,11 @@ impl OutputEncoding {
     (!replaced).then_some(bytes)
   }
 
-  fn quote(self, text: &str, bytes: &[u8]) -> Option<String> {
+  fn quote(self, text: &str, bytes: &[u8], style: QuoteStyle) -> Option<String> {
+    let literal = style_quote(quoted_text(text), style);
     if self == Self::Utf8 {
-      return (text.as_bytes() == bytes).then(|| quoted_text(text));
+      return (text.as_bytes() == bytes).then_some(literal);
     }
-    let literal = quoted_text(text);
     self
       .encode(&literal)
       .is_some_and(|encoded| matches_quoted_bytes(bytes, &encoded))
@@ -95,6 +96,37 @@ impl OutputEncoding {
       .ok_or(Error::UnrepresentableSource(self.0.name()))?;
     Ok(out.write_all(&bytes)?)
   }
+}
+
+// Change the delimiter before encoding. A trail byte in a legacy codec can
+// look like a backslash, so validate the finished literal against Lua's bytes.
+fn style_quote(double: String, style: QuoteStyle) -> String {
+  let single = match style {
+    QuoteStyle::PreferDouble => false,
+    QuoteStyle::PreferSingle => true,
+    QuoteStyle::MinEscape => double.matches('"').count() > double.matches('\'').count() + 2,
+  };
+  if !single {
+    return double;
+  }
+  let mut out = String::with_capacity(double.len());
+  out.push('\'');
+  let mut chars = double[1..double.len() - 1].chars();
+  while let Some(c) = chars.next() {
+    match c {
+      '\\' => {
+        let escaped = chars.next().expect("complete Lua escape");
+        if escaped != '"' {
+          out.push('\\');
+        }
+        out.push(escaped);
+      }
+      '\'' => out.push_str("\\'"),
+      _ => out.push(c),
+    }
+  }
+  out.push('\'');
+  out
 }
 
 fn decode<'a>(codec: &'static Encoding, bytes: &'a [u8]) -> Option<Cow<'a, str>> {
@@ -149,16 +181,17 @@ fn infer(f: &Function) -> (&'static Encoding, &'static Encoding) {
   }
 }
 
+/// A display codec selected once for a whole prototype tree. In auto mode,
+/// unambiguous printable strings decide how to interpret ambiguous bytes.
 #[derive(Clone, Copy)]
-pub(crate) struct LiteralEncoding {
+pub struct StringDecoder {
   preferred: &'static Encoding,
   fallback: Option<&'static Encoding>,
-  pub output: OutputEncoding,
 }
 
-impl LiteralEncoding {
-  pub fn new(f: &Function, options: EncodingOptions) -> Self {
-    let (preferred, fallback) = match options.strings {
+impl StringDecoder {
+  pub fn new(f: &Function, encoding: StringEncoding) -> Self {
+    let (preferred, fallback) = match encoding {
       StringEncoding::Auto => {
         let (preferred, fallback) = infer(f);
         (preferred, Some(fallback))
@@ -170,19 +203,56 @@ impl LiteralEncoding {
     Self {
       preferred,
       fallback,
-      output: options.output,
     }
   }
 
-  pub(super) fn string_literal(self, bytes: &[u8], escaped: String) -> String {
-    if self.preferred.is_ascii_compatible() && bytes.is_ascii() {
+  /// Decode a string payload without its wire terminator. Return `None`
+  /// instead of inserting replacement characters or displaying binary data.
+  pub fn readable<'a>(&self, bytes: &'a [u8]) -> Option<Cow<'a, str>> {
+    decode(self.preferred, bytes).or_else(|| decode(self.fallback?, bytes))
+  }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RenderOptions {
+  pub generate: GenerateOptions,
+  decoder: StringDecoder,
+  pub output: OutputEncoding,
+}
+
+impl RenderOptions {
+  #[cfg(test)]
+  pub fn new(f: &Function, options: EncodingOptions) -> Self {
+    Self::resolve(f, options, GenerateOptions::default()).unwrap()
+  }
+
+  pub fn resolve(
+    f: &Function,
+    options: EncodingOptions,
+    generate: GenerateOptions,
+  ) -> Result<Self> {
+    if generate.indent_width > 64 {
+      return Err(Error::InvalidIndentWidth);
+    }
+    Ok(Self {
+      generate,
+      decoder: StringDecoder::new(f, options.strings),
+      output: options.output,
+    })
+  }
+
+  pub(super) fn string_literal(&self, bytes: &[u8], escaped: String) -> String {
+    let escaped = style_quote(escaped, self.generate.quote_style);
+    if !self.generate.readable_strings
+      || self.decoder.preferred.is_ascii_compatible() && bytes.is_ascii()
+    {
       return escaped;
     }
-    let text = decode(self.preferred, bytes).or_else(|| decode(self.fallback?, bytes));
+    let text = self.decoder.readable(bytes);
     let Some(text) = text else {
       return escaped;
     };
-    if let Some(literal) = self.output.quote(&text, bytes) {
+    if let Some(literal) = self.output.quote(&text, bytes, self.generate.quote_style) {
       return literal;
     }
     let hint = text

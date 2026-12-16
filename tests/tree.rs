@@ -11,9 +11,8 @@ use std::process::{Command, Output};
 fn recover(input: &Path, output: &Path) -> Result<Output> {
   Ok(
     Command::new(env!("CARGO_BIN_EXE_deluac"))
-      .arg("--source")
       .arg(input)
-      .arg("--output-dir")
+      .arg("--output")
       .arg(output)
       .output()?,
   )
@@ -37,13 +36,7 @@ fn source_encoding_options_preserve_literal_bytes() -> Result<()> {
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
   let recover = |strings, output| -> Result<Vec<u8>> {
     let result = command()
-      .args([
-        "--source",
-        "--string-encoding",
-        strings,
-        "--output-encoding",
-        output,
-      ])
+      .args(["--string-encoding", strings, "--output-encoding", output])
       .arg(&path)
       .output()?;
     assert!(
@@ -86,14 +79,13 @@ fn source_encoding_options_preserve_literal_bytes() -> Result<()> {
   let output = dir.path().join("recovered");
   let result = command()
     .args([
-      "--source",
       "--solve",
       "--string-encoding",
       "gb18030",
       "--output-encoding",
       "gb18030",
     ])
-    .arg("--output-dir")
+    .arg("--output")
     .arg(&output)
     .arg(&input)
     .output()?;
@@ -130,13 +122,7 @@ fn named_codecs_preserve_string_bytes_and_lua_syntax() -> Result<()> {
     fs::write(&path, lua.load(sample).into_function()?.dump(true))?;
     Ok(
       Command::new(env!("CARGO_BIN_EXE_deluac"))
-        .args([
-          "--source",
-          "--string-encoding",
-          strings,
-          "--output-encoding",
-          output,
-        ])
+        .args(["--string-encoding", strings, "--output-encoding", output])
         .arg(&path)
         .output()?,
     )
@@ -259,11 +245,8 @@ fn readability_optimization_removes_dead_initializers_and_preserves_bindings() -
       ..original.layout
     };
     fs::write(&path, original.encode(layout)?)?;
-    let exact = Command::new(binary).arg("--source").arg(&path).output()?;
-    let readable = Command::new(binary)
-      .args(["--source", "-O3"])
-      .arg(&path)
-      .output()?;
+    let exact = Command::new(binary).arg(&path).output()?;
+    let readable = Command::new(binary).args(["-O3"]).arg(&path).output()?;
     assert!(exact.status.success(), "{:?}", exact.stderr);
     assert!(readable.status.success(), "{:?}", readable.stderr);
     assert!(String::from_utf8_lossy(&exact.stdout).contains("23917"));
@@ -275,7 +258,7 @@ fn readability_optimization_removes_dead_initializers_and_preserves_bindings() -
 
     let tree = dir.path().join(format!("readable-{strip}"));
     let export = Command::new(binary)
-      .args(["--source", "--opt-level", "3", "--output-dir"])
+      .args(["--opt-level", "3", "--output"])
       .arg(&tree)
       .arg(&input)
       .output()?;
@@ -292,7 +275,7 @@ fn readability_optimization_removes_dead_initializers_and_preserves_bindings() -
     assert_eq!(row["status"], "different");
   }
   assert!(!Command::new(binary)
-    .arg("-O3")
+    .args(["-O3", "--solve"])
     .arg(&path)
     .output()?
     .status
@@ -561,9 +544,8 @@ fn missing_compilers_only_skip_verification_for_their_own_dialect() -> Result<()
     let mut command = Command::new(env!("CARGO_BIN_EXE_deluac"));
     command
       .env("PATH", dir.path())
-      .arg("--source")
       .arg(&input)
-      .arg("--output-dir")
+      .arg("--output")
       .arg(out);
     if solve {
       command.arg("--solve");
@@ -705,7 +687,7 @@ fn solver_preserves_receiver_scope_and_parallel_evaluation() -> Result<()> {
   assert_eq!(differing.len(), 1);
   assert_eq!(differing[0]["prototype"], "main.7");
   assert_eq!(row["ir"]["first_difference"], "main.7");
-  let direct = run(&["--source"])?;
+  let direct = run(&[])?;
   assert!(direct.status.success(), "{:?}", direct.stderr);
   let direct = std::str::from_utf8(&direct.stdout)?;
   assert!(direct.contains("-- Executable bytecode: different (first at main.7)"));
@@ -724,10 +706,10 @@ fn solver_preserves_receiver_scope_and_parallel_evaluation() -> Result<()> {
   assert!(row["solver"]["attempts"].as_u64().unwrap() > 0);
   assert_eq!(row["ir"]["indexed_match"], true);
 
-  let source = run(&["--source", "--solve"])?;
+  let source = run(&["--solve"])?;
   assert!(source.status.success(), "{:?}", source.stderr);
   let directory = Command::new(env!("CARGO_BIN_EXE_deluac"))
-    .args(["--source", "--solve", "--output-dir"])
+    .args(["--solve", "--output"])
     .arg(&output)
     .arg(&input)
     .output()?;

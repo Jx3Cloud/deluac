@@ -5,6 +5,7 @@ mod bytecode;
 mod dialect;
 mod error;
 pub mod exports;
+pub mod inspection;
 mod ir;
 mod pass;
 mod render;

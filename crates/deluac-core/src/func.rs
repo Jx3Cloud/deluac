@@ -12,6 +12,16 @@ mod layout;
 use layout::{BindingLayout, Counts, SourcePosition, StringLayout};
 pub use layout::{Layout, LuaVersion};
 
+/// A function's position and inherited environment in the original chunk.
+#[derive(Clone, Copy)]
+pub struct Prototype<'a> {
+  pub id: usize,
+  pub parent: Option<usize>,
+  pub depth: usize,
+  pub environment: Option<usize>,
+  pub function: &'a Function,
+}
+
 pub struct Chunk {
   pub layout: Layout,
   pub main: Function,
@@ -333,6 +343,49 @@ impl Chunk {
     self.main.version()
   }
 
+  /// Visit the main prototype and then each child subtree in bytecode order.
+  /// IDs start at zero and are independent of source lines and debug tables.
+  pub fn prototypes(&self) -> impl Iterator<Item = Prototype<'_>> {
+    let mut pending = vec![(&self.main, None, 0, self.main.main_environment())];
+    let mut next = 0;
+    std::iter::from_fn(move || {
+      let (function, parent, depth, environment) = pending.pop()?;
+      let id = next;
+      next += 1;
+      pending.extend(function.children.iter().rev().map(|child| {
+        (
+          child,
+          Some(id),
+          depth + 1,
+          child.inherited_environment(environment),
+        )
+      }));
+      Some(Prototype {
+        id,
+        parent,
+        depth,
+        environment,
+        function,
+      })
+    })
+  }
+
+  /// Discard the optional debug tables recursively, as with `luac -s`.
+  /// Keep definition ranges, binding descriptors and executable upvalue counts.
+  pub fn strip_debug(&mut self) {
+    fn strip(f: &mut Function) {
+      f.source.clear();
+      f.lines.clear();
+      f.line_anchors.clear();
+      f.locals.clear();
+      f.upvalues.clear();
+      for child in &mut f.children {
+        strip(child);
+      }
+    }
+    strip(&mut self.main);
+  }
+
   /// Fill missing Lua 5.1 upvalue names throughout the prototype tree.
   ///
   /// Lua 5.1 bounds its debug upvalue API by the name table. Use empty Lua
@@ -376,6 +429,22 @@ impl Chunk {
   }
 
   fn decode_body(mut reader: Reader<'_>) -> Result<Self> {
+    let chunk = Self::read(&mut reader)?;
+    if !reader.data.is_empty() {
+      return Err(Error::TrailingBytes(reader.data.len()));
+    }
+    Ok(chunk)
+  }
+
+  /// Read one complete chunk and return any trailing bytes separately.
+  /// Header and prototype validation are the same as in [Self::decode].
+  pub fn decode_prefix(input: &[u8]) -> Result<(Self, &[u8])> {
+    let mut reader = Reader::from_header(input)?;
+    let chunk = Self::read(&mut reader)?;
+    Ok((chunk, reader.data))
+  }
+
+  fn read(reader: &mut Reader<'_>) -> Result<Self> {
     let main_upvalues = reader
       .version
       .format()
@@ -386,9 +455,6 @@ impl Chunk {
       offset: reader.length - reader.data.len(),
       source: Box::new(source),
     })?;
-    if !reader.data.is_empty() {
-      return Err(Error::TrailingBytes(reader.data.len()));
-    }
     if main_upvalues.is_some_and(|n| n != main.signature[0]) {
       return Err(Error::MainUpvalueCount);
     }

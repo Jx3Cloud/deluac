@@ -1,5 +1,5 @@
 //! Emit the register-based Lua fallback from lifted bytecode blocks.
-use super::{lua_literal, LiteralEncoding};
+use super::{lua_literal, RenderOptions};
 use crate::bytecode::{
   Arithmetic, Arity, BlockInstruction, Capture, Exit, InstructionGraph, ListBatch,
   NormalizedPrototype, Operand, Operation, RegisterValue, Store, Test, Unary, Values,
@@ -434,7 +434,7 @@ pub(crate) fn prototype(
   id: &str,
   label: &str,
   layout: Layout,
-  encoding: LiteralEncoding,
+  encoding: RenderOptions,
   out: &mut impl Write,
 ) -> Result<()> {
   writeln!(
@@ -454,7 +454,7 @@ pub(crate) fn prototype(
     constants: f
       .constants
       .iter()
-      .map(|k| lua_literal(k, layout, encoding))
+      .map(|k| lua_literal(k, layout, &encoding))
       .collect(),
   };
   let graph = InstructionGraph::for_code(&f.code);
