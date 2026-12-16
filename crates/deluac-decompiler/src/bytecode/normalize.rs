@@ -241,6 +241,7 @@ fn nested_arm_base(
   first: usize,
   close: usize,
   outer: usize,
+  sibling: Option<(&Function, &[Word])>,
 ) -> Option<usize> {
   if first >= close {
     return None;
@@ -252,9 +253,34 @@ fn nested_arm_base(
     .map_while(initializer_base)
     .find(|&dst| dst >= outer)?;
   (inner > outer
-    && captures[outer..inner].iter().any(Option::is_some)
-    && captures[inner..].iter().flatten().any(|&pc| pc >= first))
+    && captures[inner..].iter().flatten().any(|&pc| pc >= first)
+    && (captures[outer..inner].iter().any(Option::is_some)
+      || sibling.is_some_and(|(f, arm)| captures_outer(f, arm, outer, inner))))
   .then_some(inner)
+}
+
+// The first capture of an enclosing local may occur in the else arm.
+// Only count a binding below that arm's fresh slots, before any branch
+// or write could have replaced the enclosing value.
+fn captures_outer(f: &Function, sibling: &[Word], outer: usize, inner: usize) -> bool {
+  for &word in sibling {
+    if initializer_base(word).is_none_or(|base| base < inner)
+      || matches!(fields(word), (Op::LoadBool, _, _, 1, _))
+    {
+      break;
+    }
+    let (Op::Closure, _, _, _, child) = fields(word) else {
+      continue;
+    };
+    if f.children.get(child).is_some_and(|child| {
+      child.bindings.iter().flatten().any(|binding| {
+        matches!(binding, UpvalueBinding::Stack(slot) if (outer..inner).contains(&usize::from(*slot)))
+      })
+    }) {
+      return true;
+    }
+  }
+  false
 }
 
 // Three or more consecutive jumps can all be patched to the outermost
@@ -279,7 +305,7 @@ fn closing_arm_chain(
   let count = penultimate + 1 - begin;
   let mut levels = Vec::new();
   for &first in starts.iter().rev() {
-    let Some(base) = nested_arm_base(words, captures, first, begin, level - 1) else {
+    let Some(base) = nested_arm_base(words, captures, first, begin, level - 1, None) else {
       continue;
     };
     if levels.last().is_some_and(|&(_, prev)| base >= prev) {
@@ -363,9 +389,6 @@ fn arm_closes(
     {
       continue;
     }
-    let scope = |&first: &usize| {
-      nested_arm_base(words, &captures, first, pc, level - 1).map(|inner| (first, inner))
-    };
     // A guard can bypass both closes, even when a third jump skips
     // the else arm. Otherwise the guard can target the else arm itself.
     let ends_scope = target == pc + 2 && !loops.contains_key(&target)
@@ -384,12 +407,17 @@ fn arm_closes(
         continue;
       }
     }
+    let scope = |&first: &usize, sibling| {
+      nested_arm_base(words, &captures, first, pc, level - 1, sibling).map(|inner| (first, inner))
+    };
     let inner = if ends_scope {
       guards
         .get(&(level, target))
-        .and_then(|starts| starts.iter().rev().find_map(scope))
+        .and_then(|starts| starts.iter().rev().find_map(|first| scope(first, None)))
     } else if target < pc || target > pc + 3 {
-      arms.get(&(pc + 2)).and_then(scope)
+      let end = if target < pc { words.len() } else { target };
+      let sibling = words.get(pc + 2..end).map(|arm| (f, arm));
+      arms.get(&(pc + 2)).and_then(|first| scope(first, sibling))
     } else {
       None
     };

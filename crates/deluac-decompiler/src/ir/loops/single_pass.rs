@@ -158,6 +158,9 @@ impl Lift<'_> {
   ) -> Option<Vec<Stmt>> {
     if self.f.compiler.closes != CloseMode::Jump
       || self.optimization != OptimizationLevel::Roundtrip
+      // A break from the synthetic repeat skips its final CLOSE.
+      // Only native lexical bindings close implicitly on that path.
+      || self.attempt.possible_cells & !Registers::below(first) != Registers::EMPTY
     {
       return None;
     }

@@ -37,12 +37,14 @@ impl CaptureSites {
       .graph
       .iter()
       .filter_map(|(pc, step)| {
-        (matches!(step.operation, Operation::Close(_))
-          && !matches!(
-            lift.f.code.get(pc + 1).map(|w| w.origin),
-            Some(WordOrigin::ClosingJump { shared: false })
-          ))
-        .then_some(pc)
+        let Operation::Close(base) = step.operation else {
+          return None;
+        };
+        let transfer = matches!(
+          lift.f.code.get(pc + 1).map(|w| w.origin),
+          Some(WordOrigin::ClosingJump { shared: false })
+        ) || lift.closes_at_terminal_label(pc + 1, base);
+        (!transfer).then_some(pc)
       })
       .collect();
     Self {
@@ -165,6 +167,18 @@ impl CaptureFlow {
 }
 
 impl Lift<'_> {
+  // In Lua 5.5 a goto closes registers at the destination label's
+  // level. Its fallthrough counterpart at a terminal label uses
+  // the same base. A higher CLOSE ends a captured then arm instead.
+  pub(in crate::ir) fn closes_at_terminal_label(&self, jump: usize, base: usize) -> bool {
+    self.f.compiler.gotos == GotoMode::ReservedClose
+      && self.plain_jump_target(jump).is_some_and(|target| {
+        target > jump
+          && self.f.code[jump].origin != WordOrigin::ReservedClose
+          && matches!(self.ins(target), Some((Op::Close, entry, ..)) if entry == base)
+      })
+  }
+
   pub(in crate::ir) fn capture_flow(&self) -> &CaptureFlow {
     self.captures.get_or_init(|| CaptureFlow::analyze(self))
   }
@@ -209,14 +223,16 @@ impl Lift<'_> {
     else {
       return false;
     };
-    if *pc + 1 != site.pc {
+    // A heap cell has no lexical lifetime in the output. Its explicit
+    // rebind must run on the jump path as well as on fallthrough.
+    if *pc + 1 != site.pc || self.attempt.possible_cells & *slots != Registers::EMPTY {
       return false;
     }
     if let Some(scope) = site.scope {
       return scope.physical_pc == *pc;
     }
 
-    if self.goto_lexical_close(site.pc).is_some() {
+    if self.goto_lexical_close(site.pc).is_some() || self.closes_at_terminal_label(site.pc, *base) {
       return true;
     }
 

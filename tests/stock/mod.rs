@@ -261,6 +261,49 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   }
 
   let cases = [
+    // The first arm captures its own local. Only the other arm
+    // captures the enclosing loop body's binding.
+    (
+      r#"local function collect(skip, both, save)
+  for i = 1, 3 do
+    local item = {id = i}
+    if skip then goto next end
+    if i == 1 or both then
+      local id = item.id
+      save(function() return id end)
+    else
+      save(function() return item.id end)
+    end
+    ::next::
+  end
+end
+local list = {}
+collect(false, false, function(read) list[#list + 1] = read end)
+print(list[1](), list[2](), list[3]())"#,
+      true,
+    ),
+    // A jump inside the inner scope must close the enclosing item
+    // before the next iteration overwrites its slot.
+    (
+      r#"local function collect(skip, both, save)
+  for i = 1, 3 do
+    local item = {id = i}
+    if skip then goto next end
+    if i == 1 or both then
+      local id = i
+      save(function() return id, item.id end)
+      if both then goto next end
+    else
+      print(i)
+    end
+    ::next::
+  end
+end
+local list = {}
+collect(false, false, function(read) list[#list + 1] = read end)
+print(list[1]())"#,
+      true,
+    ),
     // Stripping removes the current instruction's line, but both
     // endpoints of the function's source range survive.
     (

@@ -159,9 +159,17 @@ impl Lift<'_> {
       self.f.compiler.gotos.can_omit_close()
         || self.captured_at(pc - 1) & !Registers::below(base) == Registers::EMPTY
         || matches!(self.ins(pc + 1), Some((Op::Close, next, ..)) if next == base)
-        || matches!(self.ins(target), Some((Op::Close, ..)))
+        || self.closes_at_terminal_label(pc, base)
     });
+    // A goto that is the last statement of a then arm can be
+    // followed by an unreachable jump over the else. Although both
+    // jumps can reach the loop's CLOSE, only the first is a goto.
+    let skips_else = self.f.compiler.gotos == GotoMode::SeparateJump
+      && pc >= 2
+      && !self.f.code[pc - 2].op.is_test()
+      && self.plain_jump_target(pc - 1) == Some(target);
     let separate = self.f.compiler.gotos.can_omit_close()
+      && !skips_else
       && pc > 0
       && !self.f.code[pc - 1].op.is_test()
       && (matches!(self.ins(target), Some((Op::Close, ..)))
@@ -692,9 +700,17 @@ impl Lift<'_> {
       && (after == fall + 1 || after == fall + 2 && matches!(self.ins(fall), Some((Op::Close, ..))))
     {
       if let Some(skip) = self.iteration_jump(after - 1, bounds.loop_exit) {
+        // A jump can stand in for its CLOSE while upvalues are native.
+        // Preserve the instruction on a retry with explicit cells.
+        let mut arm = Vec::new();
+        if after == fall + 2 && self.attempt.possible_cells != Registers::EMPTY {
+          let (_, base, ..) = self.ins(fall)?;
+          arm.extend(self.lift_local_close(fall, fall + 1, after, base, &[]));
+        }
+        arm.push(skip);
         return Some(BranchStep::scoped(
           after,
-          Stmt::If(test.predicate, vec![skip], Vec::new()),
+          Stmt::If(test.predicate, arm, Vec::new()),
         ));
       }
     }

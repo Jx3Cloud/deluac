@@ -353,6 +353,49 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // Exercise both kinds of early exit, successful and exceptional cleanup,
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
+  // The enclosing binding is closed on every path to the latch,
+  // including an early goto before the closing alternative.
+  (
+    r#"local function run(skip)
+  local saved = {}
+  for i = 1, 3 do
+    local item = {id = i}
+    saved[i] = function() return item.id end
+    if skip then goto next end
+    if i == 1 then goto next else
+      local w <close> = setmetatable({}, {__close = function() print("closing", item.id) end})
+      print(item.id)
+    end
+    ::next::
+  end
+  return saved[1](), saved[2](), saved[3]()
+end
+print(run(true))
+print(run(false))"#,
+    true,
+  ),
+  // Two jumps can reach the same label through different CLOSEs.
+  // Observe both the close order and the bindings kept by either arm.
+  (
+    r#"local function open(i)
+  return setmetatable({id = i}, {__close = function(t) print("closed", t.id) end})
+end
+local saved = {}
+for i = 1, 4 do
+  local item <close> = open(i)
+  if i == 1 then goto step end
+  if i == 3 then goto step end
+  if i == 4 then
+    local copy = item.id
+    saved[i] = function() return copy end
+  else
+    saved[i] = function() return item.id end
+  end
+  ::step::
+end
+print(saved[2](), saved[4]())"#,
+    true,
+  ),
   // The first failed call jumps through the goto after the second call.
   (
     r#"local n = 0
