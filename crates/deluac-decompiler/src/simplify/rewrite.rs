@@ -101,6 +101,7 @@ impl Sweep<'_, '_> {
     let constructor = PlanStagedConstructor {
       pins,
       constants,
+      literals: self.settings.literals,
       optimization: self.settings.optimization,
     };
     if let Some(plan) = constructor.plan((&statement, self.suffix.entries())) {

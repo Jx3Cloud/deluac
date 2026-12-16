@@ -3,7 +3,7 @@
 use super::assignments::{assignment_constants_in_order, single_store};
 use super::{captures, new_captures, reads, simplify, Simplification};
 use crate::func::Constant;
-use crate::ir::{Expr, Stmt};
+use crate::ir::{Expr, Stmt, UnaryOp};
 use crate::pass::{Plan, Transform};
 use crate::registers::Registers as Live;
 use crate::source::OptimizationLevel;
@@ -106,8 +106,8 @@ fn append_record(table: &mut Expr, store: &mut Stmt) {
   let ([Field(_, key)], [value]) = (to.as_slice(), from.as_mut_slice()) else {
     unreachable!()
   };
-  // Readable output can also collect literal stores made after the
-  // original constructor, when no allocation hint remains.
+  // Readable output can also collect stores made after the original
+  // constructor, when no allocation hint remains.
   *remaining_records = remaining_records.saturating_sub(1);
   fields.push((Some(*key.clone()), std::mem::replace(value, Nil)));
 }
@@ -228,33 +228,83 @@ impl<I: Iterator<Item = Stmt>> Transform<(&mut Stmt, I)> for ConstructorPlan {
 pub(super) struct PlanStagedConstructor<'a> {
   pub pins: Live,
   pub constants: &'a [Constant],
+  pub literals: &'a [Constant],
   pub optimization: OptimizationLevel,
 }
 
-// Collect consecutive stores into a fresh, private record. Previously
-// allocated locals and literals need no intervening evaluation. String
-// keys cannot overlap list indices. Repeated keys, computed operands and
-// self-references keep their explicit order outside the constructor.
-fn private_fields(owner: usize, tail: &[(Stmt, Live)], constants: &[Constant]) -> usize {
+fn record_key<'a>(key: &Expr, constants: &'a [Constant]) -> Option<&'a [u8]> {
+  let K(index) = key else { return None };
+  constants.get(*index)?.as_string()
+}
+
+// A private record can absorb adjacent writes that do not invoke a
+// lookup, call or metamethod. A child constructor may also refer to the
+// record under construction, so check its entire contents.
+fn private_field_value(value: &Expr, owner: usize, constants: &[Constant]) -> bool {
+  let simple = |v| private_field_value(v, owner, constants);
+  match value {
+    Reg(r) | RetainedLocal(r) => *r < owner,
+    Bool(_) | Up(_) => true,
+    K(i) => constants
+      .get(*i)
+      .is_some_and(|v| !matches!(v, Constant::Nil)),
+    Binary("and" | "or", left, right, _) => simple(left) && simple(right),
+    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, arg) => simple(arg),
+    Table { fields, .. } => fields.iter().all(|(key, value)| {
+      key
+        .as_ref()
+        .is_none_or(|k| record_key(k, constants).is_some())
+        && simple(value)
+    }),
+    _ => false,
+  }
+}
+
+// Require a unique name for every store. Extending an existing record
+// must also preserve the values that its initializer already evaluated.
+fn private_fields(
+  owner: usize,
+  fields: &[(Option<Expr>, Expr)],
+  tail: &[(Stmt, Live)],
+  constants: &[Constant],
+) -> usize {
+  let mut writes = tail
+    .iter()
+    .rev()
+    .map_while(|(stmt, _)| match single_store(stmt) {
+      Some((Field(base, key), value)) if matches!(**base, Reg(r) if r == owner) => {
+        Some((record_key(key, constants)?, value))
+      }
+      _ => None,
+    })
+    .peekable();
+  if writes.peek().is_none() {
+    return 0;
+  }
   let mut names = std::collections::HashSet::new();
-  for (stmt, _) in tail.iter().rev() {
-    let Some((Field(base, key), value)) = single_store(stmt) else {
-      break;
+  // Keep large schemas flat. Count operations inside the values so a
+  // list of named constants can still share one record.
+  const MAX_FIELD_OPERATIONS: usize = 6;
+  let mut budget = MAX_FIELD_OPERATIONS;
+  let mut accept = |name, value: &Expr| {
+    let cost = super::readability::complexity(value);
+    if cost > budget || !private_field_value(value, owner, constants) || !names.insert(name) {
+      return false;
+    }
+    budget -= cost;
+    true
+  };
+  for (key, value) in fields {
+    let Some(name) = key.as_ref().and_then(|k| record_key(k, constants)) else {
+      return 0;
     };
-    let (Reg(r), K(index)) = (&**base, &**key) else {
-      break;
-    };
-    let Some(name) = constants.get(*index).and_then(Constant::as_string) else {
-      break;
-    };
-    let simple = matches!(value, Reg(slot) | RetainedLocal(slot) if *slot < owner)
-      || matches!(value, Bool(_))
-      || matches!(value, K(i) if constants.get(*i).is_some_and(|v| !matches!(v, Constant::Nil)));
-    if *r != owner || !simple || !names.insert(name) {
-      break;
+    if !accept(name, value) {
+      return 0;
     }
   }
-  names.len()
+  writes
+    .take_while(|(key, value)| accept(*key, value))
+    .count()
 }
 
 impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
@@ -264,6 +314,7 @@ impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
     let Self {
       pins,
       constants,
+      literals,
       optimization,
     } = *self;
     let Stmt::Set(to, from) = stmt else {
@@ -291,12 +342,8 @@ impl Plan<(&Stmt, &[(Stmt, Live)])> for PlanStagedConstructor<'_> {
     else {
       return None;
     };
-    if optimization == OptimizationLevel::Readable
-      && base == owner
-      && fields.is_empty()
-      && *remaining_records == 0
-    {
-      let count = private_fields(*owner, tail, constants);
+    if optimization == OptimizationLevel::Readable && base == owner && *remaining_records == 0 {
+      let count = private_fields(*owner, fields, tail, literals);
       if count > 0 {
         return Some(ConstructorPlan::Records(count));
       }
