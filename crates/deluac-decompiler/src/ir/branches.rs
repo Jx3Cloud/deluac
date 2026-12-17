@@ -1,4 +1,5 @@
 //! Lift verified branch boundaries while preserving lexical arm scopes.
+mod jump_guard;
 mod rejoined;
 
 use super::guards::loop_break::PlanLoopBreakGuard;
@@ -109,6 +110,41 @@ impl Lift<'_> {
     }
   }
 
+  fn is_shared_close(&self, pc: usize) -> bool {
+    self.f.code[pc].origin == crate::bytecode::WordOrigin::ClosingJump { shared: true }
+  }
+
+  pub(super) fn skips_capture(&self, pc: usize, target: usize) -> bool {
+    let transfer = match self.f.compiler.gotos {
+      GotoMode::SeparateJump => pc > 0 && !self.f.code[pc - 1].op.is_test(),
+      GotoMode::ReservedClose => self.transfer_close(pc).is_some(),
+      GotoMode::DirectBranch => {
+        self.is_shared_close(pc) && (pc == 0 || self.f.code[pc - 1].op != Op::Jmp)
+      }
+      GotoMode::Unsupported => false,
+    };
+    if !transfer || target <= pc + 1 {
+      return false;
+    }
+    let Some((Op::Close, base, ..)) = self.ins(target) else {
+      return false;
+    };
+    let existing = self.captured_at(pc) | self.live_at(pc + 1) | Registers::below(base);
+    let skipped = self.captured_at(target) & !existing;
+    match self.transfer_close(target) {
+      Some(inner) => skipped & Registers::below(inner) != Registers::EMPTY,
+      None => skipped != Registers::EMPTY,
+    }
+  }
+
+  pub(super) fn transfer_target(&self, pc: usize) -> Option<usize> {
+    if self.is_shared_close(pc) {
+      self.target(pc)
+    } else {
+      self.plain_jump_target(pc)
+    }
+  }
+
   fn iteration_jump(&self, pc: usize, loop_exit: Option<usize>) -> Option<Stmt> {
     if self.attempt.iteration_labels.is_empty() && self.attempt.labels.is_none() {
       return None;
@@ -116,7 +152,7 @@ impl Lift<'_> {
     let transfers = self.explicit_transfers();
     let target = transfers
       .and_then(|m| m.get(&pc).copied())
-      .or_else(|| self.plain_jump_target(pc))?;
+      .or_else(|| self.transfer_target(pc))?;
     let marked = self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose;
     // A jump immediately following another jump normally skips the
     // else arm. The first can instead skip an explicit transfer, or
@@ -141,8 +177,16 @@ impl Lift<'_> {
     }
     let label = self.active_iteration_label(target)?;
     let site = self.jump_site(pc);
-    if site.scope.is_some() {
+    if site.scope.is_some() || self.skips_capture(pc, target) {
       return Some(label.transfer(site));
+    }
+    if self.f.compiler.gotos == GotoMode::SeparateJump
+      && target > pc + 1
+      && self.transfer_close(target).is_some()
+      && pc > 0
+      && self.f.code[pc - 1].op != Op::Close
+    {
+      return None;
     }
     // A nested loop's break and a goto in its body can share an exit.
     // In Lua 5.4 only the goto has a separate jump after the test.
@@ -625,6 +669,9 @@ impl Lift<'_> {
       return Some(BranchStep::scoped(continuation, statement));
     }
 
+    if let Some(branch) = self.lift_jump_guard(first, bounds) {
+      return Some(branch);
+    }
     if let Some((after, statement)) = (PlanLoopBreakGuard {
       first,
       bounds,
@@ -748,16 +795,14 @@ impl Lift<'_> {
     // A direct branch can share its test with the first goto of a
     // then arm. Keep both jumps and any unreachable code between them
     // and their destinations.
-    if (matches!(
-      self.f.code[last + 1].origin,
-      crate::bytecode::WordOrigin::ClosingJump { shared: true }
-    ) || self.f.compiler.gotos == GotoMode::DirectBranch && self.explicit_transfers().is_some()
+    if (self.is_shared_close(last + 1)
+      || self.f.compiler.gotos == GotoMode::DirectBranch && self.explicit_transfers().is_some()
       || jump > end
       || raw_jump < first && jump != end
       || self
         .skipped_arm(fall)
         .is_some_and(|(_, exit)| self.has_label(exit)))
-      && self.attempt.labels.is_some()
+      && (self.attempt.labels.is_some() || self.active_iteration_label(raw_jump).is_some())
       && self.f.compiler.breaks == BreakMode::DirectBranch
     {
       if let Some(skip) = self.iteration_jump(last + 1, loop_exit) {
@@ -995,8 +1040,8 @@ impl Lift<'_> {
         binary("and", expr, Expr::Bool(false))
       }
     });
-    if !disjunction && self.retained_tests.is_some() {
-      condition.mark_jump_literal();
+    if !disjunction {
+      condition.mark_jump_literal(self);
     }
     let saved = self.attempt.checkpoint();
     let lifted = LiftBranchRegion.apply(BranchInput {

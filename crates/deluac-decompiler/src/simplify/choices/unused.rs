@@ -190,6 +190,31 @@ fn guard_suffix(mut arms: Vec<Arm>, mut rest: Vec<Stmt>) -> Stmt {
   chain(arms, rest)
 }
 
+// The right operand of `a or (f() and false)` must run exactly
+// when the false arm runs. Keep the evaluation on that path and
+// let the branch test just `a`. The dual case uses the true arm.
+fn split_effect(test: &mut Condition, yes: &mut Vec<Stmt>, no: &mut Vec<Stmt>) {
+  if test.retains_write() || test.retains_frame() {
+    return;
+  }
+  let Binary(op @ ("and" | "or"), left, right, _) = &mut test.expr else {
+    return;
+  };
+  let taken = *op == "and";
+  if outcome(right) != Some(taken) || outcome(left).is_some() {
+    return;
+  }
+  // Discard the suffix with the test's original storage constraints.
+  let head = std::mem::replace(&mut **left, Nil);
+  test.expr = std::mem::replace(&mut **right, Nil);
+  let effect = discard(test);
+  test.expr = head;
+  if !matches!(effect, Stmt::Empty) {
+    let arm = if taken { yes } else { no };
+    arm.insert(0, effect);
+  }
+}
+
 pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>, end: BlockEnd) {
   body.retain_mut(|stmt| {
     match stmt {
@@ -201,6 +226,7 @@ pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>, end: BlockEnd) {
         if keeps_skipped_arm(test) {
           return true;
         }
+        split_effect(test, yes, no);
         if let Some(selected) = select_arm(test, yes, no, end) {
           *stmt = selected;
         } else if empty_arm(yes) {

@@ -1,4 +1,5 @@
 //! Exercise the shared language subset against each stock compiler and VM.
+mod iterator_guards;
 mod readable;
 mod reuse;
 
@@ -1938,6 +1939,7 @@ print(collect({-1,3,1,4}))"#;
   let iteration_captures = iteration_capture_cases();
   let readable_cases: Vec<_> = readable::CASES
     .iter()
+    .chain([&iterator_guards::CASE])
     .map(|case| (format!("{}\n{}", case.program, case.exercise), case.inspect))
     .collect();
   let programs = cases

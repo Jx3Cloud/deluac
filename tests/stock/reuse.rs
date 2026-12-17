@@ -73,10 +73,18 @@ local function test(make, probe, active)
   else return probe.x end
 end
 local function skipped(factory, probe, active)
-  if factory.value and active or false then return probe.x end
-  if probe.x then return probe.x end
+  if factory.value and active or false then return probe.x
+  elseif probe.x then return probe.x end
   return probe.x
 end
+local function observe(active, make, probe)
+  if active or make() and false then return probe.x else return probe.y end
+end
+local function resume(active, make, probe)
+  if (make() or false) and active then return probe:fn(1) else return probe:fn(1) end
+end
+observe(false, make, probe)
+resume(true, make, probe)
 order(make, probe)
 compare(factory, probe, false)
 test(make, probe, false)

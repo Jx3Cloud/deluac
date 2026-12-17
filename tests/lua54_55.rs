@@ -1261,6 +1261,19 @@ for _,row in ipairs(rows) do
 end"#,
     true,
   ),
+  // The two forward jumps can look like an empty then arm. Keep
+  // the iterator's label so each closure sees its own binding.
+  (
+    r#"local f = {}
+for i, v in ipairs({1, 2, 3}) do
+  if v == 2 then goto step end
+  local n = v + 10
+  f[i] = function() return n end
+  ::step::
+end
+print(f[1](), f[2], f[3]())"#,
+    true,
+  ),
   // The early transfer closes the loop scope before any capture is created.
   (
     r#"local function visit(items,save)

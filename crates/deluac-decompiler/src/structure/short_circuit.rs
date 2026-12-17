@@ -33,6 +33,7 @@ impl GuardExpr {
 }
 
 /// Each operand describes its fallthrough outcome. The other outcome jumps.
+#[derive(Clone)]
 pub(crate) struct GuardReducer<T> {
   pending: Vec<(usize, T)>,
 }
@@ -63,6 +64,29 @@ impl<T> GuardReducer<T> {
       term = join(op, left, term);
     }
     self.pending.push((jump, term));
+  }
+
+  // An empty then arm consists of a single jump. Earlier tests can
+  // go straight to its destination. Reuse the normal reduction with
+  // that destination as the final test's fallthrough. Keep the prior
+  // grouping intact if this interpretation does not fit.
+  pub fn before_jump(
+    &self,
+    pc: usize,
+    target: usize,
+    join: impl Fn(ShortCircuit, T, T) -> T,
+  ) -> Option<T>
+  where
+    T: Clone,
+  {
+    if self.pending.last()?.0 != pc + 1 {
+      return None;
+    }
+    let mut terms = self.clone();
+    let (skip, term) = terms.pending.pop()?;
+    terms.push(target, skip, term, join);
+    let (_, guard) = terms.pending.pop()?;
+    terms.pending.is_empty().then_some(guard)
   }
 
   pub fn reduced(&self) -> Option<(usize, &T)> {

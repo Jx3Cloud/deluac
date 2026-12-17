@@ -17,7 +17,7 @@ use crate::bytecode::{
 use crate::dialect::GotoMode;
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
-use crate::structure::short_circuit::{GuardReducer, ShortCircuit, MAX_GUARD_TERMS};
+use crate::structure::short_circuit::{GuardExpr, GuardReducer, ShortCircuit, MAX_GUARD_TERMS};
 
 pub(super) const MAX_GUARD_SETUP: usize = 32;
 
@@ -2223,6 +2223,20 @@ impl Lift<'_> {
       unreachable!()
     };
     Some((values.pop()?, written))
+  }
+}
+
+pub(super) fn raise_guard(
+  guard: &GuardExpr,
+  operand: &mut impl FnMut(usize, usize) -> Option<Expr>,
+) -> Option<Expr> {
+  match guard {
+    GuardExpr::Test { start, test } => operand(*start, *test),
+    GuardExpr::Join(op, left, right) => {
+      let left = raise_guard(left, operand)?;
+      let right = raise_guard(right, operand)?;
+      Some(join_predicates(*op, left, right))
+    }
   }
 }
 

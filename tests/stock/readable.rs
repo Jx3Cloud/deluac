@@ -29,6 +29,8 @@ mod layout;
 mod library;
 #[path = "readable/lifetimes.rs"]
 mod lifetimes;
+#[path = "readable/literal_guards.rs"]
+mod literal_guards;
 #[path = "readable/literals.rs"]
 mod literals;
 #[path = "readable/loops.rs"]
@@ -99,6 +101,7 @@ pub const CASES: &[Case] = &[
   layout::CASE,
   library::CASE,
   lifetimes::CASE,
+  literal_guards::CASE,
   literals::CASE,
   loops::CASE,
   names::CASE,

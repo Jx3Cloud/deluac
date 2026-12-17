@@ -266,7 +266,7 @@ struct Lift<'a> {
   optimization: OptimizationLevel,
   options: LiftOptions,
   // Only readable output needs observations of discarded tests.
-  retained_tests: Option<Vec<usize>>,
+  retained_tests: Option<condition::TestObservations>,
   attempt: LoweringAttempt,
   all_captures: Registers,
   captures: std::cell::OnceCell<CaptureFlow>,

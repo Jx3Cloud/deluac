@@ -71,7 +71,71 @@ fn take_exit(body: &mut Vec<Stmt>, base: usize) -> Option<(Condition, usize)> {
   Some((test, base))
 }
 
+// Only one edge can be replaced by an if. A second goto still
+// needs the label, and a label inside the suffix could lose its caller.
+fn guard_remainder(body: &mut Vec<Stmt>, label: &mut Option<usize>) {
+  let Some(target) = *label else { return };
+  let mut incoming = 0;
+  Stmt::visit(body, |s| {
+    if matches!(s, Stmt::Goto { label, .. } if *label == target) {
+      incoming += 1;
+    }
+  });
+  if incoming == 0 || incoming == 1 && !unused::has_label(body) && guard_suffix(body, target) {
+    *label = None;
+  }
+}
+
+// Keep preceding declarations in their original scope. An empty
+// CLOSE at the label already belongs to the iterator's lexical exit.
+fn guard_suffix(body: &mut Vec<Stmt>, target: usize) -> bool {
+  let end = body.iter().rposition(|s|
+    !matches!(s, Stmt::Close { pc, slots, .. } if *pc >= target && *slots == crate::registers::Registers::EMPTY)
+  ).map_or(0, |i| i+1);
+  let Some(index) = body[..end].iter().position(|s| {
+    let Stmt::If(test, yes, no) = s else {
+      return false;
+    };
+    no.is_empty()
+      && (yes.len() > 1
+        || !(test.retains_write() || test.retains_frame() || test.retains_negation()))
+      && matches!(yes.last(),
+      Some(Stmt::Goto { label, site, .. }) if *label == target && site.scope.is_none())
+  }) else {
+    return match body[..end].last_mut() {
+      Some(Stmt::Locals(_, nested, LocalScopeEnd::Shared | LocalScopeEnd::Inferred)) => {
+        guard_suffix(nested, target)
+      }
+      _ => false,
+    };
+  };
+  if index + 1 == end
+    || body[index + 1..end]
+      .iter()
+      .any(|s| matches!(s, Stmt::Close { .. }))
+  {
+    return false;
+  }
+  let tail = body.drain(index + 1..end).collect();
+  let Stmt::If(test, yes, no) = &mut body[index] else {
+    unreachable!()
+  };
+  yes.pop();
+  test.use_lexical_else();
+  if yes.is_empty() {
+    test.expr = std::mem::replace(&mut test.expr, Expr::Nil).inverted_test();
+    *yes = tail;
+  } else {
+    *no = tail;
+  }
+  true
+}
+
 pub(super) fn simplify(stmt: &mut Stmt) {
+  if let Stmt::For(_, _, body, scope) | Stmt::Each(_, _, _, body, scope) = stmt {
+    guard_remainder(body, &mut scope.label);
+    return;
+  }
   let Stmt::While(setup, header, body, None) = stmt else {
     return;
   };

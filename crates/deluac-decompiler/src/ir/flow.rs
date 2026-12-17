@@ -226,7 +226,15 @@ impl Lift<'_> {
     let Some(dest) = self.target(test + 1) else {
       return Registers::EMPTY;
     };
-    inputs & !(self.captured_at(test) | self.live_at(test + 2) | self.live_at(dest))
+    let open = self.captured_at(test);
+    // A test and the path that creates a closure can share one CLOSE.
+    // On the test edge only existing captures can observe the slot.
+    let incoming = if matches!(self.ins(dest), Some((Op::Close, ..))) {
+      self.register_liveness().on_entry(dest, open)
+    } else {
+      self.live_at(dest)
+    };
+    inputs & !(open | self.live_at(test + 2) | incoming)
   }
 
   pub(super) fn dead_from(&self, edges: Vec<(usize, Registers)>) -> bool {

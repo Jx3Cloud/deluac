@@ -22,6 +22,8 @@ use std::collections::{HashMap, HashSet};
 use Expr::Reg;
 
 mod environments;
+#[cfg(test)]
+mod iteration_tests;
 mod labels;
 mod releases;
 mod reservations;
@@ -309,7 +311,7 @@ impl<'a> Node<'a> {
       snapshot("simplify", false, body);
       if f.language.goto_keyword {
         snapshot("expose-labels", true, body);
-        expose_labels(&lift, body, None);
+        expose_labels(&lift, body, None, cells);
         snapshot("expose-labels", false, body);
       }
       // Keep the original edges through lexical scope and label recovery.
@@ -496,9 +498,52 @@ impl<'a> Node<'a> {
   }
 }
 
+// A jump to a loop's CLOSE must execute any explicit cell updates.
+// They make the label nonterminal, so put the preceding declarations
+// in a separate block that ends before the label.
+fn expose_cell_updates(body: &mut Vec<Stmt>, label: &mut Option<usize>, cells: Registers) {
+  let Some(target) = *label else { return };
+  if cells == Registers::EMPTY {
+    return;
+  }
+  let Some(closes) = take_cell_updates(body, target, cells) else {
+    return;
+  };
+  let prefix = std::mem::take(body);
+  body.push(Stmt::Locals(
+    Registers::EMPTY,
+    prefix,
+    LocalScopeEnd::Explicit,
+  ));
+  body.push(Stmt::Label(target));
+  body.extend(closes);
+  *label = None;
+}
+
+fn take_cell_updates(body: &mut Vec<Stmt>, target: usize, cells: Registers) -> Option<Vec<Stmt>> {
+  if let Some(Stmt::Locals(_, nested, LocalScopeEnd::Inferred | LocalScopeEnd::Shared)) =
+    body.last_mut()
+  {
+    return take_cell_updates(nested, target, cells);
+  }
+  let split = body
+    .iter()
+    .rposition(|step| !matches!(step, Stmt::Close { pc, .. } if *pc >= target))
+    .map_or(0, |i| i + 1);
+  let updates = body[split..]
+    .iter()
+    .any(|step| matches!(step, Stmt::Close { slots, .. } if *slots & cells != Registers::EMPTY));
+  updates.then(|| body.split_off(split))
+}
+
 // Inferred local scopes can absorb a trailing label. A branch from
 // before those declarations must still be able to reach the label.
-fn expose_labels(lift: &Lift<'_>, body: &mut Vec<Stmt>, repeat_test: Option<usize>) {
+fn expose_labels(
+  lift: &Lift<'_>,
+  body: &mut Vec<Stmt>,
+  repeat_test: Option<usize>,
+  cells: Registers,
+) {
   // A repeat's trailing bindings can include the until test. Leave its
   // label inside those bindings so the condition reads the same locals.
   let in_test = matches!(body.last(), Some(Stmt::Locals(slots, _, end))
@@ -506,20 +551,24 @@ fn expose_labels(lift: &Lift<'_>, body: &mut Vec<Stmt>, repeat_test: Option<usiz
   let len = body.len();
   for (index, stmt) in body.iter_mut().enumerate() {
     match stmt {
-      Stmt::Locals(_, b, _) if in_test && index + 1 == len => expose_labels(lift, b, repeat_test),
-      Stmt::Locals(_, b, _) | Stmt::For(_, _, b, _) | Stmt::Each(_, _, _, b, _) => {
-        expose_labels(lift, b, None)
+      Stmt::Locals(_, b, _) if in_test && index + 1 == len => {
+        expose_labels(lift, b, repeat_test, cells)
       }
-      Stmt::Repeat(b, _, _, base) => expose_labels(lift, b, *base),
+      Stmt::Locals(_, b, _) => expose_labels(lift, b, None, cells),
+      Stmt::For(_, _, b, scope) | Stmt::Each(_, _, _, b, scope) => {
+        expose_labels(lift, b, None, cells);
+        expose_cell_updates(b, &mut scope.label, cells);
+      }
+      Stmt::Repeat(b, _, _, base) => expose_labels(lift, b, *base, cells),
       Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => {
-        expose_labels(lift, a, None);
-        expose_labels(lift, b, None);
+        expose_labels(lift, a, None, cells);
+        expose_labels(lift, b, None, cells);
       }
       Stmt::ElseIf(arms, tail) => {
         for (_, b) in arms {
-          expose_labels(lift, b, None);
+          expose_labels(lift, b, None, cells);
         }
-        expose_labels(lift, tail, None);
+        expose_labels(lift, tail, None, cells);
       }
       _ => {}
     }

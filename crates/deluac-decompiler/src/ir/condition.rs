@@ -16,6 +16,15 @@ pub(crate) struct Condition {
   storage: TestStorage,
 }
 
+// A test can release an older reference or keep a new result alive.
+// A bare jump can bypass the instruction immediately after a test.
+// Keep the final possible observer, including back edges through calls.
+#[derive(Default)]
+pub(super) struct TestObservations {
+  pub writes: Vec<usize>,
+  pub last_observer: usize,
+}
+
 // A condition may have to retain the function's original stack height.
 // All positions are in the normalized instruction stream.
 #[derive(Clone, Copy)]
@@ -195,10 +204,12 @@ impl Condition {
       }
   }
 
-  pub(super) fn mark_jump_literal(&mut self) {
-    if let Some(origin) = self.origin.as_mut() {
+  pub(super) fn mark_jump_literal(&mut self, lift: &Lift<'_>) {
+    if let (Some(origin), Some(tests)) = (&mut self.origin, &lift.retained_tests) {
       origin.jump_literal = true;
-      self.storage = self.storage.max(TestStorage::Result);
+      if self.last_test().is_some_and(|pc| pc < tests.last_observer) {
+        self.storage = self.storage.max(TestStorage::Result);
+      }
     }
   }
 
@@ -417,7 +428,7 @@ impl Lift<'_> {
     if let Some(retained) = &self.retained_tests {
       for at in std::iter::once(pc).chain(following.iter().map(|term| term.setup.end)) {
         storage = storage.max(self.test_storage(at, last));
-        retains_write |= retained.binary_search(&at).is_ok();
+        retains_write |= retained.writes.binary_search(&at).is_ok();
       }
     }
     Condition {

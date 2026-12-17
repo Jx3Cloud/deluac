@@ -558,11 +558,17 @@ fn simplify_choice_block(
     if let Some(opts) = settings {
       unused::preserve_frame(stmt, opts);
       guards::collect_alternatives(stmt);
+    }
+    // Simplify the condition before using it as a fact. On either
+    // path through `if x and true` we already know the truth of x.
+    if let Stmt::If(test, ..) = stmt {
+      normalize(test);
+    }
+    if let Some(opts) = settings {
       guards::refine_tests(stmt, rest, &opts.function.constants, opts.stack_limit());
     }
     match stmt {
-      Stmt::If(test, yes, no) => {
-        normalize(test);
+      Stmt::If(_, yes, no) => {
         simplify_choices(yes, nested);
         simplify_choice_block(no, nested, BlockEnd::Alternative);
       }

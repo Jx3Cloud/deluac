@@ -27,7 +27,7 @@ pub(super) struct ReleasePlan {
   pub strings: Vec<usize>,
   // A tested literal or NOT can release an older reference. Only those
   // individual tests must survive the final boolean simplification.
-  pub tests: Vec<usize>,
+  pub tests: crate::ir::condition::TestObservations,
   pub choice_frame: Option<ChoiceFrame>,
   // One past the highest slot that may hold an earlier reference at
   // each instruction. A callee can leave values up to the frame limit.
@@ -493,6 +493,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         }
       }
     }
+    plan.tests.last_observer = last;
     if last == 0 {
       return plan;
     }
@@ -544,7 +545,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
             // A dead constructor can be dropped before tests are lifted.
             plan.preserve |= risk & !lift.live_at(step.end) != Registers::EMPTY;
           } else if last_test(lift, step.end, risk) {
-            plan.tests.push(step.end);
+            plan.tests.writes.push(step.end);
           }
         }
       }
@@ -615,7 +616,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
             ) && next.flow.reads & replaced != Registers::EMPTY
           });
           if compared || last_test(lift, step.end, replaced) && observed_test(lift, step) {
-            plan.tests.push(step.end);
+            plan.tests.writes.push(step.end);
           }
         }
         let risk =
@@ -635,7 +636,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     plan.pending.reverse();
     plan.strings.sort_unstable();
     plan.strings.dedup();
-    plan.tests.reverse();
+    plan.tests.writes.reverse();
     plan
   }
 }

@@ -113,8 +113,28 @@ fn loop_branch_closes(
   let mut branches = Vec::new();
   let mut upper = 256;
   for pc in (start + 1..inner).rev().filter(|&pc| closes_body(pc)) {
-    let Some(base) = initializer_base(words[pc + 1]) else {
+    // An explicit transfer out of a nested block leaves its lexical
+    // close on the fallthrough path, just before the next declaration.
+    let mut entry = pc + 1;
+    if matches!(fields(words[entry]), (Op::JmpClose, a, ..) if a > level)
+      && jump_target(words, entry) == Some(entry + 1)
+    {
+      entry += 1;
+    }
+    let Some(base) = initializer_base(words[entry]) else {
       continue;
+    };
+    // If the first new declaration is itself captured, a second
+    // declaration can open the inner block before the same closure.
+    let base = if base >= first
+      && base + 1 < upper
+      && captures[base].is_some_and(|at| at > entry)
+      && captures[first..base].iter().flatten().all(|&at| at < start)
+      && initializer_base(words[entry + 1]) == Some(base + 1)
+    {
+      base + 1
+    } else {
+      base
     };
     if base > first
       && base < upper
@@ -125,11 +145,7 @@ fn loop_branch_closes(
       && captures[base..upper].iter().flatten().any(|&at| at > pc)
     {
       let close = inner + branches.len();
-      branches.push(BranchClose {
-        entry: pc + 1,
-        base,
-        close,
-      });
+      branches.push(BranchClose { entry, base, close });
       if close + 1 == body {
         return branches;
       }

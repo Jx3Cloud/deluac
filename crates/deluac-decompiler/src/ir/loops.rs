@@ -2,7 +2,7 @@
 mod single_pass;
 
 use super::condition::InlinedTest;
-use super::guards::{self, join_predicates, MAX_GUARD_SETUP};
+use super::guards::{self, raise_guard, MAX_GUARD_SETUP};
 use super::lowering::{
   LowerRegion, LowerRetainedRange, RegionBounds, RegionInput, RegionOutput, RetainDeadBlock,
 };
@@ -764,13 +764,13 @@ impl Lift<'_> {
     Some(result)
   }
 
-  fn iteration_label(&self, region: &IteratorRegion) -> Option<usize> {
+  fn iteration_label(&self, region: &IteratorRegion, locals: usize) -> Option<usize> {
     if self.optimization != OptimizationLevel::Roundtrip || !self.f.language.goto_keyword {
       return None;
     }
     let end = region.body.end;
     region.body.clone().find_map(|pc| {
-      let target = self.plain_jump_target(pc)?;
+      let target = self.transfer_target(pc)?;
       // Locals in the body and the iterator variables can each
       // require a close at the terminal label.
       if target > end || target <= pc || !(target..end).all(|at| self.f.code[at].op == Op::Close) {
@@ -802,8 +802,14 @@ impl Lift<'_> {
         && matches!(self.ins(pc - 1), Some((Op::Close, ..)))
         && self.plain_jump_target(pc - 2) == Some(pc + 1);
       (self.scope_exit(pc).is_some()
+        || self.skips_capture(pc, target)
+          && matches!(self.ins(target), Some((Op::Close, base, ..)) if base == locals)
         || self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
-        || self.f.language.closing_variables && (separate || skips_close)
+        || self
+          .transfer_close(pc)
+          .is_some_and(|base| self.closes_at_terminal_label(pc, base))
+        || self.f.language.closing_variables
+          && (separate && self.transfer_close(target).is_none() || skips_close)
         || self.attempt.labels.is_some()
           && target > pc + 1
           && (self.f.compiler.gotos.can_omit_close()
@@ -843,12 +849,18 @@ impl Lift<'_> {
       return None;
     }
     let plan = self.choice_arm(start, label);
-    let test = plan.fold_guard_setup(
-      &yes[..next],
-      second,
-      self.live_at(after) | plan.live,
-      crate::simplify::captures(&yes[next + 1..]),
-    )?;
+    let mut live = self.live_at(after) | plan.live;
+    let mut captures = crate::simplify::captures(&yes[next + 1..]);
+    // A jump to the loop body's CLOSE skips declarations that can
+    // reuse the second test's temporary. A jump past a closer inner
+    // scope must keep those declarations inside their original arm.
+    if self.skips_capture(after - 1, label)
+      || matches!(self.ins(label), Some((Op::Close, ..))) && self.transfer_close(label).is_none()
+    {
+      live = self.live_at(after) | self.live_at(after - 1);
+      captures &= self.live_at(after);
+    }
+    let test = plan.fold_guard_setup(&yes[..next], second, live, captures)?;
     *first = first.clone().map_expr(guards::invert_guard).or(test);
     let tail = yes.split_off(next + 1);
     let Some(Stmt::If(_, stop, _)) = yes.pop() else {
@@ -885,7 +897,7 @@ impl Lift<'_> {
         self.live_at(target) & !self.attempt.hidden_slots,
       ));
     }
-    let mut label = self.iteration_label(&region);
+    let mut label = self.iteration_label(&region, first + count);
     if let Some(at) = label {
       self
         .attempt
@@ -1476,20 +1488,6 @@ fn while_loop(
     body,
     scope,
   )
-}
-
-fn raise_guard(
-  guard: &GuardExpr,
-  operand: &mut impl FnMut(usize, usize) -> Option<Expr>,
-) -> Option<Expr> {
-  match guard {
-    GuardExpr::Test { start, test } => operand(*start, *test),
-    GuardExpr::Join(op, left, right) => {
-      let left = raise_guard(left, operand)?;
-      let right = raise_guard(right, operand)?;
-      Some(join_predicates(*op, left, right))
-    }
-  }
 }
 
 #[cfg(all(test, feature = "lua51"))]
