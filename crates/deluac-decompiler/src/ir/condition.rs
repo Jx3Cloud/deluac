@@ -47,6 +47,8 @@ struct TestOrigin {
   operand_start: usize,
   // The final test skips to this loop's exit over a separate break arm.
   terminal_break: bool,
+  // A literal here clears an older value before a possible callback.
+  retains_write: bool,
   explicit_skip: Option<usize>,
   // A test can read a named binding or a temporary. Keep liveness
   // independent of the definitions we discover during substitution.
@@ -144,6 +146,10 @@ impl Condition {
     }
   }
 
+  pub(crate) fn retains_write(&self) -> bool {
+    self.origin.as_ref().is_some_and(|site| site.retains_write)
+  }
+
   pub(super) fn last_test(&self) -> Option<usize> {
     let site = self.origin.as_ref()?;
     Some(
@@ -238,6 +244,7 @@ impl Condition {
     let frame = right.first_frame(right.reads());
     if let (Some(first), Some(next)) = (&mut self.origin, right.origin) {
       first.terminal_break = next.terminal_break;
+      first.retains_write |= next.retains_write;
       first.explicit_skip = next.explicit_skip;
       first.following.push(InlinedTest {
         setup: next.setup,
@@ -339,12 +346,16 @@ impl Lift<'_> {
       .unwrap_or(pc..pc);
     let (defined, dead_inputs) = self.test_inputs(setup.clone());
     let last = following.last().map_or(pc, |term| term.setup.end);
+    let retained = |pc| self.retained_tests.binary_search(&pc).is_ok();
+    let retains_write = !self.retained_tests.is_empty()
+      && (retained(pc) || following.iter().any(|term| retained(term.setup.end)));
     Condition {
       expr,
       origin: Some(Box::new(TestOrigin {
         setup,
         operand_start: pc,
         terminal_break: self.terminal_break_layout(pc, last).is_some(),
+        retains_write,
         explicit_skip: None,
         dead_inputs,
         defined,

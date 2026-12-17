@@ -7,7 +7,6 @@ use crate::bytecode::{Arity, GraphInstruction, InstructionGraph, Operation, Regi
 use crate::ir::{Lift, Stmt};
 use crate::pass::Analyze;
 use crate::registers::{range, slot, Registers};
-use crate::source::OptimizationLevel;
 use std::collections::VecDeque;
 
 mod layout;
@@ -16,35 +15,23 @@ pub(super) use updates::discard_scalar_updates;
 
 pub(super) struct AnalyzeReleases;
 
-pub(super) enum ReleasePlan {
-  // A dead store or constant condition can be discarded before
+#[derive(Default)]
+pub(super) struct ReleasePlan {
+  // A dead store or a constant condition can be discarded before
   // simplification. Preserve the frame on the first attempt.
-  Preserve,
+  pub preserve: bool,
   // Live writes can survive in the simplified body. Keep their instruction
   // positions until we know whether we have to recover the original frame.
-  Check {
-    pending: Vec<(usize, Registers)>,
-    strings: Vec<usize>,
-  },
+  pending: Vec<(usize, Registers)>,
+  pub strings: Vec<usize>,
+  // A tested literal can also release an older reference. Only those
+  // individual tests must survive the final boolean simplification.
+  pub tests: Vec<usize>,
 }
 
 impl ReleasePlan {
-  pub(super) fn requires_layout(&self) -> bool {
-    matches!(self, Self::Preserve)
-  }
-
-  pub(super) fn take_strings(&mut self) -> Vec<usize> {
-    match self {
-      Self::Check { strings, .. } => std::mem::take(strings),
-      Self::Preserve => Vec::new(),
-    }
-  }
-
   pub(super) fn lost(self, lift: &Lift<'_>, body: &[Stmt]) -> bool {
-    match self {
-      Self::Check { pending, .. } => layout::lost(lift, body, pending),
-      Self::Preserve => false,
-    }
+    layout::lost(lift, body, self.pending)
   }
 }
 
@@ -281,15 +268,60 @@ fn last_test(lift: &Lift<'_>, pc: usize, slots: Registers) -> bool {
       .all(|&(next, _)| lift.live_at(next) & slots == Registers::EMPTY)
 }
 
+// LOADBOOL followed by TEST has just one reachable successor. The
+// previous occupant of the tested slot is unobservable if that path
+// ends or writes the slot before it can call user code.
+fn observed_test(lift: &Lift<'_>, literal: &GraphInstruction<'_>) -> bool {
+  use crate::bytecode::Test;
+  use crate::func::Constant;
+  let Some(test) = lift.graph.at(literal.end) else {
+    return true;
+  };
+  let Operation::Test(Test::Truth {
+    register,
+    jump_on_truthy,
+  }) = test.operation
+  else {
+    return true;
+  };
+  let truth = match literal.operation {
+    Operation::Clear { .. } => false,
+    Operation::Load {
+      value: RegisterValue::Boolean(value),
+      ..
+    } => value,
+    Operation::Load {
+      value: RegisterValue::Constant(i),
+      ..
+    } => !matches!(
+      lift.f.constants.get(i),
+      Some(Constant::Nil | Constant::Bool(false))
+    ),
+    _ => return true,
+  };
+  let Some((jump, skip)) = test.exit.branch() else {
+    return true;
+  };
+  let Some(mut next) = lift
+    .graph
+    .at(if truth == jump_on_truthy { jump } else { skip })
+  else {
+    return true;
+  };
+  if let Operation::Jump = next.operation {
+    let Some(target) = next.exit.jump().and_then(|pc| lift.graph.at(pc)) else {
+      return true;
+    };
+    next = target;
+  }
+  !matches!(next.operation, Operation::Return(..))
+    && (may_invoke(next.operation) || !next.possible_writes().contains(register))
+}
+
 impl Analyze<&Lift<'_>> for AnalyzeReleases {
   type Facts = ReleasePlan;
   fn analyze(&self, lift: &Lift<'_>) -> Self::Facts {
-    if lift.optimization != OptimizationLevel::Readable {
-      return ReleasePlan::Check {
-        pending: Vec::new(),
-        strings: Vec::new(),
-      };
-    }
+    let mut plan = ReleasePlan::default();
     let graph = &lift.graph;
     // A back edge through a possible callback extends the interval in
     // which a release can be observed, even past the last call in the code.
@@ -316,10 +348,8 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         }
       }
     }
-    let mut pending = Vec::new();
-    let mut strings = Vec::new();
     if !has_literal || last == 0 {
-      return ReleasePlan::Check { pending, strings };
+      return plan;
     }
     let anchored = Registers::below(lift.f.incoming_registers()) & !(written | lift.all_captures);
     let before = references(lift, anchored);
@@ -347,7 +377,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
               .get(i)
               .is_some_and(|k| k.as_string().is_some())
           {
-            strings.push(i);
+            plan.strings.push(i);
           }
         }
         // A shifted operand frame can expose a higher slot. At a
@@ -365,6 +395,16 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
           let temporary = !Registers::below(first_temporary) & !lift.live_at(step.end);
           temporary | Registers::below(incoming.iter().last().map_or(0, |r| r + 1))
         };
+        // A tested literal can disappear even if its only use reads it.
+        // A lookup on the selected path can run user code before replacing
+        // its destination. This also applies to a slot left by a callee.
+        let replaced = step.possible_writes() & (incoming | !Registers::below(first_temporary));
+        if replaced != Registers::EMPTY
+          && last_test(lift, step.end, replaced)
+          && observed_test(lift, step)
+        {
+          plan.tests.push(step.end);
+        }
         let risk = step.possible_writes()
           & exposed
           & !following.overwritten
@@ -372,18 +412,20 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         if risk != Registers::EMPTY
           && !(sites[pc].initial && assigned_results(graph, following.effect, risk))
         {
-          if risk & !lift.live_at(step.end) != Registers::EMPTY || last_test(lift, step.end, risk) {
-            return ReleasePlan::Preserve;
+          if last_test(lift, step.end, risk) || risk & !lift.live_at(step.end) != Registers::EMPTY {
+            plan.preserve = true;
+          } else {
+            plan.pending.push((pc, risk));
           }
-          pending.push((pc, risk));
         }
       }
       following.prepend(graph, pc, step);
     }
-    pending.reverse();
-    strings.sort_unstable();
-    strings.dedup();
-    ReleasePlan::Check { pending, strings }
+    plan.pending.reverse();
+    plan.strings.sort_unstable();
+    plan.strings.dedup();
+    plan.tests.reverse();
+    plan
   }
 }
 // Moving a call down into the cleared group writes its callee and

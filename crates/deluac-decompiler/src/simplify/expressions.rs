@@ -98,7 +98,7 @@ impl Expr {
       Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Nil | Up(_) | TableUpvalue(_) | LegacyArgs
     )
   }
-  fn truth(&self, constants: &[Constant]) -> Option<bool> {
+  pub(super) fn truth(&self, constants: &[Constant]) -> Option<bool> {
     match self {
       Table { .. } | Closure { .. } | LegacyArgs => Some(true),
       Nil => Some(false),
@@ -116,7 +116,7 @@ impl Expr {
 // trailing literal must preserve false versus nil and the exact value
 // returned on the other edge. A pair of complementary literals converts
 // either edge to a strict boolean.
-fn simplify_boolean(expr: &mut Expr, constants: &[Constant]) -> bool {
+pub(super) fn simplify_boolean(expr: &mut Expr, constants: &[Constant]) -> bool {
   let Binary(op, left, right, _) = expr else {
     return false;
   };

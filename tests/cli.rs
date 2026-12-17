@@ -129,6 +129,40 @@ fn readable_layout_recovers_a_captured_local_before_reusing_its_slot() -> Result
 }
 
 #[test]
+fn readable_layout_retry_still_simplifies_a_boolean_field() -> Result<()> {
+  let script = r#"
+    local function set(t)
+      t.enabled = t.flag and true or false
+      return t.enabled
+    end
+    return tostring(set({})), tostring(set({flag = false})), tostring(set({flag = 0}))
+  "#;
+  let mut chunk = Chunk::decode(&compile(script)?)?;
+  for stripped in [false, true] {
+    if stripped {
+      chunk.strip_debug();
+    }
+    let bytes = chunk.encode(chunk.layout)?;
+    let row = text(pipe(&["--roundtrip", "-O3", "-"], &bytes)?)?;
+    let report: Value = serde_json::from_str(&row)?;
+    assert_eq!(report["readability"]["layout_retries"], json!([1]));
+    let code = text(pipe(&["-O3", "--comment", "none", "-"], &bytes)?)?;
+    let t = if stripped { "arg1" } else { "t" };
+    assert!(
+      code.contains(&format!("{t}.enabled = not not {t}.flag")),
+      "{code}"
+    );
+    let lua = Lua::new();
+    let expected = lua.load(&bytes).eval::<(String, String, String)>()?;
+    assert_eq!(
+      lua.load(&code).eval::<(String, String, String)>()?,
+      expected
+    );
+  }
+  Ok(())
+}
+
+#[test]
 fn readable_statistics_cover_the_rendered_tree() -> Result<()> {
   let input = compile(
     r#"
@@ -1271,6 +1305,42 @@ fn contradictory_modes_and_unsupported_dialects_are_rejected() -> Result<()> {
       !rejected.status.success()
         && String::from_utf8(rejected.stderr)?.contains("expected Lua 5.2")
     );
+  }
+  Ok(())
+}
+
+#[test]
+#[ignore = "requires luac5.1.2 on PATH"]
+fn threaded_true_jump_cannot_return_the_tested_nil() -> Result<()> {
+  // A NOT around the complete expression would compile to TESTSET here.
+  let program = br#"
+    local function update(value, probe)
+      local result = probe(1)
+      result = ((not value or false) and true) or probe(2)
+      return result
+    end
+    local function probe(n) return n end
+    return tostring(update(nil, probe)), tostring(update(false, probe)), update(0, probe)
+  "#;
+  for strip in ["true", "false"] {
+    let mut flags = vec![
+      "--lua-version",
+      "5.1.2",
+      "--luac",
+      "luac5.1.2",
+      "-s",
+      "-",
+      "--strip",
+      strip,
+    ];
+    let mut verify = flags.clone();
+    verify.extend(["--roundtrip", "--require-identical"]);
+    let report: Value = serde_json::from_str(&text(pipe(&verify, program)?)?)?;
+    assert_eq!(report["status"], "identical");
+    flags.extend(["-O3", "--comment", "none"]);
+    let code = text(pipe(&flags, program)?)?;
+    let result = Lua::new().load(&code).eval::<(String, String, i32)>()?;
+    assert_eq!(result, ("true".into(), "true".into(), 2), "{code}");
   }
   Ok(())
 }

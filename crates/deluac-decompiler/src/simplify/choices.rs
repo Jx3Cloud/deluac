@@ -517,8 +517,17 @@ fn simplify_choice_block(
   settings: Option<ReadableChoices<'_>>,
   end: BlockEnd,
 ) {
-  let normalize = NormalizeTest {
-    readable: settings.is_some(),
+  let normalize = |test: &mut Condition| {
+    if test.retains_write() {
+      return;
+    }
+    NormalizeTest {
+      readable: settings.is_some(),
+    }
+    .apply(&mut test.expr);
+    if let Some(options) = settings {
+      super::predicates::simplify_test(&mut test.expr, &options.function.constants);
+    }
   };
   // Entry values belong to the root block. A loop, for example,
   // can reach a nested return with a value from an earlier iteration.
@@ -535,13 +544,13 @@ fn simplify_choice_block(
     }
     match stmt {
       Stmt::If(test, yes, no) => {
-        normalize.apply(&mut test.expr);
+        normalize(test);
         simplify_choices(yes, nested);
         simplify_choice_block(no, nested, BlockEnd::Alternative);
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, arm) in arms {
-          normalize.apply(&mut test.expr);
+          normalize(test);
           simplify_choices(arm, nested);
         }
         simplify_choice_block(tail, nested, BlockEnd::Alternative);
@@ -550,7 +559,7 @@ fn simplify_choice_block(
         if settings.is_some() && !setup.is_empty() {
           simplify_choice_block(setup, nested, BlockEnd::BeforeLoopTest);
         }
-        normalize.apply(&mut test.expr);
+        normalize(test);
         let inner = nested.map(|opts| {
           opts.reserve(
             setup
@@ -561,7 +570,7 @@ fn simplify_choice_block(
         simplify_choices(b, inner);
       }
       Stmt::Repeat(b, test, ..) => {
-        normalize.apply(&mut test.expr);
+        normalize(test);
         simplify_choices(b, nested);
       }
       Stmt::For(i, _, b, _) => simplify_choices(b, nested.map(|opts| opts.reserve(bit(*i)))),
@@ -589,7 +598,11 @@ fn simplify_choice_block(
     }
     // A write in a nested arm may refer to an existing outer local.
     if let Some(opts) = &mut nested {
-      super::predicates::simplify(stmt, &opts.function.constants);
+      super::predicates::simplify(
+        stmt,
+        &opts.function.constants,
+        opts.reserved & opts.observable,
+      );
       super::assignments::simplify_padding(stmt, opts.function);
       loops::simplify(stmt);
       opts.reserved |= stmt.free_registers();

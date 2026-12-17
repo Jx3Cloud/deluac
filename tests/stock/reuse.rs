@@ -408,6 +408,40 @@ assert(amount == 0 and status == "E")"#,
 ];
 
 pub const CASES: &[&str] = &[
+  // The literal consumed by a test can clear the last reference before
+  // a table lookup runs a collection. The result depends on the dialect.
+  r#"local box = setmetatable({}, { __mode = "v" })
+local function run(make, t, left, right, read)
+  t.item = make()
+  if left == right and true or false then return read() end
+  return right.x
+end
+local function read()
+  collectgarbage()
+  return box.item == nil
+end
+local right = setmetatable({}, { __index = read })
+print(run(function() return {} end, box, {}, right, read))"#,
+  // A double negation assigned to a previous binding can introduce
+  // a temporary that writes over the object one instruction too soon.
+  r#"local box = setmetatable({}, { __mode = "v" })
+local function run(t, source, read, flag)
+  do
+    local n = 1
+    local object = source.value
+    t.item = object
+  end
+  local enabled = flag and true or false
+  return read.x, enabled
+end
+local source = setmetatable({}, { __index = function() return {} end })
+local read = setmetatable({}, {
+  __index = function()
+    collectgarbage()
+    return box.item ~= nil
+  end
+})
+print(run(box, source, read, true))"#,
   // One clear can initialize locals and prepare a later store. Extra
   // lookups still run to completion before any of the stores.
   r#"function Staged(make, row, probe)

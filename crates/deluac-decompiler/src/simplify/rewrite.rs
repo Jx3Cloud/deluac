@@ -90,14 +90,26 @@ impl Sweep<'_, '_> {
     } = current;
     let pins = self.suffix.pins;
     let constants = self.settings.constants;
-    operands(&mut statement, |expr| {
-      self.changed |= simplify_expr(
-        expr,
-        pins,
-        self.settings.literals,
-        self.settings.optimization,
-      )
-    });
+    // Operand substitution can still assemble the guard. Wait to
+    // simplify it if a tested literal clears a reference.
+    let retain = match &statement {
+      Stmt::If(test, ..) => test.retains_write(),
+      Stmt::ElseIf(arms, _) => arms[0].0.retains_write(),
+      Stmt::Repeat(body, ..) => {
+        matches!(body.first(), Some(Stmt::If(test, ..)) if test.retains_write())
+      }
+      _ => false,
+    };
+    if !retain {
+      operands(&mut statement, |expr| {
+        self.changed |= simplify_expr(
+          expr,
+          pins,
+          self.settings.literals,
+          self.settings.optimization,
+        )
+      });
+    }
     let constructor = PlanStagedConstructor {
       pins,
       constants,

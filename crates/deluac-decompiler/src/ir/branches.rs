@@ -867,11 +867,40 @@ impl Lift<'_> {
     }
     region.then_arm.start = body_start;
     let predicate = self.branch_predicate(test)?;
-    let condition = binary(
-      "or",
-      binary("and", predicate, Expr::Bool(true)),
-      Expr::Bool(false),
-    );
+    // A jump to the true half of a LOADBOOL pair supplies a strict
+    // boolean, even for a nil operand. Keep NOT on the tested operand.
+    // In Lua 5.1.2, negating the whole guard in an "or" expression can
+    // compile to TESTSET and return that operand instead.
+    let bypass = matches!(
+      self.graph.at(test)?.operation,
+      Operation::Test(Test::Truth {
+        jump_on_truthy: false,
+        ..
+      })
+    ) && self
+      .graph
+      .lift(skip)
+      .ok()
+      .and_then(|load| load.boolean_load(true, false))
+      .is_some_and(|dst| {
+        self
+          .graph
+          .lift(skip - 1)
+          .is_ok_and(|load| load.boolean_load(false, true) == Some(dst))
+      });
+    let condition = if bypass {
+      negate(binary(
+        "and",
+        binary("or", negate(predicate), Expr::Bool(false)),
+        Expr::Bool(true),
+      ))
+    } else {
+      binary(
+        "or",
+        binary("and", predicate, Expr::Bool(true)),
+        Expr::Bool(false),
+      )
+    };
     let saved = self.attempt.checkpoint();
     let lifted = LiftBranchRegion.apply(BranchInput {
       condition: self.condition(test, condition),

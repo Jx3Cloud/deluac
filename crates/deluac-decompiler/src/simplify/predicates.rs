@@ -3,6 +3,7 @@
 
 use crate::func::Constant;
 use crate::ir::{boolean, invert_guard, negate, Expr, Stmt, UnaryOp};
+use crate::registers::Registers;
 use Expr::*;
 
 #[derive(Clone, Copy)]
@@ -20,22 +21,38 @@ const TEST: Needed = Needed {
   falsy: false,
 };
 
-pub(super) fn simplify(stmt: &mut Stmt, constants: &[Constant]) {
+pub(super) fn simplify_test(expr: &mut Expr, constants: &[Constant]) {
+  TEST.fold(expr, constants)
+}
+
+pub(super) fn simplify(stmt: &mut Stmt, constants: &[Constant], retained: Registers) {
   match stmt {
-    Stmt::If(test, ..) | Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => {
-      TEST.fold(&mut test.expr, constants)
+    // Assigning a double negation to an existing local can use an extra
+    // temporary. Keep the final operation in place and simplify its inputs.
+    Stmt::Set(to, values)
+      if matches!(to.as_slice(), [Reg(r) | RetainedLocal(r)] if retained.contains(*r))
+        && values.len() == 1 =>
+    {
+      values[0].for_each_operand(|child| VALUE.fold(child, constants))
     }
-    Stmt::ElseIf(arms, _) => {
-      for (test, _) in arms {
-        TEST.fold(&mut test.expr, constants);
-      }
-    }
+    Stmt::If(..) | Stmt::While(..) | Stmt::Repeat(..) | Stmt::ElseIf(..) => {}
     _ => super::operands(stmt, |e| VALUE.fold(e, constants)),
   }
 }
 
 impl Needed {
+  fn observes(self, truth: bool) -> bool {
+    if truth {
+      self.truthy
+    } else {
+      self.falsy
+    }
+  }
+
   fn fold(self, expr: &mut Expr, constants: &[Constant]) {
+    // A layout retry still carries the literal results of a comparison.
+    // Normalize them here too, after the expression has its final uses.
+    super::expressions::simplify_boolean(expr, constants);
     match expr {
       Binary(op @ ("and" | "or"), left, right, _) => {
         let and = *op == "and";
@@ -45,6 +62,13 @@ impl Needed {
         };
         skipped.fold(left, constants);
         self.fold(right, constants);
+        // The right operand of "and" runs only on the truthy path.
+        // If that path is tested again, a truthy literal need not replace
+        // the original value. The falsy path of "or" works symmetrically.
+        if !self.observes(and) && right.inert() && right.truth(constants) == Some(and) {
+          *expr = std::mem::replace(left, Nil);
+          return;
+        }
         // Neither `x or (x and f())` nor `x and (x or f())` reaches the call.
         if let Binary(other @ ("and" | "or"), first, _, _) = right.as_ref() {
           if op != other {
@@ -54,8 +78,12 @@ impl Needed {
             }
           }
         }
+        // Folding the left operand can expose a boolean, as in
+        // "(not x or false) and true".
         if let Some(simple) = self.combine(and, left, right, constants) {
           *expr = simple;
+        } else {
+          super::expressions::simplify_boolean(expr, constants);
         }
       }
       Unary(UnaryOp::Not | UnaryOp::MaterializedNot, value) => {
@@ -98,7 +126,7 @@ impl Needed {
     });
     let matches = |candidate: Outcomes| {
       results.into_iter().zip(candidate).all(|(a, b)| {
-        let exact = if a.truth() { self.truthy } else { self.falsy };
+        let exact = self.observes(a.truth());
         a == b || !exact && a.truth() == b.truth()
       })
     };

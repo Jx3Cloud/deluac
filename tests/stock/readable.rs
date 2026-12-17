@@ -7,6 +7,8 @@ mod actions;
 mod arm_slots;
 #[path = "readable/bindings.rs"]
 mod bindings;
+#[path = "readable/booleans.rs"]
+mod booleans;
 #[path = "readable/choices.rs"]
 mod choices;
 #[path = "readable/declarations.rs"]
@@ -84,6 +86,7 @@ pub const CASES: &[Case] = &[
   actions::CASE,
   arm_slots::CASE,
   bindings::CASE,
+  booleans::CASE,
   choices::CASE,
   declarations::CASE,
   defaults::CASE,

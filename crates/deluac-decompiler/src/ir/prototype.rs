@@ -199,7 +199,14 @@ impl<'a> Node<'a> {
     // These bindings make lexical scope observable even at -O3. A
     // skipped close can expose a previous iteration, TBC runs a finalizer,
     // and a checked global must resolve through the active _ENV.
-    let mut release_plan = if has_checked_globals
+    let mut release_plan = if target == OptimizationLevel::Readable {
+      releases::AnalyzeReleases.analyze(&lift)
+    } else {
+      releases::ReleasePlan::default()
+    };
+    lift.retained_tests = std::mem::take(&mut release_plan.tests);
+    if release_plan.preserve
+      || has_checked_globals
       || !environments.is_empty()
       || has_explicit_close
         && (has_closing_local
@@ -207,11 +214,6 @@ impl<'a> Node<'a> {
             && lift.all_captures != Registers::EMPTY
             && lift.capture_flow().exposes_frame())
     {
-      releases::ReleasePlan::Preserve
-    } else {
-      releases::AnalyzeReleases.analyze(&lift)
-    };
-    if release_plan.requires_layout() {
       lift.optimization = OptimizationLevel::Roundtrip;
     }
     let incoming = f.incoming_registers();
@@ -245,7 +247,7 @@ impl<'a> Node<'a> {
     let mut node = Self {
       f,
       optimization,
-      retained_strings: release_plan.take_strings(),
+      retained_strings: std::mem::take(&mut release_plan.strings),
       layout_recovery: if retry {
         Some(LayoutRecovery::Retry)
       } else if target != optimization {
