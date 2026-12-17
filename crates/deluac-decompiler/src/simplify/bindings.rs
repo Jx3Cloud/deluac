@@ -133,6 +133,21 @@ fn scalar_binding(statement: &Stmt) -> Option<(usize, &Expr)> {
   }
 }
 
+// A value passed to a callback or stored in a weak table can disappear
+// as soon as its last local is overwritten. An intervening statement
+// that leaves the register alone does not change that observation.
+fn releases_used_value(prefix: &[Stmt], register: usize) -> bool {
+  for stmt in prefix.iter().rev() {
+    if stmt.free_registers().contains(register) {
+      return super::live_in(stmt, Live::EMPTY, Live::EMPTY).contains(register);
+    }
+    if super::operand_frame_base(stmt).is_some_and(|base| base <= register) {
+      return false;
+    }
+  }
+  false
+}
+
 impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
   type Output = ScalarChange;
 
@@ -164,7 +179,7 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
             .last()
             .and_then(super::operand_frame_base)
             .is_some_and(|base| base > register);
-        disposable && !staged && !update
+        disposable && !staged && !update && !releases_used_value(window.prefix, register)
       };
       return if discard {
         ScalarChange::Discarded

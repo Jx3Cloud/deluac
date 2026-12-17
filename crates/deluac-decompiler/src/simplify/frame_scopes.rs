@@ -406,19 +406,20 @@ impl PlanFrameScopes<'_> {
       }
       _ => false,
     };
-    let computed_frame = self.roundtrip
-      && !owns_frame
-      && matches!(
-        values.as_slice(),
+    // A lookup or closure can put its result directly in a local. When
+    // the next frame reuses the slot, limit its lifetime even in readable
+    // source so weak references can clear at the original scope exit.
+    let computed_frame = !owns_frame
+      && match values.as_slice() {
+        [Expr::Field(..) | Expr::Closure { .. }] => true,
         [Expr::Nil
-          | Expr::Bool(_)
-          | Expr::K(_)
-          | Expr::Unary(..)
-          | Expr::Binary(..)
-          | Expr::Field(..)
-          | Expr::Closure { .. }
-          | Expr::RetainedInitializer(..)]
-      );
+        | Expr::Bool(_)
+        | Expr::K(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::RetainedInitializer(..)] => self.roundtrip,
+        _ => false,
+      };
     if (!owns_frame && !computed_frame)
       || captures(&body[span.clone()]) & reused != Live::EMPTY
       || before(&body[span.clone()], Live::EMPTY, Live::ALL) & reused != Live::EMPTY

@@ -43,6 +43,8 @@ mod records;
 mod references;
 #[path = "readable/results.rs"]
 mod results;
+#[path = "readable/retention.rs"]
+mod retention;
 #[path = "readable/roles.rs"]
 mod roles;
 #[path = "readable/scopes.rs"]
@@ -86,6 +88,7 @@ pub const CASES: &[Case] = &[
   records::CASE,
   references::CASE,
   results::CASE,
+  retention::CASE,
   roles::CASE,
   scopes::CASE,
   sequences::CASE,

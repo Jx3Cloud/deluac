@@ -233,6 +233,7 @@ pub(super) fn keeps_consumed_binding(
   ) || keeps_result_slot(r, value, remaining, next, settings)
     || keeps_expression_setup(r, value, next, settings)
     || keeps_branch_slot(r, value, next, settings)
+    || keeps_store_operand(*r, value, next, following, settings.cells)
     || keeps_slot_for_following_use(r, value, next, following, settings)
 }
 
@@ -584,6 +585,34 @@ fn keeps_branch_slot(r: &usize, value: &Expr, next: &Stmt, settings: &Simplifica
       && arms
         .into_iter()
         .any(|arm| branch_allocates_at(arm, *r + 1, cells))
+}
+
+// A field store can publish a weak reference. When the next frame starts
+// above the value, keep the local that owns the last strong reference.
+fn keeps_store_operand(
+  slot: usize,
+  value: &Expr,
+  next: &Stmt,
+  following: &[(Stmt, Live)],
+  cells: Live,
+) -> bool {
+  if !matches!(
+    value,
+    Call(..) | Method(..) | Table { .. } | Field(..) | Closure { .. }
+  ) {
+    return false;
+  }
+  let Some((Field(table, key), Reg(source))) = single_store(next) else {
+    return false;
+  };
+  *source == slot
+    && matches!(table.as_ref(), Reg(t) | RetainedLocal(t) if *t < slot)
+    && lower_rk(key, slot, cells)
+    && following
+      .iter()
+      .rev()
+      .find(|(stmt, _)| !uses_only_lower_registers(stmt, slot, cells))
+      .is_some_and(|(stmt, _)| operand_frame_base(stmt) == Some(slot + 1))
 }
 
 fn keeps_slot_for_following_use(
