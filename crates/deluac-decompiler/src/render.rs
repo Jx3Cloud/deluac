@@ -879,12 +879,17 @@ impl<'selection> Render<'selection> {
     scope.name_declarations(entry, body);
     self.declare_locals(&scope, entry, level);
     scope.locals |= entry;
+    let mut releases = lifetime::released_bindings(n, body);
     let mut declarations = lifetime::PendingDeclarations::default();
     let outer_level = level;
     let mut level = level;
     let final_frame = n.f.final_local_count().map(Registers::below);
     let mut statements = body.iter().zip(reads.into_iter().rev()).enumerate();
     while let Some((index, (stmt, read))) = statements.next() {
+      if let Some((_, slots)) = releases.pop_if(|(at, _)| *at == index) {
+        scope.locals &= !slots;
+        continue;
+      }
       if let Some((inner, rest)) = self.local_group(
         &body[index..],
         n,
@@ -960,6 +965,12 @@ impl<'selection> Render<'selection> {
       if !inline {
         self.declare_locals(&scope, plan.slots, level);
         scope.locals |= plan.slots;
+        if let Some(clears) = declarations::remaining_clears(n, stmt, plan.slots) {
+          for slot in clears.iter() {
+            self.line(level, &format!("{} = nil", scope.register(slot)?.read()));
+          }
+          continue;
+        }
       }
       let mut statement_scope;
       let binding_scope = if plan.initializers.is_empty() {

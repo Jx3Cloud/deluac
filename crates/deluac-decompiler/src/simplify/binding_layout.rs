@@ -246,6 +246,17 @@ fn keeps_result_slot(
 ) -> bool {
   let loop_outer_slots = settings.loop_outer_slots;
   let keep_unused_initializers = settings.optimization == OptimizationLevel::Roundtrip;
+  // A closure written below its temporary was copied to an existing
+  // local. Lua 5.1 can write directly to that local. A capture above it
+  // still proves this slot was occupied before creating the closure.
+  if let Closure { base, captures, .. } = value {
+    let above = captures
+      .iter()
+      .any(|c| matches!(c,crate::ir::Capture::Local(k) if k > r));
+    if keep_unused_initializers && (base > r || above) {
+      return true;
+    }
+  }
   // A call allocates results in temporary slots. A copy to a
   // lower slot is a separate assignment to an existing local,
   // whose lifetime continues after the temporaries are released.

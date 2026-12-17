@@ -1072,6 +1072,11 @@ fn temporary_closure_operand(body: &[Stmt], on_break: Live) -> Option<usize> {
     return None;
   };
   let dst = closure.closure_initializer()?;
+  // A closure below a captured binding updates a live local directly.
+  // Neither it nor the preceding slot is a temporary in this frame.
+  if new_captures(closure) & !Live::below(dst + 1) != Live::EMPTY {
+    return None;
+  }
   let ([Field(table, key)], [Reg(source)]) = (to.as_slice(), from.as_slice()) else {
     return None;
   };
@@ -1177,15 +1182,15 @@ fn prepare_close_declarations(
         .iter()
         .last()
         .map_or(captured_end, |last| (last + 1).max(captured_end));
-      // A merged LOADNIL can also initialize uncaptured locals above
+      // A merged LOADNIL or multi-result call can initialize locals above
       // a captured one. Recover that whole declaration before a lower
       // binding consumes it as part of its initializer.
-      let nil_end = prefix[previous..index].iter().rev().find_map(|stmt| {
-        let locals = nil_bindings(stmt)?;
+      let group_end = prefix[previous..index].iter().rev().find_map(|stmt| {
+        let locals = nil_bindings(stmt).or_else(|| stmt.call_initializer())?;
         (locals & slots != Live::EMPTY && (locals.contains(end - 1) || locals.contains(end)))
           .then(|| locals.iter().last().unwrap() + 1)
       });
-      let end = end.max(nil_end.unwrap_or(end));
+      let end = end.max(group_end.unwrap_or(end));
       // Loop controls are temporaries even if those slots are captured
       // later. A closure declared in its own captured slot starts just
       // above the preceding locals, including any uncaptured ones.
@@ -1670,7 +1675,7 @@ struct CloseScopePlan {
   close: usize,
   slots: Live,
   leading: Option<(usize, Live)>,
-  declarations: Vec<Live>,
+  declarations: Vec<(usize, Live)>,
   prepared: Option<Vec<PreparedDeclarations>>,
   in_iteration: bool,
 }
@@ -1913,7 +1918,7 @@ fn analyze_close_scope(
     close,
     slots,
     leading,
-    declarations,
+    declarations: declarations.into_iter().enumerate().collect(),
     prepared,
     in_iteration,
   })
@@ -1957,16 +1962,13 @@ impl CloseScopePlan {
       in_iteration,
     } = self;
     let mut local: Vec<_> = body.drain(start..close).collect();
-    let mut declarations: Vec<_> = leading
-      .map(|(_, bindings)| (0, bindings))
-      .into_iter()
-      .chain(
-        declarations
-          .into_iter()
-          .enumerate()
-          .map(|(offset, bindings)| (offset + leading.map_or(0, |(width, _)| width), bindings)),
-      )
-      .collect();
+    let mut declarations = declarations;
+    if let Some((width, bindings)) = leading {
+      for (offset, _) in &mut declarations {
+        *offset += width;
+      }
+      declarations.insert(0, (0, bindings));
+    }
     let shares_close = in_iteration || prepared.is_some() || leading.is_some();
     if let Some(groups) = prepared {
       let mut original = local.into_iter();
@@ -2357,8 +2359,83 @@ fn a_lower_call_frame_separates_the_declarations_of_successive_loops() {
   }
 }
 
+// End the whole private frame at CLOSE. Keeping a neighbouring local
+// alive after the closure escapes can keep a weak table entry alive too.
+fn close_private_frame(body: &[Stmt], close: usize, reserved: Live) -> Option<CloseScopePlan> {
+  let Stmt::Close {
+    slots,
+    base,
+    live_after,
+    kind: CloseKind::Scope(_),
+    ..
+  } = &body[close]
+  else {
+    return None;
+  };
+  let prefix = &body[..close];
+  let above = !Live::below(*base);
+  if *slots == Live::EMPTY || *slots & above != *slots {
+    return None;
+  }
+  let start = prefix
+    .iter()
+    .position(|s| s.free_registers() & above != Live::EMPTY)?;
+  let inner = &prefix[start..];
+  let mut frame = Live::EMPTY;
+  let mut frontier = *base;
+  let mut declarations = Vec::new();
+  // A side effect between initializers must stay at its original position.
+  // Require every new slot to start with a private write at the frontier.
+  for (at, stmt) in inner.iter().enumerate() {
+    let fresh = stmt.free_registers() & above & !frame;
+    if fresh == Live::EMPTY {
+      continue;
+    }
+    // Earlier expression folds can leave holes in the slot sequence.
+    let next = fresh.iter().next()?;
+    if next < frontier
+      || fresh & (*live_after | reserved) != Live::EMPTY
+      || fresh != range(next, next + fresh.count())
+      || stmt.local_initializer() != Some(fresh)
+      || matches!(stmt, Stmt::Set(_, values)
+        if matches!(values.as_slice(), [Call(.., base) | Method(.., base)] if *base > next))
+    {
+      return None;
+    }
+    declarations.push((at, fresh));
+    frame |= fresh;
+    frontier = next + fresh.count();
+  }
+  if (*slots & captures(inner)) != *slots
+    || before(inner, Live::EMPTY, Live::ALL) & frame != Live::EMPTY
+    || crate::ir::has_free_break(inner)
+  {
+    return None;
+  }
+  let plan = CloseScopePlan {
+    start,
+    close,
+    slots: frame,
+    leading: None,
+    declarations,
+    prepared: None,
+    in_iteration: false,
+  };
+  plan.can_enclose(body).then_some(plan)
+}
+
 pub(super) fn finish_function_closes(body: &mut Vec<Stmt>, settings: &Simplification<'_>) {
   if body.iter().any(|s| matches!(s, Stmt::Close { .. })) {
+    if settings.optimization == OptimizationLevel::Readable {
+      let mut index = 0;
+      while index + 1 < body.len() {
+        if let Some(plan) = close_private_frame(body, index, settings.cells | settings.parameters) {
+          index = plan.start;
+          plan.apply(body, settings.optimization);
+        }
+        index += 1;
+      }
+    }
     let mut later = settings.cells;
     for stmt in body.iter_mut().rev() {
       if let Stmt::Close { slots, .. } = stmt {

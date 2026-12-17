@@ -12,6 +12,50 @@ use crate::registers::{range, slot, Registers};
 use allocation::Allocation;
 use std::ops::Range;
 
+// A closure keeps the old binding after CLOSE. A later first write can
+// declare its own local when neither the bytecode nor the simplified
+// continuation needs the value currently in the register. Plan in reverse
+// so the renderer can consume each release in statement order.
+pub(super) fn released_bindings(n: &Node, body: &[Stmt]) -> Vec<(usize, Registers)> {
+  let mut releases = Vec::new();
+  if n.optimization != crate::source::OptimizationLevel::Readable {
+    return releases;
+  }
+  let Some(first) = body
+    .iter()
+    .position(|stmt| matches!(stmt, Stmt::Close { .. }))
+  else {
+    return releases;
+  };
+  let reserved = n.cells | Registers::below(n.f.incoming_registers()) | n.local_environments(body);
+  let mut live = Registers::EMPTY;
+  for (at, stmt) in body.iter().enumerate().skip(first).rev() {
+    let step = std::slice::from_ref(stmt);
+    // The local scan has no information about non-structured predecessors.
+    if Stmt::any_in(step, |s| matches!(s, Stmt::Label(_) | Stmt::Goto { .. })) {
+      break;
+    }
+    if let Stmt::Close {
+      slots,
+      live_after,
+      kind: crate::ir::CloseKind::Scope(_),
+      ..
+    } = stmt
+    {
+      if *slots & (live | *live_after | reserved) == Registers::EMPTY
+        && !slots
+          .iter()
+          .any(|r| n.environments.contains(&crate::ir::Capture::Local(r)))
+      {
+        releases.push((at, *slots));
+        continue;
+      }
+    }
+    live = crate::simplify::before(step, live, Registers::ALL);
+  }
+  releases
+}
+
 pub(super) struct ScopeExits<'a> {
   pub steps: Vec<Step<'a>>,
   pub exits: Vec<Range<usize>>,

@@ -18,6 +18,31 @@ fn readable_source_preserves_effects_and_result_counts() -> Result<()> {
 }
 
 #[test]
+fn reusing_a_captured_register_respects_luas_local_limit() -> Result<()> {
+  // Only the middle slot is captured. Declaring all three names afresh
+  // at every close can exceed the function's 200-local limit.
+  let group = "do local a={} local b={} local c={} emit(a,b,c) save(function() return b end) end\n";
+  let program = format!("function Build(emit,save)\n{}end", group.repeat(90));
+  check_functions(
+    &program,
+    r#"
+    local values,readers={},{}
+    Build(function(a,b,c)
+      assert(a~=b and b~=c)
+      values[#values+1]=b
+    end,function(fn) readers[#readers+1]=fn end)
+    assert(#readers==90)
+    for i,reader in ipairs(readers) do
+      assert(reader()==values[i])
+      if i>1 then assert(reader()~=values[i-1]) end
+    end
+    return tostring(#readers)
+  "#,
+    |_, _| {},
+  )
+}
+
+#[test]
 fn a_debug_name_must_start_at_its_declaration() -> Result<()> {
   let lua = Lua::new();
   let bytes = lua

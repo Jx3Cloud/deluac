@@ -21,6 +21,8 @@ mod initializers;
 mod layout;
 #[path = "readable/library.rs"]
 mod library;
+#[path = "readable/lifetimes.rs"]
+mod lifetimes;
 #[path = "readable/literals.rs"]
 mod literals;
 #[path = "readable/loops.rs"]
@@ -41,6 +43,8 @@ mod receivers;
 mod records;
 #[path = "readable/references.rs"]
 mod references;
+#[path = "readable/releases.rs"]
+mod releases;
 #[path = "readable/results.rs"]
 mod results;
 #[path = "readable/retention.rs"]
@@ -77,6 +81,7 @@ pub const CASES: &[Case] = &[
   initializers::CASE,
   layout::CASE,
   library::CASE,
+  lifetimes::CASE,
   literals::CASE,
   loops::CASE,
   names::CASE,
@@ -86,6 +91,7 @@ pub const CASES: &[Case] = &[
   predicates::CASE,
   receivers::CASE,
   records::CASE,
+  releases::CASE,
   references::CASE,
   results::CASE,
   retention::CASE,

@@ -285,10 +285,9 @@ impl Analyze<usize> for AnalyzeAssignmentFrame<'_, '_> {
         lift
           .assignment_reuse_base(following, end, true)
           .or_else(|| lift.prepared_assignment_base(following, end))
-          .or_else(|| match lift.ins(following)? {
-            (Op::Closure, base, ..) => Some(base),
-            _ => None,
-          })
+          // A closure writing below its captures updates an existing
+          // local. It cannot bound the preceding assignment frame.
+          .or_else(|| lift.closure_frame_base(following, end))
       })
       .or_else(|| {
         // A run of stores can finish before a statement that gives us

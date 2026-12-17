@@ -8,6 +8,23 @@ use crate::source::OptimizationLevel;
 use crate::Result;
 use Expr::*;
 
+// One LOADNIL can reset an existing binding and declare its neighbours.
+// The declaration already initializes the fresh slots. Only the old ones
+// need explicit writes. A cell can have an observable assignment.
+pub(super) fn remaining_clears(n: &Node, stmt: &Stmt, fresh: Registers) -> Option<Registers> {
+  if n.optimization != OptimizationLevel::Readable || fresh == Registers::EMPTY {
+    return None;
+  }
+  let Stmt::Set(lhs, rhs) = stmt else {
+    return None;
+  };
+  if !lhs.attributes.is_empty() || !matches!(rhs.as_slice(), [Nil]) {
+    return None;
+  }
+  let slots = stmt.local_initializer()?;
+  (slots & fresh == fresh && slots & n.cells == Registers::EMPTY).then_some(slots & !fresh)
+}
+
 // A function body acquires fresh locals at the first unbound write.
 // Inside a branch each nested Locals statement owns its bindings.
 #[derive(Clone, Copy)]
