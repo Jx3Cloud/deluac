@@ -12,6 +12,17 @@ mod tests;
 pub(crate) struct Condition {
   pub expr: Expr,
   origin: Option<Box<TestOrigin>>,
+  // Even a synthetic guard from a bare jump can reserve stack space.
+  storage: TestStorage,
+}
+
+// A condition may have to retain the function's original stack height.
+// All positions are in the normalized instruction stream.
+#[derive(Clone, Copy)]
+pub(crate) struct ChoiceFrame {
+  pub last_observer: usize,
+  pub last_reservation: Option<usize>,
+  pub skipped: bool,
 }
 
 // A lookup can run user code before overwriting its destination.
@@ -59,7 +70,8 @@ struct TestOrigin {
   terminal_break: bool,
   // A literal here clears an older value before a possible callback.
   retains_write: bool,
-  storage: TestStorage,
+  // The trailing false was a jump, with no corresponding LOADBOOL.
+  jump_literal: bool,
   explicit_skip: Option<usize>,
   // A test can read a named binding or a temporary. Keep liveness
   // independent of the definitions we discover during substitution.
@@ -105,7 +117,11 @@ impl std::ops::Deref for Condition {
 
 impl Condition {
   pub fn synthetic(expr: Expr) -> Self {
-    Self { expr, origin: None }
+    Self {
+      expr,
+      origin: None,
+      storage: TestStorage::Discard,
+    }
   }
 
   pub fn prepared_inputs(&self) -> Registers {
@@ -162,10 +178,7 @@ impl Condition {
   }
 
   pub(crate) fn observed_result(&self) -> bool {
-    self
-      .origin
-      .as_ref()
-      .is_some_and(|site| site.storage != TestStorage::Discard)
+    self.storage != TestStorage::Discard
   }
 
   // A syntactic negation can be absorbed by the test. A second
@@ -182,14 +195,26 @@ impl Condition {
       }
   }
 
-  pub(crate) fn retains_frame(&self) -> bool {
-    self
-      .origin
-      .as_ref()
-      .is_some_and(|site| site.storage == TestStorage::Frame)
+  pub(super) fn mark_jump_literal(&mut self) {
+    if let Some(origin) = self.origin.as_mut() {
+      origin.jump_literal = true;
+      self.storage = self.storage.max(TestStorage::Result);
+    }
   }
 
-  pub(super) fn last_test(&self) -> Option<usize> {
+  pub(crate) fn jump_literal(&self) -> bool {
+    self.origin.as_ref().is_some_and(|o| o.jump_literal)
+  }
+
+  pub(crate) fn retain_frame(&mut self) {
+    self.storage = TestStorage::Frame;
+  }
+
+  pub(crate) fn retains_frame(&self) -> bool {
+    self.storage == TestStorage::Frame
+  }
+
+  pub(crate) fn last_test(&self) -> Option<usize> {
     let site = self.origin.as_ref()?;
     Some(
       site
@@ -281,10 +306,11 @@ impl Condition {
 
   fn join(mut self, op: &'static str, right: Self) -> Self {
     let frame = right.first_frame(right.reads());
+    self.storage = self.storage.max(right.storage);
     if let (Some(first), Some(next)) = (&mut self.origin, right.origin) {
       first.terminal_break = next.terminal_break;
       first.retains_write |= next.retains_write;
-      first.storage = first.storage.max(next.storage);
+      first.jump_literal = next.jump_literal;
       first.explicit_skip = next.explicit_skip;
       first.following.push(InlinedTest {
         setup: next.setup,
@@ -396,12 +422,13 @@ impl Lift<'_> {
     }
     Condition {
       expr,
+      storage,
       origin: Some(Box::new(TestOrigin {
         setup,
         operand_start: pc,
         terminal_break: self.terminal_break_layout(pc, last).is_some(),
-        storage,
         retains_write,
+        jump_literal: false,
         explicit_skip: None,
         dead_inputs,
         defined,

@@ -3,6 +3,75 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A comparison and a constant store need no result slot. A conditional
+  // write or an unused constructor can release a reference. Even a call
+  // skipped by both jumps can determine where a metamethod runs.
+  r#"local box = setmetatable({}, { __mode = "v" })
+local function make()
+  local value = {}
+  box.a = value
+  return value
+end
+local function read()
+  collectgarbage()
+  print(box.a ~= nil)
+  return true
+end
+local function send() end
+local probe = setmetatable({}, { __index = read, __newindex = read, __lt = read })
+local function write(box, make, probe, active)
+  do local value = make() box.a = value end
+  if active then probe.y = 1 else probe.y = 2 end
+  return probe.z
+end
+local function direct(box, make, probe, other)
+  box.a = make()
+  if other < probe then probe.x = probe.y else probe.x = probe.y end
+  return probe.z
+end
+local function overwrite(make, probe, active, read)
+  do local value = make() end
+  if active then
+    local pad = {}
+    return probe.x
+  end
+  return read()
+end
+local function conditional(box, make, probe, active)
+  box.a = make()
+  if active and false then probe.x = 1 else probe.x = 2 end
+  return probe.y
+end
+local function materialized(box, make, probe, active)
+  box.a = make()
+  if (active and false) == true then end
+  return probe.x
+end
+local function skipped(box, make, probe, send)
+  box.a = make()
+  if probe.x and false then send(1) return probe.x end
+  return probe.x
+end
+local function constant(make, send, probe)
+  send(1, (make()))
+  if false and false then send(3, 4, 5) end
+  return probe.x
+end
+local function fallback(make, send, read, probe)
+  send(1, (make()))
+  if probe.x and false then send(3, 4, 5) read() else read() end
+  return probe.y
+end
+for _, active in ipairs({ true, false }) do
+  write(box, make, probe, active)
+  overwrite(make, probe, active, read)
+  conditional(box, make, probe, active)
+  materialized(box, make, probe, active)
+end
+direct(box, make, probe, setmetatable({}, getmetatable(probe)))
+skipped(box, make, probe, send)
+constant(make, send, probe)
+fallback(make, send, read, probe)"#,
   // The first call in a branch can reuse the locals that preceded
   // it, including an implicit nil and the result allocated above it.
   r#"local weak = setmetatable({}, { __mode = "v" })

@@ -4,7 +4,7 @@
 //! In particular, a weak table inside a lookup can observe both an omitted
 //! clear and a change of the register used for its result.
 use crate::bytecode::{Arity, GraphInstruction, InstructionGraph, Operation, RegisterValue, Unary};
-use crate::ir::{Lift, Stmt};
+use crate::ir::{ChoiceFrame, Lift, Stmt};
 use crate::pass::Analyze;
 use crate::registers::{range, slot, Registers};
 use std::collections::VecDeque;
@@ -28,8 +28,7 @@ pub(super) struct ReleasePlan {
   // A tested literal or NOT can release an older reference. Only those
   // individual tests must survive the final boolean simplification.
   pub tests: Vec<usize>,
-  // Original stack size when dropping a choice can affect a later lookup.
-  pub choice_frame: Option<usize>,
+  pub choice_frame: Option<ChoiceFrame>,
   // One past the highest slot that may hold an earlier reference at
   // each instruction. A callee can leave values up to the frame limit.
   pub reference_tops: Vec<u8>,
@@ -135,16 +134,32 @@ fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<References>> {
 // A choice can overwrite a slot via TESTSET. Tests can also use
 // temporaries that release a dead reference before a metamethod.
 // Shrinking the frame lets that metamethod reuse a callee's slots.
-fn choice_frame(lift: &Lift<'_>, before: &[Option<References>], top: usize) -> bool {
+fn last_choice_observer(
+  lift: &Lift<'_>,
+  before: &[Option<References>],
+  top: usize,
+) -> Option<usize> {
   use crate::bytecode::{Comparison, Operand::Constant, Test};
   let mut tested = false;
   let mut observes = false;
+  let mut exposed = false;
+  let mut last = None;
   for (pc, step) in lift.graph.iter() {
     let Some(refs) = before[pc] else { continue };
+    // Ignore unreachable back edges after break and return. Otherwise
+    // the last comparison in the function looks observable by every loop.
+    if may_invoke(step.operation)
+      || step
+        .flow
+        .successors
+        .iter()
+        .flatten()
+        .any(|&(next, _)| next <= pc)
+    {
+      last = Some(pc);
+    }
     if matches!(step.operation, Operation::Test(_) | Operation::TestSet(..)) {
-      if step.possible_writes() & refs.slots != Registers::EMPTY {
-        return true;
-      }
+      exposed |= step.possible_writes() & refs.slots != Registers::EMPTY;
       tested |= refs.slots & !lift.live_at(pc) != Registers::EMPTY;
     }
     match step.operation {
@@ -157,31 +172,38 @@ fn choice_frame(lift: &Lift<'_>, before: &[Option<References>], top: usize) -> b
         ..
       }) if matches!(left, Constant(_)) || matches!(right, Constant(_)) => {}
       op if may_invoke(op) => {
-        if refs.first_temporary <= top {
-          return true;
-        }
+        exposed |= refs.first_temporary <= top;
         observes = true;
       }
       _ => {}
     }
   }
-  tested && observes
+  last.filter(|_| exposed || tested && observes)
 }
 
-// A literal jump may skip the only call reserving the top slot.
-fn skipped_peak(graph: &InstructionGraph<'_>, before: &[Option<References>], top: usize) -> bool {
-  let mut skipped = false;
-  for (pc, step) in graph.iter() {
-    if let Operation::Call { arguments, .. } = step.operation {
-      if matches!(arguments.count, Arity::Fixed(n) if arguments.first + n > top) {
-        if before[pc].is_some() {
-          return false;
-        }
-        skipped = true;
+// A literal jump may skip the only operand reserving the top slot.
+// Open results read to the end of the frame without reserving it.
+fn choice_frame(lift: &Lift<'_>, before: &[Option<References>], top: usize) -> Option<ChoiceFrame> {
+  let last_observer = last_choice_observer(lift, before, top)?;
+  let mut last_reservation = None;
+  let mut reachable = false;
+  for (pc, step) in lift.graph.iter() {
+    let call = match step.operation {
+      Operation::Call { arguments, .. } | Operation::TailCall { arguments, .. } => {
+        matches!(arguments.count, Arity::Fixed(n) if arguments.first + n > top)
       }
+      _ => false,
+    };
+    if call || step.possible_writes().contains(top) {
+      reachable |= before[pc].is_some();
+      last_reservation = Some(pc);
     }
   }
-  skipped
+  Some(ChoiceFrame {
+    last_observer,
+    last_reservation,
+    skipped: last_reservation.is_some() && !reachable,
+  })
 }
 
 // Track the first use and unconditional overwrites up to the next
@@ -314,7 +336,7 @@ fn operands(graph: &InstructionGraph<'_>, step: &GraphInstruction<'_>) -> Regist
 }
 
 // An overwrite on every path to the next callback hides the result
-// of a NOT. All slots start observable, so a backward edge conservatively
+// of a NOT or constructor. All slots start observable, so a backward edge conservatively
 // keeps references that the loop could expose on a later iteration.
 fn observed_after(step: &GraphInstruction<'_>, observed: &[Registers]) -> Registers {
   step
@@ -441,7 +463,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     // which a release can be observed, even past the last call in the code.
     let mut last = 0;
     let mut has_literal = false;
-    let mut has_negation = false;
+    let mut track_overwrites = false;
     let mut sites = vec![Site::default(); lift.f.code.len() + 1];
     let mut written = Registers::EMPTY;
     for (pc, step) in graph.iter() {
@@ -457,7 +479,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       }
       written |= step.possible_writes();
       has_literal |= literal(graph, pc, step);
-      has_negation |= inverting(step);
+      track_overwrites |= inverting(step) || matches!(step.operation, Operation::NewTable { .. });
       if may_invoke(step.operation) {
         last = pc;
       }
@@ -489,11 +511,9 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         None => 0,
       })
       .collect();
-    if choice_frame(lift, &before, top) {
-      plan.choice_frame = Some(top + 1);
-      plan.preserve |= skipped_peak(graph, &before, top);
-    }
-    if !(has_literal || has_negation) {
+    plan.choice_frame = choice_frame(lift, &before, top);
+    plan.preserve |= plan.choice_frame.is_some_and(|frame| frame.skipped);
+    if !(has_literal || track_overwrites) {
       return plan;
     }
     // Dead locals after a lookup can still determine its frame size.
@@ -504,23 +524,28 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         .iter()
         .take_while(|(pc, _)| *pc <= last)
         .any(|(_, s)| (s.flow.reads | s.possible_writes()).contains(top));
-    let mut observed = if has_negation {
+    let mut observed = if track_overwrites {
       vec![Registers::ALL; lift.f.code.len()]
     } else {
       Vec::new()
     };
     let mut following = Following::default();
     for (pc, step) in graph.iter().rev() {
-      if has_negation && !may_invoke(step.operation) {
+      if !observed.is_empty() && !may_invoke(step.operation) {
         observed[pc] = observed_after(step, &observed);
       }
-      if pc < last && inverting(step) {
+      if pc < last && (inverting(step) || matches!(step.operation, Operation::NewTable { .. })) {
         let refs = before[pc].unwrap_or(References::EMPTY);
         let risk = step.possible_writes()
           & (refs.slots | !Registers::below(refs.first_temporary))
           & observed.get(step.end).copied().unwrap_or(Registers::EMPTY);
-        if risk != Registers::EMPTY && last_test(lift, step.end, risk) {
-          plan.tests.push(step.end);
+        if risk != Registers::EMPTY {
+          if matches!(step.operation, Operation::NewTable { .. }) {
+            // A dead constructor can be dropped before tests are lifted.
+            plan.preserve |= risk & !lift.live_at(step.end) != Registers::EMPTY;
+          } else if last_test(lift, step.end, risk) {
+            plan.tests.push(step.end);
+          }
         }
       }
       if late_peak
@@ -580,11 +605,18 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         // A lookup on the selected path can run user code before replacing
         // its destination. This also applies to a slot left by a callee.
         let replaced = step.possible_writes() & (incoming | !Registers::below(first_temporary));
-        if replaced != Registers::EMPTY
-          && last_test(lift, step.end, replaced)
-          && observed_test(lift, step)
-        {
-          plan.tests.push(step.end);
+        if replaced != Registers::EMPTY {
+          // A comparison consumes a materialized value even if the value
+          // itself came from a short circuit such as (a and false) == true.
+          let compared = graph.at(step.end).is_some_and(|next| {
+            matches!(
+              next.operation,
+              Operation::Test(crate::bytecode::Test::Compare { .. })
+            ) && next.flow.reads & replaced != Registers::EMPTY
+          });
+          if compared || last_test(lift, step.end, replaced) && observed_test(lift, step) {
+            plan.tests.push(step.end);
+          }
         }
         let risk =
           step.possible_writes() & exposed & !following.overwritten & !(following.operands & live);

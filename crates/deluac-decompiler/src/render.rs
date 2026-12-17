@@ -272,7 +272,10 @@ fn discard_as_value(test: &Condition, node: &Node) -> bool {
   if !node.readable_syntax() || test.explicit_skip().is_some() || node.f.signature.stack >= 200 {
     return false;
   }
-  if !test.observed_result() {
+  if test.retains_frame() && test.can_use_arm_frame() {
+    return false;
+  }
+  if !test.observed_result() && !test.retains_write() {
     return true;
   }
   match &test.expr {
@@ -1670,6 +1673,49 @@ impl<'selection> Render<'selection> {
     Ok(())
   }
 
+  fn write_discarded_guard(
+    &mut self,
+    test: &Condition,
+    n: &Node,
+    s: &Scope,
+    id: &str,
+    level: usize,
+  ) -> Result<()> {
+    // A short circuit can release a value only when its prefix
+    // succeeds. An unconditional local would write on both paths.
+    let (guard, write) = match &test.expr {
+      Expr::Binary("and", first, last, _)
+        if matches!(**last, Expr::Bool(false))
+          && test.retains_write()
+          && !test.jump_literal()
+          && n.f.signature.stack < 200 =>
+      {
+        (first.as_ref(), true)
+      }
+      expr => (expr, false),
+    };
+    let predicate = self.condition(guard, n, s, id, level)?;
+    let action = "local _ = false";
+    let line = if write {
+      format!("if {predicate} then {action} end")
+    } else {
+      format!("if {predicate} then end")
+    };
+    if !line.contains('\n')
+      && level * self.options.generate.indent_width + line.chars().count()
+        <= self.options.generate.max_line_length.unwrap_or(100)
+    {
+      self.line(level, &line);
+    } else {
+      self.line(level, &format!("if {predicate} then"));
+      if write {
+        self.line(level + 1, action);
+      }
+      self.line(level, "end");
+    }
+    Ok(())
+  }
+
   fn write_conditional(
     &mut self,
     stmt: &Stmt,
@@ -1680,6 +1726,15 @@ impl<'selection> Render<'selection> {
   ) -> Result<()> {
     use conditional::Plan;
     let (arms, tail) = branch_arms(stmt);
+    if let [(test, [])] = arms.as_slice() {
+      if tail.is_empty()
+        && n.readable_syntax()
+        && test.explicit_skip().is_none()
+        && !discard_as_value(test, n)
+      {
+        return self.write_discarded_guard(test, n, s, id, level);
+      }
+    }
     // This test can still call a metamethod or raise. A scoped discard
     // makes that evaluation explicit without shadowing a user's _ or
     // keeping its result alive. Leave room for Lua's 200-local limit.

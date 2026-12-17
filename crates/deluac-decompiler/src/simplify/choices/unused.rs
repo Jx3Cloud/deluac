@@ -6,7 +6,7 @@ use crate::registers::Registers;
 use Expr::*;
 
 mod observed;
-pub(super) use observed::preserve_frame;
+pub(super) use observed::{preserve_frame, remove_call_clears};
 
 // Lua can call __eq for two tables or userdata. Comparing against a
 // scalar constant cannot do that. When the result is ignored, only the
@@ -66,7 +66,10 @@ fn effects(test: &Expr) -> Option<Stmt> {
 
 pub(super) fn discard(test: &Condition) -> Stmt {
   // A constant prefix can make every observed producer unreachable.
-  if test.observed_result() && (!discardable(test) || test.retains_write()) {
+  if test.retains_write() && !test.observed_result() && comparison_operand(test).is_none() {
+    return Stmt::If(test.clone(), vec![], vec![]);
+  }
+  if test.retains_write() || test.observed_result() && !discardable(test) {
     return observed::discard(test);
   }
   effects(test)
@@ -111,6 +114,10 @@ pub(super) fn outcome(test: &Expr) -> Option<bool> {
   }
 }
 
+pub(super) fn keeps_skipped_arm(test: &Condition) -> bool {
+  test.retains_frame() && outcome(test).is_some()
+}
+
 pub(super) fn has_label(body: &[Stmt]) -> bool {
   Stmt::any_in(body, |s| {
     matches!(
@@ -126,7 +133,8 @@ fn unconditional(mut body: Vec<Stmt>, end: BlockEnd) -> Stmt {
   match body.as_slice() {
     [] => Stmt::Empty,
     [Stmt::Break | Stmt::Return { .. }] if end != BlockEnd::BeforeLoopTest => body.pop().unwrap(),
-    [Stmt::Call { .. } | Stmt::If(..) | Stmt::ElseIf(..) | Stmt::Locals(..)] => body.pop().unwrap(),
+    [Stmt::Locals(..)] => body.pop().unwrap(),
+    [_] if super::guards::can_move(&body, false) => body.pop().unwrap(),
     _ => Stmt::Locals(Registers::EMPTY, body, LocalScopeEnd::Explicit),
   }
 }
@@ -190,7 +198,7 @@ pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>, end: BlockEnd) {
         if empty_arm(no) {
           no.clear();
         }
-        if test.retains_frame() && !discardable(test) && outcome(test).is_some() {
+        if keeps_skipped_arm(test) {
           return true;
         }
         if let Some(selected) = select_arm(test, yes, no, end) {
@@ -235,6 +243,25 @@ pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>, end: BlockEnd) {
     }
     !matches!(stmt, Stmt::Empty)
   });
+  // A discarded guard and its surviving arm can share the enclosing
+  // scope when neither introduces a local or an exit.
+  let inline = |stmt: &Stmt| match stmt {
+    Stmt::Locals(Registers::EMPTY, arm, LocalScopeEnd::Explicit) => {
+      super::guards::can_move(arm, false)
+    }
+    _ => false,
+  };
+  if body.iter().any(inline) {
+    let capacity = body.len();
+    let previous = std::mem::replace(body, Vec::with_capacity(capacity));
+    for stmt in previous {
+      let flatten = inline(&stmt);
+      match stmt {
+        Stmt::Locals(_, arm, _) if flatten => body.extend(arm),
+        _ => body.push(stmt),
+      }
+    }
+  }
 }
 
 fn same_return(yes: &[Stmt], no: &[Stmt]) -> bool {

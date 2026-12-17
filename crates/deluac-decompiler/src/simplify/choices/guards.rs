@@ -73,6 +73,10 @@ pub(super) fn refine_tests(
 // Give all those tests a shared view of the final fallback before
 // deciding whether it can be lifted or folded into a return.
 pub(super) fn collect_alternatives(stmt: &mut Stmt) {
+  if matches!(stmt, Stmt::If(test, ..) if test.jump_literal() || super::unused::keeps_skipped_arm(test))
+  {
+    return;
+  }
   let (Stmt::If(_, _, tail) | Stmt::ElseIf(_, tail)) = stmt else {
     return;
   };
@@ -153,7 +157,7 @@ fn same_exit(a: &[Stmt], b: &[Stmt]) -> bool {
 }
 
 pub(super) fn merge_tests(left: &mut Condition, right: &Condition) -> bool {
-  if left.observed_result() && super::unused::outcome(left).is_some() {
+  if (left.observed_result() || left.retains_write()) && super::unused::outcome(left).is_some() {
     return false;
   }
   let combined = left.clone().or(right.clone());
@@ -194,7 +198,7 @@ pub(super) fn trim_unreachable(body: &mut Vec<Stmt>) {
 // No new declarations may reach a continuation. A terminal return can
 // keep its straight-line setup, since those locals end at the same exit.
 // Nested conditionals and loops retain their own scopes.
-fn can_move(arm: &[Stmt], at_end: bool) -> bool {
+pub(super) fn can_move(arm: &[Stmt], at_end: bool) -> bool {
   let returning = at_end && matches!(arm.last(), Some(Stmt::Return { .. }));
   arm.iter().all(|stmt| match stmt {
     Stmt::Call { .. }
@@ -258,7 +262,12 @@ fn take_continuation(stmt: &mut Stmt, at_end: bool, next: Option<&Stmt>) -> Opti
   if yes.is_empty() || no.is_empty() || matches!(no.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)]) {
     return None;
   }
-  if no.len() == 1 && exits(no) && (yes.len() > 1 || !exits(yes)) && can_move(yes, at_end) {
+  if !test.retains_write()
+    && no.len() == 1
+    && exits(no)
+    && (yes.len() > 1 || !exits(yes))
+    && can_move(yes, at_end)
+  {
     test.expr = std::mem::replace(&mut test.expr, Expr::Nil).inverted_test();
     std::mem::swap(yes, no);
   } else if !exits(yes) || !can_move(no, at_end) {

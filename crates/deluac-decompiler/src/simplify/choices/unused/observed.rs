@@ -1,7 +1,10 @@
 //! Preserve writes that can be seen from a later lookup, even when
 //! the branch itself has no work left.
+use super::super::ReadableChoices;
 use super::{comparison_operand, discardable, effects, guarded, has_label, operand, outcome};
 use crate::ir::{Condition, Expr, Stmt, UnaryOp};
+use crate::registers::Registers;
+use crate::simplify::predicates::reaches_top;
 use Expr::*;
 
 pub(super) fn discard(test: &Condition) -> Stmt {
@@ -15,6 +18,15 @@ pub(super) fn discard(test: &Condition) -> Stmt {
   }
   if let Binary(op, first, last, _) = &test.expr {
     if matches!(**last, Bool(false)) {
+      // The Lua 5.1 jump spelling of "and false" does not write a
+      // boolean. Only the prefix can have left a result for the next arm.
+      if *op == "and" && test.jump_literal() {
+        return Stmt::If(
+          test.clone().map_expr(|_| operand(first).clone()),
+          vec![],
+          vec![],
+        );
+      }
       // A false fallback can clear an earlier value on a path which
       // skipped a call. Keep the short circuit that controls it.
       if *op == "or" && test.retains_write() {
@@ -47,19 +59,123 @@ pub(super) fn discard(test: &Condition) -> Stmt {
   )
 }
 
-// An unconditional jump can leave an unreachable arm that still
-// contributes to the stack size. Collapse consecutive skips without
-// moving a possible callback into a slot left by the tested call.
-pub(in crate::simplify::choices) fn preserve_frame(stmt: &mut Stmt, frame: Option<usize>) {
+// A direct statement call already reused its result slot for a
+// stable local. Clearing the slot again cannot release a reference.
+pub(in crate::simplify::choices) fn remove_call_clears(
+  body: &mut Vec<Stmt>,
+  options: ReadableChoices<'_>,
+) {
+  body.dedup_by(|after, before| {
+    let (
+      Stmt::If(test, yes, no),
+      Stmt::Call {
+        expression: Call(callee, _, base),
+        ..
+      },
+    ) = (after, before)
+    else {
+      return false;
+    };
+    yes.is_empty()
+      && no.is_empty()
+      && matches!(test.expr, Bool(_) | Nil)
+      && test.temporary_base() == Some(*base)
+      && !test.retains_frame()
+      && matches!(**callee, Reg(r) | RetainedLocal(r) if !options.observable.contains(r))
+  });
+}
+
+// Recover the part of a branch hidden behind a literal jump. A pure
+// constant inferred from an enclosing test had no such jump of its own.
+fn skipped_arm<'a>(test: &Condition, yes: &'a [Stmt], no: &'a [Stmt]) -> &'a [Stmt] {
+  match (outcome(test), yes) {
+    (Some(_), _)
+      if matches!(test.expr, Bool(_) | Nil)
+        && test.setup().is_some()
+        && test.prepared_inputs() == Registers::EMPTY
+        && !test.retains_write() =>
+    {
+      &[]
+    }
+    (Some(true), _) => no,
+    (Some(false), _) => yes,
+    (None, [Stmt::If(inner, body, dead)])
+      if matches!(inner.expr, Bool(true)) && body.is_empty() =>
+    {
+      dead
+    }
+    _ => &[],
+  }
+}
+
+fn reserves_top(arm: &[Stmt], top: usize) -> bool {
+  let reaches = |expr: &Expr| reaches_top(expr, top);
+  Stmt::any_in(arm, |s| match s {
+    Stmt::Call { expression, .. } => reaches(expression),
+    Stmt::Return { site, values } => {
+      site
+        .as_ref()
+        .is_some_and(|site| !values.is_empty() && site.base + values.len() >= top)
+        || values.iter().any(reaches)
+    }
+    Stmt::Set(_, values) => values.iter().any(reaches),
+    _ => false,
+  })
+}
+
+// A direct comparison does not write a result. Compiling it as a
+// local can release a reference before the next callback. Conversely,
+// shrinking the frame can expose a temporary left by an earlier call.
+fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableChoices<'_>) -> bool {
+  let Some(frame) = options.choice_frame else {
+    return false;
+  };
+  let top = usize::from(options.function.signature.stack);
+  let direct = test.can_use_arm_frame()
+    && !discardable(test)
+    && test.last_test().is_some_and(|pc| pc < frame.last_observer);
+  let exposed = test
+    .last_test()
+    .and_then(|pc| options.reference_tops.get(pc))
+    .is_none_or(|&height| usize::from(height) >= top);
+  // Bare jumps have no reachable instructions in the skipped arm.
+  // For a loaded literal the graph retains both paths. A reservation
+  // after the false edge still sets the stack height without this arm.
+  let reserves = if test.setup().is_none() || test.jump_literal() || outcome(test).is_none() {
+    frame.skipped
+  } else if outcome(test) == Some(false) {
+    test
+      .jump_target(&options.function.code)
+      .zip(frame.last_reservation)
+      .is_none_or(|(target, last)| last < target)
+  } else {
+    true
+  };
+  direct
+    || reserves
+      && exposed
+      && !test.prepared_inputs().contains(top.saturating_sub(1))
+      && !reaches_top(test, top)
+      && reserves_top(skipped_arm(test, yes, no), top)
+}
+
+// Collapse consecutive skips without moving a possible callback
+// into a slot left by the tested call.
+pub(in crate::simplify::choices) fn preserve_frame(stmt: &mut Stmt, options: ReadableChoices<'_>) {
   use crate::ir::{binary, negate};
-  // A jump over a high call can be the literal in `x and false and f()`.
-  // Restore the skipped operand without emitting an empty true arm.
   if let Stmt::If(test, yes, no) = stmt {
+    if keep_layout(test, yes, no, options) {
+      test.retain_frame();
+    }
+    // Restore the skipped operand in `x and false and f()` without
+    // emitting an empty true arm.
     if matches!(test.expr, Bool(true)) && yes.is_empty() {
       if let [Stmt::If(last, arm, tail)] = no.as_mut_slice() {
         if tail.is_empty()
           && !has_label(arm)
-          && frame.is_some_and(|top| crate::simplify::predicates::reaches_top(last, top))
+          && options
+            .stack_limit()
+            .is_some_and(|top| reaches_top(last, top))
         {
           *test = last.clone().map_expr(|e| binary("and", Bool(false), e));
           *yes = std::mem::take(arm);
@@ -69,7 +185,7 @@ pub(in crate::simplify::choices) fn preserve_frame(stmt: &mut Stmt, frame: Optio
     }
   }
   match stmt {
-    Stmt::If(test, yes, no) if test.retains_frame() && !discardable(test) && no.is_empty() => {
+    Stmt::If(test, yes, no) if test.retains_frame() && no.is_empty() => {
       let mut skipped = false;
       while let [Stmt::If(inner, body, dead)] = yes.as_mut_slice() {
         if !body.is_empty()

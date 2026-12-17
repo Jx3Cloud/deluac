@@ -104,7 +104,7 @@ impl ReadableChoices<'_> {
     let Stmt::If(test, yes, no) = stmt else {
       return None;
     };
-    if test.explicit_skip().is_some() {
+    if test.explicit_skip().is_some() || super::unused::keeps_skipped_arm(test) {
       return None;
     }
     match (yes.as_slice(), no.as_slice()) {
@@ -125,6 +125,17 @@ impl ReadableChoices<'_> {
         let ([target], [a], [b]) = (to.as_slice(), x.as_slice(), y.as_slice()) else {
           return None;
         };
+        // Both stores may use an immediate operand. Selecting the
+        // value first introduces a slot visible to __newindex.
+        if self.choice_frame.is_some()
+          && matches!(target, Field(..) | Global(_))
+          && to
+            .range()
+            .and_then(|span| self.reference_tops.get(span.start))
+            .is_some_and(|&height| usize::from(height) > self.function.incoming_registers())
+        {
+          return None;
+        }
         let fixed = match target {
           Up(_) => true,
           Field(table, key) => self.stable(table) && self.stable(key),
@@ -145,7 +156,7 @@ impl ReadableChoices<'_> {
     let Stmt::If(test, yes, no) = stmt else {
       return None;
     };
-    if test.explicit_skip().is_some() {
+    if test.explicit_skip().is_some() || super::unused::keeps_skipped_arm(test) {
       return None;
     }
     let no = if no.is_empty() { following } else { no };

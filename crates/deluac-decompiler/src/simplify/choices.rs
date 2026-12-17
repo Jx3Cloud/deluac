@@ -486,11 +486,17 @@ pub(crate) struct ReadableChoices<'a> {
   pub observable: Live,
   pub implicit_nil: Live,
   pub reference_tops: &'a [u8],
-  pub choice_frame: Option<usize>,
+  pub choice_frame: Option<crate::ir::ChoiceFrame>,
   pub readability: &'a crate::source::ReadabilityOptions,
 }
 
 impl ReadableChoices<'_> {
+  fn stack_limit(&self) -> Option<usize> {
+    self
+      .choice_frame
+      .map(|_| usize::from(self.function.signature.stack))
+  }
+
   fn reserve(mut self, bound: Live) -> Self {
     self.reserved |= bound;
     self
@@ -522,7 +528,10 @@ fn simplify_choice_block(
   end: BlockEnd,
 ) {
   let normalize = |test: &mut Condition| {
-    if test.retains_write() || settings.is_some() && test.retains_negation() {
+    if test.retains_write()
+      || unused::keeps_skipped_arm(test)
+      || settings.is_some() && test.retains_negation()
+    {
       return;
     }
     NormalizeTest {
@@ -533,7 +542,7 @@ fn simplify_choice_block(
       super::predicates::simplify_test(
         &mut test.expr,
         &options.function.constants,
-        options.choice_frame,
+        options.stack_limit(),
       );
     }
   };
@@ -547,9 +556,9 @@ fn simplify_choice_block(
   while let Some((stmt, tail)) = rest.split_first_mut() {
     rest = tail;
     if let Some(opts) = settings {
-      unused::preserve_frame(stmt, opts.choice_frame);
+      unused::preserve_frame(stmt, opts);
       guards::collect_alternatives(stmt);
-      guards::refine_tests(stmt, rest, &opts.function.constants, opts.choice_frame);
+      guards::refine_tests(stmt, rest, &opts.function.constants, opts.stack_limit());
     }
     match stmt {
       Stmt::If(test, yes, no) => {
@@ -611,7 +620,7 @@ fn simplify_choice_block(
         stmt,
         &opts.function.constants,
         opts.reserved & opts.observable,
-        opts.choice_frame,
+        opts.stack_limit(),
       );
       super::assignments::simplify_padding(stmt, opts.function);
       loops::simplify(stmt);
@@ -621,6 +630,7 @@ fn simplify_choice_block(
   // Folding these returns can replace a TEST and branch with TESTSET.
   if let Some(options) = settings {
     unused::remove_empty_branches(body, end);
+    unused::remove_call_clears(body, options);
     guards::combine_tests(body);
     for stmt in body.iter_mut() {
       if let Some(action) = options.shared_action(stmt) {

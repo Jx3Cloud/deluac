@@ -957,13 +957,15 @@ impl Lift<'_> {
   ) -> Option<BranchStep> {
     let guard_end = test.fallthrough();
     let body_start = guard_end + 1;
-    if self.optimization != OptimizationLevel::Roundtrip {
+    if self.optimization != OptimizationLevel::Roundtrip && self.retained_tests.is_none() {
       return None;
     }
     let literal_jump = self.plain_jump_target(guard_end)?;
     // Lua 5.1.2 leaves a jump for the constant in "guard or false".
     // The predicate jumps past it into the body. With "guard and false"
-    // both jumps bypass the body and a return identifies the skipped arm.
+    // both jumps bypass the body. In a compiler without goto, the
+    // forward jump ending that body identifies the else arm. It can
+    // still determine the stack size even if neither arm returns.
     let disjunction =
       test.jump == body_start && test.is_single() && self.f.compiler.may_jump_on_true_literal;
     let otherwise = if disjunction {
@@ -981,17 +983,21 @@ impl Lift<'_> {
     if !(otherwise + 1..=bounds.end).contains(&join)
       || self.cuts_loop(body_start, join)
       || self.has_external_entry(test.first, join)
-      || !disjunction && !matches!(self.ins(then_end - 1), Some((Op::Return, ..)))
+      || !self.f.compiler.may_jump_on_true_literal
+        && !matches!(self.ins(then_end - 1), Some((Op::Return, ..)))
     {
       return None;
     }
-    let condition = test.predicate.clone().map_expr(|expr| {
+    let mut condition = test.predicate.clone().map_expr(|expr| {
       if disjunction {
         binary("or", negate(expr), Expr::Bool(false))
       } else {
         binary("and", expr, Expr::Bool(false))
       }
     });
+    if !disjunction && self.retained_tests.is_some() {
+      condition.mark_jump_literal();
+    }
     let saved = self.attempt.checkpoint();
     let lifted = LiftBranchRegion.apply(BranchInput {
       condition,
