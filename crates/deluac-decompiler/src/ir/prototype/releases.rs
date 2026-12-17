@@ -190,12 +190,30 @@ fn skipped_peak(graph: &InstructionGraph<'_>, before: &[Option<References>], top
 #[derive(Default)]
 struct Following {
   operands: Registers,
+  copied: Registers,
   concat_operands: Registers,
   overwritten: Registers,
   effect: usize,
 }
 
 impl Following {
+  // A dead local immediately below the call fixes the slot used
+  // for a copy of a live argument. That copy can survive the call.
+  fn stages_reference(
+    &self,
+    graph: &InstructionGraph<'_>,
+    dead: Registers,
+    live: Registers,
+  ) -> bool {
+    if self.copied & live == Registers::EMPTY {
+      return false;
+    }
+    matches!(
+      graph.at(self.effect).map(|s| s.operation),
+      Some(Operation::Call { callee, .. }) if callee > 0 && dead.contains(callee - 1)
+    )
+  }
+
   fn prepend(&mut self, graph: &InstructionGraph<'_>, pc: usize, step: &GraphInstruction<'_>) {
     let writes = step.fallthrough_writes();
     let untouched = writes.map_or(Registers::EMPTY, |writes| !(writes | step.flow.reads));
@@ -226,8 +244,19 @@ impl Following {
       )
     }) {
       self.overwritten |= writes;
+      self.copied &= !writes;
+      if let Operation::Load {
+        destination,
+        value: RegisterValue::Copy(source),
+      } = step.operation
+      {
+        if destination > source {
+          self.copied |= slot(source);
+        }
+      }
     } else {
       self.overwritten = Registers::EMPTY;
+      self.copied = Registers::EMPTY;
       self.effect = pc;
     }
   }
@@ -526,6 +555,12 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
             plan.strings.push(i);
           }
         }
+        let live = lift.live_at(step.end);
+        if following.effect < last
+          && following.stages_reference(graph, step.possible_writes() & !live, incoming & live)
+        {
+          plan.preserve = true;
+        }
         // A shifted operand frame can expose a higher slot. At a
         // branch boundary only the actual overwritten registers
         // identify the binding shared by both paths.
@@ -538,7 +573,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         } else {
           // A dead write can displace the next operand into the previous
           // callee's temporary slots even when every result is still live.
-          let temporary = !Registers::below(first_temporary) & !lift.live_at(step.end);
+          let temporary = !Registers::below(first_temporary) & !live;
           temporary | Registers::below(incoming.iter().last().map_or(0, |r| r + 1))
         };
         // A tested literal can disappear even if its only use reads it.
@@ -551,14 +586,12 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         {
           plan.tests.push(step.end);
         }
-        let risk = step.possible_writes()
-          & exposed
-          & !following.overwritten
-          & !(following.operands & lift.live_at(step.end));
+        let risk =
+          step.possible_writes() & exposed & !following.overwritten & !(following.operands & live);
         if risk != Registers::EMPTY
           && !(sites[pc].initial && assigned_results(graph, following.effect, risk))
         {
-          if last_test(lift, step.end, risk) || risk & !lift.live_at(step.end) != Registers::EMPTY {
+          if last_test(lift, step.end, risk) || risk & !live != Registers::EMPTY {
             plan.preserve = true;
           } else {
             plan.pending.push((pc, risk));

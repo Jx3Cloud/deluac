@@ -298,6 +298,15 @@ impl Transform<(&mut Vec<Stmt>, &mut Registers)> for ReleaseEntryLocals {
         let targets = locals.iter().map(Expr::Reg).collect();
         body.insert(0, Stmt::assign(targets, vec![Expr::Nil]));
       }
+      // The first initializer may start immediately above implicit
+      // nils. Hoisting those results above the new block would swap
+      // their slots with the omitted declarations.
+      if let Some(group) = body.first().and_then(Stmt::local_initializer) {
+        if locals.iter().last().map(|r| r + 1) == group.iter().next() {
+          let nested = Stmt::locals(group, std::mem::take(body));
+          body.push(nested);
+        }
+      }
       let scope = Stmt::Locals(locals, std::mem::take(body), LocalScopeEnd::BeforeReuse);
       body.push(scope);
       previous = end;
@@ -317,17 +326,9 @@ fn leading_operand_frame(statement: &Stmt) -> Option<usize> {
     {
       None
     }
-    Stmt::If(test, yes, no) if matches!(test.expr, Expr::Reg(_) | Expr::RetainedLocal(_)) => {
-      // The test uses an existing local. Inspect the first allocation
-      // only when every nonempty arm agrees on its base.
-      let mut arms = [yes.first(), no.first()].into_iter().flatten();
-      let base = leading_operand_frame(arms.next()?)?;
-      arms
-        .all(|statement| leading_operand_frame(statement) == Some(base))
-        .then_some(base)
-    }
-    _ => crate::simplify::operand_frame_base(statement)
+    Stmt::If(..) | Stmt::ElseIf(..) => crate::simplify::branch_frame(statement)
       .or_else(|| crate::simplify::guarded_return_base(statement)),
+    _ => crate::simplify::operand_frame_base(statement),
   }
 }
 

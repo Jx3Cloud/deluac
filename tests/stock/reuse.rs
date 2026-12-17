@@ -3,6 +3,60 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // The first call in a branch can reuse the locals that preceded
+  // it, including an implicit nil and the result allocated above it.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function make()
+  local value = {}
+  weak[1] = value
+  return value
+end
+local function read()
+  collectgarbage()
+  print(weak[1] ~= nil)
+  return true
+end
+local function send() end
+local probe = setmetatable({}, { __index = read })
+local function branch(make, active, read)
+  do local n, value = 1, make() end
+  if not active then return read() else read() return read() end
+end
+local function copied(make, active, read, send)
+  do local saved, value = send, make() end
+  if active then read() return read() else send(2) return read() end
+end
+local function omitted(make, active, read, send, probe)
+  do
+    local other
+    local value = make()
+  end
+  if active then
+    local x = read()
+    return send(x)
+  end
+  return probe.x
+end
+local function alternatives(make, active, read, send, probe)
+  do local value = make() end
+  if not active then return probe.x elseif probe.y then read() else send(1) end
+  return read()
+end
+local function slot(object, watch, active, read)
+  do
+    local value, padding = object.x, 1
+    watch(value)
+  end
+  if active then read() end
+  return read()
+end
+local function watch(value) weak[1] = value end
+slot(setmetatable({}, { __index = make }), watch, true, read)
+branch(make, true, read)
+copied(make, true, read, send)
+omitted(make, true, read, send, probe)
+alternatives(make, true, read, send, probe)
+"#,
   // A short circuit can write a temporary or set the frame size even
   // when the right operand never runs. A later lookup can observe both.
   r#"local weak = setmetatable({}, { __mode = "v" })

@@ -23,7 +23,7 @@ mod suffix;
 mod windows;
 
 pub(super) use allocation::{
-  direct_guard_frame, guarded_return_base, loop_local_limit, operand_frame_base,
+  branch_frame, direct_guard_frame, guarded_return_base, loop_local_limit, operand_frame_base,
 };
 pub(super) use assignments::{
   assignment_constants_in_order, parallel_assignment, retained_staged_stores,

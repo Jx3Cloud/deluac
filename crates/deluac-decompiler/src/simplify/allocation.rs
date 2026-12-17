@@ -91,6 +91,23 @@ pub(crate) fn first_arm_frame(yes: &[Stmt], no: &[Stmt]) -> Option<usize> {
   common_arm_frame(yes, no, false)
 }
 
+// A guard and the first allocation inside its arms bound the lifetime
+// of earlier locals. Keep this evidence before an elseif chain forms
+// or the arms give up their common continuation.
+pub(crate) fn branch_frame(statement: &Stmt) -> Option<usize> {
+  let (test, yes, no) = match statement {
+    Stmt::If(test, yes, no) => (test, yes, no.as_slice()),
+    Stmt::ElseIf(arms, _) => {
+      let (test, arm) = arms.first()?;
+      (test, arm, &[][..])
+    }
+    _ => return None,
+  };
+  test
+    .temporary_base()
+    .or_else(|| direct_guard_frame(test, yes, no))
+}
+
 // Only a direct test can use the frame of its arms. An unsupported
 // condition and a condition with conflicting allocations are inconclusive.
 pub(crate) fn direct_guard_frame(test: &Condition, yes: &[Stmt], no: &[Stmt]) -> Option<usize> {

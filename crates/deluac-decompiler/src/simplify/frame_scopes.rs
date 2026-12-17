@@ -176,6 +176,7 @@ impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
     let mut finished: Vec<Range<usize>> = Vec::new();
     for (index, (statement, live)) in body.iter().zip(live_at.into_iter().rev()).enumerate() {
       let reuse = operand_frame_base(statement)
+        .or_else(|| self.branch_base(statement))
         .or_else(|| {
           // A recovered capture scope can already own the table.
           // NEWTABLE still ends the previous binding in the same slot.
@@ -435,6 +436,13 @@ fn guarded_operand_frame(statement: &Stmt) -> Option<usize> {
 }
 
 impl PlanFrameScopes<'_> {
+  fn branch_base(&self, statement: &Stmt) -> Option<usize> {
+    if self.captured_reuse.is_some() {
+      return None;
+    }
+    super::branch_frame(statement)
+  }
+
   fn exit(
     &self,
     body: &[Stmt],
@@ -480,6 +488,7 @@ impl PlanFrameScopes<'_> {
       }
     }
     let top = base + declaration.bindings.count();
+    let branch = self.roundtrip && self.branch_base(&body[end]) == Some(base);
     let owns_frame = match values.as_slice() {
       [Expr::Table {
         base: allocated, ..
@@ -489,7 +498,7 @@ impl PlanFrameScopes<'_> {
           && matches!(uses,
           [Stmt::If(test, ..)] if matches!(&test.expr, Expr::Reg(r) | Expr::RetainedLocal(r) if *r == base));
         *allocated == base
-          && (tested || shorter || uses.iter().any(|stmt| uses_higher_frame(stmt, top)))
+          && (tested || shorter || branch || uses.iter().any(|stmt| uses_higher_frame(stmt, top)))
       }
       [Expr::Nil | Expr::Bool(_) | Expr::K(_) | Expr::Unary(..) | Expr::Binary(..)] => {
         uses.iter().any(
@@ -506,7 +515,7 @@ impl PlanFrameScopes<'_> {
     let computed_frame = !owns_frame
       && match values.as_slice() {
         [Expr::Field(..) | Expr::Closure { .. }] => true,
-        [Expr::Reg(_) | Expr::RetainedLocal(_)] => replaces_with_concat,
+        [Expr::Reg(_) | Expr::RetainedLocal(_)] => branch || replaces_with_concat,
         [Expr::Nil
         | Expr::Bool(_)
         | Expr::K(_)
@@ -539,15 +548,27 @@ impl PlanFrameScopes<'_> {
       || enclosing != Live::EMPTY
     {
       let declarations = frame_declarations(declaration, top, uses)?;
-      // Computed initializers can occupy registers that look like
-      // temporary writes. Require an allocation above all the inferred
-      // locals before placing their scope around the earlier statements.
+      // A branch allocation confirms the end of the entire group.
+      // Otherwise require a higher allocation to distinguish local
+      // initializers from writes to temporary registers.
       let frame_top = top
         + declarations
           .iter()
           .map(|(_, slots)| slots.count())
           .sum::<usize>();
-      if computed_frame && !uses.iter().any(|stmt| uses_higher_frame(stmt, frame_top)) {
+      // In simplified code an unused initializer may already be gone.
+      // Only use the evidence from the arms when a prior operand frame
+      // confirms the exact height above these locals.
+      if !self.roundtrip
+        && operand_frame_base(&body[end]).is_none()
+        && self.branch_base(&body[end]) == Some(base)
+        && !uses
+          .iter()
+          .any(|stmt| operand_frame_base(stmt) == Some(frame_top))
+      {
+        return None;
+      }
+      if computed_frame && !branch && !uses.iter().any(|stmt| uses_higher_frame(stmt, frame_top)) {
         return None;
       }
       declarations
