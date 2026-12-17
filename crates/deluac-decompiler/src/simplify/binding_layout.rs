@@ -658,7 +658,9 @@ fn keeps_store_operand(
       .iter()
       .rev()
       .find(|(stmt, _)| !uses_only_lower_registers(stmt, slot, cells))
-      .is_some_and(|(stmt, _)| operand_frame_base(stmt) == Some(slot + 1))
+      .is_some_and(|(stmt, _)| {
+        operand_frame_base(stmt).or_else(|| super::allocation::branch_frame(stmt)) == Some(slot + 1)
+      })
 }
 
 fn keeps_slot_for_following_use(

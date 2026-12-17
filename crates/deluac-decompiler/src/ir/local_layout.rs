@@ -37,6 +37,13 @@ impl Lift<'_> {
     if self.optimization != OptimizationLevel::Roundtrip || pc <= bounds.start {
       return false;
     }
+    // A direct local assignment needs only one MOVE. Two successive
+    // copies through a higher slot preserve the intervening binding.
+    if matches!(self.ins(pc - 1), Some((Op::Move, into, from, ..)) if into == source && from < source)
+      && !self.has_external_entry(pc - 1, pc + 1)
+    {
+      return true;
+    }
     // A field read or concatenation copied to an enclosing local at
     // the end of an arm would otherwise write to it directly. CONCAT
     // also identifies its first operand, which must be the copied slot.
@@ -170,6 +177,21 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
     };
     if source != stored {
       return None;
+    }
+    // An initialized slot in a group of nils still belongs to that
+    // group. Folding the following lookup into its store can separate
+    // the declaration from its first assignment.
+    if let [.., decl @ Stmt::Set(_, values), init] = prefix {
+      let nil = matches!(values.as_slice(), [Expr::Nil])
+        || matches!(values.as_slice(), [Expr::RetainedInitializer(v)] if matches!(v.as_ref(), Expr::Nil));
+      if decl
+        .local_initializer()
+        .is_some_and(|slots| slots.contains(source) && slots.count() > 1)
+        && nil
+        && init.local_initializer() == Some(slot(source))
+      {
+        return Some(source);
+      }
     }
     // Concatenation can write directly into an existing local below its
     // operands. Inlining the store would put the result in the operand frame.

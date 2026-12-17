@@ -265,6 +265,12 @@ impl Plan<(&[Stmt], Registers)> for PlanEntryScopeExits {
           || crate::simplify::before(&body[index..], Registers::EMPTY, Registers::ALL) & reused
             == Registers::EMPTY);
       if remaining == Registers::EMPTY || replaces_frame {
+        // A prior closure may have forced a lower entry slot to be
+        // redeclared after CLOSE. A new inner scope would hide that
+        // binding on exit. Later captures refer to the new lifetime.
+        if crate::simplify::captures(&body[..index]) & (entry | reused) != Registers::EMPTY {
+          break;
+        }
         exits.push(EntryScopeExit {
           end: index,
           locals: released,
@@ -288,16 +294,7 @@ impl Transform<(&mut Vec<Stmt>, &mut Registers)> for ReleaseEntryLocals {
     let mut previous = 0;
     for EntryScopeExit { end, locals } in exits {
       body.extend(statements.by_ref().take(end - previous));
-      // A call above an implicit entry local must still assign into an
-      // existing slot after the declaration moves into the block.
-      if matches!(body.first(), Some(Stmt::Set(to, values))
-        if matches!((to.as_slice(), values.as_slice()),
-          ([Expr::Reg(dst)], [Expr::Call(_, _, top) | Expr::Method(_, _, _, top)])
-          if locals == slot(*dst) && *top == *dst + 1))
-      {
-        let targets = locals.iter().map(Expr::Reg).collect();
-        body.insert(0, Stmt::assign(targets, vec![Expr::Nil]));
-      }
+      preserve_entry_assignment(body, locals);
       // The first initializer may start immediately above implicit
       // nils. Hoisting those results above the new block would swap
       // their slots with the omitted declarations.
@@ -313,6 +310,19 @@ impl Transform<(&mut Vec<Stmt>, &mut Registers)> for ReleaseEntryLocals {
       *entry &= !locals;
     }
     body.extend(statements);
+  }
+}
+
+pub(super) fn preserve_entry_assignment(body: &mut Vec<Stmt>, locals: Registers) {
+  // A call above an implicit entry local must still assign into an
+  // existing slot after the declaration moves into the block.
+  if matches!(body.first(), Some(Stmt::Set(to, values))
+        if matches!((to.as_slice(), values.as_slice()),
+          ([Expr::Reg(dst)], [Expr::Call(_, _, top) | Expr::Method(_, _, _, top)])
+          if locals == slot(*dst) && *top == *dst + 1))
+  {
+    let targets = locals.iter().map(Expr::Reg).collect();
+    body.insert(0, Stmt::assign(targets, vec![Expr::Nil]));
   }
 }
 
@@ -538,7 +548,12 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       // An entry local read before its first write begins at nil.
       // Materialize that binding so a later declaration can reuse its slot.
       let first = lift.graph.value_destination(0).unwrap_or(0);
-      let live = lift.live_at(0) & range(lift.f.argument_slots(), first) & !incoming;
+      // A recovered close scope may already declare the initial
+      // binding. Its slot is free again after the block.
+      let live = lift.live_at(0)
+        & range(lift.f.argument_slots(), first)
+        & !incoming
+        & crate::simplify::before(body, Registers::EMPTY, Registers::ALL);
       let mut prefix = Registers::EMPTY;
       for &(_, r) in &binding_changes {
         if live.contains(r) {

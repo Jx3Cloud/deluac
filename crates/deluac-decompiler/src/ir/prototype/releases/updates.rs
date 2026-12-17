@@ -1,5 +1,5 @@
-//! Drop unused scalar updates without removing the original declaration.
-use crate::bytecode::Operation;
+//! Simplify writes to existing locals without changing their lifetimes.
+use crate::bytecode::{Arity, Operation, RegisterValue};
 use crate::ir::{Expr, Lift, Stmt};
 use crate::registers::{slot, Registers};
 
@@ -15,6 +15,91 @@ pub(in crate::ir::prototype) fn discard_scalar_updates(
   }
   let protected = cells | lift.all_captures;
   Updates { lift, protected }.block(body, Scalars::default());
+}
+
+// If the next operand reuses this slot, it did not remain a local.
+// An immediate copy to an existing binding still uses one call result.
+pub(super) fn reused_call_result(lift: &Lift<'_>, pc: usize, source: usize) -> bool {
+  let Some(call) = pc.checked_sub(1).and_then(|prev| lift.graph.at(prev)) else {
+    return false;
+  };
+  matches!(call.operation, Operation::Call { callee, results: Arity::Fixed(1), .. }
+    if callee == source)
+    && lift.graph.value_destination(pc + 1) == Some(source)
+}
+
+// A later local can occupy the result slot and even be captured.
+// That does not require giving a name to the earlier call result.
+pub(in crate::ir::prototype) fn fold_call_copies(
+  lift: &Lift<'_>,
+  body: &mut Vec<Stmt>,
+  incoming: Registers,
+  cells: Registers,
+) {
+  let mut bound = incoming;
+  body.dedup_by(|next, current| {
+    if can_forward(lift, current, next, bound, cells).is_some() {
+      next.absorb_write(current);
+      let (Stmt::Set(from, _), Stmt::Set(to, _)) = (current, next) else {
+        unreachable!()
+      };
+      std::mem::swap(from, to);
+      return true;
+    }
+    if matches!(
+      current,
+      Stmt::Label(_) | Stmt::Close { .. } | Stmt::Goto { .. }
+    ) {
+      bound = incoming;
+    } else {
+      bound |= current.local_initializer().unwrap_or_default();
+    }
+    false
+  });
+}
+
+fn can_forward(
+  lift: &Lift<'_>,
+  stmt: &Stmt,
+  next: &Stmt,
+  bound: Registers,
+  cells: Registers,
+) -> Option<()> {
+  let (Stmt::Set(from, _), Stmt::Set(to, read)) = (stmt, next) else {
+    return None;
+  };
+  let ([Expr::Reg(dest)], [Expr::Reg(tmp) | Expr::RetainedLocal(tmp)]) =
+    (to.as_slice(), read.as_slice())
+  else {
+    return None;
+  };
+  if *dest >= *tmp
+    || !bound.contains(*dest)
+    || (bound | cells).contains(*tmp)
+    || stmt.call_initializer()? != slot(*tmp)
+    || [from, to]
+      .into_iter()
+      .any(|t| !t.attributes.is_empty() || t.declares_globals || t.declaration.is_some())
+  {
+    return None;
+  }
+  let span = to.range()?;
+  let pc = span.start;
+  let Operation::Load {
+    destination,
+    value: RegisterValue::Copy(source),
+  } = lift.graph.at(pc)?.operation
+  else {
+    return None;
+  };
+  (span.len() == 1
+    && from.range()?.end == pc
+    && (destination, source) == (*dest, *tmp)
+    && reused_call_result(lift, pc, source)
+    && !lift.live_at(span.end).contains(source)
+    && !lift.captured_at(pc).contains(source)
+    && !lift.has_external_entry(from.range()?.start, span.end))
+  .then_some(())
 }
 
 struct Updates<'a, 'code> {

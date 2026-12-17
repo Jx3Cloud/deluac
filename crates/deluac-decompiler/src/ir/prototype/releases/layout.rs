@@ -1,5 +1,5 @@
 //! Check whether the simplified body still releases each reference in time.
-use crate::bytecode::{Operation, RegisterValue};
+use crate::bytecode::{Operand, Operation, RegisterValue};
 use crate::ir::{Expr, Lift, Stmt};
 use crate::registers::{slot, Registers};
 
@@ -81,7 +81,12 @@ fn displaced(
   mut bound: Registers,
   mut affected: Registers,
 ) -> bool {
+  let mut stores = StoredValues::default();
   for stmt in body {
+    if stores.conflicts(stmt) {
+      return true;
+    }
+    stores.record(lift, stmt);
     if affected != Registers::EMPTY {
       let base = crate::simplify::operand_frame_base(stmt).or_else(|| match stmt {
         Stmt::Return { values, .. } => values.first()?.frame_base(),
@@ -116,8 +121,82 @@ fn displaced(
   false
 }
 
+// A table may hold weak values or route the assignment through
+// __newindex. Its source register can be the last strong reference.
+// The next operand frame tells which side of the local boundary
+// that register must be on.
+#[derive(Default)]
+struct StoredValues {
+  locals: Registers,
+  temporaries: Registers,
+}
+
+impl StoredValues {
+  fn conflicts(&mut self, stmt: &Stmt) -> bool {
+    if self.locals | self.temporaries == Registers::EMPTY {
+      return false;
+    }
+    if let Some(base) =
+      crate::simplify::operand_frame_base(stmt).or_else(|| crate::simplify::branch_frame(stmt))
+    {
+      let below = Registers::below(base);
+      // A local above the boundary will survive too long. An inlined
+      // result below it may disappear before the next callback.
+      let conflict =
+        self.locals & !below != Registers::EMPTY || self.temporaries & below != Registers::EMPTY;
+      self.temporaries = Registers::EMPTY;
+      return conflict;
+    }
+    // An intervening declaration can reuse a temporary directly.
+    if let Some(slots) = stmt.local_initializer() {
+      self.temporaries &= !slots;
+    }
+    false
+  }
+
+  fn record(&mut self, lift: &Lift<'_>, stmt: &Stmt) {
+    if let Stmt::If(_, yes, no) = stmt {
+      // A single store in an arm can still read the enclosing local.
+      for arm in [yes, no] {
+        if let [inner @ Stmt::Set(..)] = arm.as_slice() {
+          self.record(lift, inner);
+        }
+      }
+      return;
+    }
+    let Stmt::Set(to, values) = stmt else { return };
+    let ([Expr::Field(..)], [value]) = (to.as_slice(), values.as_slice()) else {
+      return;
+    };
+    let Some(r) = store_source(lift, stmt) else {
+      return;
+    };
+    if r < lift.f.incoming_registers() {
+      return;
+    }
+    match value {
+      Expr::Reg(index) | Expr::RetainedLocal(index) if *index == r => self.locals |= slot(r),
+      Expr::Field(..) | Expr::Call(..) | Expr::Method(..) => self.temporaries |= slot(r),
+      _ => {}
+    }
+  }
+}
+
+// A folded store no longer has a local on the left. Its final
+// bytecode instruction still records the input register.
+fn store_source(lift: &Lift<'_>, stmt: &Stmt) -> Option<usize> {
+  let Stmt::Set(to, _) = stmt else { return None };
+  let pc = to.range()?.clone().next_back()?;
+  let Operation::Store(store) = lift.graph.at(pc)?.operation else {
+    return None;
+  };
+  let Operand::Register(r) = store.value() else {
+    return None;
+  };
+  Some(r)
+}
+
 fn exposed_result(lift: &Lift<'_>, stmt: &Stmt, bound: Registers) -> Registers {
-  use crate::bytecode::{Operand, Store};
   let Stmt::Set(to, values) = stmt else {
     return Registers::EMPTY;
   };
@@ -137,26 +216,8 @@ fn exposed_result(lift: &Lift<'_>, stmt: &Stmt, bound: Registers) -> Registers {
       uncaptured & !lift.live_at(span.end)
     });
   }
-  // A folded table store no longer has a local on the left. Its final
-  // bytecode instruction still records the input register.
-  let store = to
-    .range()
-    .and_then(|span| span.clone().next_back())
-    .and_then(|pc| lift.graph.at(pc));
-  if let Some(Operation::Store(
-    Store::Field {
-      value: Operand::Register(base),
-      ..
-    }
-    | Store::UpvalueField {
-      value: Operand::Register(base),
-      ..
-    }
-    | Store::Global { source: base, .. }
-    | Store::Upvalue { source: base, .. },
-  )) = store.map(|step| step.operation)
-  {
-    if gap(base) {
+  if let Some(base) = store_source(lift, stmt) {
+    if gap(base) || bound.contains(base) {
       return slot(base);
     }
   }

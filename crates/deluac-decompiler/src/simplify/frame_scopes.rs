@@ -498,7 +498,7 @@ impl PlanFrameScopes<'_> {
           && matches!(uses,
           [Stmt::If(test, ..)] if matches!(&test.expr, Expr::Reg(r) | Expr::RetainedLocal(r) if *r == base));
         *allocated == base
-          && (tested || shorter || branch || uses.iter().any(|stmt| uses_higher_frame(stmt, top)))
+          && (tested || shorter || branch || uses.iter().any(|stmt| uses_frame_boundary(stmt, top)))
       }
       [Expr::Nil | Expr::Bool(_) | Expr::K(_) | Expr::Unary(..) | Expr::Binary(..)] => {
         uses.iter().any(
@@ -568,7 +568,8 @@ impl PlanFrameScopes<'_> {
       {
         return None;
       }
-      if computed_frame && !branch && !uses.iter().any(|stmt| uses_higher_frame(stmt, frame_top)) {
+      if computed_frame && !branch && !uses.iter().any(|stmt| uses_frame_boundary(stmt, frame_top))
+      {
         return None;
       }
       declarations
@@ -623,8 +624,8 @@ fn frame_declarations(
   Some(declarations)
 }
 
-fn uses_higher_frame(statement: &Stmt, top: usize) -> bool {
-  let uses = |body: &[Stmt]| body.iter().any(|stmt| uses_higher_frame(stmt, top));
+fn uses_frame_boundary(statement: &Stmt, top: usize) -> bool {
+  let uses = |body: &[Stmt]| body.iter().any(|stmt| uses_frame_boundary(stmt, top));
   operand_frame_base(statement)
     .or_else(|| concat_frame(statement))
     .is_some_and(|frame| frame >= top)
@@ -634,6 +635,11 @@ fn uses_higher_frame(statement: &Stmt, top: usize) -> bool {
       Stmt::If(test, yes, no) => guard_call_at(test, top) || uses(yes) || uses(no),
       Stmt::ElseIf(arms, tail) => uses(tail) || arms.iter().any(|(_, arm)| uses(arm)),
       Stmt::Locals(_, body, _) | Stmt::Repeat(body, ..) => uses(body),
+      // A field assignment can consume the last local without
+      // allocating a separate operand slot.
+      Stmt::Set(to, from) if matches!(to.as_slice(), [Expr::Field(..)]) => {
+        matches!(from.as_slice(), [Expr::Reg(r) | Expr::RetainedLocal(r)] if *r + 1 == top)
+      }
       // Lua stages the first result above both locals before storing
       // the second one directly, then writes the saved first result.
       Stmt::Set(to, from) => matches!((to.as_slice(), from.as_slice()),

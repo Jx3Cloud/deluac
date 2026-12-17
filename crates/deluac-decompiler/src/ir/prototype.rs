@@ -368,6 +368,14 @@ impl<'a> Node<'a> {
       );
     }
     if let Some(body) = &mut node.body {
+      if target == OptimizationLevel::Readable && !has_closing_local && !has_checked_globals {
+        releases::fold_call_copies(
+          &lift,
+          body,
+          Registers::below(incoming) | node.entry_locals,
+          cells,
+        );
+      }
       if f.signature.stack > 100 && !fits_wide_frame(f, body, cells, node.entry_locals) {
         node.body = None;
         node.cells = Registers::EMPTY;
@@ -377,10 +385,7 @@ impl<'a> Node<'a> {
         trim_implicit_return(f, body, target);
         snapshot("trim-return", false, body);
         if optimization == OptimizationLevel::Roundtrip {
-          // Captured parameters remain in scope when entry locals end.
-          if node.captured & !Registers::below(incoming) == Registers::EMPTY {
-            reservations::ReleaseEntryLocals.apply((body, &mut node.entry_locals));
-          }
+          reservations::ReleaseEntryLocals.apply((body, &mut node.entry_locals));
           if node.captured == Registers::EMPTY {
             scope_locals_before_tail_call(f, body, &mut node.entry_locals);
           }
@@ -1062,15 +1067,19 @@ fn scope_locals_before_tail_call(
   let [Expr::Spread(call)] = values.as_slice() else {
     return;
   };
+  // A tail call starts above the active locals. An implicit nil
+  // prefix below its callee remains in scope even when the higher
+  // bindings have already been released.
+  let active = Registers::below(*base);
   if f.signature.varargs.is_variadic()
-    || *base != usize::from(f.signature.parameters)
+    || *base < usize::from(f.signature.parameters)
+    || active & !(incoming | *entry) != Registers::EMPTY
     || !matches!(call.as_ref(), Expr::Call(..) | Expr::Method(..))
-    || call.reads() & !incoming != Registers::EMPTY
+    || call.reads() & !active != Registers::EMPTY
   {
     return;
   }
-  // The compiler puts a tail call above every active local. When it starts
-  // at the first non-parameter slot, preceding locals have left scope.
+  let released = *entry & !active;
   let mut declared = incoming | *entry;
   let declarations: Vec<_> = preceding
     .iter()
@@ -1081,7 +1090,7 @@ fn scope_locals_before_tail_call(
       (locals != Registers::EMPTY).then_some((index, locals))
     })
     .collect();
-  if declarations.is_empty() && *entry == Registers::EMPTY {
+  if declarations.is_empty() && released == Registers::EMPTY {
     return;
   }
   let mut prefix: Vec<_> = body.drain(..body.len() - 1).collect();
@@ -1089,7 +1098,9 @@ fn scope_locals_before_tail_call(
     let suffix = prefix.split_off(index);
     prefix.push(Stmt::locals(locals, suffix));
   }
-  body.insert(0, Stmt::locals(std::mem::take(entry), prefix));
+  reservations::preserve_entry_assignment(&mut prefix, released);
+  *entry &= active;
+  body.insert(0, Stmt::locals(released, prefix));
 }
 
 // A first guard can compare parameters before either arm writes an existing

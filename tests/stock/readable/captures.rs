@@ -3,6 +3,38 @@ use super::{function, Case};
 
 pub(super) const CASE: Case = Case {
   program: r#"
+  function Register(make)
+    local last
+    local first = {}
+    last = make(function(key) first[key] = true end)
+    local second = {}
+    last = make(function(key) second[key] = true end)
+    return first, second, last
+  end
+
+  function Link(make)
+    local step
+    step = make(function(v) return step(v) end)
+    local get
+    get = make(function(v) return get(v) end)
+    return step, get
+  end
+
+  function Rebind(row, visit)
+    local get
+    do
+      local value, spare
+      visit(value)
+      value = row.x
+      visit(spare)
+      get = function() return value end
+    end
+    local n, info = 7, { field = row }
+    visit(n)
+    visit(info)
+    return n, info, get()
+  end
+
   function Replace(obj, save, nextValue)
     do
       local x = obj.x
@@ -72,6 +104,26 @@ pub(super) const CASE: Case = Case {
   end
 "#,
   exercise: r#"
+  local callbacks = {}
+  local function register(f)
+    callbacks[#callbacks + 1] = f
+    return #callbacks, false
+  end
+  local first, second, last = Register(register)
+  callbacks[1]("x")
+  callbacks[2]("y")
+  assert(last == 2 and first.x and not first.y and second.y and not second.x)
+  local function make(f)
+    local n = register(f)
+    return function(v) return v + n end
+  end
+  local a, b = Link(make)
+  assert(callbacks[3](1) == a(1) and callbacks[4](1) == b(1) and a(1) ~= b(1))
+
+  local row = { x = "saved" }
+  local n, info, savedValue = Rebind(row, function() end)
+  assert(n == 7 and info.field == row and savedValue == "saved")
+
   local saved, trace = {}, ""
   local function save(f) saved[#saved + 1] = f end
   local obj = setmetatable({}, {
@@ -114,7 +166,29 @@ pub(super) const CASE: Case = Case {
   assert(trace == "xyxxxx")
   return trace
 "#,
-  inspect: |source, _| {
+  inspect: |source, stripped| {
+    let rebind = function(source, "Rebind");
+    if !stripped {
+      assert!(
+        rebind.contains("value, spare")
+          && rebind.contains("value = row.x")
+          && rebind.contains("return n, info, get()"),
+        "{rebind}"
+      );
+    }
+    for name in ["Register", "Link"] {
+      let body = function(source, name);
+      assert_eq!(body.matches("(function(").count(), 2, "{body}");
+      assert!(
+        !body.lines().any(|line| {
+          let line = line.trim();
+          line == "do"
+            || line.ends_with(" = nil")
+            || (line.starts_with("local ") && line.contains("(function("))
+        }),
+        "{body}"
+      );
+    }
     let coerce = function(source, "Coerce");
     assert_eq!(coerce.matches("not not ").count(), 2, "{coerce}");
     assert!(

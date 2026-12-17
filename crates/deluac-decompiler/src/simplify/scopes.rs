@@ -435,8 +435,8 @@ impl Transform<&mut Vec<Stmt>> for RecoverCloseScopes<'_> {
       fold_captured_calls(body, Live::EMPTY, Live::EMPTY, &settings);
     }
     trim_closes(body, Live::EMPTY, Live::EMPTY, None, &settings);
+    scope_entry_close(body, incoming, implicit, &settings);
     if optimization == OptimizationLevel::Roundtrip {
-      scope_entry_close(body, incoming, implicit, &settings);
       scope_closes(body, incoming, ClosePosition::Function, &settings);
       discard_unused_return_joins(body);
     }
@@ -1585,22 +1585,30 @@ fn split_nil_initializer_at_close(
   Some((initializer + 1, bindings))
 }
 
-// Lua 5.1 can omit a nil write at function entry. Try the same declaration
-// recovery used for an explicit LOADNIL, keeping slots below CLOSE outside.
-// Discard the inferred write unless the recovered scope starts there.
+// A single LOADNIL can straddle a block boundary. Lua 5.1 can omit
+// the instruction altogether. Try the private part as one declaration
+// and keep the original body unless the close actually binds it.
 fn scope_entry_close(
   body: &mut Vec<Stmt>,
   incoming: Live,
   implicit: Live,
   settings: &Simplification<'_>,
 ) {
-  if implicit == Live::EMPTY {
+  let readable = settings.optimization == OptimizationLevel::Readable;
+  // Explicit roundtrip declarations are split by scope_closes.
+  let explicit = body.first().filter(|_| readable).and_then(nil_bindings);
+  let entry = explicit.unwrap_or(implicit);
+  if entry == Live::EMPTY || entry & incoming != Live::EMPTY {
     return;
   }
   let Some((close, base)) = body.iter().enumerate().find_map(|(i, stmt)| match stmt {
     Stmt::Close { base, kind, .. }
-      if implicit.contains(*base)
-        && (i + 1 < body.len() || matches!(kind, CloseKind::ReturnJoin)) =>
+      if entry.contains(*base)
+        && (if readable {
+          matches!(kind, CloseKind::Scope(_))
+        } else {
+          i + 1 < body.len() || matches!(kind, CloseKind::ReturnJoin)
+        }) =>
     {
       Some((i, *base))
     }
@@ -1608,21 +1616,59 @@ fn scope_entry_close(
   }) else {
     return;
   };
-  let slots = implicit & !Live::below(base);
-  // A closure can capture only the last slot. Retain the lower
-  // declarations so the capture still refers to the same register.
-  let nil = RetainedInitializer(Box::new(Nil));
-  body.insert(0, Stmt::assign(slots.iter().map(Reg).collect(), vec![nil]));
+  let slots = entry & !Live::below(base);
+  // Other readable scopes can wait until operands have been folded.
+  // Here the original nil group is needed to distinguish an update
+  // to a captured local from the start of a new binding.
+  if readable
+    && (slots.count() < 2
+      || close == 0
+      || Stmt::any_in(&body[..close], |s| {
+        matches!(s, Stmt::Goto { .. } | Stmt::Label(_) | Stmt::Close { .. })
+      }))
+  {
+    return;
+  }
+  let start = match (explicit, body.first()) {
+    (Some(_), Some(Stmt::Set(to, _))) => to.range().map(|pc| pc.end),
+    _ => Some(0),
+  };
+  let nil = |locals: Live| {
+    let value = if readable {
+      Nil
+    } else {
+      RetainedInitializer(Box::new(Nil))
+    };
+    let mut declaration = Stmt::assign(locals.iter().map(Reg).collect(), vec![value]);
+    if let Stmt::Set(to, _) = &mut declaration {
+      to.declaration = start;
+    }
+    declaration
+  };
+  let original = if explicit.is_some() {
+    Some(std::mem::replace(&mut body[0], nil(slots)))
+  } else {
+    body.insert(0, nil(slots));
+    None
+  };
   let plan = analyze_close_scope(
     body,
-    close + 1,
+    close + usize::from(original.is_none()),
     Some((0, slots)),
     incoming,
     ClosePosition::Function,
     settings,
   );
-  if let Some(plan) = plan.filter(|plan| plan.start == 0) {
+  if let Some(plan) = plan.filter(|p| {
+    p.start == 0
+      && (!readable || p.prepared.is_none() && p.declarations == [(0, slots)] && p.slots != slots)
+  }) {
     plan.apply(body, settings.optimization);
+    if readable && entry != slots {
+      body.insert(0, nil(entry & !slots));
+    }
+  } else if let Some(restore) = original {
+    body[0] = restore;
   } else {
     body.remove(0);
   }
@@ -1834,9 +1880,28 @@ fn analyze_close_scope(
     slots,
     nil_prefix.map(|(first, _)| first),
   );
+  // If a captured nil is read before its next write, that write
+  // updates the active group. The other slots can be uncaptured
+  // while still determining where call operands are staged.
+  let group = nil_prefix.filter(|&(index, bindings)| {
+    if index >= capture
+      || bindings & slots != slots
+      || bindings & outside != Live::EMPTY
+      || bindings == slots
+    {
+      return false;
+    }
+    let updates = &initializers[index + 1..];
+    let top = *base + bindings.count();
+    before(updates, Live::EMPTY, Live::ALL) & slots != Live::EMPTY
+      && updates
+        .iter()
+        .all(|stmt| preserves_declaration_frame(stmt, bindings, top, false, true))
+  });
   let start = prepared
     .as_ref()
     .map(|groups| (groups[0].start, Vec::new()))
+    .or_else(|| group.map(|(index, bindings)| (index, vec![bindings])))
     .or_else(|| slots.contains(*base).then(single).flatten());
   let start = start.or_else(|| {
     // An adjacent group of captures can stand alone when it begins at
@@ -1935,9 +2000,6 @@ fn analyze_close_scope(
   })
 }
 
-// A loop guard and a later captured local can use the same register.
-// The test identifies the inputs that die on both edges. A fresh
-// declaration belongs to the arm that actually opens the upvalue.
 // A guard and a later captured local can use the same register.
 // The guard's result dies on both edges. The arm opening an upvalue
 // must provide its own initializer before any use of that register.

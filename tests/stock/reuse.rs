@@ -3,6 +3,151 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A copy in a lower local can keep a call result alive even if
+  // __newindex discards it and the next read overwrites that local.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local row = setmetatable({}, {
+  __newindex = function() end,
+  __index = function(_, key)
+    if key == "second" then
+      collectgarbage()
+      return weak[1] and "live" or "gone"
+    end
+  end
+})
+local function look(row)
+  local item = {}
+  weak[1] = item
+  return item
+end
+local function run(row, look)
+  do
+    local value
+    value = look(row)
+    row.result = value
+  end
+  return row.result, row.second
+end
+local _, answer = run(row, look)
+print(answer)"#,
+  // Compare the trace with this VM's original. A closure in the
+  // return expression can grow the stack on Lua 5.1.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local count = 0
+local function watch(item)
+  count = count + 1
+  weak[count] = item
+end
+local function make()
+  local item = {}
+  watch(item)
+  return item
+end
+local function read()
+  collectgarbage()
+  local state = ""
+  for i = 1, count do
+    state = state .. (weak[i] and "L" or "E")
+  end
+  return state
+end
+local factory = setmetatable({ make = make }, { __index = make })
+local probe = setmetatable({}, { __index = read })
+local function publish(make, box, read)
+  local item
+  item = make()
+  box.value = item
+  local result = read()
+  return function() return result end
+end
+local function replace(make, warm, active, read, probe)
+  local value = make()
+  local copy = warm
+  value = copy
+  if active then local n = 2 return probe.x end
+  return read()
+end
+local function capture(make, factory, probe)
+  local get = make()
+  local other = factory.value
+  get = factory.value
+  do
+    local value = probe.x
+    get = function() return value end
+  end
+  return get
+end
+local function report() end
+local function group(make, box, read)
+  do
+    local item, spare
+    item = make()
+    box.x = item
+  end
+  local result = read()
+  return function() return result end
+end
+local function tail(make, box, active, read, probe, warm)
+  local spare
+  do
+    local item
+    item = make()
+    local copy = warm
+    box.x = item
+  end
+  if active then local n = warm return probe.y end
+  return read()
+end
+local function call(factory, box, active, read, probe, warm)
+  do
+    local item
+    item = factory:make()
+    local copy = warm
+    box.x = item
+  end
+  if active then local n = warm return probe.y end
+  return read()
+end
+local function pair(make, box, report, probe)
+  do
+    local item = make()
+    box.x = item
+    box.y = item
+  end
+  report(1)
+  return probe.x
+end
+local function branch(make, box, active, report, probe)
+  local item = make()
+  box.x = item
+  if active then report(1) end
+  return probe.y
+end
+local function old(factory, box, probe)
+  local previous = factory.value
+  local item, spare
+  item = factory.value
+  box.x = item
+  return probe.x, probe.y
+end
+print(publish(make, weak, read)())
+count = 0
+print(replace(make, watch, true, read, probe))
+count = 0
+print(capture(make, factory, probe)())
+
+count = 0
+print(group(make, weak, read)())
+count = 0
+print(tail(make, weak, true, read, probe, report))
+count = 0
+print(call(factory, weak, true, read, probe, report))
+count = 0
+print(pair(make, weak, report, probe))
+count = 0
+print(branch(make, weak, true, report, probe))
+count = 0
+print(old(factory, weak, probe))"#,
   // The lookup after the call can observe a reference left in a
   // temporary when the intervening local copy is omitted.
   r#"local weak = setmetatable({}, { __mode = "v" })

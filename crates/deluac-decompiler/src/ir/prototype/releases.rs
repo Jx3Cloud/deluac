@@ -3,7 +3,9 @@
 //! A slot may be dead to the next instruction but still be visible to GC.
 //! In particular, a weak table inside a lookup can observe both an omitted
 //! clear and a change of the register used for its result.
-use crate::bytecode::{Arity, GraphInstruction, InstructionGraph, Operation, RegisterValue, Unary};
+use crate::bytecode::{
+  Arity, GraphInstruction, InstructionGraph, Operand, Operation, RegisterValue, Unary,
+};
 use crate::ir::{ChoiceFrame, Lift, Stmt};
 use crate::pass::Analyze;
 use crate::registers::{range, slot, Registers};
@@ -12,7 +14,7 @@ use std::collections::VecDeque;
 mod guards;
 mod layout;
 mod updates;
-pub(super) use updates::discard_scalar_updates;
+pub(super) use updates::{discard_scalar_updates, fold_call_copies};
 
 pub(super) struct AnalyzeReleases;
 
@@ -366,13 +368,24 @@ fn inverting(step: &GraphInstruction<'_>) -> bool {
 // These instructions can disappear with their last use, even though
 // they overwrite a reference before a callback can observe it.
 fn may_drop_write(lift: &Lift<'_>, step: &GraphInstruction<'_>) -> bool {
-  inverting(step)
-    || matches!(step.operation, Operation::NewTable { .. })
-    || matches!(
-      step.operation,
-      Operation::Load { destination, value: RegisterValue::Copy(_) }
-        if !lift.live_at(step.end).contains(destination)
-    )
+  let Operation::Load {
+    destination,
+    value: RegisterValue::Copy(source),
+  } = step.operation
+  else {
+    return inverting(step) || matches!(step.operation, Operation::NewTable { .. });
+  };
+  if !lift.live_at(step.end).contains(destination) {
+    return true;
+  }
+  // A table may have weak values or redirect the store to __newindex.
+  // Substituting the last read can remove the only strong reference.
+  destination < source
+    && lift.graph.at(step.end).is_some_and(|next| {
+      matches!(next.operation, Operation::Store(store)
+      if store.value() == Operand::Register(destination))
+        && !lift.live_at(next.end).contains(destination)
+    })
 }
 
 // A pair of complementary LOADBOOL instructions is a materialized
@@ -528,13 +541,15 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       .collect();
     plan.choice_frame = choice_frame(lift, &before, top);
     plan.preserve |= plan.choice_frame.is_some_and(|frame| frame.skipped);
-    if !(has_literal || track_overwrites) {
-      return plan;
-    }
+
     // Dead locals after a lookup can still determine its frame size.
     // Shrinking the frame early can overwrite a temporary left by a
     // previous callee as the metamethod starts.
     let temporary_at_top = before[last].is_some_and(|r| r.first_temporary <= top);
+    let closure_peak = lift.all_captures.contains(top) && temporary_at_top;
+    if !(has_literal || track_overwrites || closure_peak) {
+      return plan;
+    }
     let late_peak = temporary_at_top
       && !graph
         .iter()
@@ -550,29 +565,52 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       if !observed.is_empty() && !may_invoke(step.operation) {
         observed[pc] = observed_after(step, &observed);
       }
+      // Returning a closure that captures the highest local would
+      // allocate it above that binding. The extra slot can keep a
+      // previous callee's temporary alive during an earlier lookup.
+      if closure_peak && step.flow.reads.contains(top) {
+        if let Operation::Closure { target, .. } = step.operation {
+          if target < top {
+            plan.pending.push((pc, slot(target)));
+          }
+        }
+      }
       if pc < last && sites[pc].track_overwrite {
         let refs = before[pc].unwrap_or(References::EMPTY);
-        if let Operation::Load {
-          destination,
-          value: RegisterValue::Copy(source),
-        } = step.operation
-        {
-          // Dropping the last use can extend the source binding across
-          // a later call. Dropping a frame reservation can also expose
-          // a temporary left by the callee, even above the return slots.
-          let last_use = refs.slots.contains(source) && !lift.live_at(step.end).contains(source);
-          plan.preserve |= last_use || destination == top && temporary_at_top;
-        }
         let risk = step.possible_writes()
           & (refs.slots | !Registers::below(refs.first_temporary))
           & observed.get(step.end).copied().unwrap_or(Registers::EMPTY);
-        if risk != Registers::EMPTY {
-          if !inverting(step) {
-            // A dead overwrite can be dropped before tests are lifted.
+        match step.operation {
+          Operation::Load {
+            destination,
+            value: RegisterValue::Copy(source),
+          } => {
+            let live = lift.live_at(step.end);
+            if refs.slots.contains(destination)
+              && (live.contains(destination)
+                || destination < source && updates::reused_call_result(lift, pc, source))
+            {
+              // An assignment to the lower slot can survive substitution.
+              // Check the write again after simplification.
+              plan.pending.push((pc, slot(destination)));
+            } else {
+              // Removing the last use can extend the source binding.
+              // Removing a frame reservation can expose a temporary
+              // left by a callee, even above the return slots.
+              let last_use = refs.slots.contains(source) && !live.contains(source);
+              plan.preserve |= live.contains(destination)
+                || risk != Registers::EMPTY
+                || last_use
+                || destination == top && temporary_at_top;
+            }
+          }
+          Operation::NewTable { .. } => {
             plan.preserve |= risk & !lift.live_at(step.end) != Registers::EMPTY;
-          } else if last_test(lift, step.end, risk) {
+          }
+          _ if risk != Registers::EMPTY && last_test(lift, step.end, risk) => {
             plan.tests.writes.push(step.end);
           }
+          _ => {}
         }
       }
       if late_peak
