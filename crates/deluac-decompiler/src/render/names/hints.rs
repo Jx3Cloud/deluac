@@ -1,5 +1,6 @@
 //! Use a name only when all surviving assignments to a binding agree.
 
+mod library;
 mod receivers;
 mod usage;
 
@@ -15,13 +16,15 @@ use Expr::*;
 enum Hint {
   Name(String),
   Import(String),
+  Result(&'static str),
 }
 
 impl Hint {
-  fn short(&self) -> &str {
+  fn explicit(&self) -> Option<&str> {
     match self {
-      Self::Name(name) => name,
-      Self::Import(path) => path.rsplit(['.', '/']).next().unwrap_or(path),
+      Self::Name(name) => Some(name),
+      Self::Import(path) => path.rsplit(['.', '/']).next(),
+      Self::Result(_) => None,
     }
   }
 }
@@ -31,6 +34,29 @@ pub(in crate::render) struct Inferred {
   pub defaults: HashMap<usize, String>,
   pub locals: HashMap<(*const Stmt, usize), String>,
   pub receivers: HashSet<usize>,
+  pub priority: NamePriority,
+}
+
+// Suffixes are chosen only when the lexical allocator knows which
+// names are in scope. A role cannot take a name claimed by a field
+// or import, including one declared later in the same function.
+#[derive(Default)]
+pub(in crate::render) struct NamePriority {
+  roles: HashSet<Binding>,
+  claimed: HashSet<String>,
+}
+
+impl NamePriority {
+  pub(in crate::render) fn allows(
+    &self,
+    owner: Option<*const Stmt>,
+    slot: usize,
+    name: &str,
+  ) -> bool {
+    self.roles.is_empty()
+      || !self.roles.contains(&Binding { owner, slot })
+      || !self.claimed.contains(name)
+  }
 }
 
 // Each nested Locals block creates fresh bindings. Its first statement
@@ -171,7 +197,7 @@ pub(in crate::render) fn infer(
     }
     // A field can identify an otherwise unnamed local only when it
     // holds one value and all of its named stores agree.
-    if writes.single_value && writes.hint.is_none() {
+    if writes.single_value && writes.hint.as_ref().and_then(Hint::explicit).is_none() {
       if let Some(Some(field)) = uses.fields.get(binding) {
         let field = if field == "__index" && assignments.owners.is_prototype(binding) {
           "prototype"
@@ -186,9 +212,12 @@ pub(in crate::render) fn infer(
   // and db.client. The usual lexical allocator handles remaining clashes.
   let mut seen = HashSet::new();
   let mut repeated = HashSet::new();
-  for hint in bindings.values().filter_map(|writes| writes.hint.as_ref()) {
-    if !seen.insert(hint.short()) {
-      repeated.insert(hint.short());
+  for name in bindings
+    .values()
+    .filter_map(|writes| writes.hint.as_ref()?.explicit())
+  {
+    if !seen.insert(name) {
+      repeated.insert(name);
     }
   }
   let mut names = Inferred {
@@ -203,21 +232,42 @@ pub(in crate::render) fn infer(
   {
     names.defaults.insert(0, "self".into());
   }
-  for (r, role) in uses.parameters {
+  for (&r, &role) in &uses.parameters {
     if let Some(name) = role {
       names.defaults.insert(r, name.to_owned());
     }
   }
-  for (&Binding { owner, slot: r }, writes) in &bindings {
+  for (binding @ &Binding { owner, slot: r }, writes) in &bindings {
     // The function header names incoming values. A later assignment to
     // the same register cannot describe the original parameter.
     if r < usize::from(node.f.signature.parameters) {
       continue;
     }
-    let Some(hint) = &writes.hint else { continue };
-    let base = hint.short();
-    let mut name = base.to_owned();
-    if let Hint::Import(path) = hint {
+    // Decide call roles after the stronger field and import hints.
+    // A weak role should never qualify an import or displace a field.
+    let owner = owner.or_else(|| assignments.scoped.contains(r).then_some(writes.first));
+    let mut name = if let Some(name) = writes.hint.as_ref().and_then(Hint::explicit) {
+      name.to_owned()
+    } else {
+      let input = uses.local_role(binding).filter(|_| writes.single_value);
+      let result = match writes.hint {
+        Some(Hint::Result(role)) => Some(role),
+        _ => None,
+      };
+      // An operation like string.upper describes its result more
+      // precisely than the next string function's "text" input.
+      let role = match input {
+        Some("text" | "items") => result.or(input),
+        _ => input.or(result),
+      };
+      let Some(role) = role else { continue };
+      if seen.contains(role) {
+        names.priority.roles.insert(Binding { owner, slot: r });
+      }
+      role.to_owned()
+    };
+    if let Some(Hint::Import(path)) = &writes.hint {
+      let base = name.as_str();
       if repeated.contains(base) || reserved.contains(base) {
         if let Some(parent) = path.rsplit(['.', '/']).nth(1).filter(|s| !s.is_empty()) {
           let qualified = format!("{parent}_{base}");
@@ -229,7 +279,7 @@ pub(in crate::render) fn infer(
     }
     // An unrelated inner binding must not inherit a frame-level hint.
     // Defer the outer name too when a scope reuses its register.
-    if let Some(start) = owner.or_else(|| assignments.scoped.contains(r).then_some(writes.first)) {
+    if let Some(start) = owner {
       if node.f.language.can_bind(&name)
         && !node.cells.contains(r)
         && !node.environments.contains(&crate::ir::Capture::Local(r))
@@ -239,6 +289,9 @@ pub(in crate::render) fn infer(
     } else {
       names.defaults.insert(r, name);
     }
+  }
+  if !names.priority.roles.is_empty() {
+    names.priority.claimed = seen.into_iter().map(str::to_owned).collect();
   }
   names
 }
@@ -296,28 +349,22 @@ impl Hints<'_, '_> {
   }
 
   fn call(&self, f: &Expr, args: &[Expr], result: usize) -> Option<Hint> {
-    let global = |k| global_name(self.node.f, k);
-    match f {
-      Global(k) => match (global(*k)?, result, args) {
-        ("require", 0, [K(path)]) => self.module(*path),
-        ("pcall" | "xpcall", 0, _) => Some(Hint::Name("ok".into())),
+    // A module path is more informative than the generic pcall result.
+    if let Global(k) = f {
+      let global = |k| global_name(self.node.f, k);
+      match (global(*k)?, result, args) {
+        ("require", 0, [K(path)]) => return self.module(*path),
         ("pcall", 1, [Global(load), K(path)]) if global(*load) == Some("require") => {
-          self.module(*path)
+          return self.module(*path);
         }
-        ("pcall" | "xpcall", 1, _) => Some(Hint::Name("result".into())),
-        _ => None,
-      },
-      Field(owner, k) => {
-        let Global(table) = **owner else { return None };
-        let roles = match (global(table)?, key(self.node, k)?) {
-          ("io", "open") => ["file", "err"],
-          ("string", "find") => ["start", "finish"],
-          _ => return None,
-        };
-        roles.get(result).map(|s| Hint::Name((*s).into()))
+        _ => {}
       }
-      _ => None,
     }
+    library::signature(self.node, f, args)
+      .results
+      .get(result)
+      .copied()
+      .map(Hint::Result)
   }
 
   fn module(&self, index: usize) -> Option<Hint> {
@@ -329,7 +376,7 @@ impl Hints<'_, '_> {
       return None;
     }
     let hint = Hint::Import(path.replace('-', "_"));
-    let name = hint.short();
+    let name = hint.explicit()?;
     (name != "_" && self.node.f.language.can_bind(name)).then_some(hint)
   }
 }

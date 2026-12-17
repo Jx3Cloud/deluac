@@ -1,15 +1,29 @@
 //! Naming evidence from how a binding is used in the simplified body.
-use super::{Assignments, Binding, Hints};
-use crate::ir::{global_name, Expr, Node, Stmt};
+use super::{library, Assignments, Binding, Hints};
+use crate::func::Constant;
+use crate::ir::{Expr, Node, Stmt, UnaryOp};
 use crate::render::key;
 use std::collections::{HashMap, HashSet};
 use Expr::*;
 
 #[derive(Default)]
 pub(super) struct Uses {
+  inputs: HashMap<Binding, Option<&'static str>>,
+  joined: HashSet<Binding>,
   pub called: HashSet<Binding>,
   pub fields: HashMap<Binding, Option<String>>,
   pub parameters: HashMap<usize, Option<&'static str>>,
+}
+
+impl Uses {
+  pub(super) fn local_role(&self, binding: &Binding) -> Option<&'static str> {
+    match self.inputs.get(binding).copied().flatten()? {
+      // Names like "value" say little more than a numbered placeholder.
+      "value" | "tbl" => None,
+      "items" if self.joined.contains(binding) => Some("parts"),
+      name => Some(name),
+    }
+  }
 }
 
 // Once two uses disagree, no later observation can resolve the conflict.
@@ -33,6 +47,9 @@ impl<'a> Assignments<'a> {
             let value = values.get(i);
             if hints.readable {
               self.member(hints, owner, field, value);
+              if appends(hints.node, owner, field) {
+                self.input_role(owner, "items");
+              }
             }
             if let Some(value) = value {
               self.store(hints, field, value);
@@ -70,9 +87,14 @@ impl<'a> Assignments<'a> {
           self.uses.called.insert(self.binding(slot));
         }
         if hints.readable {
-          let roles = library_arguments(hints.node, f, args);
+          let roles = library::signature(hints.node, f, args).inputs;
           for (arg, role) in args.iter().zip(roles) {
-            self.argument(hints.node, arg, role);
+            self.argument(
+              hints.node,
+              arg,
+              if *role == "parts" { "items" } else { role },
+            );
+            self.input_role(arg, role);
           }
         }
         self.expression(hints, f);
@@ -137,6 +159,28 @@ impl<'a> Assignments<'a> {
     }
   }
 
+  // A direct call can describe a private local, even when it was
+  // initialized with an empty table. An append and a concatenation
+  // agree on the sequence role, with the latter suggesting "parts".
+  fn input_role(&mut self, arg: &Expr, role: &'static str) {
+    let (Reg(slot) | RetainedLocal(slot)) = *arg else {
+      return;
+    };
+    let joined = role == "parts";
+    let role = if joined { "items" } else { role };
+    let binding = self.binding(slot);
+    if self
+      .bindings
+      .get(&binding)
+      .is_some_and(|writes| writes.single_value)
+    {
+      suggest(&mut self.uses.inputs, binding, role);
+      if joined {
+        self.uses.joined.insert(binding);
+      }
+    }
+  }
+
   fn argument(&mut self, node: &Node, arg: &Expr, role: &'static str) {
     if let Reg(r) | RetainedLocal(r) = arg {
       if node.stable_parameters.contains(*r) {
@@ -146,50 +190,30 @@ impl<'a> Assignments<'a> {
   }
 }
 
-// Require a direct standard-library global. The same method or field
-// name on another table says nothing about its argument convention.
-fn library_arguments(n: &Node, f: &Expr, args: &[Expr]) -> &'static [&'static str] {
-  let global = |k| global_name(n.f, k);
-  match f {
-    Global(k) => match global(*k) {
-      Some("pairs") => &["tbl"],
-      Some("next") => &["tbl", "key"],
-      Some("ipairs") => &["items"],
-      Some("rawget") => &["tbl", "key"],
-      Some("rawset") => &["tbl", "key", "value"],
-      Some("setmetatable") => &["tbl", "mt"],
-      Some("pcall") => &["fn"],
-      Some("xpcall") => &["fn", "handler"],
-      Some("require") => &["module"],
-      Some("dofile" | "loadfile") => &["path"],
-      Some("unpack") => &["items", "start", "finish"],
-      _ => &[],
-    },
-    Field(owner, k) => {
-      let Global(table) = **owner else { return &[] };
-      match (global(table), key(n, k)) {
-        (Some("io"), Some("open")) => &["path", "mode"],
-        (Some("io"), Some("lines")) => &["path"],
-        (Some("table"), Some("insert")) => match args {
-          [.., Spread(_)] => &["items"],
-          [_, _] => &["items", "value"],
-          [_, _, _] => &["items", "index", "value"],
-          _ => &[],
-        },
-        (Some("table"), Some("remove")) => &["items", "index"],
-        (Some("table"), Some("concat")) => &["items", "separator", "start", "finish"],
-        (Some("table"), Some("sort")) => &["items", "compare"],
-        (Some("table"), Some("unpack")) => &["items", "start", "finish"],
-        (Some("string"), Some("find")) => &["text", "pattern", "init", "plain"],
-        (Some("string"), Some("match")) => &["text", "pattern", "init"],
-        (Some("string"), Some("gmatch")) => &["text", "pattern"],
-        (Some("string"), Some("gsub")) => &["text", "pattern", "replacement", "limit"],
-        (Some("string"), Some("sub" | "byte")) => &["text", "start", "finish"],
-        (Some("string"), Some("len" | "lower" | "upper" | "reverse")) => &["text"],
-        (Some("string"), Some("format")) => &["format"],
-        _ => &[],
-      }
+// A write at the next position of the same sequence is the other
+// common Lua spelling of table.insert(sequence, value).
+fn appends(node: &Node, owner: &Expr, index: &Expr) -> bool {
+  let Binary("+", left, right, _) = index else {
+    return false;
+  };
+  let (table, k) = match (left.as_ref(), right.as_ref()) {
+    (Unary(UnaryOp::Length, table), K(k)) | (K(k), Unary(UnaryOp::Length, table)) => (table, k),
+    _ => return false,
+  };
+  if !matches!((owner, table.as_ref()), (Reg(x) | RetainedLocal(x), Reg(y) | RetainedLocal(y)) if x == y)
+  {
+    return false;
+  }
+  match node.f.constants.get(*k) {
+    Some(Constant::Integer(1)) => true,
+    Some(Constant::Number(bits)) => {
+      *bits
+        == if node.f.number == 4 {
+          u64::from(1.0_f32.to_bits())
+        } else {
+          1.0_f64.to_bits()
+        }
     }
-    _ => &[],
+    _ => false,
   }
 }

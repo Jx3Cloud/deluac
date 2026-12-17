@@ -422,7 +422,9 @@ impl<'selection> Render<'selection> {
               format!("value{}", r + 1)
             }
           });
-        allocate(base, &mut used)
+        choose_name(base, |candidate| {
+          inferred.priority.allows(None, r, candidate) && used.insert(candidate.to_owned())
+        })
       })
       .collect();
     let cells = regs

@@ -29,6 +29,7 @@ pub(super) struct DeclarationNames {
   starts: HashMap<(usize, usize), String>,
   groups: HashMap<usize, Registers>,
   inferred: HashMap<(*const Stmt, usize), String>,
+  priority: hints::NamePriority,
   pub(super) receivers: HashSet<usize>,
 }
 
@@ -122,6 +123,7 @@ impl<'a> DebugLocals<'a> {
     let mut names = DeclarationNames {
       reserved,
       inferred: inferred.locals,
+      priority: inferred.priority,
       receivers: inferred.receivers,
       ..DeclarationNames::default()
     };
@@ -169,10 +171,12 @@ impl DeclarationNames {
 
   // Globals, upvalues, helpers, and register defaults are reserved for
   // the entire function. A name chosen in a sibling scope is free again.
-  fn bind(&self, regs: &mut [String], r: usize, name: &str) {
+  fn bind(&self, regs: &mut [String], r: usize, name: &str, owner: Option<*const Stmt>) {
     if regs[r] != name {
       regs[r] = choose_name(name.to_owned(), |candidate| {
-        !self.reserved.contains(candidate) && !regs.iter().any(|current| current == candidate)
+        self.priority.allows(owner, r, candidate)
+          && !self.reserved.contains(candidate)
+          && !regs.iter().any(|current| current == candidate)
       });
     }
   }
@@ -240,7 +244,7 @@ impl Scope {
     };
     for r in (slots & names.slots).iter() {
       if let Some(name) = names.starts.get(&(r, body_start)) {
-        names.bind(&mut self.regs, r, name);
+        names.bind(&mut self.regs, r, name, None);
       }
     }
   }
@@ -255,7 +259,7 @@ impl Scope {
       if let Some(first) = body.first() {
         for r in slots.iter() {
           if let Some(name) = names.inferred.get(&(std::ptr::from_ref(first), r)) {
-            names.bind(&mut self.regs, r, name);
+            names.bind(&mut self.regs, r, name, Some(std::ptr::from_ref(first)));
           }
         }
       }
@@ -282,7 +286,7 @@ impl Scope {
               .and_then(|pc| names.initialized(r, pc, &body[i + 1..]))
           })
         {
-          names.bind(&mut self.regs, r, name);
+          names.bind(&mut self.regs, r, name, None);
         }
       }
     }

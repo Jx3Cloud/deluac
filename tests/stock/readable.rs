@@ -19,6 +19,8 @@ mod imports;
 mod initializers;
 #[path = "readable/layout.rs"]
 mod layout;
+#[path = "readable/library.rs"]
+mod library;
 #[path = "readable/literals.rs"]
 mod literals;
 #[path = "readable/loops.rs"]
@@ -43,6 +45,8 @@ mod references;
 mod results;
 #[path = "readable/roles.rs"]
 mod roles;
+#[path = "readable/sequences.rs"]
+mod sequences;
 #[path = "readable/updates.rs"]
 mod updates;
 
@@ -68,6 +72,7 @@ pub const CASES: &[Case] = &[
   imports::CASE,
   initializers::CASE,
   layout::CASE,
+  library::CASE,
   literals::CASE,
   loops::CASE,
   names::CASE,
@@ -80,6 +85,7 @@ pub const CASES: &[Case] = &[
   references::CASE,
   results::CASE,
   roles::CASE,
+  sequences::CASE,
   updates::CASE,
 ];
 
