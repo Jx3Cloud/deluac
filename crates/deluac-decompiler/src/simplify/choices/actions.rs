@@ -1,6 +1,6 @@
 //! Share a call or store when its branches select just one scalar operand.
 use super::{readable_choice, retained_value, ChoiceSite, ReadableChoices};
-use crate::ir::{binary, Expr, Stmt, UnaryOp};
+use crate::ir::{binary, Condition, Expr, Stmt, UnaryOp};
 use crate::simplify::readability::{compact_result, complexity};
 use crate::source::OptimizationLevel;
 use Expr::*;
@@ -28,6 +28,18 @@ impl ReadableChoices<'_> {
     }
   }
 
+  // Moving a test past the callee, earlier arguments or earlier results
+  // can overwrite a reference before a lookup in the test. Conversely,
+  // the shifted test may leave a new reference for a later callback.
+  fn can_delay(&self, test: &Condition, slot: usize, prefix: &[Expr]) -> bool {
+    self.choice_frame.is_none()
+      && test
+        .term_instructions(0, 1)
+        .and_then(|span| self.reference_tops.get(span.start))
+        .is_some_and(|&height| usize::from(height) <= slot)
+      && prefix.iter().all(|v| self.stable(v))
+  }
+
   fn selected_operand(&self, test: &Expr, a: &Expr, b: &Expr) -> Option<Expr> {
     if !a.inert() || !b.inert() {
       return None;
@@ -38,7 +50,7 @@ impl ReadableChoices<'_> {
     compact_result(&value, constants).then_some(value)
   }
 
-  fn shared_call(&self, test: &Expr, a: &Expr, b: &Expr) -> Option<Expr> {
+  fn shared_call(&self, test: &Condition, a: &Expr, b: &Expr) -> Option<Expr> {
     let (left, right, fixed) = match (a, b) {
       (Call(f, x, i), Call(g, y, j)) if f == g && i == j => (x, y, self.stable(f)),
       (Method(f, name, x, i), Method(g, other, y, j)) if f == g && name == other && i == j => {
@@ -47,7 +59,7 @@ impl ReadableChoices<'_> {
       _ => return None,
     };
     let i = difference(left, right)?;
-    if !self.stable(test) && !(fixed && left[..i].iter().all(|v| self.stable(v))) {
+    if !self.stable(test) && !(fixed && self.can_delay(test, a.frame_base()?, &left[..i])) {
       return None;
     }
     let value = self.selected_operand(test, &left[i], &right[i])?;
@@ -127,12 +139,13 @@ impl ReadableChoices<'_> {
         };
         // Both stores may use an immediate operand. Selecting the
         // value first introduces a slot visible to __newindex.
-        if self.choice_frame.is_some()
-          && matches!(target, Field(..) | Global(_))
-          && to
-            .range()
-            .and_then(|span| self.reference_tops.get(span.start))
-            .is_some_and(|&height| usize::from(height) > self.function.incoming_registers())
+        if matches!(target, Field(..) | Global(_))
+          && (test.observed_result()
+            || self.choice_frame.is_some()
+              && to
+                .range()
+                .and_then(|span| self.reference_tops.get(span.start))
+                .is_some_and(|&height| usize::from(height) > self.function.incoming_registers()))
         {
           return None;
         }
@@ -152,20 +165,35 @@ impl ReadableChoices<'_> {
     }
   }
 
-  pub(super) fn shared_return(&self, stmt: &Stmt, following: &[Stmt]) -> Option<Stmt> {
+  pub(super) fn shared_return(&self, stmt: &mut Stmt, following: &[Stmt]) -> Option<Stmt> {
     let Stmt::If(test, yes, no) = stmt else {
       return None;
     };
     if test.explicit_skip().is_some() || super::unused::keeps_skipped_arm(test) {
       return None;
     }
-    let no = if no.is_empty() { following } else { no };
-    let ([Stmt::Return { values: a, .. }], [Stmt::Return { values: b, .. }]) = (yes.as_slice(), no)
+    let no = if no.is_empty() {
+      following
+    } else {
+      no.as_slice()
+    };
+    let (
+      [Stmt::Return { values: a, site }],
+      [Stmt::Return {
+        values: b,
+        site: other,
+      }],
+    ) = (yes.as_mut_slice(), no)
     else {
       return None;
     };
     let i = difference(a, b)?;
-    if !self.stable(test) && !a[..i].iter().all(|v| self.stable(v)) {
+    // Both paths start writing results at the same slot. Keep it as a
+    // boundary for locals that end before a return operand runs.
+    if site != other {
+      return None;
+    }
+    if i > 0 && !self.stable(test) && !self.can_delay(test, site.as_ref()?.base, &a[..i]) {
       return None;
     }
     // Keep the surrounding call's result mode. In particular a tail
@@ -181,6 +209,9 @@ impl ReadableChoices<'_> {
     }
     let mut values = a.clone();
     values[i] = value;
-    Some(Stmt::synthetic_return(values))
+    Some(Stmt::Return {
+      site: site.take(),
+      values,
+    })
   }
 }

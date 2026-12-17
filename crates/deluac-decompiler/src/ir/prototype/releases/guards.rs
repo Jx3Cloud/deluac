@@ -52,12 +52,18 @@ impl Lift<'_> {
     {
       return TestStorage::Discard;
     }
-    if ![first, last].into_iter().any(|pc| {
+    // Either successor can observe a producer's result, even when the
+    // jump goes to a later test in an elseif chain.
+    let observes = |at| {
       self
-        .plain_jump_target(pc + 1)
-        .and_then(|at| self.graph.at(at))
+        .graph
+        .at(at)
         .is_some_and(|next| may_invoke(next.operation))
-    }) {
+    };
+    if ![first, last]
+      .into_iter()
+      .any(|pc| observes(pc + 2) || self.plain_jump_target(pc + 1).is_some_and(observes))
+    {
       return TestStorage::Discard;
     }
     // If the arguments reach the top of the stack then removing

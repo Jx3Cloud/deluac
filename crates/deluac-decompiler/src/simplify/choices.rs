@@ -629,6 +629,9 @@ fn simplify_choice_block(
   }
   // Folding these returns can replace a TEST and branch with TESTSET.
   if let Some(options) = settings {
+    if end != BlockEnd::BeforeLoopTest {
+      guards::share_tails(body);
+    }
     unused::remove_empty_branches(body, end);
     unused::remove_call_clears(body, options);
     guards::combine_tests(body);

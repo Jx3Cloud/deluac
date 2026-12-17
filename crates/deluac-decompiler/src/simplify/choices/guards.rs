@@ -127,7 +127,11 @@ pub(super) fn combine_tests(body: &mut Vec<Stmt>) {
     let [Stmt::If(inner, arm, rest)] = yes.as_mut_slice() else {
       continue;
     };
-    if no.is_empty() && rest.is_empty() && !(arm.is_empty() && inner.observed_result()) {
+    if can_chain(test)
+      && no.is_empty()
+      && rest.is_empty()
+      && !(arm.is_empty() && inner.observed_result())
+    {
       let combined = test.clone().and(inner.clone());
       if fits_expression(&combined) {
         *test = combined;
@@ -156,8 +160,31 @@ fn same_exit(a: &[Stmt], b: &[Stmt]) -> bool {
   }
 }
 
+// When another test follows, Lua still evaluates a comparison's
+// operands and the result of a lookup or call. A terminal literal or
+// NOT instruction can become just a jump, losing a required write.
+fn can_chain(test: &Condition) -> bool {
+  if !test.retains_write() {
+    return true;
+  }
+  let mut last = &test.expr;
+  while let Expr::Binary("and" | "or", _, right, _) = last {
+    last = right;
+  }
+  if let Expr::Unary(crate::ir::UnaryOp::Not, value) = last {
+    last = value;
+  }
+  matches!(
+    last,
+    Expr::Binary("==" | "~=" | "<" | "<=" | ">" | ">=", ..)
+      | Expr::Call(..)
+      | Expr::Field(..)
+      | Expr::Method(..)
+  )
+}
+
 pub(super) fn merge_tests(left: &mut Condition, right: &Condition) -> bool {
-  if (left.observed_result() || left.retains_write()) && super::unused::outcome(left).is_some() {
+  if !can_chain(left) || left.observed_result() && super::unused::outcome(left).is_some() {
     return false;
   }
   let combined = left.clone().or(right.clone());
@@ -276,6 +303,94 @@ fn take_continuation(stmt: &mut Stmt, at_end: bool, next: Option<&Stmt>) -> Opti
   Some(std::mem::take(no))
 }
 
+// Only move a suffix past a branch boundary when the prefix cannot
+// declare a local, close an upvalue or introduce another entry point.
+// Structural equality includes call bases, open results and return bases.
+fn movable_action(stmt: &Stmt, at_end: bool) -> bool {
+  match stmt {
+    Stmt::Call { .. } => true,
+    Stmt::Set(to, _) => to.declaration.is_none() && can_move(std::slice::from_ref(stmt), false),
+    Stmt::Return { .. } | Stmt::Break => at_end,
+    _ => false,
+  }
+}
+
+fn split_tail(
+  arms: &mut [&mut Vec<Stmt>],
+  tail: &mut Vec<Stmt>,
+  following: &[Stmt],
+) -> Option<Vec<Stmt>> {
+  // With no fallback the next statements already form an implicit
+  // alternative. Leave full guards in a chain so later arms stay flat.
+  if tail.is_empty() {
+    if matches!(following.last(), Some(Stmt::Return { .. } | Stmt::Break)) {
+      let guard = arms.len() > 1;
+      for arm in arms.iter_mut().rev() {
+        let Some(prefix) = arm.strip_suffix(following) else {
+          break;
+        };
+        if (!guard || !prefix.is_empty())
+          && can_move(prefix, false)
+          && following.iter().all(|s| movable_action(s, true))
+        {
+          arm.truncate(prefix.len());
+        }
+      }
+    }
+    return None;
+  }
+  let at_end =
+    following.is_empty() || matches!(following,[Stmt::Return { values, .. }] if values.is_empty());
+  let mut count = 0;
+  for (i, stmt) in tail.iter().rev().enumerate() {
+    if !movable_action(stmt, at_end)
+      || arms
+        .iter()
+        .any(|arm| arm.len() <= i || &arm[arm.len() - 1 - i] != stmt)
+    {
+      break;
+    }
+    count += 1;
+  }
+  if count == 0
+    || (arms.len() > 1 && arms.iter().any(|arm| arm.len() == count) && tail.len() > count)
+    || !can_move(&tail[..tail.len() - count], false)
+    || !arms
+      .iter()
+      .all(|arm| can_move(&arm[..arm.len() - count], false))
+  {
+    return None;
+  }
+  for arm in arms {
+    arm.truncate(arm.len() - count);
+  }
+  Some(tail.split_off(tail.len() - count))
+}
+
+pub(super) fn share_tails(body: &mut Vec<Stmt>) {
+  let movable = |test: &Condition| {
+    test.explicit_skip().is_none()
+      && !test.retains_write()
+      && !super::unused::keeps_skipped_arm(test)
+  };
+  let mut edits = Vec::new();
+  for i in 0..body.len() {
+    let (stmt, rest) = body[i..].split_first_mut().unwrap();
+    let tail = match stmt {
+      Stmt::If(test, yes, no) if movable(test) => split_tail(&mut [yes], no, rest),
+      Stmt::ElseIf(arms, last) if !arms.is_empty() && arms.iter().all(|(t, _)| movable(t)) => {
+        let mut branches: Vec<_> = arms.iter_mut().map(|(_, b)| b).collect();
+        split_tail(&mut branches, last, rest)
+      }
+      _ => continue,
+    };
+    if let Some(tail) = tail {
+      edits.push((i, tail));
+    }
+  }
+  insert_tails(body, edits);
+}
+
 // Keep the optional following return separate. Both alternatives can
 // bypass it, even when the compiler appended it to the function.
 pub(super) fn lift_exits(body: &mut Vec<Stmt>, following: &mut Option<Stmt>, preserve_last: bool) {
@@ -294,9 +409,14 @@ pub(super) fn lift_exits(body: &mut Vec<Stmt>, following: &mut Option<Stmt>, pre
       edits.push((i, tail));
     }
   }
+  insert_tails(body, edits);
+}
+
+fn insert_tails(body: &mut Vec<Stmt>, edits: Vec<(usize, Vec<Stmt>)>) {
   if edits.is_empty() {
     return;
   }
+  let end = body.len();
   let mut original = std::mem::take(body).into_iter();
   body.reserve(end + edits.iter().map(|(_, tail)| tail.len()).sum::<usize>());
   let mut offset = 0;

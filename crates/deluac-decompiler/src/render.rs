@@ -279,6 +279,9 @@ fn discard_as_value(test: &Condition, node: &Node) -> bool {
     return true;
   }
   match &test.expr {
+    // A comparison tests its operands directly. Capturing the Boolean
+    // in a temporary overwrites an operand before the next lookup.
+    Expr::Binary("==" | "~=" | "<" | "<=" | ">" | ">=", ..) => false,
     Expr::Binary("and" | "or", first, last, _) => {
       matches!(**last, Expr::Bool(false))
         && matches!(**first, Expr::Field(..) | Expr::Method(..) | Expr::Call(..))

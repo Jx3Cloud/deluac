@@ -3,6 +3,92 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A method or field test can leave its result live until the next
+  // lookup. A shared return still reuses the original first result slot.
+  r#"local box = setmetatable({}, { __mode = "v" })
+local function make()
+  local value = {}
+  box.a = value
+  return value
+end
+local function read()
+  collectgarbage()
+  print(box.a ~= nil)
+  return false
+end
+local function send() end
+local probe = setmetatable({}, {
+  __index = function(_, key)
+    read()
+    if key == "fn" then return send end
+  end,
+  __newindex = read
+})
+local factory = setmetatable({make=make}, { __index = make })
+local function branch(factory, send, probe)
+  if factory:make() then
+    send(1)
+    return probe.x
+  else
+    send(2)
+    return probe.x
+  end
+end
+local function store(factory, probe)
+  if factory.value then probe.x = 1 else probe.x = 2 end
+  return probe.y
+end
+local function result(make, read, yes)
+  do local ref = make() end
+  if yes then return 1, read() end
+  return 2, read()
+end
+local function direct(make, probe, read)
+  do local ref = make() end
+  if read() then return 1, probe.x end
+  return 2, probe.x
+end
+local function enter(make, probe, yes)
+  if make() then return probe:fn(1)
+  elseif yes then return probe:fn(1)
+  else return probe:fn(1) end
+end
+local function action(make, probe, yes, read)
+  if make() then probe.x = 1 return read()
+  elseif yes then probe.x = 1 return read()
+  else probe.x = 1 return read() end
+end
+local function order(make, probe)
+  do local ref = make() end
+  if probe.x then return 1, 1, 1 end
+  return 1, 1, 2
+end
+local function compare(factory, probe, active)
+  if factory.value == active then return probe.x end
+  return probe.x
+end
+local function test(make, probe, active)
+  if not not make() then return probe.x
+  elseif active then return probe.x
+  else return probe.x end
+end
+local function skipped(factory, probe, active)
+  if factory.value and active or false then return probe.x end
+  if probe.x then return probe.x end
+  return probe.x
+end
+order(make, probe)
+compare(factory, probe, false)
+test(make, probe, false)
+skipped(factory, probe, false)
+branch(factory, send, probe)
+store(factory, probe)
+result(make, read, false)
+result(make, read, true)
+direct(make, probe, read)
+enter(make, probe, false)
+action(make, probe, true, read)
+"#,
   // A comparison and a constant store need no result slot. A conditional
   // write or an unused constructor can release a reference. Even a call
   // skipped by both jumps can determine where a metamethod runs.

@@ -65,6 +65,8 @@ mod sequences;
 mod strings;
 #[path = "readable/table_names.rs"]
 mod table_names;
+#[path = "readable/tails.rs"]
+mod tails;
 #[path = "readable/temporaries.rs"]
 mod temporaries;
 #[path = "readable/updates.rs"]
@@ -115,6 +117,7 @@ pub const CASES: &[Case] = &[
   sequences::CASE,
   table_names::CASE,
   strings::CASE,
+  tails::CASE,
   temporaries::CASE,
   updates::CASE,
 ];
