@@ -50,8 +50,24 @@ pub(super) fn discard(test: &Condition) -> Stmt {
 // An unconditional jump can leave an unreachable arm that still
 // contributes to the stack size. Collapse consecutive skips without
 // moving a possible callback into a slot left by the tested call.
-pub(in crate::simplify::choices) fn preserve_frame(stmt: &mut Stmt) {
+pub(in crate::simplify::choices) fn preserve_frame(stmt: &mut Stmt, frame: Option<usize>) {
   use crate::ir::{binary, negate};
+  // A jump over a high call can be the literal in `x and false and f()`.
+  // Restore the skipped operand without emitting an empty true arm.
+  if let Stmt::If(test, yes, no) = stmt {
+    if matches!(test.expr, Bool(true)) && yes.is_empty() {
+      if let [Stmt::If(last, arm, tail)] = no.as_mut_slice() {
+        if tail.is_empty()
+          && !has_label(arm)
+          && frame.is_some_and(|top| crate::simplify::predicates::reaches_top(last, top))
+        {
+          *test = last.clone().map_expr(|e| binary("and", Bool(false), e));
+          *yes = std::mem::take(arm);
+          no.clear();
+        }
+      }
+    }
+  }
   match stmt {
     Stmt::If(test, yes, no) if test.retains_frame() && !discardable(test) && no.is_empty() => {
       let mut skipped = false;

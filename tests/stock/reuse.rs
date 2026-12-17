@@ -3,6 +3,52 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A short circuit can write a temporary or set the frame size even
+  // when the right operand never runs. A later lookup can observe both.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function make()
+  local value = {}
+  weak[1] = value
+  return value
+end
+local function read()
+  collectgarbage()
+  print(weak[1] ~= nil)
+  return true
+end
+local function skip() end
+local probe = setmetatable({}, { __index = function()
+  local value = read()
+  return value
+end })
+local function field(warm, make, probe, active, read)
+  warm(make(), 3, 4)
+  return { flag = active and (active or read()) }, probe.x
+end
+local function list(warm, make, probe, active, read)
+  warm(make(), 3, 4)
+  return probe.x, active and false and read(1, 2, 3), probe.x
+end
+local function branch(warm, make, probe, active, read)
+  warm(1, (make()))
+  if active and (active or read(1, 2, 3)) then return read() end
+  return probe.x
+end
+local function guard(warm, make, probe, active, item)
+  warm((make()))
+  return active and item ~= nil and item ~= false and probe.x
+end
+local function literal(warm, make, probe, active, read)
+  warm(1, make())
+  if active and false and read(1, 2, 3) then return read() end
+  return probe.x
+end
+literal(skip, make, probe, true, read)
+field(skip, make, probe, true, read)
+list(skip, make, probe, true, read)
+branch(skip, make, probe, false, read)
+guard(skip, make, probe, true, {})
+"#,
   // The function and earlier arguments can overwrite the last reference
   // before a lookup. A key selected above a local has its own result slot.
   r#"local weak = setmetatable({}, { __mode = "v" })

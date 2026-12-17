@@ -28,6 +28,8 @@ pub(super) struct ReleasePlan {
   // A tested literal or NOT can release an older reference. Only those
   // individual tests must survive the final boolean simplification.
   pub tests: Vec<usize>,
+  // Original stack size when dropping a choice can affect a later lookup.
+  pub choice_frame: Option<usize>,
   // One past the highest slot that may hold an earlier reference at
   // each instruction. A callee can leave values up to the frame limit.
   pub reference_tops: Vec<u8>,
@@ -128,6 +130,58 @@ fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<References>> {
     }
   }
   before
+}
+
+// A choice can overwrite a slot via TESTSET. Tests can also use
+// temporaries that release a dead reference before a metamethod.
+// Shrinking the frame lets that metamethod reuse a callee's slots.
+fn choice_frame(lift: &Lift<'_>, before: &[Option<References>], top: usize) -> bool {
+  use crate::bytecode::{Comparison, Operand::Constant, Test};
+  let mut tested = false;
+  let mut observes = false;
+  for (pc, step) in lift.graph.iter() {
+    let Some(refs) = before[pc] else { continue };
+    if matches!(step.operation, Operation::Test(_) | Operation::TestSet(..)) {
+      if step.possible_writes() & refs.slots != Registers::EMPTY {
+        return true;
+      }
+      tested |= refs.slots & !lift.live_at(pc) != Registers::EMPTY;
+    }
+    match step.operation {
+      Operation::Call { .. } | Operation::TailCall { .. } => {}
+      // Equality against a primitive literal cannot invoke __eq.
+      Operation::Test(Test::Compare {
+        operator: Comparison::Equal,
+        left,
+        right,
+        ..
+      }) if matches!(left, Constant(_)) || matches!(right, Constant(_)) => {}
+      op if may_invoke(op) => {
+        if refs.first_temporary <= top {
+          return true;
+        }
+        observes = true;
+      }
+      _ => {}
+    }
+  }
+  tested && observes
+}
+
+// A literal jump may skip the only call reserving the top slot.
+fn skipped_peak(graph: &InstructionGraph<'_>, before: &[Option<References>], top: usize) -> bool {
+  let mut skipped = false;
+  for (pc, step) in graph.iter() {
+    if let Operation::Call { arguments, .. } = step.operation {
+      if matches!(arguments.count, Arity::Fixed(n) if arguments.first + n > top) {
+        if before[pc].is_some() {
+          return false;
+        }
+        skipped = true;
+      }
+    }
+  }
+  skipped
 }
 
 // Track the first use and unconditional overwrites up to the next
@@ -406,6 +460,10 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         None => 0,
       })
       .collect();
+    if choice_frame(lift, &before, top) {
+      plan.choice_frame = Some(top + 1);
+      plan.preserve |= skipped_peak(graph, &before, top);
+    }
     if !(has_literal || has_negation) {
       return plan;
     }

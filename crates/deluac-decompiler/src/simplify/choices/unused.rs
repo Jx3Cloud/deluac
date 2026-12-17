@@ -28,7 +28,7 @@ fn operand(test: &Expr) -> &Expr {
   }
 }
 
-fn discardable(test: &Expr) -> bool {
+pub(in crate::simplify) fn discardable(test: &Expr) -> bool {
   let test = operand(test);
   match test {
     Binary("and" | "or", a, b, _) => discardable(a) && discardable(b),

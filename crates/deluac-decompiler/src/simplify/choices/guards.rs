@@ -9,6 +9,7 @@ pub(super) fn refine_tests(
   stmt: &mut Stmt,
   following: &mut [Stmt],
   constants: &[crate::func::Constant],
+  frame: Option<usize>,
 ) {
   use crate::simplify::predicates::refine;
   let leading = |test: &Condition, taken: bool, body: &mut [Stmt]| {
@@ -33,7 +34,7 @@ pub(super) fn refine_tests(
       }
       _ => return,
     };
-    refine(test, taken, expr, truth_only, constants);
+    refine(test, taken, expr, truth_only, constants, frame);
   };
   let (last, tail, exits_all) = match stmt {
     Stmt::If(test, yes, no) => {
@@ -48,7 +49,7 @@ pub(super) fn refine_tests(
       let mut all = exits(yes);
       let mut previous = first;
       for (test, body) in rest {
-        refine(previous, false, &mut test.expr, true, constants);
+        refine(previous, false, &mut test.expr, true, constants, frame);
         if matches!(test.expr, Expr::Bool(false) | Expr::Nil) {
           continue;
         }

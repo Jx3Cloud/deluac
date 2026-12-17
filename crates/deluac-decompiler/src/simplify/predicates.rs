@@ -10,19 +10,43 @@ use Expr::*;
 struct Needed {
   truthy: bool,
   falsy: bool,
+  frame: Option<usize>,
 }
 
 const VALUE: Needed = Needed {
   truthy: true,
   falsy: true,
+  frame: None,
 };
 const TEST: Needed = Needed {
   truthy: false,
   falsy: false,
+  frame: None,
 };
 
-pub(super) fn simplify_test(expr: &mut Expr, constants: &[Constant]) {
-  TEST.fold(expr, constants)
+pub(super) fn simplify_test(expr: &mut Expr, constants: &[Constant], frame: Option<usize>) {
+  Needed { frame, ..TEST }.fold(expr, constants);
+  if super::choices::discardable(expr) {
+    if let Some(v) = fixed_truth(expr, constants) {
+      *expr = Bool(v)
+    }
+  }
+}
+
+// Even a call in an unreachable operand can reserve the highest slot.
+// Shrinking the frame lets a later metamethod reuse it sooner.
+pub(super) fn reaches_top(expr: &Expr, top: usize) -> bool {
+  let reaches = |e: &Expr| reaches_top(e, top);
+  match expr {
+    Call(f, args, base) | Method(f, _, args, base) => {
+      let extra = if matches!(expr, Method(..)) { 2 } else { 1 };
+      base + args.len() + extra >= top || reaches(f) || args.iter().any(reaches)
+    }
+    Table { base, fields, .. } => !fields.is_empty() || base + 1 >= top,
+    Unary(_, v) | SingleResult(v) | Spread(v) => reaches(v),
+    Field(a, b) | Binary(_, a, b, _) => reaches(a) || reaches(b),
+    _ => false,
+  }
 }
 
 // If the left side is already boolean, only the last operand needs
@@ -38,7 +62,42 @@ fn boolean_result(mut value: Expr) -> Expr {
   boolean(value)
 }
 
-pub(super) fn simplify(stmt: &mut Stmt, constants: &[Constant], retained: Registers) {
+// Both sides have to produce booleans. Removing just one conversion
+// in a value context could return the original object, or nil.
+fn uncast(expr: &mut Expr) -> Option<&mut Expr> {
+  let Unary(UnaryOp::Not | UnaryOp::MaterializedNot, first) = expr else {
+    return None;
+  };
+  let Unary(UnaryOp::Not | UnaryOp::MaterializedNot, value) = &mut **first else {
+    return None;
+  };
+  Some(value)
+}
+
+// The last operand can determine the truth of a short circuit without
+// determining its value. For instance, `x and false` may return nil.
+// If the next term cannot run, keep the entire expression that produced it.
+fn fixed_truth(value: &Expr, constants: &[Constant]) -> Option<bool> {
+  match value {
+    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, v) => Some(!fixed_truth(v, constants)?),
+    Binary(op @ ("and" | "or"), head, last, _) => {
+      let pass = *op == "and";
+      let truth =
+        fixed_truth(last, constants).or_else(|| known_truth(head, pass, last, constants))?;
+      (truth != pass).then_some(!pass)
+    }
+    _ => value.truth(constants),
+  }
+}
+
+pub(super) fn simplify(
+  stmt: &mut Stmt,
+  constants: &[Constant],
+  retained: Registers,
+  frame: Option<usize>,
+) {
+  let value = Needed { frame, ..VALUE };
+  let operand = |e: &mut Expr| value.fold_operand(e, constants);
   match stmt {
     // Assigning a double negation to an existing local can use an extra
     // temporary. Keep the final operation in place and simplify its inputs.
@@ -46,14 +105,61 @@ pub(super) fn simplify(stmt: &mut Stmt, constants: &[Constant], retained: Regist
       if matches!(to.as_slice(), [Reg(r) | RetainedLocal(r)] if retained.contains(*r))
         && values.len() == 1 =>
     {
-      values[0].for_each_operand(|child| VALUE.fold(child, constants))
+      super::expressions::preserve_literal_test(&mut values[0]);
+      if let Binary(op @ ("and" | "or"), left, right, _) = &mut values[0] {
+        value.left_use(*op == "and").fold(left, constants);
+        operand(right);
+        if value.skips(*op == "and", left, right, constants) {
+          values[0] = std::mem::replace(left, Nil);
+        }
+      } else {
+        values[0].for_each_operand(operand);
+      }
+    }
+    // A fixed return list already fills the frame up to the last
+    // result. Replacing a choice with a local still copies that local.
+    Stmt::Return {
+      values,
+      site: Some(site),
+    } if values.len() > 1 || frame.is_some_and(|top| site.base + 1 < top) => {
+      values.iter_mut().for_each(|v| value.fold(v, constants))
     }
     Stmt::If(..) | Stmt::While(..) | Stmt::Repeat(..) | Stmt::ElseIf(..) => {}
-    _ => super::operands(stmt, |e| VALUE.fold(e, constants)),
+    _ => super::operands(stmt, operand),
   }
 }
 
 impl Needed {
+  // A conditional operand can occupy a temporary even when both paths
+  // select one local. A bare reference can remove that slot entirely.
+  fn fold_operand(self, expr: &mut Expr, constants: &[Constant]) {
+    if self.frame.is_some() && matches!(expr, Binary("and" | "or", ..)) {
+      let mut folded = expr.clone();
+      self.fold(&mut folded, constants);
+      if !folded.inert() {
+        *expr = folded;
+      }
+    } else {
+      self.fold(expr, constants);
+    }
+  }
+
+  fn reserves(self, expr: &Expr) -> bool {
+    self.frame.is_some_and(|top| reaches_top(expr, top))
+  }
+
+  fn skips(self, and: bool, left: &Expr, right: &Expr, constants: &[Constant]) -> bool {
+    fixed_truth(left, constants) == Some(!and) && !self.reserves(right)
+  }
+
+  fn left_use(self, and: bool) -> Self {
+    Self {
+      truthy: self.truthy && !and,
+      falsy: self.falsy && and,
+      frame: self.frame,
+    }
+  }
+
   fn observes(self, truth: bool) -> bool {
     if truth {
       self.truthy
@@ -65,6 +171,7 @@ impl Needed {
   fn fold(self, expr: &mut Expr, constants: &[Constant]) {
     // A layout retry still carries the literal results of a comparison.
     // Normalize them here too, after the expression has its final uses.
+    super::expressions::preserve_literal_test(expr);
     super::expressions::simplify_boolean(expr, constants);
     let truth_only = !self.truthy && !self.falsy;
     if truth_only {
@@ -75,25 +182,50 @@ impl Needed {
     match expr {
       Binary(op @ ("and" | "or"), left, right, _) => {
         let and = *op == "and";
-        let skipped = Self {
-          truthy: self.truthy && !and,
-          falsy: self.falsy && and,
-        };
-        skipped.fold(left, constants);
+        self.left_use(and).fold(left, constants);
+        if matches!(**right, Binary("and" | "or", ..))
+          || !self.observes(and) && matches!(**right, Reg(_) | RetainedLocal(_) | Up(_))
+        {
+          refine_leading(right, self, &|term| known_truth(left, and, term, constants));
+        }
         self.fold(right, constants);
-        // The right operand of "and" runs only on the truthy path.
-        // If that path is tested again, a truthy literal need not replace
-        // the original value. The falsy path of "or" works symmetrically.
-        if !self.observes(and) && right.inert() && right.truth(constants) == Some(and) {
+        if self.skips(and, left, right, constants) {
           *expr = std::mem::replace(left, Nil);
           return;
         }
-        // Neither `x or (x and f())` nor `x and (x or f())` reaches the call.
-        if let Binary(other @ ("and" | "or"), first, _, _) = right.as_ref() {
-          if op != other {
-            if let Some(binding) = left.common_binding(first) {
-              *expr = binding;
-              return;
+        if left.inert() && left.truth(constants) == Some(and) && !matches!(**right, Spread(_)) {
+          *expr = std::mem::replace(right, Nil);
+          return;
+        }
+        // The right operand of "and" runs only on the truthy path.
+        // If that path is tested again, a truthy literal need not replace
+        // the original value. The falsy path of "or" works symmetrically.
+        // A strict boolean at the end of that chain already supplies
+        // exactly true or false on this edge, even in a value context.
+        let strict = matches!(&**left, Binary(prev, _, last, _) if prev == op && last.is_boolean());
+        if (!self.observes(and) && right.inert() && right.truth(constants) == Some(and))
+          || (strict && TestValue::literal(right, constants) == Some(TestValue::Bool(and)))
+        {
+          *expr = std::mem::replace(left, Nil);
+          return;
+        }
+        if self.frame.is_none() {
+          if let (Some(a), Some(b)) = (uncast(left), uncast(right)) {
+            *expr = boolean(crate::ir::binary(
+              op,
+              std::mem::replace(a, Nil),
+              std::mem::replace(b, Nil),
+            ));
+            return;
+          }
+        }
+        // Short-circuit expressions can return either operand. Combine
+        // the last two operands of a longer chain with the same rules.
+        if let Binary(previous, first, last, _) = left.as_mut() {
+          if op == previous {
+            if let Some(simple) = self.combine(and, last, right, constants) {
+              **left = std::mem::replace(first, Nil);
+              **right = simple;
             }
           }
         }
@@ -106,7 +238,7 @@ impl Needed {
         }
       }
       Unary(UnaryOp::Not | UnaryOp::MaterializedNot, value) => {
-        TEST.fold(value, constants);
+        simplify_test(value, constants, self.frame);
         match &mut **value {
           Nil | Bool(_) => *expr = Bool(!matches!(**value, Bool(true))),
           Binary("==" | "~=", ..) => *expr = negate(std::mem::replace(value, Nil)),
@@ -130,7 +262,13 @@ impl Needed {
           _ => {}
         }
       }
-      _ => expr.for_each_operand(|child| VALUE.fold(child, constants)),
+      _ => {
+        let operand = Needed {
+          frame: self.frame,
+          ..VALUE
+        };
+        expr.for_each_operand(|child| operand.fold_operand(child, constants));
+      }
     }
   }
 
@@ -163,7 +301,9 @@ impl Needed {
     if matches(INPUTS.map(|v| TestValue::Bool(!v.truth()))) {
       return Some(negate(binding));
     }
-    if matches(INPUTS.map(|v| TestValue::Bool(v.truth()))) {
+    if (self.frame.is_none() || self.truthy && self.falsy)
+      && matches(INPUTS.map(|v| TestValue::Bool(v.truth())))
+    {
       return Some(boolean(binding));
     }
     // A surviving comparison must keep any requirement to read the
@@ -312,20 +452,47 @@ impl<'a> Inputs<'a> {
   }
 }
 
-// When both tests had to succeed (or both had to fail), the last
-// operand ran immediately before the branch. Earlier operands could
-// have been invalidated by calls or metamethods in that operand.
-fn final_test(mut expr: &Expr, mut taken: bool) -> (&Expr, bool) {
-  loop {
-    match expr {
-      Unary(UnaryOp::Not | UnaryOp::MaterializedNot, arg) => {
-        expr = arg;
-        taken = !taken;
-      }
-      Binary(op @ ("and" | "or"), _, last, _) if (*op == "and") == taken => expr = last,
-      _ => return (expr, taken),
+// Work backwards from the last evaluated term. For an AND that passed,
+// both inputs passed. For an OR that failed, both failed. Stop when a
+// call or a metamethod could have changed an earlier binding.
+fn visit_tests(test: &Expr, taken: bool, visit: &mut impl FnMut(&Expr, bool) -> bool) -> bool {
+  match test {
+    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, arg) => visit_tests(arg, !taken, visit),
+    Binary(op @ ("and" | "or"), left, right, _) if (*op == "and") == taken => {
+      visit_tests(right, taken, visit) && visit_tests(left, taken, visit)
     }
+    _ => visit(test, taken),
   }
+}
+
+fn known_truth(test: &Expr, taken: bool, term: &Expr, constants: &[Constant]) -> Option<bool> {
+  let mut inputs = Inputs::new(constants);
+  let (source, values) = inputs.outcomes(term)?;
+  let mut possible = [true; INPUTS.len()];
+  let mut seen = false;
+  visit_tests(test, taken, &mut |guard, outcome| {
+    let mut guard_inputs = inputs;
+    let Some((binding, results)) = guard_inputs.outcomes(guard) else {
+      return guard.inert();
+    };
+    if source.common_binding(binding).is_some() {
+      inputs = guard_inputs;
+      seen = true;
+      for (active, result) in possible.iter_mut().zip(results) {
+        *active &= result.truth() == outcome;
+      }
+    }
+    true
+  });
+  if !seen {
+    return None;
+  }
+  let mut remaining = possible
+    .into_iter()
+    .zip(values)
+    .filter_map(|(active, v)| active.then_some(v.truth()));
+  let first = remaining.next()?;
+  remaining.all(|value| value == first).then_some(first)
 }
 
 // Use only the leading operand. An earlier call, table read, or
@@ -336,35 +503,38 @@ pub(super) fn refine(
   expr: &mut Expr,
   truth_only: bool,
   constants: &[Constant],
+  frame: Option<usize>,
 ) {
-  let (test, taken) = final_test(test, taken);
-  let mut inputs = Inputs::new(constants);
-  let Some((source, condition)) = inputs.outcomes(test) else {
-    return;
+  let needed = Needed {
+    frame,
+    ..if truth_only { TEST } else { VALUE }
   };
-  let known = |term: &Expr| {
-    let mut terms = inputs;
-    let (binding, outcomes) = terms.outcomes(term)?;
-    source.common_binding(binding)?;
-    let mut remaining = condition
-      .into_iter()
-      .zip(outcomes)
-      .filter_map(|(guard, value)| (guard.truth() == taken).then_some(value.truth()));
-    let first = remaining.next()?;
-    remaining.all(|value| value == first).then_some(first)
-  };
-  // A skipped operand can supply a value, including nil or false.
-  // Preserve that value when the result escapes a truth context.
+  refine_leading(expr, needed, &|term| {
+    known_truth(test, taken, term, constants)
+  });
+}
+
+// A known skipped edge can still return its original nil or false.
+fn refine_leading(
+  expr: &mut Expr,
+  needed: Needed,
+  known: &impl Fn(&Expr) -> Option<bool>,
+) -> Option<bool> {
   while let Binary(op @ ("and" | "or"), left, right, _) = expr {
-    let Some(truth) = known(left) else {
-      return;
-    };
-    let selected = if truth == (*op == "and") { right } else { left };
-    *expr = std::mem::replace(selected, Nil);
-  }
-  if truth_only || expr.is_boolean() {
-    if let Some(v) = known(expr) {
-      *expr = Bool(v);
+    let pass = *op == "and";
+    if needed.reserves(right) {
+      return None;
     }
+    let truth = refine_leading(left, needed.left_use(pass), known)?;
+    if truth != pass {
+      *expr = std::mem::replace(left, Nil);
+      return Some(truth);
+    }
+    *expr = std::mem::replace(right, Nil);
   }
+  let v = known(expr)?;
+  if !needed.observes(v) || expr.is_boolean() {
+    *expr = Bool(v);
+  }
+  Some(v)
 }

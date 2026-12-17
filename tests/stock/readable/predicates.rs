@@ -18,6 +18,27 @@ pub(super) const CASE: Case = Case {
   function Unreachable(x, fail)
     return x or (x and fail()), x and (x or fail())
   end
+  function Ready(a, b, fail)
+    return a and b and (b or fail()), a or b or (b and fail())
+  end
+  function Use(active, item, fallback)
+    return active and item ~= nil and (item == nil or fallback)
+  end
+  function Both(a, b)
+    return not not a and not not b, not not a or not not b
+  end
+  function Known(a, b, c, hit)
+    if a and b and (a or hit()) and c then return hit() end
+  end
+  function Maybe(active, change, other)
+    return active and change(function() active = false end) and (active or other())
+  end
+  function Tested(a, b, c, probe, obj)
+    return not (probe(a) and b and (b or c) and nil and obj.y)
+  end
+  function Never(a, b, c, fail)
+    return not (a and (b or c) and nil and (fail(3) or fail(4)))
+  end
   function Available(missing, item)
     return not (missing or item.kind ~= "dir")
   end
@@ -74,6 +95,31 @@ pub(super) const CASE: Case = Case {
   check(0, "ta")
   check("", "ta")
   check({}, "ta")
+  local function check_both(a, b)
+    local left, right = Ready(a, b, error)
+    assert(left == (a and b) and right == (a or b))
+    left, right = Both(a, b)
+    assert(left == not not (a and b) and right == not not (a or b))
+    assert(Use(a, b, 8) == (a and b ~= nil and 8))
+    local calls = 0
+    local function probe(x) calls = calls + 1 return x end
+    assert(Tested(a, b, 3, probe, nil) == true and calls == 1)
+    assert(Never(a, b, 3, error) == true)
+    local function hit() calls = calls + 1 return 9 end
+    if a and b then
+      assert(Known(a, b, true, hit) == 9 and calls == 2)
+    else
+      assert(Known(a, b, true, hit) == nil and calls == 1)
+    end
+  end
+  check_both(nil, false)
+  check_both(false, nil)
+  check_both("", nil)
+  check_both(0, false)
+  check_both("", 0)
+  check_both(true, {})
+  local function change(f) f() return true end
+  assert(Maybe(true, change, function() return 4 end) == 4)
   assert(Available(true, nil) == false)
   assert(Available(false, {kind = "dir"}) == true)
   assert(Available(false, {kind = "file"}) == false)
@@ -142,6 +188,25 @@ fn inspect(source: &str, stripped: bool) {
   );
   assert!(body("Unreachable").contains(&format!("return {x}, {x}")));
   assert!(!body("Captured").contains("~= nil"));
+  let (a, b, c) = if stripped {
+    ("arg1", "arg2", "arg3")
+  } else {
+    ("a", "b", "c")
+  };
+  assert!(body("Ready").contains(&format!("return {a} and {b}, {a} or {b}")));
+  assert!(body("Both").contains(&format!(
+    "return not not ({a} and {b}), not not ({a} or {b})"
+  )));
+  assert!(body("Known").contains(&format!("if {a} and {b} and {c} then")));
+  assert!(body("Never").contains("return true"));
+  assert!(body("Tested").contains(&format!("({a}) and {b} and nil")));
+  let (active, item, fallback) = if stripped {
+    (a, b, c)
+  } else {
+    ("active", "item", "fallback")
+  };
+  assert!(body("Use").contains(&format!("return {active} and {item} ~= nil and {fallback}")));
+  assert!(body("Maybe").contains(&format!("and ({active} or ")));
   let available = body("Available");
   assert!(
     available.contains("return not ") && available.contains(r#".kind == "dir""#),

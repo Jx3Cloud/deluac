@@ -17,6 +17,8 @@ mod results;
 mod unused;
 mod values;
 
+pub(super) use unused::discardable;
+
 use values::{readable_choice, retained_value, ChoiceSite};
 
 // At a join, each path must reduce to one scalar result. Work on
@@ -477,13 +479,14 @@ impl Transform<&mut Expr> for NormalizeTest {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ReadableChoices<'a> {
-  pub reference_tops: &'a [u8],
   pub function: &'a crate::bytecode::NormalizedPrototype<'a>,
   // Bindings that cannot be fresh at the start of this block.
   pub reserved: Live,
   // Captured or cell-backed writes, or the whole frame when preserving layout.
   pub observable: Live,
   pub implicit_nil: Live,
+  pub reference_tops: &'a [u8],
+  pub choice_frame: Option<usize>,
   pub readability: &'a crate::source::ReadabilityOptions,
 }
 
@@ -527,7 +530,11 @@ fn simplify_choice_block(
     }
     .apply(&mut test.expr);
     if let Some(options) = settings {
-      super::predicates::simplify_test(&mut test.expr, &options.function.constants);
+      super::predicates::simplify_test(
+        &mut test.expr,
+        &options.function.constants,
+        options.choice_frame,
+      );
     }
   };
   // Entry values belong to the root block. A loop, for example,
@@ -540,9 +547,9 @@ fn simplify_choice_block(
   while let Some((stmt, tail)) = rest.split_first_mut() {
     rest = tail;
     if let Some(opts) = settings {
-      unused::preserve_frame(stmt);
+      unused::preserve_frame(stmt, opts.choice_frame);
       guards::collect_alternatives(stmt);
-      guards::refine_tests(stmt, rest, &opts.function.constants);
+      guards::refine_tests(stmt, rest, &opts.function.constants, opts.choice_frame);
     }
     match stmt {
       Stmt::If(test, yes, no) => {
@@ -604,6 +611,7 @@ fn simplify_choice_block(
         stmt,
         &opts.function.constants,
         opts.reserved & opts.observable,
+        opts.choice_frame,
       );
       super::assignments::simplify_padding(stmt, opts.function);
       loops::simplify(stmt);

@@ -142,19 +142,6 @@ pub(super) fn simplify_boolean(expr: &mut Expr, constants: &[Constant]) -> bool 
     }
     "and" | "or" => {
       let identity = *op == "and";
-      // For x == true or x (or x ~= false and x), the bypass
-      // returns exactly the binding's value. Nil does not imply false.
-      if matches!(**left, Binary("==" | "~=", ..)) {
-        let binding = if identity {
-          left.selected_binding(right, &Bool(false), constants)
-        } else {
-          left.selected_binding(&Bool(true), right, constants)
-        };
-        if let Some(value) = binding {
-          *expr = value;
-          return true;
-        }
-      }
       if right.boolean_literal(constants) != Some(identity) {
         return false;
       }
@@ -182,28 +169,19 @@ pub(crate) fn simplify_expr(
 ) -> bool {
   let mut changed = false;
   e.for_each_operand(|child| changed |= simplify_expr(child, pins, constants, optimization));
-  if optimization == OptimizationLevel::Readable && simplify_boolean(e, constants) {
+  if optimization == OptimizationLevel::Readable
+    && (preserve_literal_test(e) || simplify_boolean(e, constants))
+  {
     return true;
   }
   if let Binary(op @ ("and" | "or"), left, right, _) = e {
     if optimization == OptimizationLevel::Readable {
-      // The test and the selected value can carry different binding
-      // requirements even when both read the same local.
-      if let Some(binding) = left.common_binding(right) {
-        *e = binding;
-        return true;
-      }
-      if left.inert() && left == right {
-        *e = std::mem::replace(&mut **left, Nil);
-        return true;
-      }
+      // Repeated binding tests can be folded after the complete
+      // statement identifies the result's use and any temporary.
       if let Some(truth) = left.truth(constants) {
         // A truthy constructor can still evaluate fields with side effects.
         // Discard the tested operand only when its evaluation is inert.
-        if truth == (*op == "or") {
-          *e = std::mem::replace(&mut **left, Nil);
-          return true;
-        } else if left.inert() && !matches!(**right, Spread(_)) {
+        if truth == (*op == "and") && left.inert() && !matches!(**right, Spread(_)) {
           *e = std::mem::replace(&mut **right, Nil);
           return true;
         }
@@ -284,7 +262,7 @@ fn preserve_tested_operand(expr: &mut Expr) -> bool {
     return true;
   }
 
-  let Binary(op @ ("and" | "or"), left, right, None) = expr else {
+  let Binary("and" | "or", left, right, None) = expr else {
     return false;
   };
   // Recreate the negated test that consumed the first operand.
@@ -293,21 +271,36 @@ fn preserve_tested_operand(expr: &mut Expr) -> bool {
     *expr = Unary(UnaryOp::Not, Box::new(original));
     return true;
   }
-  // A literal on the first edge must remain the tested operand. An
-  // outer NOT leaves the last operand's NOT in the emitted code.
-  let (Unary(UnaryOp::Not, first), Unary(UnaryOp::MaterializedNot, last)) =
-    (&mut **left, &mut **right)
-  else {
+  preserve_literal_test(expr)
+}
+
+pub(super) fn preserve_literal_test(expr: &mut Expr) -> bool {
+  let Binary("and" | "or", left, right, None) = expr else {
     return false;
   };
-  if !matches!(**first, K(_) | Bool(_) | Nil) {
+  // A literal on the first edge must remain the tested operand.
+  // Moving NOT inside the prefix can change a jump into a TESTSET
+  // that returns a non-boolean value on Lua 5.1.2.
+  let Unary(UnaryOp::Not, first) = &**left else {
+    return false;
+  };
+  let mut tail = first.as_ref();
+  while let Binary("and" | "or", _, last, _) = tail {
+    tail = last;
+  }
+  if !matches!(tail, K(_) | Bool(_) | Nil) || !right.is_boolean() {
     return false;
   }
-  let original = crate::ir::binary(
-    if *op == "or" { "and" } else { "or" },
-    std::mem::replace(&mut **first, Nil),
-    std::mem::replace(&mut **last, Nil),
-  );
+  let mut last = right.as_mut();
+  while let Binary("and" | "or", _, next, _) = last {
+    last = next;
+  }
+  match last {
+    Unary(op @ UnaryOp::MaterializedNot, _) => *op = UnaryOp::Not,
+    Unary(UnaryOp::Not, _) if matches!(**first, Binary("and" | "or", ..)) => {}
+    _ => return false,
+  }
+  let original = invert_guard(std::mem::replace(expr, Nil));
   *expr = Unary(UnaryOp::Not, Box::new(original));
   true
 }

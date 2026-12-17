@@ -332,6 +332,7 @@ impl<'a> Node<'a> {
         let reserved = Registers::below(incoming) | cells | lift.all_captures;
         let choices = crate::simplify::ReadableChoices {
           reference_tops: &layout.reference_tops,
+          choice_frame: release_plan.choice_frame,
           function: f,
           observable,
           reserved: if optimization == OptimizationLevel::Readable {
