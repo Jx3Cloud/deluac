@@ -122,7 +122,7 @@ pub(super) fn combine_tests(body: &mut Vec<Stmt>) {
     let [Stmt::If(inner, arm, rest)] = yes.as_mut_slice() else {
       continue;
     };
-    if no.is_empty() && rest.is_empty() {
+    if no.is_empty() && rest.is_empty() && !(arm.is_empty() && inner.observed_result()) {
       let combined = test.clone().and(inner.clone());
       if fits_expression(&combined) {
         *test = combined;
@@ -152,6 +152,9 @@ fn same_exit(a: &[Stmt], b: &[Stmt]) -> bool {
 }
 
 pub(super) fn merge_tests(left: &mut Condition, right: &Condition) -> bool {
+  if left.observed_result() && super::unused::outcome(left).is_some() {
+    return false;
+  }
   let combined = left.clone().or(right.clone());
   if !fits_expression(&combined) {
     return false;

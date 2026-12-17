@@ -100,16 +100,14 @@ impl Sweep<'_, '_> {
       }
       _ => false,
     };
-    if !retain {
-      operands(&mut statement, |expr| {
-        self.changed |= simplify_expr(
-          expr,
-          pins,
-          self.settings.literals,
-          self.settings.optimization,
-        )
-      });
-    }
+    let optimization = if retain {
+      crate::source::OptimizationLevel::Roundtrip
+    } else {
+      self.settings.optimization
+    };
+    operands(&mut statement, |expr| {
+      self.changed |= simplify_expr(expr, pins, self.settings.literals, optimization)
+    });
     let constructor = PlanStagedConstructor {
       pins,
       constants,

@@ -1,4 +1,5 @@
 import type { Report } from "../../../tools/roundtrip-report";
+import type { LuaVersion } from "../compilers";
 
 // Count the assignment defining Run in each chunk. Each example sets a
 // ceiling only on the structure it exercises. The VM checks the results,
@@ -9,6 +10,8 @@ type Example = {
   branches?: number;
   parallel?: boolean;
   discarded?: number;
+  // Exactly one result must survive until the next lookup on these VMs.
+  keepResult?: LuaVersion | "all";
 };
 
 const examples: Record<string, Example> = {
@@ -27,7 +30,7 @@ const examples: Record<string, Example> = {
   },
   "conditional-call": {
     body: "if active and probe(row) then end\nreturn row.initial",
-    branches: 1,
+    branches: 1, keepResult: "all",
   },
   "boolean-result": {
     body: "if probe(row) then return false else return true end",
@@ -42,6 +45,8 @@ const examples: Record<string, Example> = {
   },
   "unreachable-call": {
     body: "if probe(row) and false then emit(9) end\nif false then return 1 end\nreturn row.initial",
+    // Lua 5.1.2 jumps over the arm without writing false to the slot.
+    keepResult: "5.1.2",
   },
   "exclusive-calls": {
     body: "if active then emit(row) elseif probe(row) then emit(row) end",
@@ -153,6 +158,7 @@ const examples: Record<string, Example> = {
     branches: 1,
   },
   "unreachable-loop": {
+    keepResult: "5.1.2",
     body: "while probe(active) and false do emit(row) end\nreturn row.initial",
   },
   "method-results": {
@@ -225,13 +231,16 @@ export function* readableSamples() {
   }
 }
 
-export function checkReadableExamples(rows: Report) {
+export function checkReadableExamples(rows: Report, version?: LuaVersion) {
   for (const { path, example } of readableSamples()) {
     for (const build of ["debug", "stripped"]) {
       const chunk = `${build}/${path}c`;
       const stats = rows.get(chunk)?.readability;
+      const keepResult = example.keepResult === "all" ||
+        (version !== undefined && example.keepResult === version);
       if (!stats || stats.layout_retries.length || stats.layout_required.length ||
-          stats.branches > (example.branches ?? 0) || stats.discarded_tests > (example.discarded ?? 0) ||
+          stats.branches > (example.branches ?? 0) ||
+          (keepResult ? stats.discarded_tests !== 1 : stats.discarded_tests > (example.discarded ?? 0)) ||
           (example.assignments !== undefined && stats.assignments > example.assignments) ||
           (example.parallel && !stats.parallel_assignments)) {
         throw new Error(`Unexpected readable structure for ${chunk}: ${JSON.stringify(stats)}`);

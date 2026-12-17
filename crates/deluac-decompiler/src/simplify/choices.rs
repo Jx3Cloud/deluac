@@ -518,7 +518,7 @@ fn simplify_choice_block(
   end: BlockEnd,
 ) {
   let normalize = |test: &mut Condition| {
-    if test.retains_write() {
+    if test.retains_write() || settings.is_some() && test.retains_negation() {
       return;
     }
     NormalizeTest {
@@ -539,6 +539,7 @@ fn simplify_choice_block(
   while let Some((stmt, tail)) = rest.split_first_mut() {
     rest = tail;
     if let Some(opts) = settings {
+      unused::preserve_frame(stmt);
       guards::collect_alternatives(stmt);
       guards::refine_tests(stmt, rest, &opts.function.constants);
     }

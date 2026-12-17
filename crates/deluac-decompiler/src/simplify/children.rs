@@ -169,9 +169,12 @@ pub(super) fn simplify_children(
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, b) in arms {
-          if !test.retains_write() {
-            simplify_expr(&mut test.expr, pins, literals, optimization);
-          }
+          let target = if test.retains_write() {
+            OptimizationLevel::Roundtrip
+          } else {
+            optimization
+          };
+          simplify_expr(&mut test.expr, pins, literals, target);
           simplify_arm(b, Some(test));
         }
         simplify_arm(tail, None);

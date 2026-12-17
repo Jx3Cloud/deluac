@@ -408,6 +408,72 @@ assert(amount == 0 and status == "E")"#,
 ];
 
 pub const CASES: &[&str] = &[
+  // A statement call discards its result. A conditional call must also
+  // leave the earlier reference untouched when the call is skipped.
+  r#"local seen = setmetatable({}, { __mode = "v" })
+local function make()
+  local a, b, c, d = 1, 2, 3, 4
+  local object = {}
+  seen[1] = object
+  return object
+end
+local function read()
+  collectgarbage()
+  return seen[1] ~= nil
+end
+local function check(active, mk, row, box)
+  box.x = mk(1)
+  if active and mk(2) then end
+  return row.x, box.x ~= nil
+end
+local function equal(mk, row)
+  if mk(1) then return row.x end
+  return row.x
+end
+local function adjust(yes, mk, row)
+  if (mk(1) or yes) == false then end
+  return row.x
+end
+local row = setmetatable({}, { __index = read })
+local box = setmetatable({}, { __mode = "v" })
+print(check(false, make, row, box))
+print(check(true, make, row, box))
+print(equal(make, row))
+print(adjust(true, make, row))"#,
+  // A skipped arm can still determine the top of the frame. Compare the
+  // observations on each VM because literal tests differ across compilers.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function watch(value) weak[1] = value end
+local function make()
+  local value = {}
+  watch(value)
+  return value
+end
+local function read()
+  collectgarbage()
+  return weak[1] ~= nil
+end
+local function run(probe, mk)
+  if mk() and false then error("unexpected") end
+  return probe.x
+end
+local function loop(probe, mk)
+  while mk() and false do error("unexpected") end
+  return probe[probe.x]
+end
+local function clear(probe, mk)
+  if not mk() or false then end
+  return probe.x
+end
+local function lookup(probe, source)
+  if not not source.object then end
+  return probe.x
+end
+local probe = setmetatable({}, { __index = read })
+print(run(probe, make))
+print(loop(probe, make))
+print(clear(probe, make))
+print(lookup(probe, setmetatable({}, { __index = make })))"#,
   // A lookup can observe how much space remains above a previous
   // call. Later dead locals can set the high point of the frame.
   r#"local weak = setmetatable({}, { __mode = "v" })

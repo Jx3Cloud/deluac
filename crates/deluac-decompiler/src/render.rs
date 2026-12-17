@@ -266,6 +266,24 @@ impl Scope {
 
 type BranchArm<'a> = (&'a Condition, &'a [Stmt]);
 
+// A discarded value is safe to express as a local only if this
+// doesn't add a write on a path that skipped its producer.
+fn discard_as_value(test: &Condition, node: &Node) -> bool {
+  if !node.readable_syntax() || test.explicit_skip().is_some() || node.f.signature.stack >= 200 {
+    return false;
+  }
+  if !test.observed_result() {
+    return true;
+  }
+  match &test.expr {
+    Expr::Binary("and" | "or", first, last, _) => {
+      matches!(**last, Expr::Bool(false))
+        && matches!(**first, Expr::Field(..) | Expr::Method(..) | Expr::Call(..))
+    }
+    _ => true,
+  }
+}
+
 fn arm_expressions<'a>(arms: Vec<BranchArm<'a>>) -> impl Iterator<Item = (&'a Expr, &'a [Stmt])> {
   arms.into_iter().map(|(test, body)| (&test.expr, body))
 }
@@ -1666,11 +1684,7 @@ impl<'selection> Render<'selection> {
     // makes that evaluation explicit without shadowing a user's _ or
     // keeping its result alive. Leave room for Lua's 200-local limit.
     if let [prefix @ .., (test, [])] = arms.as_slice() {
-      if n.readable_syntax()
-        && tail.is_empty()
-        && test.explicit_skip().is_none()
-        && n.f.signature.stack < 200
-      {
+      if tail.is_empty() && discard_as_value(test, n) {
         if prefix.is_empty() {
           let value = self.expr(test, n, s, id, level)?;
           self.line(level, &format!("do local _ = {value} end"));
@@ -1867,6 +1881,14 @@ impl<'selection> Render<'selection> {
       let keyword = if index == 0 { "if" } else { "elseif" };
       let condition = self.condition(test, n, s, id, level)?;
       self.line(level, &format!("{keyword} {condition} then"));
+      // A sole unused result is scoped by the arm itself.
+      if let [Stmt::If(ignored, yes, no)] = branch {
+        if yes.is_empty() && no.is_empty() && discard_as_value(ignored, n) {
+          let value = self.expr(ignored, n, s, id, level + 1)?;
+          self.line(level + 1, &format!("local _ = {value}"));
+          continue;
+        }
+      }
       if arms.peek().is_some() || alternate {
         self.branch_before_else(branch, n, s, id, level + 1)?;
       } else {

@@ -14,6 +14,16 @@ pub(crate) struct Condition {
   origin: Option<Box<TestOrigin>>,
 }
 
+// A lookup can run user code before overwriting its destination.
+// A discarded test may have to leave its result in that slot, or
+// also retain the space above it used by the callee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TestStorage {
+  Discard,
+  Result,
+  Frame,
+}
+
 // Absence of a temporary and failure to prove its position allow
 // different scope decisions. Only a direct test can borrow an arm's frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +59,7 @@ struct TestOrigin {
   terminal_break: bool,
   // A literal here clears an older value before a possible callback.
   retains_write: bool,
+  storage: TestStorage,
   explicit_skip: Option<usize>,
   // A test can read a named binding or a temporary. Keep liveness
   // independent of the definitions we discover during substitution.
@@ -150,6 +161,34 @@ impl Condition {
     self.origin.as_ref().is_some_and(|site| site.retains_write)
   }
 
+  pub(crate) fn observed_result(&self) -> bool {
+    self
+      .origin
+      .as_ref()
+      .is_some_and(|site| site.storage != TestStorage::Discard)
+  }
+
+  // A syntactic negation can be absorbed by the test. A second
+  // negation or an actual NOT opcode writes a boolean to the slot.
+  pub(crate) fn retains_negation(&self) -> bool {
+    self.observed_result()
+      && match &self.expr {
+        Expr::Unary(UnaryOp::MaterializedNot, _) => true,
+        Expr::Unary(UnaryOp::Not, inner) => matches!(
+          **inner,
+          Expr::Unary(UnaryOp::Not | UnaryOp::MaterializedNot, _)
+        ),
+        _ => false,
+      }
+  }
+
+  pub(crate) fn retains_frame(&self) -> bool {
+    self
+      .origin
+      .as_ref()
+      .is_some_and(|site| site.storage == TestStorage::Frame)
+  }
+
   pub(super) fn last_test(&self) -> Option<usize> {
     let site = self.origin.as_ref()?;
     Some(
@@ -245,6 +284,7 @@ impl Condition {
     if let (Some(first), Some(next)) = (&mut self.origin, right.origin) {
       first.terminal_break = next.terminal_break;
       first.retains_write |= next.retains_write;
+      first.storage = first.storage.max(next.storage);
       first.explicit_skip = next.explicit_skip;
       first.following.push(InlinedTest {
         setup: next.setup,
@@ -346,15 +386,21 @@ impl Lift<'_> {
       .unwrap_or(pc..pc);
     let (defined, dead_inputs) = self.test_inputs(setup.clone());
     let last = following.last().map_or(pc, |term| term.setup.end);
-    let retained = |pc| self.retained_tests.binary_search(&pc).is_ok();
-    let retains_write = !self.retained_tests.is_empty()
-      && (retained(pc) || following.iter().any(|term| retained(term.setup.end)));
+    let mut storage = TestStorage::Discard;
+    let mut retains_write = false;
+    if let Some(retained) = &self.retained_tests {
+      for at in std::iter::once(pc).chain(following.iter().map(|term| term.setup.end)) {
+        storage = storage.max(self.test_storage(at, last));
+        retains_write |= retained.binary_search(&at).is_ok();
+      }
+    }
     Condition {
       expr,
       origin: Some(Box::new(TestOrigin {
         setup,
         operand_start: pc,
         terminal_break: self.terminal_break_layout(pc, last).is_some(),
+        storage,
         retains_write,
         explicit_skip: None,
         dead_inputs,

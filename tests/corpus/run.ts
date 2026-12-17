@@ -243,7 +243,7 @@ async function runRoundtrip(
     const rows = readRoundtripRows(text);
     if (check === "readable") {
       checkReadable(rows, expected?.keys());
-      if (checkExamples) checkReadableExamples(rows);
+      if (checkExamples) checkReadableExamples(rows, compiler?.release);
       const stats = summarizeReadability(rows);
       if (!stats || stats.chunks !== rows.size) throw new Error("Missing -O3 readability statistics");
       if (compiler?.release) {

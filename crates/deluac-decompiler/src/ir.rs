@@ -265,7 +265,8 @@ struct Lift<'a> {
   blocks: Option<ControlFlowGraph>,
   optimization: OptimizationLevel,
   options: LiftOptions,
-  retained_tests: Vec<usize>,
+  // Only readable output needs observations of discarded tests.
+  retained_tests: Option<Vec<usize>>,
   attempt: LoweringAttempt,
   all_captures: Registers,
   captures: std::cell::OnceCell<CaptureFlow>,
@@ -308,7 +309,7 @@ impl<'a> Lift<'a> {
       all_captures: graph.captures_in(0..f.code.len()),
       graph,
       blocks: None,
-      retained_tests: Vec::new(),
+      retained_tests: None,
       optimization,
       options,
       captures: std::cell::OnceCell::new(),

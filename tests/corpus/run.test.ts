@@ -183,16 +183,21 @@ test("readability counts distinguish required layouts, retries and block interpr
 });
 
 test("recompilation alone cannot pass the readable examples", () => {
-  const rows = readRoundtripRows([...readableSamples()].flatMap(({ path }) =>
+  const rows = readRoundtripRows([...readableSamples()].flatMap(({ path, example }) =>
     ["debug", "stripped"].map(build => JSON.stringify({
       path: `${build}/${path}c`, status: "identical", binary_identical: true, block_prototypes: [],
       readability: {
         prototypes: 2, layout_required: [], layout_retries: [], assignments: 1,
-        parallel_assignments: 1, branches: 0, discarded_tests: 0, source_lines: 2,
+        parallel_assignments: 1, branches: 0, discarded_tests: example.keepResult === "all" ? 1 : 0, source_lines: 2,
       },
     })),
   ).join("\n"));
   expect(() => checkReadableExamples(rows)).not.toThrow();
+  expect(() => checkReadableExamples(rows, "5.1.2")).toThrow("debug/generated/readable/unreachable-call");
+  const call = rows.get("debug/generated/readable/conditional-call.luac")!.readability!;
+  call.discarded_tests = 0;
+  expect(() => checkReadableExamples(rows)).toThrow("debug/generated/readable/conditional-call");
+  call.discarded_tests = 1;
   const equal = rows.get("stripped/generated/readable/equal-returns.luac")!.readability!;
   equal.branches++;
   expect(() => checkReadable(rows)).not.toThrow();

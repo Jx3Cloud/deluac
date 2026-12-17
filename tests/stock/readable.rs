@@ -205,6 +205,10 @@ const PROGRAM: &str = r#"
   function Truth(x, y, t)
     return (x < y) == true, (x == y) == false, t == true, t or false, t and true, t and x and true or false
   end
+  function Disabled(t)
+    if true or not t.enabled then return end
+    notify(t)
+  end
   function Ignore(t, x)
     if false then error("unreachable") end
     if probe(6) and false then error("unreachable") end
@@ -432,6 +436,7 @@ const EXERCISE: &str = r##"
   truth("")
   truth(true)
   log = ""
+  Disabled(nil)
   Ignore(false, a)
   Ignore(true, a)
   assert(not pcall(Ignore, false, nil))
@@ -667,6 +672,11 @@ fn inspect(source: &str, stripped: bool) {
   assert!(
     !truth.contains("== false") && !truth.contains("and true or false"),
     "{truth}"
+  );
+  let disabled = function("Disabled");
+  assert!(
+    !disabled.contains("local ") && !disabled.contains("if ") && !disabled.contains("notify("),
+    "{disabled}"
   );
   let ignore = function("Ignore");
   assert!(

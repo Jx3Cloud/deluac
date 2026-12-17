@@ -99,7 +99,7 @@ pub(super) fn simplify(stmt: &mut Stmt) {
       return;
     }
   }
-  if unused::outcome(header) == Some(false) {
+  if unused::outcome(header) == Some(false) && !header.retains_frame() {
     *stmt = unused::discard(header);
     return;
   }

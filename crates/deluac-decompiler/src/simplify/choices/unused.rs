@@ -5,14 +5,24 @@ use crate::ir::{Condition, Expr, LocalScopeEnd, Stmt, UnaryOp};
 use crate::registers::Registers;
 use Expr::*;
 
+mod observed;
+pub(super) use observed::preserve_frame;
+
 // Lua can call __eq for two tables or userdata. Comparing against a
 // scalar constant cannot do that. When the result is ignored, only the
 // other operand can have effects, even if that operand is itself a call.
+fn comparison_operand(test: &Expr) -> Option<&Expr> {
+  match test {
+    Binary("==" | "~=", a, b, _) if matches!(**a, Nil | Bool(_) | K(_)) => Some(b),
+    Binary("==" | "~=", a, b, _) if matches!(**b, Nil | Bool(_) | K(_)) => Some(a),
+    _ => None,
+  }
+}
+
 fn operand(test: &Expr) -> &Expr {
   match test {
     Unary(UnaryOp::Not | UnaryOp::MaterializedNot, value) | SingleResult(value) => operand(value),
-    Binary("==" | "~=", a, b, _) if matches!(**a, Nil | Bool(_) | K(_)) => operand(b),
-    Binary("==" | "~=", a, b, _) if matches!(**b, Nil | Bool(_) | K(_)) => operand(a),
+    Binary("==" | "~=", ..) => comparison_operand(test).map_or(test, operand),
     Binary("and" | "or", a, b, _) if b.inert() => operand(a),
     _ => test,
   }
@@ -24,6 +34,15 @@ fn discardable(test: &Expr) -> bool {
     Binary("and" | "or", a, b, _) => discardable(a) && discardable(b),
     _ => test.inert() || matches!(test, Varargs),
   }
+}
+
+fn guarded(op: &str, left: &Expr, action: Stmt) -> Stmt {
+  let guard = if op == "and" {
+    left.clone()
+  } else {
+    left.clone().inverted_test()
+  };
+  Stmt::If(Condition::synthetic(guard), vec![action], vec![])
 }
 
 // An index, global lookup, arithmetic operation, or comparison may raise
@@ -38,14 +57,7 @@ fn effects(test: &Expr) -> Option<Stmt> {
     }),
     Binary(op @ ("and" | "or"), left, right, _) => match effects(right)? {
       Stmt::Empty => effects(left),
-      action => {
-        let guard = if *op == "and" {
-          *left.clone()
-        } else {
-          left.clone().inverted_test()
-        };
-        Some(Stmt::If(Condition::synthetic(guard), vec![action], vec![]))
-      }
+      action => Some(guarded(op, left, action)),
     },
     _ if discardable(test) => Some(Stmt::Empty),
     _ => None,
@@ -53,6 +65,10 @@ fn effects(test: &Expr) -> Option<Stmt> {
 }
 
 pub(super) fn discard(test: &Condition) -> Stmt {
+  // A constant prefix can make every observed producer unreachable.
+  if test.observed_result() && (!discardable(test) || test.retains_write()) {
+    return observed::discard(test);
+  }
   effects(test)
     .unwrap_or_else(|| Stmt::If(Condition::synthetic(operand(test).clone()), vec![], vec![]))
 }
@@ -75,7 +91,7 @@ fn empty_arm(body: &[Stmt]) -> bool {
 
 fn guard(test: Condition, rest: Vec<Stmt>) -> Stmt {
   if rest.is_empty() {
-    return effects(&test).unwrap_or_else(|| Stmt::If(test, vec![], vec![]));
+    return discard(&test);
   }
   Stmt::If(test.map_expr(Expr::inverted_test), rest, vec![])
 }
@@ -174,6 +190,9 @@ pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>, end: BlockEnd) {
         if empty_arm(no) {
           no.clear();
         }
+        if test.retains_frame() && !discardable(test) && outcome(test).is_some() {
+          return true;
+        }
         if let Some(selected) = select_arm(test, yes, no, end) {
           *stmt = selected;
         } else if empty_arm(yes) {
@@ -238,16 +257,12 @@ pub(super) fn merge_equal_returns(body: &mut Vec<Stmt>, following: &mut Option<S
           break;
         }
         *following = yes.pop();
-        match effects(test) {
-          Some(Stmt::Empty) => {
+        match discard(test) {
+          Stmt::Empty => {
             body.pop();
           }
-          Some(action) => {
+          action => {
             *stmt = action;
-            break;
-          }
-          None => {
-            no.clear();
             break;
           }
         }

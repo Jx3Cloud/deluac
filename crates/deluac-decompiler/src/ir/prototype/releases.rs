@@ -9,6 +9,7 @@ use crate::pass::Analyze;
 use crate::registers::{range, slot, Registers};
 use std::collections::VecDeque;
 
+mod guards;
 mod layout;
 mod updates;
 pub(super) use updates::discard_scalar_updates;
@@ -330,6 +331,13 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     let mut sites = vec![Site::default(); lift.f.code.len() + 1];
     let mut written = Registers::EMPTY;
     for (pc, step) in graph.iter() {
+      // A literal jump can skip the only arm that sets the frame's
+      // high point. Recover the arm before simplifying its condition.
+      if let Operation::Test(_) = step.operation {
+        if lift.skipped_test_frame(pc) {
+          plan.preserve = true;
+        }
+      }
       if let Operation::Clear { first, .. } = step.operation {
         sites[pc].initial = written & !Registers::below(first) == Registers::EMPTY;
       }

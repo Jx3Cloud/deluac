@@ -204,7 +204,9 @@ impl<'a> Node<'a> {
     } else {
       releases::ReleasePlan::default()
     };
-    lift.retained_tests = std::mem::take(&mut release_plan.tests);
+    if target == OptimizationLevel::Readable && has_tests {
+      lift.retained_tests = Some(std::mem::take(&mut release_plan.tests));
+    }
     if release_plan.preserve
       || has_checked_globals
       || !environments.is_empty()
