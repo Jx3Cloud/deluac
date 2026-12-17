@@ -6,7 +6,7 @@ use super::local_layout::{
 };
 use super::lowering::RegionBounds;
 use super::{binary, retain_local_operand, Expr, Lift, Stmt, UnaryOp};
-use crate::bytecode::{Arithmetic, Op, Operand, RegisterValue, Store, Unary};
+use crate::bytecode::{Arithmetic, Op, Operand, Operation, RegisterValue, Store, Unary};
 use crate::func::Constant;
 use crate::pass::Analyze;
 use crate::registers::{range, Registers};
@@ -129,7 +129,14 @@ impl Lift<'_> {
         let operator = match operator {
           Unary::Minus => UnaryOp::Minus,
           Unary::BitNot => UnaryOp::BitNot,
-          Unary::Not if self.optimization == OptimizationLevel::Roundtrip => {
+          // A following TEST can consume a syntax-level NOT. Preserve
+          // the write until the readable pass knows if it is observable.
+          Unary::Not
+            if self.optimization == OptimizationLevel::Roundtrip
+              || self.graph.at(pc + 1).is_some_and(|s| {
+                matches!(s.operation, Operation::Test(_)) && s.flow.reads.contains(destination)
+              }) =>
+          {
             UnaryOp::MaterializedNot
           }
           Unary::Not => UnaryOp::Not,

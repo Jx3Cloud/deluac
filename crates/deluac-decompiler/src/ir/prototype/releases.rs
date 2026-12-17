@@ -25,7 +25,7 @@ pub(super) struct ReleasePlan {
   // positions until we know whether we have to recover the original frame.
   pending: Vec<(usize, Registers)>,
   pub strings: Vec<usize>,
-  // A tested literal can also release an older reference. Only those
+  // A tested literal or NOT can release an older reference. Only those
   // individual tests must survive the final boolean simplification.
   pub tests: Vec<usize>,
 }
@@ -227,6 +227,33 @@ fn operands(graph: &InstructionGraph<'_>, step: &GraphInstruction<'_>) -> Regist
   }
 }
 
+// An overwrite on every path to the next callback hides the result
+// of a NOT. All slots start observable, so a backward edge conservatively
+// keeps references that the loop could expose on a later iteration.
+fn observed_after(step: &GraphInstruction<'_>, observed: &[Registers]) -> Registers {
+  step
+    .flow
+    .successors
+    .iter()
+    .flatten()
+    .fold(Registers::EMPTY, |seen, &(next, written)| {
+      seen | (observed.get(next).copied().unwrap_or(Registers::EMPTY) & !written)
+    })
+}
+
+fn inverting(step: &GraphInstruction<'_>) -> bool {
+  matches!(
+    step.operation,
+    Operation::Load {
+      value: RegisterValue::Unary {
+        operator: Unary::Not,
+        ..
+      },
+      ..
+    }
+  )
+}
+
 // A pair of complementary LOADBOOL instructions is a materialized
 // comparison. Neither arm introduces an independent local.
 fn literal(graph: &InstructionGraph<'_>, pc: usize, step: &GraphInstruction<'_>) -> bool {
@@ -328,6 +355,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     // which a release can be observed, even past the last call in the code.
     let mut last = 0;
     let mut has_literal = false;
+    let mut has_negation = false;
     let mut sites = vec![Site::default(); lift.f.code.len() + 1];
     let mut written = Registers::EMPTY;
     for (pc, step) in graph.iter() {
@@ -343,6 +371,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       }
       written |= step.possible_writes();
       has_literal |= literal(graph, pc, step);
+      has_negation |= inverting(step);
       if may_invoke(step.operation) {
         last = pc;
       }
@@ -356,7 +385,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         }
       }
     }
-    if !has_literal || last == 0 {
+    if !(has_literal || has_negation) || last == 0 {
       return plan;
     }
     let anchored = Registers::below(lift.f.incoming_registers()) & !(written | lift.all_captures);
@@ -370,8 +399,25 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         .iter()
         .take_while(|(pc, _)| *pc <= last)
         .any(|(_, s)| (s.flow.reads | s.possible_writes()).contains(top));
+    let mut observed = if has_negation {
+      vec![Registers::ALL; lift.f.code.len()]
+    } else {
+      Vec::new()
+    };
     let mut following = Following::default();
     for (pc, step) in graph.iter().rev() {
+      if has_negation && !may_invoke(step.operation) {
+        observed[pc] = observed_after(step, &observed);
+      }
+      if pc < last && inverting(step) {
+        let refs = before[pc].unwrap_or(References::EMPTY);
+        let risk = step.possible_writes()
+          & (refs.slots | !Registers::below(refs.first_temporary))
+          & observed.get(step.end).copied().unwrap_or(Registers::EMPTY);
+        if risk != Registers::EMPTY && last_test(lift, step.end, risk) {
+          plan.tests.push(step.end);
+        }
+      }
       if late_peak
         && pc > last
         && literal(graph, pc, step)

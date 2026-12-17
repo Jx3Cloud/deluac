@@ -214,7 +214,7 @@ pub(crate) fn simplify_expr(
     return true;
   }
   if let Unary(UnaryOp::Not, inner) = e {
-    if matches!(**inner, Binary("and" | "or", _, _, _)) && inner.negations_needed() == 0 {
+    if can_invert_terms(inner, optimization) {
       *e = boolean(invert_guard(std::mem::replace(&mut **inner, Nil)));
       return true;
     }
@@ -241,6 +241,25 @@ pub(crate) fn simplify_expr(
   changed
 }
 
+// TEST absorbs the outermost NOT on its operand. A NOT instruction
+// retained under that test must still have an outer negation after
+// pushing the inversion through the expression.
+fn can_invert_terms(expr: &Expr, optimization: OptimizationLevel) -> bool {
+  let Binary("and" | "or", first, rest, _) = expr else {
+    return false;
+  };
+  if rest.negations_needed() != 0 {
+    return false;
+  }
+  match &**first {
+    Unary(UnaryOp::MaterializedNot, _) => true,
+    Unary(UnaryOp::Not, operand) if optimization == OptimizationLevel::Roundtrip => {
+      !matches!(**operand, Unary(UnaryOp::MaterializedNot, _))
+    }
+    _ => first.negations_needed() == 0,
+  }
+}
+
 // TEST consumes a syntactic NOT. A double conversion around a short
 // circuit can hide the NOT instruction the VM executed before TEST.
 // Move one negation to both operands only when that instruction exists.
@@ -265,11 +284,17 @@ fn preserve_tested_operand(expr: &mut Expr) -> bool {
     return true;
   }
 
-  // A literal on the first edge must remain the tested operand. An
-  // outer NOT leaves the last operand's NOT in the emitted code.
   let Binary(op @ ("and" | "or"), left, right, None) = expr else {
     return false;
   };
+  // Recreate the negated test that consumed the first operand.
+  if matches!(**left, Unary(UnaryOp::MaterializedNot, _)) && right.negations_needed() == 0 {
+    let original = invert_guard(std::mem::replace(expr, Nil));
+    *expr = Unary(UnaryOp::Not, Box::new(original));
+    return true;
+  }
+  // A literal on the first edge must remain the tested operand. An
+  // outer NOT leaves the last operand's NOT in the emitted code.
   let (Unary(UnaryOp::Not, first), Unary(UnaryOp::MaterializedNot, last)) =
     (&mut **left, &mut **right)
   else {

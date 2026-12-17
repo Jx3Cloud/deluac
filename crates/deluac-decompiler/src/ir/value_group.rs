@@ -13,7 +13,6 @@ use crate::dialect::CloseMode;
 use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{slot, Registers};
 use crate::structure::{AnalyzeValueRegion, ValueRegion, ValueTerm, ValueTest};
-use guard::PlanGuardedFallback;
 use std::ops::Range;
 
 pub(super) struct PlanValueGroup;
@@ -299,8 +298,7 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
       .frame_base()
       .filter(|&base| base == dst)
       .map_or(Registers::EMPTY, slot);
-    let regrouped = (PlanGuardedFallback { region: &region }).plan((&operands, &fallback));
-    let group = ValueGroup::assemble(operands, &region.terms, fallback, join).or(regrouped)?;
+    let group = guard::assemble(&region, operands, fallback)?;
     for term in &region.terms {
       inputs |= lift.graph.at(term.setup.end)?.flow.reads;
     }
@@ -631,7 +629,7 @@ impl Lift<'_> {
       } => {
         let assigned = on_jump_copy.map_or(source, |copy| copy.destination);
         let slots = usize::from(self.f.signature.stack);
-        if literal.is_some_and(|value| on_jump_copy.is_some() || value == jump_on_truthy)
+        if literal.is_some() && on_jump_copy.is_some()
           || term.taken == join && assigned != dst
           || source >= slots
           || assigned >= slots
@@ -639,9 +637,15 @@ impl Lift<'_> {
           return None;
         }
         if let Some(value) = literal {
-          // A negated operand uses TEST with the opposite sense and
-          // reaches a boolean load to supply its value.
-          return Some((negate(retain_local_operand(source, dst)), value));
+          // An opposite TEST polarity supplies the outer NOT. A matching
+          // polarity tests one term of a converted compound expression.
+          let operand = retain_local_operand(source, dst);
+          let tested = if value == jump_on_truthy {
+            operand
+          } else {
+            negate(operand)
+          };
+          return Some((tested, value));
         }
         let operand = if retained == Some(source) {
           Expr::RetainedLocal(source)

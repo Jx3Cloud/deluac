@@ -14,6 +14,18 @@ pub(super) const CASE: Case = Case {
   function Values(a, b)
     return a and true, a or false, a or nil, a and b == true or false
   end
+  function Positive(a, b)
+    return not not a and b == true
+  end
+  function Inverted(a, b, c)
+    return not (not not a or b == c)
+  end
+  function Converted(a, b, c, row, probe)
+    return not not (a and b) and (c or row.y) and probe(3, a)
+  end
+  function InvertedPair(a, b, c, row, probe)
+    return not not (a or b) or c and row.y or probe(4, a)
+  end
   function Chained(a, next)
     return a and true and next(), a or nil or next()
   end
@@ -52,7 +64,9 @@ pub(super) const CASE: Case = Case {
     assert(Check(a, b) == (a == b))
     local yes, no, missing, same = Values(a, b)
     assert(yes == (a and true) and no == (a or false))
-    assert(missing == (a or nil) and same == ((a and b) == true))
+    assert(missing == (a or nil) and same == (not not a and b == true))
+    assert(Positive(a, b) == same)
+    assert(Inverted(a, b, true) == (not a and b ~= true))
     assert(select("#", Open(a, b)) == 1 and Open(a, b) == (not not a))
     calls = ""
     local first, second = Chained(a, probe)
@@ -67,6 +81,21 @@ pub(super) const CASE: Case = Case {
     assert(object.flag == (not not a))
     assert(result == (a and "called" or false) and calls == (a and "12" or "1"))
   end
+  local row = setmetatable({}, {
+    __index = function(_, k)
+      calls = calls .. k
+    end,
+  })
+  calls = ""
+  assert(Converted(false, 0, nil, row, probe) == false and calls == "")
+  assert(Converted(true, nil, true, row, probe) == false and calls == "")
+  assert(Converted("", 0, nil, row, probe) == nil and calls == "y")
+  assert(Converted(1, 0, false, {y = false}, probe) == false and calls == "y")
+  assert(Converted(1, 0, "", row, probe) == "called" and calls == "y3")
+  assert(select("#", Converted(0, true, true, row, probe)) == 1)
+  calls = ""
+  assert(InvertedPair(nil, 0, true, row, probe) == true and calls == "")
+  assert(InvertedPair(nil, false, 1, row, probe) == "called" and calls == "y4")
   check(nil, true)
   check(false, false)
   check(true, true)
@@ -105,6 +134,22 @@ fn inspect(source: &str, stripped: bool) {
   assert!(
     comparison.contains(&format!("return {a} == {b}")) && !comparison.contains("and true"),
     "{comparison}"
+  );
+  let positive = body("Positive");
+  assert!(
+    positive.contains(&format!("return not not {a} and {b} == true")),
+    "{positive}"
+  );
+  let inverted = body("Inverted");
+  assert!(
+    inverted.contains(&format!("return not {a} and {b} ~= ")),
+    "{inverted}"
+  );
+  let converted = body("Converted");
+  assert!(
+    converted.contains(&format!("return not not ({a} and {b}) and "))
+      && !converted.contains("goto"),
+    "{converted}"
   );
   let calls = body("Calls");
   assert_eq!(

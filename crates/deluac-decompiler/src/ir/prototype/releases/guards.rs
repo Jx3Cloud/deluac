@@ -1,5 +1,5 @@
 //! Classify what must survive the evaluation of a discarded test.
-use super::{may_invoke, Arity, Lift, Operation, RegisterValue, Registers, Unary};
+use super::{inverting, may_invoke, Arity, Lift, Operation, RegisterValue, Registers};
 use crate::ir::condition::TestStorage;
 
 impl Lift<'_> {
@@ -47,17 +47,7 @@ impl Lift<'_> {
       test.operation,
       Operation::Test(crate::bytecode::Test::Compare { .. })
     );
-    let inverted = matches!(
-      producer.operation,
-      Operation::Load {
-        value: RegisterValue::Unary {
-          operator: Unary::Not,
-          ..
-        },
-        ..
-      }
-    );
-    if !(copied || inverted || may_invoke(producer.operation))
+    if !(copied || inverting(producer) || may_invoke(producer.operation))
       || producer.possible_writes() & test.flow.reads == Registers::EMPTY
     {
       return TestStorage::Discard;

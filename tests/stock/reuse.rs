@@ -3,6 +3,36 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A TEST can consume a negation. The remaining NOT may overwrite a
+  // previous result before __index runs. Moving a conversion to the
+  // other side of a short circuit changes which lookup observes it.
+  r#"local box = setmetatable({}, { __mode = "v" })
+local trace = ""
+local function probe()
+  collectgarbage()
+  if box[1] == nil then trace = trace .. "E" else trace = trace .. "L" end
+  return true
+end
+local row = setmetatable({}, { __index = probe })
+local function make() return {} end
+local function guarded(box, make, row, active)
+  box[1] = make()
+  if not not active and row.x == true then return 1 end
+  return 0
+end
+local function result(box, make, row, active)
+  box[1] = make()
+  return row.x, not not (active and row.x == row.y), row.x
+end
+local function pair(box, make, row, active)
+  box[1] = make()
+  local s = not not (active or row.x) or not not (box and row.y)
+  return row.x, s
+end
+assert(guarded(box, make, row, 1) == 1)
+assert(result(box, make, row, 1))
+assert(pair(box, make, row, false))
+assert(trace == "ELLEELL")"#,
   r#"local t = setmetatable({}, { __mode = "v" })
 local item = {}
 t[1] = item

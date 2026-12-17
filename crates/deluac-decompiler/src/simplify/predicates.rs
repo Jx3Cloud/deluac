@@ -25,6 +25,19 @@ pub(super) fn simplify_test(expr: &mut Expr, constants: &[Constant]) {
   TEST.fold(expr, constants)
 }
 
+// If the left side is already boolean, only the last operand needs
+// conversion. Moving a conversion onto the left can overwrite a slot
+// before a lookup on the right has had a chance to observe it.
+fn boolean_result(mut value: Expr) -> Expr {
+  if let Binary("and" | "or", left, right, _) = &mut value {
+    if left.is_boolean() && !right.is_boolean() {
+      **right = boolean(std::mem::replace(right, Nil));
+      return value;
+    }
+  }
+  boolean(value)
+}
+
 pub(super) fn simplify(stmt: &mut Stmt, constants: &[Constant], retained: Registers) {
   match stmt {
     // Assigning a double negation to an existing local can use an extra
@@ -53,6 +66,12 @@ impl Needed {
     // A layout retry still carries the literal results of a comparison.
     // Normalize them here too, after the expression has its final uses.
     super::expressions::simplify_boolean(expr, constants);
+    let truth_only = !self.truthy && !self.falsy;
+    if truth_only {
+      if let Unary(op @ UnaryOp::MaterializedNot, _) = expr {
+        *op = UnaryOp::Not;
+      }
+    }
     match expr {
       Binary(op @ ("and" | "or"), left, right, _) => {
         let and = *op == "and";
@@ -88,14 +107,15 @@ impl Needed {
       }
       Unary(UnaryOp::Not | UnaryOp::MaterializedNot, value) => {
         TEST.fold(value, constants);
-        let truth_only = !self.truthy && !self.falsy;
         match &mut **value {
           Nil | Bool(_) => *expr = Bool(!matches!(**value, Bool(true))),
           Binary("==" | "~=", ..) => *expr = negate(std::mem::replace(value, Nil)),
-          Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner)
-            if truth_only || inner.is_boolean() =>
-          {
-            *expr = std::mem::replace(inner, Nil);
+          Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) => {
+            if truth_only || inner.is_boolean() {
+              *expr = std::mem::replace(inner, Nil);
+            } else if matches!(**inner, Binary("and" | "or", ..)) {
+              *expr = boolean_result(std::mem::replace(inner, Nil));
+            }
           }
           terms @ Binary("and" | "or", ..) if terms.negations_needed() <= 1 => {
             // Cancelling a NOT can expose a non-boolean operand. A
@@ -103,6 +123,8 @@ impl Needed {
             let inverse = invert_guard(terms.clone());
             if truth_only || inverse.is_boolean() {
               *expr = inverse;
+            } else if terms.negations_needed() == 0 {
+              *expr = boolean_result(inverse);
             }
           }
           _ => {}
