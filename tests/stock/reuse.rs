@@ -212,6 +212,59 @@ Guard(warm, observed, lookup, false)
 check("LE")
 Offset(warm, observed, lookup)
 check("E")"#,
+  // CONCAT uses consecutive operands even when its result goes into
+  // the first slot. These lookups collect after the previous group ends.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function make()
+  local item = {}
+  weak[1] = item
+  return item
+end
+local function watch(item) weak[1] = item end
+local function check()
+  collectgarbage()
+  return weak[1] and "live" or "empty"
+end
+local probe = setmetatable({}, { __index = check, __concat = check })
+local function previous(watch, make, probe)
+  do
+    local a, x = 1, make()
+    watch(x)
+  end
+  local message = "a" .. "b" .. "c" .. "d"
+  return probe.x, message
+end
+local function entry(watch, make, probe)
+  do
+    local a
+    local x = make()
+    watch(x)
+  end
+  local message = "a" .. "b" .. "c" .. "d"
+  return probe.x, message
+end
+local function copied(watch, make, probe)
+  do
+    local a = watch
+    local x = make()
+    watch(x)
+  end
+  local message = "a" .. "b" .. "c" .. "d"
+  return probe.x, message
+end
+local function replace(warm, make, probe)
+  do local x, y = warm(make()) end
+  local t = probe
+  t["a" .. probe .. "b" .. "c"] = probe.x
+  return t
+end
+local function warm() end
+for _, fn in ipairs({ previous, entry, copied }) do
+  local seen, message = fn(watch, make, probe)
+  assert(seen == "empty" and message == "abcd", seen)
+end
+assert(replace(warm, make, probe) == probe)
+assert(rawget(probe, "aempty") == "empty")"#,
 ];
 
 pub const CASES: &[&str] = &[

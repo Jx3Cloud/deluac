@@ -518,6 +518,7 @@ impl Expr {
   pub(crate) fn frame_base(&self) -> Option<usize> {
     match self {
       Expr::Call(.., base) | Expr::Method(.., base) | Expr::Table { base, .. } => Some(*base),
+      Expr::Binary("..", _, _, base) => *base,
       _ => None,
     }
   }

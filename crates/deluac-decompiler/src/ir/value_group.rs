@@ -291,7 +291,7 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
       .map(|term| context.plan_operand(lift, term, retained.filter(|_| term.setup.end == first)))
       .collect::<Option<Vec<_>>>()?;
     let fallback = context.plan_fallback(lift, keeps_old_value && !direct_arm_join)?;
-    // A call or table built directly in the result slot proves that
+    // An operand frame starting at the result slot proves that
     // the previous binding there has ended, even if none of the tests
     // needed a temporary. Preserve that evidence before grouping.
     let mut inputs = fallback
@@ -517,11 +517,8 @@ impl ValueGroupContext<'_> {
       // computed key and return the field in the receiver slot.
       && !matches!(lift.ins(fallback_end - 1), Some((Op::GetTable, into, table, key, _))
         if into == dst && table == dst && key == dst + 1)
-      // CONCAT starts its contiguous operand range in the result slot.
-      // The higher registers belong to the same expression.
-      && !matches!(&value, Expr::Binary("..", _, _, Some(base)) if *base == dst)
-      // A call or constructor starting at the result slot owns its
-      // argument and field slots above the destination.
+      // Calls, constructors and concatenations starting at the result
+      // slot own the operand slots above that destination.
       && value.frame_base() != Some(dst)
       // A TESTSET from an earlier alternative proves the result slot
       // belongs to this expression. A later test can keep the old value

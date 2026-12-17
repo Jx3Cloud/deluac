@@ -317,7 +317,7 @@ fn shorter_group(tail: &[Stmt], declarations: &[Option<Declaration>]) -> Option<
   let mut top = base;
   for stmt in tail {
     if matches!(stmt, Stmt::Set(_, from)
-        if matches!(from.as_slice(), [Expr::Nil | Expr::Bool(_) | Expr::K(_) | Expr::Field(..)]))
+        if matches!(from.as_slice(), [Expr::Nil | Expr::Bool(_) | Expr::K(_) | Expr::Field(..) | Expr::Reg(_) | Expr::RetainedLocal(_)]))
     {
       if let Some(slots) = stmt
         .local_initializer()
@@ -336,7 +336,13 @@ fn shorter_group(tail: &[Stmt], declarations: &[Option<Declaration>]) -> Option<
     if matches!(stmt, Stmt::Return { site: Some(site), .. } if site.reserved == Live::below(top)) {
       return Some(base);
     }
-    if let Some(frame) = operand_frame_base(stmt) {
+    // A computed key is evaluated before the stored value. Its
+    // allocation can mark the end of the preceding group as well.
+    let key = super::assignments::single_store(stmt).and_then(|(target, _)| match target {
+      Expr::Field(_, key) => key.frame_base(),
+      _ => None,
+    });
+    if let Some(frame) = key.or_else(|| operand_frame_base(stmt)) {
       return (frame == top).then_some(base);
     }
     let lower = |stmt: &Stmt| {
@@ -495,16 +501,21 @@ impl PlanFrameScopes<'_> {
     // A lookup or closure can put its result directly in a local. When
     // the next frame reuses the slot, limit its lifetime even in readable
     // source so weak references can clear at the original scope exit.
+    let replaces_with_concat = matches!(&body[end], Stmt::Set(_, from)
+      if matches!(from.as_slice(), [Expr::Binary("..", _, _, Some(slot))] if *slot == base));
     let computed_frame = !owns_frame
       && match values.as_slice() {
         [Expr::Field(..) | Expr::Closure { .. }] => true,
+        [Expr::Reg(_) | Expr::RetainedLocal(_)] => replaces_with_concat,
         [Expr::Nil
         | Expr::Bool(_)
         | Expr::K(_)
         | Expr::Unary(..)
         | Expr::Binary(..)
         | Expr::RetainedInitializer(..)] => {
-          self.roundtrip || named_change(&body[end], self.changes) == Some(base)
+          self.roundtrip
+            || named_change(&body[end], self.changes) == Some(base)
+            || replaces_with_concat
         }
         _ => false,
       };

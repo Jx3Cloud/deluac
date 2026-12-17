@@ -248,12 +248,12 @@ impl Plan<(&[Stmt], Registers)> for PlanEntryScopeExits {
       // A call or iterator allocates above the active locals. An earlier
       // binding in that frame can end here if the remaining code only
       // uses slots below it or introduces a new lexical scope for them.
-      // A fresh call or table result can take the same slot when it
+      // A result with its own operand frame can take this slot when it
       // does not read the previous binding.
       let new_result = matches!(statement, Stmt::Set(to, values)
         if matches!((to.as_slice(), values.as_slice()),
-          ([Expr::Reg(dst)], [value @ (Expr::Call(..) | Expr::Method(..) | Expr::Table { .. })])
-          if *dst == base && !value.reads().contains(base)));
+          ([Expr::Reg(dst)], [value])
+          if *dst == base && value.frame_base() == Some(base) && !value.reads().contains(base)));
       let remaining = used & reused;
       if released == Registers::EMPTY {
         continue;
