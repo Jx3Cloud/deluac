@@ -427,13 +427,16 @@ impl PlanFrameScopes<'_> {
     }
     // A table and an adjacent local can share the same inner scope.
     // Track both until the next allocation reuses the table's slot.
-    let nested_declarations = self.roundtrip
-      && matches!(values.as_slice(), [Expr::Table { .. }])
+    let nested_declarations = matches!(values.as_slice(), [Expr::Table { .. }])
       && uses.first().and_then(Stmt::local_initializer) == Some(slot(top));
-    let later_bindings = if computed_frame
+    // In readable source reserve all adjacent initializers supported by
+    // the frame. Otherwise the renderer can hoist an uninitialized local
+    // above the block and treat its first write as an assignment.
+    let later_bindings = if !self.roundtrip
+      || computed_frame
       || self.captured_reuse.is_some()
       || nested_declarations
-      || self.roundtrip && enclosing != Live::EMPTY
+      || enclosing != Live::EMPTY
     {
       let declarations = frame_declarations(declaration, top, uses)?;
       // Computed initializers can occupy registers that look like

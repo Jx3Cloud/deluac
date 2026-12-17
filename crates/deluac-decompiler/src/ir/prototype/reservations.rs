@@ -499,20 +499,20 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
     }
     scope_initializers(body, outer, Some(incoming), reservations);
     // The first pass can wrap an initializer in a new block. Revisit its
-    // nested statements with the enclosing declarations now known.
-    let revisit = roundtrip
-      && body.iter().any(|stmt| {
-        matches!(
-          stmt,
-          Stmt::Locals(..)
-            | Stmt::If(..)
-            | Stmt::ElseIf(..)
-            | Stmt::For(..)
-            | Stmt::Each(..)
-            | Stmt::While(..)
-            | Stmt::Repeat(..)
-        )
-      });
+    // nested statements once the enclosing declarations are known, even
+    // when an earlier simplification has removed the initial nil writes.
+    let revisit = body.iter().any(|stmt| {
+      matches!(
+        stmt,
+        Stmt::Locals(..)
+          | Stmt::If(..)
+          | Stmt::ElseIf(..)
+          | Stmt::For(..)
+          | Stmt::Each(..)
+          | Stmt::While(..)
+          | Stmt::Repeat(..)
+      )
+    });
     let reusable = if roundtrip {
       Registers::EMPTY
     } else {
