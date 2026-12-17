@@ -3,6 +3,27 @@ use super::{function, Case};
 
 pub(super) const CASE: Case = Case {
   program: r#"
+  function Frame(input, make)
+    local out = make(input)
+    local key, slot, saved = input.key, 4, input.seed
+    out[key], key = nil, input.first, nil
+    return out, slot, key, saved
+  end
+  function Preserve(row, make, probe)
+    local out = make(row)
+    local x, y = row.x, row.y
+    local first, empty, last = probe(), nil, nil
+    out[x], x = nil, row.first, nil
+    return out, x, y, first, empty, last
+  end
+  function Step(row, make, probe)
+    local out = make(row)
+    local value = row.value
+    local dummy = 1
+    local x, y = row.x, row.y
+    local left, right, extra = 2, probe()
+    return x, y, left, right, extra
+  end
   function Pair(t, read, ...)
     local x, y = t.x, t.y
     local first, empty, last = read(), nil, nil
@@ -42,6 +63,17 @@ pub(super) const CASE: Case = Case {
   end
 "#,
   exercise: r#"
+  do
+    local row = { key = "k", seed = "s", first = 17, x = "a", y = "b" }
+    local function make() return { k = 9, a = 5 } end
+    local function read() return 3, 4, 5 end
+    local t, slot, key, saved = Frame(row, make)
+    assert(t.k == nil and t.a == 5 and slot == 4 and key == 17 and saved == "s")
+    local u, x, y, a, b, c = Preserve(row, make, read)
+    assert(u.a == nil and u.k == 9 and x == 17 and y == "b" and a == 3 and b == nil and c == nil)
+    local v, w, i, j, k = Step(row, make, read)
+    assert(v == "a" and w == "b" and i == 2 and j == 3 and k == 4)
+  end
   local log = ""
   local point = setmetatable({}, {
     __index = function(_, k)
@@ -79,6 +111,24 @@ pub(super) const CASE: Case = Case {
 };
 
 fn inspect(source: &str, stripped: bool) {
+  let step = function(source, "Step");
+  assert!(step.contains("local x, y = "), "{step}");
+  if !stripped {
+    let frame = function(source, "Frame");
+    assert!(
+      frame.contains("local key, slot, saved = input.key, 4, input.seed"),
+      "{frame}"
+    );
+    let preserve = function(source, "Preserve");
+    assert!(
+      preserve.contains("local first, empty, last = (probe())"),
+      "{preserve}"
+    );
+    assert!(
+      step.contains("local left, right, extra = 2, probe()"),
+      "{step}"
+    );
+  }
   let pair = function(source, "Pair");
   let fields = function(source, "Fields");
   let apart = function(source, "Apart");

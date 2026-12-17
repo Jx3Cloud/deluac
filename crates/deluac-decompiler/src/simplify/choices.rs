@@ -478,8 +478,9 @@ impl Transform<&mut Expr> for NormalizeTest {
 #[derive(Clone, Copy)]
 pub(crate) struct ReadableChoices<'a> {
   pub function: &'a crate::bytecode::NormalizedPrototype<'a>,
+  // Bindings that cannot be fresh at the start of this block.
   pub reserved: Live,
-  // Captured or cell-backed writes can be observed even after we return.
+  // Captured or cell-backed writes, or the whole frame when preserving layout.
   pub observable: Live,
   pub implicit_nil: Live,
   pub readability: &'a crate::source::ReadabilityOptions,
@@ -568,6 +569,10 @@ fn simplify_choice_block(
         simplify_choices(b, nested.map(|opts| opts.reserve(range(*i, *i + *count))))
       }
       Stmt::Locals(slots, b, end) => {
+        let initializer = match b.as_slice() {
+          [write, Stmt::Return { .. }] => write.local_initializer().unwrap_or_default(),
+          _ => Live::EMPTY,
+        };
         simplify_choices(b, nested);
         // A terminal block can lose its sole initializer when a return
         // consumes the value. Keep every binding used by the return.
@@ -576,7 +581,7 @@ fn simplify_choice_block(
             end,
             crate::ir::LocalScopeEnd::Inferred | crate::ir::LocalScopeEnd::Shared
           ) {
-            *slots &= opts.observable | ret.free_registers();
+            *slots &= (opts.observable & !initializer) | ret.free_registers();
           }
         }
       }

@@ -324,13 +324,17 @@ impl<'a> Node<'a> {
           // A layout-preserving retry still needs the original writes.
           Registers::ALL
         };
-        let reserved = Registers::below(incoming) | observable;
+        let reserved = Registers::below(incoming) | cells | lift.all_captures;
         let choices = crate::simplify::ReadableChoices {
           function: f,
           observable,
-          reserved,
+          reserved: if optimization == OptimizationLevel::Readable {
+            reserved
+          } else {
+            reserved | lift.live_at(0)
+          },
           implicit_nil: if f.compiler.entry_nils == EntryNils::Implicit {
-            lift.live_at(0) & !reserved
+            lift.live_at(0) & !reserved & !observable
           } else {
             Registers::EMPTY
           },

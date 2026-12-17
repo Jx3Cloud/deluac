@@ -1,5 +1,5 @@
 //! Forward scalar writes to their only use without moving earlier effects.
-use super::{returned_value, ReadableChoices};
+use super::{returned_value, Live, ReadableChoices};
 use crate::ir::{Expr, Stmt};
 use crate::simplify::references::{needs_reference, retains_value};
 use crate::simplify::{propagation::substitute_single_read, readability::compact_result};
@@ -50,7 +50,7 @@ impl ReadableChoices<'_> {
     let Some(ScalarWrite { slot, value, .. }) = scalar_write(first) else {
       return false;
     };
-    if self.reserved.contains(slot) || value.reads().contains(slot) {
+    if (self.reserved | self.observable).contains(slot) || value.reads().contains(slot) {
       return false;
     }
     let Some(update) = scalar_write(next) else {
@@ -123,7 +123,7 @@ impl ReadableChoices<'_> {
   // operand in the return. Keep the call's own scalar or open result mode.
   fn inline_write(&self, write: ScalarWrite<'_>, ret: &mut Stmt) -> bool {
     let ScalarWrite { slot, value, .. } = write;
-    if self.observable.contains(slot) || !self.readability.allows_inline(ret, slot, value) {
+    if !self.readability.allows_inline(ret, slot, value) {
       return false;
     }
     let Stmt::Return { values, site } = ret else {
@@ -172,6 +172,43 @@ impl ReadableChoices<'_> {
     true
   }
 
+  // Even a layout-preserving function can return the initializer of
+  // its last local directly. Both forms put the sole result in the first
+  // free slot. A new frame or the level at the implicit return identifies
+  // that slot independently of debug names.
+  fn in_place(&self, prefix: &[Stmt], write: ScalarWrite<'_>, ret: &Stmt) -> bool {
+    let ScalarWrite { slot, value, end } = write;
+    let Stmt::Return {
+      values,
+      site: Some(site),
+    } = ret
+    else {
+      return false;
+    };
+    // A constructor can own field stores after its NEWTABLE. The
+    // recorded write then ends before the last field has been added.
+    let constructor = matches!(value, Table { base, copied_to: None, .. } if *base == slot);
+    let adjacent =
+      end.is_some_and(|end| end == site.range().start || constructor && end < site.range().start);
+    adjacent
+      && matches!(values.as_slice(), [Reg(r) | RetainedLocal(r)] if *r == slot)
+      && site.base == slot
+      && (value.frame_base() == Some(slot) || site.reserved == Live::below(slot + 1))
+      && !self.reserved.contains(slot)
+      && !value.reads().contains(slot)
+      && !matches!(
+        value,
+        Reg(_)
+          | RetainedLocal(_)
+          | Table {
+            copied_to: Some(_),
+            ..
+          }
+      )
+      && !prefix.iter().any(|s| s.free_registers().contains(slot))
+      && self.allows_return(value)
+  }
+
   // Every path must either leave the function or supply exactly one
   // value for this return. Check every arm before changing any of them.
   pub(super) fn forward_result(&self, body: &mut Vec<Stmt>, following: &mut Option<Stmt>) {
@@ -179,12 +216,22 @@ impl ReadableChoices<'_> {
       return;
     };
     if let Some(write) = scalar_write(last) {
-      if following
-        .as_mut()
-        .is_some_and(|ret| self.inline_write(write, ret))
-      {
-        body.pop();
+      let Some(ret) = following else { return };
+      if self.observable.contains(write.slot) {
+        if matches!(&*last, Stmt::Set(to, _) if to.declaration.is_some())
+          || !self.in_place(prefix, write, ret)
+        {
+          return;
+        }
+        ret.absorb_write(last);
+        let (Stmt::Set(_, from), Stmt::Return { values, .. }) = (last, ret) else {
+          unreachable!()
+        };
+        *values = std::mem::take(from);
+      } else if !self.inline_write(write, ret) {
+        return;
       }
+      body.pop();
       return;
     }
     let Some(result) = returned_value(following.as_slice()) else {
@@ -193,7 +240,7 @@ impl ReadableChoices<'_> {
     let (Reg(slot) | RetainedLocal(slot)) = result else {
       return;
     };
-    if self.reserved.contains(*slot) {
+    if (self.reserved | self.observable).contains(*slot) {
       return;
     }
     // A missing arm keeps the prior value. A literal or an uncaptured

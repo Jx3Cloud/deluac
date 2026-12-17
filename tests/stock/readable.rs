@@ -17,6 +17,8 @@ mod defaults;
 mod exits;
 #[path = "readable/imports.rs"]
 mod imports;
+#[path = "readable/in_place.rs"]
+mod in_place;
 #[path = "readable/initializers.rs"]
 mod initializers;
 #[path = "readable/layout.rs"]
@@ -87,6 +89,7 @@ pub const CASES: &[Case] = &[
   defaults::CASE,
   exits::CASE,
   imports::CASE,
+  in_place::CASE,
   initializers::CASE,
   layout::CASE,
   library::CASE,

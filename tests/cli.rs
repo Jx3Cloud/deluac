@@ -914,6 +914,34 @@ fn returning_a_short_circuit_respects_the_combined_cost() -> Result<()> {
 }
 
 #[test]
+fn returning_a_local_in_place_respects_the_return_budget() -> Result<()> {
+  let script = r#"function Choose(t, read, make)
+    t.store = make()
+    local a = t.value
+    local n = 1
+    local result = "left " .. read(a)
+    return result
+  end"#;
+  let render = |limit| {
+    source(
+      script,
+      &[
+        "-O3",
+        "--comment",
+        "none",
+        "--return-inline-max-complexity",
+        limit,
+      ],
+    )
+  };
+  let kept = render("0")?;
+  let direct = render("2")?;
+  assert!(kept.contains(" = \"left \" .."), "{kept}");
+  assert!(direct.contains("return \"left \" .."), "{direct}");
+  Ok(())
+}
+
+#[test]
 fn forwarding_a_branch_result_respects_the_return_budget() -> Result<()> {
   let script = "local x = 42\nif active then x = read() end\nreturn x";
   let render = |limit: &str| {

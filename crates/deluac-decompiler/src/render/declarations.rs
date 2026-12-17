@@ -200,7 +200,7 @@ impl Render<'_> {
     level: usize,
     site: Site,
   ) -> Result<Option<(Scope, &'a [Stmt])>> {
-    if n.optimization != OptimizationLevel::Readable || self.choices.is_some() {
+    if !n.readable_syntax() || self.choices.is_some() {
       return Ok(None);
     }
     let Some(group) = (PlanDeclaration { body, site }).plan((n, s)) else {
