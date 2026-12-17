@@ -1,0 +1,373 @@
+//! Decide when simplifying a write could extend a reference's lifetime.
+//!
+//! A slot may be dead to the next instruction but still be visible to GC.
+//! In particular, a weak table inside a lookup can observe both an omitted
+//! clear and a change of the register used for its result.
+use crate::bytecode::{Arity, GraphInstruction, InstructionGraph, Operation, RegisterValue, Unary};
+use crate::ir::{Lift, Stmt};
+use crate::pass::Analyze;
+use crate::registers::{range, slot, Registers};
+use crate::source::OptimizationLevel;
+use std::collections::VecDeque;
+
+mod layout;
+
+pub(super) struct AnalyzeReleases;
+
+pub(super) enum ReleasePlan {
+  // A dead store or constant condition can be discarded before
+  // simplification. Preserve the frame on the first attempt.
+  Preserve,
+  // Live writes can survive in the simplified body. Keep their instruction
+  // positions until we know whether we have to recover the original frame.
+  Check(Vec<(usize, Registers)>),
+}
+
+impl ReleasePlan {
+  pub(super) fn requires_layout(&self) -> bool {
+    matches!(self, Self::Preserve)
+  }
+
+  pub(super) fn lost(self, lift: &Lift<'_>, body: &[Stmt]) -> bool {
+    match self {
+      Self::Check(pending) => layout::lost(lift, body, pending),
+      Self::Preserve => false,
+    }
+  }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Site {
+  initial: bool,
+  join: bool,
+}
+
+// Incoming parameters with no writes or captures keep their original
+// value live. An extra copy of one cannot be the last strong reference.
+fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<Registers>> {
+  let mut before = vec![None; lift.f.code.len()];
+  let mut queue = VecDeque::from([0]);
+  before[0] = Some(Registers::EMPTY);
+  while let Some(pc) = queue.pop_front() {
+    let Some(step) = lift.graph.at(pc) else {
+      continue;
+    };
+    let incoming = before[pc].unwrap_or_default();
+    // Scalar writes themselves can disappear, so a later clear still
+    // needs to consider every earlier reference on that path.
+    for &(next, writes) in step.flow.successors.iter().flatten() {
+      let Some(known) = before.get_mut(next) else {
+        continue;
+      };
+      let added = match step.operation {
+        Operation::Call {
+          callee,
+          results: Arity::Open,
+          ..
+        } => !Registers::below(callee),
+        Operation::Load {
+          value: RegisterValue::Copy(src),
+          ..
+        } if anchored.contains(src) => Registers::EMPTY,
+        Operation::Load {
+          value:
+            RegisterValue::Boolean(_)
+            | RegisterValue::Constant(_)
+            | RegisterValue::Unary {
+              operator: Unary::Not,
+              ..
+            },
+          ..
+        } => Registers::EMPTY,
+        Operation::Call { .. }
+        | Operation::IteratorStep { .. }
+        | Operation::NewTable { .. }
+        | Operation::Closure { .. }
+        | Operation::Load { .. }
+        | Operation::Vararg(..)
+        | Operation::Method { .. }
+        | Operation::TestSet(..) => writes,
+        _ => Registers::EMPTY,
+      };
+      let merged = known.unwrap_or_default() | incoming | added;
+      if *known != Some(merged) {
+        *known = Some(merged);
+        queue.push_back(next);
+      }
+    }
+  }
+  before
+}
+
+// Track the first use and unconditional overwrites up to the next
+// possible effect. Moving the next call down into the result group is
+// safe for an initial clear when it writes the entire group.
+#[derive(Default)]
+struct Following {
+  operands: Registers,
+  overwritten: Registers,
+  effect: usize,
+}
+
+impl Following {
+  fn prepend(&mut self, graph: &InstructionGraph<'_>, pc: usize, step: &GraphInstruction<'_>) {
+    let writes = step.fallthrough_writes();
+    self.operands = writes.map_or(Registers::EMPTY, |writes| {
+      self.operands & !(writes | step.flow.reads)
+    }) | operands(graph, step);
+    if let Some(writes) = writes.filter(|_| {
+      matches!(
+        step.operation,
+        Operation::Clear { .. }
+          | Operation::Load {
+            value: RegisterValue::Boolean(_)
+              | RegisterValue::Constant(_)
+              | RegisterValue::Copy(_)
+              | RegisterValue::Upvalue(_)
+              | RegisterValue::Unary {
+                operator: Unary::Not,
+                ..
+              },
+            ..
+          }
+      )
+    }) {
+      self.overwritten |= writes;
+    } else {
+      self.overwritten = Registers::EMPTY;
+      self.effect = pc;
+    }
+  }
+}
+
+// The compiler can stage literal operands in the same slots as
+// earlier locals. Their consumption is part of the operation itself.
+fn operands(graph: &InstructionGraph<'_>, step: &GraphInstruction<'_>) -> Registers {
+  use Operation::*;
+  let reads = step.flow.reads;
+  match step.operation {
+    Call { callee, .. } | TailCall { callee, .. } | ForPrepare(callee) => !Registers::below(callee),
+    List(batch) => !Registers::below(batch.table + 1),
+    Return(..)
+    | Store(..)
+    | Method { .. }
+    | Load {
+      value: RegisterValue::Concat { .. },
+      ..
+    } => reads,
+    Load {
+      destination,
+      value: RegisterValue::Copy(source),
+    } if destination < source => reads,
+    Jump => step
+      .flow
+      .successors
+      .iter()
+      .flatten()
+      .find_map(|&(next, _)| {
+        let IteratorStep { base, .. } = graph.at(next)?.operation else {
+          return None;
+        };
+        Some(range(base, base + 4))
+      })
+      .unwrap_or_default(),
+    Test(crate::bytecode::Test::Truth { register, .. })
+      if step.flow.successors.iter().flatten().all(|&(next, _)| {
+        let Some(mut next) = graph.at(next) else {
+          return false;
+        };
+        if matches!(next.operation, Jump) {
+          let Some(target) = next.flow.successors[0].and_then(|(pc, _)| graph.at(pc)) else {
+            return false;
+          };
+          next = target;
+        }
+        next.possible_writes().contains(register) && !next.flow.reads.contains(register)
+      }) =>
+    {
+      reads
+    }
+    _ => Registers::EMPTY,
+  }
+}
+
+// A pair of complementary LOADBOOL instructions is a materialized
+// comparison. Neither arm introduces an independent local.
+fn literal(graph: &InstructionGraph<'_>, pc: usize, step: &GraphInstruction<'_>) -> bool {
+  use RegisterValue::{Boolean, Constant};
+  match step.operation {
+    Operation::Clear { .. }
+    | Operation::Load {
+      value: Constant(_), ..
+    } => true,
+    Operation::Load {
+      value: Boolean(_),
+      destination,
+    } => {
+      let prior = pc.checked_sub(1).and_then(|p| graph.at(p));
+      step.fallthrough_writes().is_some()
+        && !prior.is_some_and(|prior| {
+          matches!(prior.operation, Operation::Load { value: Boolean(_), destination: dst } if dst == destination)
+            && prior.fallthrough_writes().is_none()
+        })
+    }
+    _ => false,
+  }
+}
+
+// A literal used only for its truth value can vanish together with
+// the branch it decides. A later read still gives the binding a name.
+fn last_test(lift: &Lift<'_>, pc: usize, slots: Registers) -> bool {
+  let Some(test) = lift.graph.at(pc) else {
+    return false;
+  };
+  matches!(
+    test.operation,
+    Operation::Test(crate::bytecode::Test::Truth { .. })
+  ) && test.flow.reads & slots != Registers::EMPTY
+    && test
+      .flow
+      .successors
+      .iter()
+      .flatten()
+      .all(|&(next, _)| lift.live_at(next) & slots == Registers::EMPTY)
+}
+
+impl Analyze<&Lift<'_>> for AnalyzeReleases {
+  type Facts = ReleasePlan;
+  fn analyze(&self, lift: &Lift<'_>) -> Self::Facts {
+    if lift.optimization != OptimizationLevel::Readable {
+      return ReleasePlan::Check(Vec::new());
+    }
+    let graph = &lift.graph;
+    // A back edge through a possible callback extends the interval in
+    // which a release can be observed, even past the last call in the code.
+    let mut last = 0;
+    let mut has_literal = false;
+    let mut sites = vec![Site::default(); lift.f.code.len() + 1];
+    let mut written = Registers::EMPTY;
+    for (pc, step) in graph.iter() {
+      if let Operation::Clear { first, .. } = step.operation {
+        sites[pc].initial = written & !Registers::below(first) == Registers::EMPTY;
+      }
+      written |= step.possible_writes();
+      has_literal |= literal(graph, pc, step);
+      if may_invoke(step.operation) {
+        last = pc;
+      }
+      for &(next, _) in step.flow.successors.iter().flatten() {
+        if next > step.end {
+          if let Some(site) = sites.get_mut(next) {
+            site.join = true;
+          }
+        } else if next <= last && next < pc {
+          last = pc;
+        }
+      }
+    }
+    let mut pending = Vec::new();
+    if !has_literal || last == 0 {
+      return ReleasePlan::Check(pending);
+    }
+    let anchored = Registers::below(lift.f.incoming_registers()) & !(written | lift.all_captures);
+    let before = references(lift, anchored);
+    let mut following = Following::default();
+    for (pc, step) in graph.iter().rev() {
+      if pc < last && literal(graph, pc, step) {
+        let incoming = before[pc].unwrap_or_default();
+        // A shifted operand frame can expose a higher slot. At a
+        // branch boundary only the actual overwritten registers
+        // identify the binding shared by both paths.
+        let exposed = if sites[step.end].join
+          || graph
+            .at(step.end)
+            .is_some_and(|s| matches!(s.operation, Operation::Jump))
+        {
+          incoming
+        } else {
+          Registers::below(incoming.iter().last().map_or(0, |r| r + 1))
+        };
+        let risk = step.possible_writes()
+          & exposed
+          & !following.overwritten
+          & !(following.operands & lift.live_at(step.end));
+        if risk != Registers::EMPTY
+          && !(sites[pc].initial && assigned_results(graph, following.effect, risk))
+        {
+          if risk & !lift.live_at(step.end) != Registers::EMPTY || last_test(lift, step.end, risk) {
+            return ReleasePlan::Preserve;
+          }
+          pending.push((pc, risk));
+        }
+      }
+      following.prepend(graph, pc, step);
+    }
+    pending.reverse();
+    ReleasePlan::Check(pending)
+  }
+}
+// Moving a call down into the cleared group writes its callee and
+// arguments first. A direct call runs with the higher slots outside
+// its active frame. Check the whole result copy before relying on it.
+fn assigned_results(graph: &InstructionGraph<'_>, pc: usize, slots: Registers) -> bool {
+  let Some(call) = graph.at(pc) else {
+    return false;
+  };
+  let Operation::Call {
+    callee,
+    results: Arity::Fixed(n),
+    ..
+  } = call.operation
+  else {
+    return false;
+  };
+  if n == 0 || callee < n || slots != range(callee - n, callee) {
+    return false;
+  }
+  let mut next = call.end;
+  let mut pending = slots;
+  for _ in 0..n {
+    let Some(step) = graph.at(next) else {
+      return false;
+    };
+    let Operation::Load {
+      destination,
+      value: RegisterValue::Copy(src),
+    } = step.operation
+    else {
+      return false;
+    };
+    if !pending.contains(destination) || src != destination + n {
+      return false;
+    }
+    pending &= !slot(destination);
+    next = step.end;
+  }
+  true
+}
+
+fn may_invoke(op: Operation) -> bool {
+  matches!(
+    op,
+    Operation::Call { .. }
+      | Operation::TailCall { .. }
+      | Operation::Method { .. }
+      | Operation::IteratorStep { .. }
+      | Operation::Close(_)
+      | Operation::Store(..)
+      | Operation::List(..)
+      | Operation::Test(crate::bytecode::Test::Compare { .. })
+      | Operation::Load {
+        value: RegisterValue::Global(_)
+          | RegisterValue::Field { .. }
+          | RegisterValue::UpvalueField { .. }
+          | RegisterValue::Arithmetic { .. }
+          | RegisterValue::Concat { .. }
+          | RegisterValue::Unary {
+            operator: Unary::Minus | Unary::Length | Unary::BitNot,
+            ..
+          },
+        ..
+      }
+  )
+}

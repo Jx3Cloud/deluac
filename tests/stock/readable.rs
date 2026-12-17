@@ -59,6 +59,8 @@ mod scopes;
 mod sequences;
 #[path = "readable/table_names.rs"]
 mod table_names;
+#[path = "readable/temporaries.rs"]
+mod temporaries;
 #[path = "readable/updates.rs"]
 mod updates;
 
@@ -104,6 +106,7 @@ pub const CASES: &[Case] = &[
   scopes::CASE,
   sequences::CASE,
   table_names::CASE,
+  temporaries::CASE,
   updates::CASE,
 ];
 
@@ -207,7 +210,7 @@ const PROGRAM: &str = r#"
     elseif check(2, b) then return nil, ...
     else probe(3) return ... end
   end
-  function Late(x)
+  function Late(x, probe)
     probe(1)
     local value = nil
     value = probe(x)
@@ -439,7 +442,7 @@ const EXERCISE: &str = r##"
     keep(f)
     return value
   end
-  assert(Late(4)() == 4)
+  assert(Late(4, probe)() == 4)
   assert(Early(5) == 5 and get() == 5)
   local first, second = Both(false, 0)()
   assert(first == false and second == 0 and log == "1423", log)

@@ -14404,10 +14404,9 @@ fn retains_an_unused_scalar_between_calls_to_preserve_their_bases() -> Result<()
     let mut recovered = Vec::new();
     reconstruct_with_optimization(&original, &mut recovered, optimization)?;
     let source = String::from_utf8(recovered)?;
-    assert_eq!(
-      source.contains("89"),
-      optimization == OptimizationLevel::Roundtrip
-    );
+    // A global lookup can return a different closure on every read.
+    // The second lookup can observe when the first one was released.
+    assert!(source.contains("89"), "{source}");
     let vm = Lua::new();
     vm.load("markers = {}; function ReadMarker(value) markers[#markers + 1] = value end")
       .exec()?;

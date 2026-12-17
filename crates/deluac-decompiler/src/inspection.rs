@@ -144,7 +144,7 @@ pub struct Structured<'a> {
 pub struct StructureStats {
   /// Includes the selected prototype and all its descendants.
   pub prototypes: usize,
-  /// Readable mode kept the layout because lexical scope is observable.
+  /// Readable mode kept the layout to preserve lexical scope or a reference's lifetime.
   pub layout_required: Vec<usize>,
   /// Readable mode retried these prototypes with layout preservation.
   /// A retry may still result in a block interpreter.

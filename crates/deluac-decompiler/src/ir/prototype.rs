@@ -23,6 +23,7 @@ use Expr::Reg;
 
 mod environments;
 mod labels;
+mod releases;
 mod reservations;
 
 pub(crate) type LiftAlternatives = HashMap<String, LiftOptions>;
@@ -114,7 +115,7 @@ impl<'a> Node<'a> {
       Some(graph) => Lift::with_graph(f, optimization, options, graph),
       None => Lift::with_options(f, optimization, options),
     };
-    let node = Self::lift_function(
+    let (node, lost_release) = Self::lift_function(
       lift,
       children,
       optimization,
@@ -122,21 +123,25 @@ impl<'a> Node<'a> {
       trace.as_deref_mut(),
     );
     if node.optimization == OptimizationLevel::Roundtrip
-      || (node.body.is_some() && node.cells == Registers::EMPTY)
+      || (!lost_release && node.body.is_some() && node.cells == Registers::EMPTY)
     {
       return node;
     }
     // Retaining the allocation can recover a lexical block around
     // captured locals and avoid mutable cells and closure factories.
-    // Keep the children's own results on either path.
-    let retry = Self::lift_function(
+    // A displaced reference requires this retry even when the first
+    // result was structured. Keep the children's results on either path.
+    let (retry, _) = Self::lift_function(
       Lift::with_options(f, OptimizationLevel::Roundtrip, options),
       node.children,
       optimization,
       readability,
       trace,
     );
-    if node.body.is_some() && (retry.body.is_none() || retry.cells != Registers::EMPTY) {
+    if !lost_release
+      && node.body.is_some()
+      && (retry.body.is_none() || retry.cells != Registers::EMPTY)
+    {
       // The first result is structured. Only replace it if the retry
       // actually removes the cells. Report the attempt either way.
       Self {
@@ -155,7 +160,7 @@ impl<'a> Node<'a> {
     target: OptimizationLevel,
     readability: &ReadabilityOptions,
     mut trace: Option<&mut Trace<'a, '_>>,
-  ) -> Self {
+  ) -> (Self, bool) {
     let retry = target != lift.optimization;
     let f = lift.f;
     let options = lift.options;
@@ -194,7 +199,7 @@ impl<'a> Node<'a> {
     // These bindings make lexical scope observable even at -O3. A
     // skipped close can expose a previous iteration, TBC runs a finalizer,
     // and a checked global must resolve through the active _ENV.
-    if has_checked_globals
+    let release_plan = if has_checked_globals
       || !environments.is_empty()
       || has_explicit_close
         && (has_closing_local
@@ -202,6 +207,11 @@ impl<'a> Node<'a> {
             && lift.all_captures != Registers::EMPTY
             && lift.capture_flow().exposes_frame())
     {
+      releases::ReleasePlan::Preserve
+    } else {
+      releases::AnalyzeReleases.analyze(&lift)
+    };
+    if release_plan.requires_layout() {
       lift.optimization = OptimizationLevel::Roundtrip;
     }
     let incoming = f.incoming_registers();
@@ -355,10 +365,15 @@ impl<'a> Node<'a> {
         }
       }
     }
+    let lost_release = optimization == OptimizationLevel::Readable
+      && node
+        .body
+        .as_deref()
+        .is_some_and(|body| release_plan.lost(&lift, body));
     if has_checked_globals {
       node.bind_environments();
     }
-    node
+    (node, lost_release)
   }
 
   // Lua 5.1 supplies a local named arg in both compatibility modes.

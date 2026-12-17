@@ -66,9 +66,6 @@ check(true)"#,
 end
 check(false)
 check(true)"#,
-];
-
-pub const CASES: &[&str] = &[
   // Return expressions and assignments can reuse part of an earlier
   // call's result group. A mixed nil write must still reach every slot.
   r#"function Arm(flag, make, save)
@@ -176,7 +173,48 @@ assert(Guard(make, make, probe, true) == 17)
 assert(Guard(make, make, probe, false) == 17)
 assert(Width(discard, make, probe) == "k")
 assert(Offset(make, make, probe) == "k")
-assert(Neighbors(discard, make, probe) == 33)"#,
+assert(Neighbors(discard, make, probe) == 33)
+
+-- A nested lookup can observe a live slot (L) before it is overwritten,
+-- then an empty weak table (E) on the next lookup.
+local w = setmetatable({}, { __mode = "v" })
+local function observed()
+  local v = {}
+  w[1] = v
+  return v, v, v
+end
+local function warm(x) return x, x end
+local trace = ""
+local lookup = setmetatable({}, { __index = function(_, key)
+  collectgarbage()
+  trace = trace .. (w[1] and "L" or "E")
+  if key == "fn" then return function() return 33 end end
+  return 17
+end })
+local function check(expected)
+  assert(trace == expected, trace)
+  trace = ""
+end
+
+Context(true, observed, lookup)
+check("LE")
+Shorter(observed, lookup)
+check("L")
+Two(observed, lookup)
+check("LE")
+Key(observed, lookup)
+check("LL")
+Choice(observed, lookup)
+check("LE")
+Guard(warm, observed, lookup, true)
+check("LE")
+Guard(warm, observed, lookup, false)
+check("LE")
+Offset(warm, observed, lookup)
+check("E")"#,
+];
+
+pub const CASES: &[&str] = &[
   // The final call declares both results read by the until condition.
   r#"local function untilChanged(pair, t)
   local a, b = pair(t)

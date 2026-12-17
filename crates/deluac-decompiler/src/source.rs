@@ -35,8 +35,8 @@ pub enum OptimizationLevel {
   Roundtrip,
   /// Simplify initializers, constructors, expressions and returns for readability.
   /// These rewrites can change executable bytecode. Retry a function with
-  /// [Self::Roundtrip] to recover captured bindings without extra tables or
-  /// when the first attempt cannot recover structured control flow.
+  /// [Self::Roundtrip] to preserve observable releases, recover captured
+  /// bindings without extra tables or restore structured control flow.
   Readable,
 }
 
