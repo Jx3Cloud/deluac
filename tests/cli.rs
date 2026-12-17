@@ -266,7 +266,11 @@ fn source_input_compiles_without_running_and_has_explicit_debug_policy() -> Resu
   assert!(!pipe(&["--source", "-", "-D", "lua5.1"], &input)?
     .status
     .success());
-  assert!(!pipe(&["--source", "-"], b"return 1")?.status.success());
+  // This argument error is reported before the CLI reads stdin.
+  let missing = command().args(["--source", "-"]).output()?;
+  assert!(!missing.status.success());
+  assert!(String::from_utf8_lossy(&missing.stderr)
+    .contains("--source requires --dialect or --lua-version"));
   let exact = text(pipe(
     &["--source", "-", "--lua-version", "5.1.5"],
     b"return 42",
