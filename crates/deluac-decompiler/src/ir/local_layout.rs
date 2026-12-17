@@ -88,11 +88,20 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
   type Facts = Option<usize>;
 
   fn analyze(&self, (lift, prefix): (&Lift<'_>, &[Stmt])) -> Self::Facts {
-    if lift.optimization != OptimizationLevel::Roundtrip {
-      return None;
-    }
     let reads = lift.graph.at(self.pc)?.flow.reads;
     let stored = reads.iter().last()?;
+    // A stored table can remain in its slot after the store. If the
+    // next operand starts immediately above it, inlining the constructor
+    // can let a return overwrite the last reference to that table.
+    let next = self.pc + 1;
+    if lift.optimization != OptimizationLevel::Roundtrip {
+      return (lift.optimization == OptimizationLevel::Readable
+        && next < self.end
+        && lift.graph.value_destination(next) == Some(stored + 1)
+        && !lift.live_at(next).contains(stored)
+        && remaining_record_fields(prefix, stored) == Some(0))
+      .then_some(stored);
+    }
     // A literal that fits in SETTABUP needs no temporary. An index
     // outside the RK range forces a load, so in that case only a frame
     // above the stored slot can distinguish a local from a temporary.

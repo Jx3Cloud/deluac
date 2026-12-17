@@ -190,10 +190,13 @@ impl ReadableChoices<'_> {
     let constructor = matches!(value, Table { base, copied_to: None, .. } if *base == slot);
     let adjacent =
       end.is_some_and(|end| end == site.range().start || constructor && end < site.range().start);
+    // A hidden vararg slot counts towards the first free register even
+    // though it is excluded from the set of nameable return locals.
+    let frame = site.reserved | Live::below(self.function.incoming_registers());
     adjacent
       && matches!(values.as_slice(), [Reg(r) | RetainedLocal(r)] if *r == slot)
       && site.base == slot
-      && (value.frame_base() == Some(slot) || site.reserved == Live::below(slot + 1))
+      && (value.frame_base() == Some(slot) || frame == Live::below(slot + 1))
       && !self.reserved.contains(slot)
       && !value.reads().contains(slot)
       && !matches!(

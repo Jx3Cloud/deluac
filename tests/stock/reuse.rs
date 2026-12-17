@@ -408,6 +408,50 @@ assert(amount == 0 and status == "E")"#,
 ];
 
 pub const CASES: &[&str] = &[
+  // A lookup can observe how much space remains above a previous
+  // call. Later dead locals can set the high point of the frame.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function run(warm, make, probe, enabled)
+  warm(1, (make()))
+  local a = probe.x
+  local b, c = 1, 2
+  return enabled and true or false
+end
+local function watch(t) weak[1] = t end
+local function make()
+  local t = {}
+  watch(t)
+  return t
+end
+local function read()
+  collectgarbage()
+  print(weak[1] ~= nil)
+end
+local probe = setmetatable({}, { __index = function(_, key)
+  local result = read()
+  return result
+end })
+print(run(function() end, make, probe, true))"#,
+  // A constructor and the value returned to the caller use adjacent
+  // slots. The caller can observe their contents during a store.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local box = setmetatable({}, { __newindex = function()
+  collectgarbage()
+  print(weak[1] ~= nil)
+end })
+local function run(make, input)
+  local out = make(input)
+  local key, slot, saved = input.key, 4, input.seed
+  out[key], key = input.first, nil
+  return out, slot, key, saved
+end
+local function make(input)
+  local a, b, c, d = 1, 2, 3, 4
+  local v = {}
+  weak[1] = v
+  return box
+end
+run(make, {key = "x", seed = "s", first = "f"})"#,
   // The literal consumed by a test can clear the last reference before
   // a table lookup runs a collection. The result depends on the dialect.
   r#"local box = setmetatable({}, { __mode = "v" })

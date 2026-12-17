@@ -353,8 +353,24 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     }
     let anchored = Registers::below(lift.f.incoming_registers()) & !(written | lift.all_captures);
     let before = references(lift, anchored);
+    // Dead locals after a lookup can still determine its frame size.
+    // Shrinking the frame early can overwrite a temporary left by a
+    // previous callee as the metamethod starts.
+    let top = usize::from(lift.f.signature.stack).saturating_sub(1);
+    let late_peak = before[last].is_some_and(|r| r.first_temporary <= top)
+      && !graph
+        .iter()
+        .take_while(|(pc, _)| *pc <= last)
+        .any(|(_, s)| (s.flow.reads | s.possible_writes()).contains(top));
     let mut following = Following::default();
     for (pc, step) in graph.iter().rev() {
+      if late_peak
+        && pc > last
+        && literal(graph, pc, step)
+        && step.possible_writes() & !lift.live_at(step.end) != Registers::EMPTY
+      {
+        plan.preserve = true;
+      }
       if pc < last && literal(graph, pc, step) {
         let References {
           slots: incoming,
