@@ -477,6 +477,7 @@ impl Transform<&mut Expr> for NormalizeTest {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ReadableChoices<'a> {
+  pub reference_tops: &'a [u8],
   pub function: &'a crate::bytecode::NormalizedPrototype<'a>,
   // Bindings that cannot be fresh at the start of this block.
   pub reserved: Live,

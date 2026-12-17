@@ -200,6 +200,12 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
         .settings
         .readability
         .allows_inline(consumer, register, value)
+      || super::references::keeps_evaluation(
+        statement,
+        register,
+        consumer,
+        window.settings.reference_tops,
+      )
       || keeps_consumed_binding(
         &register,
         value,

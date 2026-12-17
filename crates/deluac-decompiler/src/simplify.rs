@@ -94,6 +94,7 @@ impl Transform<&mut [Stmt]> for PropagateInitialNil {
 }
 
 struct Simplification<'a> {
+  reference_tops: &'a [u8],
   // Only a full block has comparisons. Standalone operand and
   // constructor folds do not need the compiler's comparison policy.
   dual_rk: bool,
@@ -122,6 +123,7 @@ impl<'a> Simplification<'a> {
     optimization: OptimizationLevel,
   ) -> Self {
     Self {
+      reference_tops: &[],
       dual_rk: false,
       // Without a prototype, keep potentially implicit declarations.
       entry_nils: crate::dialect::EntryNils::Implicit,
@@ -144,7 +146,8 @@ impl<'a> Simplification<'a> {
 /// Structural probes use the default policy. Apply user constraints only to
 /// real statement lists, never to synthetic returns used during recognition.
 #[derive(Default)]
-pub(crate) struct BlockOptions {
+pub(crate) struct BlockOptions<'a> {
+  pub reference_tops: &'a [u8],
   pub terminal_assignments: bool,
   pub register_lifetimes: bool,
   pub readability: ReadabilityOptions,
@@ -156,10 +159,11 @@ pub(crate) fn block(
   cells: Live,
   parameters: Live,
   optimization: OptimizationLevel,
-  options: BlockOptions,
+  options: BlockOptions<'_>,
 ) {
   let constants = function.constant_pool();
   let settings = Simplification {
+    reference_tops: options.reference_tops,
     dual_rk: function.compiler.dual_rk,
     entry_nils: function.compiler.entry_nils,
     literals: &function.constants,

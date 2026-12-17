@@ -8,6 +8,63 @@ use crate::ir::{Expr, Stmt, UnaryOp};
 use crate::source::OptimizationLevel;
 use Expr::*;
 
+// Moving a lookup into `return report(1, key)` writes the function
+// and the first argument before evaluating the lookup. A metamethod
+// can observe an object that those writes would otherwise release.
+pub(super) fn keeps_evaluation(
+  stmt: &Stmt,
+  slot: usize,
+  consumer: &Stmt,
+  reference_tops: &[u8],
+) -> bool {
+  let Stmt::Set(to, values) = stmt else {
+    return false;
+  };
+  !values.iter().all(Expr::inert)
+    && to
+      .range()
+      .and_then(|span| reference_tops.get(span.start))
+      .is_some_and(|&height| usize::from(height) > slot)
+    && changes_order(consumer, slot)
+}
+
+fn changes_order(stmt: &Stmt, slot: usize) -> bool {
+  // A constructor writes its table first. A call writes its callee
+  // first, so forwarding directly into the callee remains possible.
+  fn stages(expr: &Expr, slot: usize) -> bool {
+    let next = |e: &Expr| stages(e, slot);
+    match expr {
+      Call(f, args, base) | Method(f, _, args, base) => {
+        *base == slot + 1 && args.iter().any(|v| v.reads().contains(slot))
+          || next(f)
+          || args.iter().any(next)
+      }
+      Table { base, .. } => *base == slot + 1 && expr.reads().contains(slot),
+      Field(a, b) | Binary(_, a, b, _) => next(a) || next(b),
+      Spread(x) | Unary(_, x) | SingleResult(x) => next(x),
+      _ => false,
+    }
+  }
+  let (values, returning) = match stmt {
+    Stmt::Return { site, values } => (values, site.as_ref().is_some_and(|s| s.base == slot + 1)),
+    Stmt::Set(to, values) => {
+      if matches!(to.as_slice(), [Field(..)])
+        && to.temporary_base(values) == Some(slot + 1)
+        && values
+          .iter()
+          .any(|v| matches!(v, Binary("and" | "or", ..)) && choice_tests_register(v, slot))
+      {
+        return true;
+      }
+      (values, false)
+    }
+    _ => return false,
+  };
+  values.iter().enumerate().any(|(i, v)| {
+    returning && (i > 0 || matches!(v, Field(..))) && v.reads().contains(slot) || stages(v, slot)
+  })
+}
+
 pub(super) fn needs_reference(value: &Expr) -> bool {
   !matches!(value, Nil | Bool(_) | K(_)) && !value.is_boolean()
 }
@@ -125,6 +182,15 @@ pub(super) fn keeps_operand(
       let above = readable && site.as_ref().is_some_and(|s| s.base == base);
       values.iter().any(|expr| match expr {
         Table { .. } => nested(expr),
+        // A selected key above the local is copied with TESTSET.
+        // Folding its producer into the key can lose that copy.
+        Field(_, key)
+          if site.as_ref().is_some_and(|s| s.base == base)
+            && matches!(**key, Binary("and" | "or", ..))
+            && choice_tests_register(key, slot) =>
+        {
+          true
+        }
         _ => above && expr.reads().contains(slot),
       })
     }

@@ -28,6 +28,9 @@ pub(super) struct ReleasePlan {
   // A tested literal or NOT can release an older reference. Only those
   // individual tests must survive the final boolean simplification.
   pub tests: Vec<usize>,
+  // One past the highest slot that may hold an earlier reference at
+  // each instruction. A callee can leave values up to the frame limit.
+  pub reference_tops: Vec<u8>,
 }
 
 impl ReleasePlan {
@@ -385,15 +388,30 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         }
       }
     }
-    if !(has_literal || has_negation) || last == 0 {
+    if last == 0 {
       return plan;
     }
     let anchored = Registers::below(lift.f.incoming_registers()) & !(written | lift.all_captures);
     let before = references(lift, anchored);
+    let top = usize::from(lift.f.signature.stack).saturating_sub(1);
+    plan.reference_tops = before
+      .iter()
+      .map(|state| match state {
+        Some(r) if r.first_temporary <= top => lift.f.signature.stack,
+        Some(r) => r
+          .slots
+          .iter()
+          .last()
+          .map_or(0, |r| (r as u8).saturating_add(1)),
+        None => 0,
+      })
+      .collect();
+    if !(has_literal || has_negation) {
+      return plan;
+    }
     // Dead locals after a lookup can still determine its frame size.
     // Shrinking the frame early can overwrite a temporary left by a
     // previous callee as the metamethod starts.
-    let top = usize::from(lift.f.signature.stack).saturating_sub(1);
     let late_peak = before[last].is_some_and(|r| r.first_temporary <= top)
       && !graph
         .iter()

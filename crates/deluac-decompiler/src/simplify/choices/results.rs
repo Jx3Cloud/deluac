@@ -1,7 +1,7 @@
 //! Forward scalar writes to their only use without moving earlier effects.
 use super::{returned_value, Live, ReadableChoices};
 use crate::ir::{Expr, Stmt};
-use crate::simplify::references::{needs_reference, retains_value};
+use crate::simplify::references::{keeps_evaluation, needs_reference, retains_value};
 use crate::simplify::{propagation::substitute_single_read, readability::compact_result};
 use crate::source::OptimizationLevel;
 use Expr::*;
@@ -231,7 +231,9 @@ impl ReadableChoices<'_> {
           unreachable!()
         };
         *values = std::mem::take(from);
-      } else if !self.inline_write(write, ret) {
+      } else if keeps_evaluation(last, write.slot, ret, self.reference_tops)
+        || !self.inline_write(write, ret)
+      {
         return;
       }
       body.pop();

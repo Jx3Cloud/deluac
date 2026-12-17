@@ -3,6 +3,54 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // The function and earlier arguments can overwrite the last reference
+  // before a lookup. A key selected above a local has its own result slot.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function watch(v) weak[1] = v end
+local function make()
+  local v = {}
+  watch(v)
+  return v
+end
+local function read()
+  collectgarbage()
+  print(weak[1] ~= nil)
+  return true
+end
+local probe = setmetatable({}, { __index = read, __newindex = read })
+local function ignore() end
+local function argument(warm, make, probe, active, report)
+  warm(make(), 3, 4)
+  if active then
+    local key = probe.x
+    return report(1, 2, key)
+  end
+end
+local function list(warm, make, probe)
+  warm(make(), 3, 4)
+  local key = probe.x
+  return { 1, 2, key }
+end
+local function store(warm, make, probe)
+  warm(make(), 3, 4)
+  local flag = probe.x
+  probe.flag = flag and 1
+end
+local function choice(make, probe)
+  do local a, b = 1, make() end
+  local key = probe[probe.x]
+  return probe[key or 1]
+end
+local function index(watch, make, read, probe)
+  do local a, b = 1, make() watch(b) end
+  local key = read()
+  return probe[key]
+end
+argument(ignore, make, probe, true, ignore)
+list(ignore, make, probe)
+store(ignore, make, probe)
+choice(make, probe)
+index(watch, make, read, probe)"#,
   // A TEST can consume a negation. The remaining NOT may overwrite a
   // previous result before __index runs. Moving a conversion to the
   // other side of a short circuit changes which lookup observes it.
