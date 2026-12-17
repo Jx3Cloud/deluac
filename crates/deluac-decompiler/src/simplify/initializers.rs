@@ -15,6 +15,7 @@ use Expr::*;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ScopeReservations<'a> {
+  pub changes: &'a [(usize, usize)],
   pub entry: Live,
   pub nil: Live,
   pub copied_results: &'a [usize],
@@ -405,6 +406,7 @@ pub(crate) fn scope_initializers(
     true
   });
   RecoverFrameScopes {
+    changes: reservations.changes,
     occupied,
     roundtrip: reservations.keep_nil_declarations,
   }

@@ -55,6 +55,8 @@ mod roles;
 mod scopes;
 #[path = "readable/sequences.rs"]
 mod sequences;
+#[path = "readable/table_names.rs"]
+mod table_names;
 #[path = "readable/updates.rs"]
 mod updates;
 
@@ -98,6 +100,7 @@ pub const CASES: &[Case] = &[
   roles::CASE,
   scopes::CASE,
   sequences::CASE,
+  table_names::CASE,
   updates::CASE,
 ];
 

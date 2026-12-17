@@ -4,6 +4,7 @@ mod hints;
 pub(super) use hints::{infer, iterator_roles};
 
 use super::{allocate, choose_name, NamingMode, Scope};
+use crate::bytecode::{fields, Op, Word};
 use crate::ir::{Capture, Expr, Node, Stmt};
 use crate::pass::Analyze;
 use crate::registers::{slot, Registers};
@@ -28,6 +29,7 @@ pub(super) struct DeclarationNames {
   slots: Registers,
   starts: HashMap<(usize, usize), String>,
   groups: HashMap<usize, Registers>,
+  table_ends: HashMap<usize, usize>,
   inferred: HashMap<(*const Stmt, usize), String>,
   priority: hints::NamePriority,
   pub(super) receivers: HashSet<usize>,
@@ -36,20 +38,13 @@ pub(super) struct DeclarationNames {
 impl<'a> DebugLocals<'a> {
   pub fn new(node: &Node<'a>) -> Self {
     let mut result = Self::default();
-    let mut active = Vec::new();
-    for &(name, start, end) in &node.f.locals {
-      active.retain(|to| *to > start);
-      let r = active.len();
-      if r < usize::from(node.f.signature.stack) {
-        if let Some(name) = node.f.language.field_identifier(name) {
-          if result.slots.len() <= r {
-            result.slots.resize_with(r + 1, Vec::new);
-          }
-          result.slots[r].push(Local { name, start, end });
+    for (r, name, start, end) in node.f.local_slots() {
+      if let Some(name) = node.f.language.field_identifier(name) {
+        if result.slots.len() <= r {
+          result.slots.resize_with(r + 1, Vec::new);
         }
+        result.slots[r].push(Local { name, start, end });
       }
-      // Compiler-generated names also occupy slots, including loop controls.
-      active.push(end);
     }
     if node.readable_syntax() && !result.slots.is_empty() {
       result.loop_slots = result.loop_bindings(node);
@@ -156,6 +151,7 @@ impl<'a> DebugLocals<'a> {
       }
     }
     names.groups.retain(|_, slots| slots.count() > 1);
+    names.table_initializers(&node.f.code, self.slots.len());
     (!names.starts.is_empty()
       || !names.groups.is_empty()
       || !names.inferred.is_empty()
@@ -165,6 +161,48 @@ impl<'a> DebugLocals<'a> {
 }
 
 impl DeclarationNames {
+  // An initializer can retain only the NEWTABLE site after the fields
+  // have been folded. Track stores through the debug declaration point,
+  // including the earlier tables of a simultaneous declaration.
+  fn table_initializers(&mut self, code: &[Word], count: usize) {
+    if self.starts.is_empty() {
+      return;
+    }
+    let mut pending = vec![None; count];
+    for (pc, &word) in code.iter().enumerate() {
+      if word.extra().is_some() {
+        continue;
+      }
+      let (op, r, ..) = fields(word);
+      let end = pc + 1 + usize::from(word.has_extra());
+      if let Some(table) = pending.get_mut(r) {
+        match op {
+          Op::NewTable => *table = Some((end, end)),
+          Op::SetTable | Op::SetList => {
+            if let Some((_, last)) = table {
+              *last = end;
+            }
+          }
+          _ => {}
+        }
+      }
+      let mut finish = |r: usize| {
+        if let Some((start, last)) = pending[r].take() {
+          if last != start {
+            self.table_ends.insert(start, last);
+          }
+        }
+      };
+      if let Some(group) = self.groups.get(&end) {
+        for slot in group.iter() {
+          finish(slot);
+        }
+      } else if self.starts.contains_key(&(r, end)) {
+        finish(r);
+      }
+    }
+  }
+
   pub(super) fn together(&self, slots: Registers, start: usize) -> bool {
     self.groups.get(&start) == Some(&slots)
   }
@@ -187,13 +225,14 @@ impl DeclarationNames {
   fn initialized(
     &self,
     r: usize,
-    pc: &std::ops::Range<usize>,
+    pc: Option<&std::ops::Range<usize>>,
     mut rest: &[Stmt],
   ) -> Option<&String> {
-    let mut end = pc.end;
+    let complete = |end| self.table_ends.get(&end).copied().unwrap_or(end);
+    let mut end = pc.map(|pc| complete(pc.end));
     let mut next = r + 1;
     loop {
-      if let Some(name) = self.starts.get(&(r, end)) {
+      if let Some(name) = end.and_then(|end| self.starts.get(&(r, end))) {
         return Some(name);
       }
       while let [Stmt::Locals(locals, inner, _), ..] = rest {
@@ -206,7 +245,7 @@ impl DeclarationNames {
         return None;
       };
       let range = targets.range()?;
-      if range.start != end
+      if end.is_some_and(|end| range.start != end)
         || targets.is_empty()
         || !targets
           .iter()
@@ -215,7 +254,7 @@ impl DeclarationNames {
       {
         return None;
       }
-      end = range.end;
+      end = Some(complete(range.end));
       next += targets.len();
       rest = tail;
     }
@@ -270,7 +309,9 @@ impl Scope {
       if slots == Registers::EMPTY {
         break;
       }
-      let Stmt::Set(targets, _) = stmt else { break };
+      let Stmt::Set(targets, values) = stmt else {
+        break;
+      };
       for target in targets.iter() {
         let Expr::Reg(r) = *target else { continue };
         if !slots.contains(r) {
@@ -281,9 +322,13 @@ impl Scope {
           .declaration
           .and_then(|start| names.starts.get(&(r, start)))
           .or_else(|| {
-            targets
-              .range()
-              .and_then(|pc| names.initialized(r, pc, &body[i + 1..]))
+            // A split nil declaration can lose its own instruction span.
+            // A following initializer can still identify the whole group.
+            let site = targets.range();
+            if site.is_none() && !matches!(values.as_slice(), [Expr::Nil]) {
+              return None;
+            }
+            names.initialized(r, site, &body[i + 1..])
           })
         {
           names.bind(&mut self.regs, r, name, None);

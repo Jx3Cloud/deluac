@@ -248,16 +248,23 @@ impl Plan<(&[Stmt], Registers)> for PlanEntryScopeExits {
       // A call or iterator allocates above the active locals. An earlier
       // binding in that frame can end here if the remaining code only
       // uses slots below it or introduces a new lexical scope for them.
-      // A later local may reuse the slot for the result of a call
-      // that does not read its former value.
+      // A fresh call or table result can take the same slot when it
+      // does not read the previous binding.
       let new_result = matches!(statement, Stmt::Set(to, values)
         if matches!((to.as_slice(), values.as_slice()),
-          ([Expr::Reg(dst)], [value @ (Expr::Call(..) | Expr::Method(..))])
+          ([Expr::Reg(dst)], [value @ (Expr::Call(..) | Expr::Method(..) | Expr::Table { .. })])
           if *dst == base && !value.reads().contains(base)));
       let remaining = used & reused;
-      if released != Registers::EMPTY
-        && (remaining == Registers::EMPTY || new_result && remaining == slot(base))
-      {
+      if released == Registers::EMPTY {
+        continue;
+      }
+      // Several results may start here. The higher slots must also
+      // be written on every path before any use of their old values.
+      let replaces_frame = new_result
+        && (remaining == slot(base)
+          || crate::simplify::before(&body[index..], Registers::EMPTY, Registers::ALL) & reused
+            == Registers::EMPTY);
+      if remaining == Registers::EMPTY || replaces_frame {
         exits.push(EntryScopeExit {
           end: index,
           locals: released,
@@ -430,6 +437,29 @@ impl NilReservations {
   }
 }
 
+// A new declaration can start by loading a literal into a register
+// whose previous binding ended at that very instruction. Only use the
+// boundary when debug information records distinct names for the slot.
+fn binding_changes(lift: &Lift<'_>) -> Vec<(usize, usize)> {
+  let mut previous = vec![None; usize::from(lift.f.signature.stack)];
+  let mut changes = Vec::new();
+  for (slot, name, start, end) in lift.f.local_slots() {
+    if start >= end
+      || end > lift.f.code.len() as u64
+      || lift.f.language.global_identifier(name).is_none()
+    {
+      continue;
+    }
+    if let Some((old, finish)) = previous[slot].replace((name, end)) {
+      if old != name && finish <= start {
+        changes.push((finish as usize, slot));
+      }
+    }
+  }
+  changes.sort_unstable();
+  changes
+}
+
 pub(super) struct RecoverDeclarations<'lift, 'code> {
   pub lift: &'lift Lift<'code>,
   pub outer: Registers,
@@ -448,7 +478,13 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
     let roundtrip = lift.optimization == OptimizationLevel::Roundtrip;
     let reserved = nil.implicit | nil.explicit;
     let copied_results = copied_result_sites(lift, reserved);
+    let binding_changes = if roundtrip || lift.f.locals.is_empty() {
+      Vec::new()
+    } else {
+      binding_changes(lift)
+    };
     let reservations = ScopeReservations {
+      changes: &binding_changes,
       entry: nil.implicit,
       // Only an implicit entry local occupies its slot throughout the
       // function. A LOADNIL can be an operand or initialize a binding in
@@ -496,6 +532,28 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
           nil.implicit & !(outer | lift.all_captures | lift.live_at(0)),
         );
       }
+    }
+    if !binding_changes.is_empty() && lift.f.compiler.entry_nils == EntryNils::Implicit {
+      // An entry local read before its first write begins at nil.
+      // Materialize that binding so a later declaration can reuse its slot.
+      let first = lift.graph.value_destination(0).unwrap_or(0);
+      let live = lift.live_at(0) & range(lift.f.argument_slots(), first) & !incoming;
+      let mut prefix = Registers::EMPTY;
+      for &(_, r) in &binding_changes {
+        if live.contains(r) {
+          prefix |= slot(r);
+        }
+      }
+      body.splice(
+        ..0,
+        prefix.iter().map(|r| {
+          let mut declaration = Stmt::assign(vec![Expr::Reg(r)], vec![Expr::Nil]);
+          if let Stmt::Set(targets, _) = &mut declaration {
+            targets.declaration = Some(0);
+          }
+          declaration
+        }),
+      );
     }
     scope_initializers(body, outer, Some(incoming), reservations);
     // The first pass can wrap an initializer in a new block. Revisit its

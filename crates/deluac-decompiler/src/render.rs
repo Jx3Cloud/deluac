@@ -887,6 +887,9 @@ impl<'selection> Render<'selection> {
     let mut statements = body.iter().zip(reads.into_iter().rev()).enumerate();
     while let Some((index, (stmt, read))) = statements.next() {
       if let Some((_, slots)) = releases.pop_if(|(at, _)| *at == index) {
+        for r in (slots & scope.locals).iter() {
+          scope.regs[r].clone_from(&s.regs[r]);
+        }
         scope.locals &= !slots;
         continue;
       }

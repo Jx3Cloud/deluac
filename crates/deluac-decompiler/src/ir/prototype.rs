@@ -506,10 +506,7 @@ fn entry_closure_base(lift: &Lift<'_>) -> Option<usize> {
   // A closure allocated above the incoming parameters can follow
   // nil declarations that the compiler leaves to the VM at entry.
   match lift.ins(0) {
-    Some((Op::Closure, base, ..))
-      if lift.optimization == OptimizationLevel::Roundtrip
-        && !lift.f.signature.varargs.creates_arg() =>
-    {
+    Some((Op::Closure, base, ..)) if lift.optimization == OptimizationLevel::Roundtrip => {
       // A closure assigned to an earlier local may capture a higher
       // one. All slots through that capture have already been declared,
       // including a possible gap between the destination and capture.
@@ -712,6 +709,13 @@ impl PrototypeLayout {
             self.incoming,
             f.initial_write_base(0)
               .or_else(|| entry_closure_base(lift))
+              .or_else(|| {
+                f.signature
+                  .varargs
+                  .creates_arg()
+                  .then(|| lift.graph.value_destination(0))
+                  .flatten()
+              })
               .unwrap_or(self.incoming),
           )
         } else {

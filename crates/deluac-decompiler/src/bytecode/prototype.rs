@@ -28,6 +28,18 @@ pub(crate) struct NormalizedPrototype<'a> {
 }
 
 impl<'a> NormalizedPrototype<'a> {
+  // A debug local occupies the slot above all active locals, including
+  // anonymous compiler-generated bindings such as loop control variables.
+  pub fn local_slots(&self) -> impl Iterator<Item = (usize, &'a [u8], u64, u64)> + '_ {
+    let mut active = Vec::new();
+    self.locals.iter().filter_map(move |&(name, start, end)| {
+      active.retain(|to| *to > start);
+      let r = active.len();
+      active.push(end);
+      (r < usize::from(self.signature.stack)).then_some((r, name, start, end))
+    })
+  }
+
   pub fn from_chunk(chunk: &'a Chunk) -> Result<Self> {
     Self::from_function(&chunk.main, chunk.layout.number)
   }

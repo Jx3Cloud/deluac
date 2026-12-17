@@ -11,7 +11,8 @@ use crate::pass::{Analyze, Plan, Transform};
 use crate::registers::{range, slot, Registers as Live};
 use std::ops::Range;
 
-pub(super) struct RecoverFrameScopes {
+pub(super) struct RecoverFrameScopes<'a> {
+  pub changes: &'a [(usize, usize)],
   pub occupied: Live,
   pub roundtrip: bool,
 }
@@ -23,6 +24,7 @@ pub(crate) struct RecoverCapturedFrameScopes {
 }
 
 struct PlanFrameScopes<'a> {
+  changes: &'a [(usize, usize)],
   occupied: Live,
   roundtrip: bool,
   captured_reuse: Option<&'a RecoverCapturedFrameScopes>,
@@ -234,7 +236,8 @@ impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
             None
           }
         });
-      if let Some(base) = reuse.filter(|&base| base < declarations.len()) {
+      let named = named_change(statement, self.changes);
+      if let Some(base) = reuse.or(named).filter(|&base| base < declarations.len()) {
         if let Some(declaration) = declarations[base] {
           if let Some(exit) = self.exit(body, declaration, base, index, live) {
             let after = finished.partition_point(|span| span.end <= exit.span.start);
@@ -286,6 +289,20 @@ impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
     }
     exits
   }
+}
+
+fn named_change(stmt: &Stmt, changes: &[(usize, usize)]) -> Option<usize> {
+  if changes.is_empty() {
+    return None;
+  }
+  let Stmt::Set(to, _) = stmt else {
+    return None;
+  };
+  let Expr::Reg(base) = to.first()? else {
+    return None;
+  };
+  let pc = to.range()?.start;
+  changes.binary_search(&(pc, *base)).ok().map(|_| *base)
 }
 
 fn field_update_frame(statement: &Stmt) -> Option<usize> {
@@ -417,7 +434,9 @@ impl PlanFrameScopes<'_> {
         | Expr::K(_)
         | Expr::Unary(..)
         | Expr::Binary(..)
-        | Expr::RetainedInitializer(..)] => self.roundtrip,
+        | Expr::RetainedInitializer(..)] => {
+          self.roundtrip || named_change(&body[end], self.changes) == Some(base)
+        }
         _ => false,
       };
     if (!owns_frame && !computed_frame)
@@ -542,11 +561,12 @@ fn declaration_slots(statement: &Stmt, occupied: Live) -> Option<(usize, Live)> 
   .then_some((*base, bindings))
 }
 
-impl Transform<&mut Vec<Stmt>> for RecoverFrameScopes {
+impl Transform<&mut Vec<Stmt>> for RecoverFrameScopes<'_> {
   type Output = ();
 
   fn apply(&self, body: &mut Vec<Stmt>) {
     let exits = PlanFrameScopes {
+      changes: self.changes,
       occupied: self.occupied,
       roundtrip: self.roundtrip,
       captured_reuse: None,
@@ -564,6 +584,7 @@ impl Transform<&mut Vec<Stmt>> for RecoverCapturedFrameScopes {
       return;
     }
     let exits = PlanFrameScopes {
+      changes: &[],
       occupied: self.incoming,
       roundtrip: true,
       captured_reuse: Some(self),

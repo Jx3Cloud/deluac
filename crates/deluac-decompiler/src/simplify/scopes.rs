@@ -1516,9 +1516,17 @@ fn split_nil_initializer_at_close(
     .position(|stmt| new_captures(stmt) & captured != Live::EMPTY)?;
   // An arm or nested scope may assign the declared variable before
   // the first closure reads it. Look through updates that keep its frame.
-  let mut initializer = prefix[..first_capture].iter().rposition(|stmt| {
-    let update = matches!(stmt, Stmt::If(..) | Stmt::ElseIf(..) | Stmt::Locals(..))
-      || matches!(stmt, Stmt::Set(_, values) if matches!(values.as_slice(), [Field(..)]));
+  let mut initializer = (0..first_capture).rfind(|&index| {
+    let stmt = &prefix[index];
+    // A result staged above the frame can update the earlier local.
+    // A closure copy can instead be part of a forward declaration.
+    let copies_result = matches!(stmt, Stmt::Set(_, values)
+      if matches!(values.as_slice(), [Reg(source)]
+        if index > 0 && prefix[index - 1].call_initializer().is_some_and(|regs| regs.contains(*source))));
+    let update = matches!(
+      stmt,
+      Stmt::If(..) | Stmt::ElseIf(..) | Stmt::Locals(..) | Stmt::Call { .. }
+    ) || copies_result || matches!(stmt, Stmt::Set(_, values) if matches!(values.as_slice(), [Field(..) | Call(..) | Method(..)]));
     stmt.free_registers().contains(base)
       && !(update && preserves_declaration_frame(stmt, bit(base), base + 1, false, true))
   })?;
@@ -1601,7 +1609,10 @@ fn scope_entry_close(
     return;
   };
   let slots = implicit & !Live::below(base);
-  body.insert(0, Stmt::assign(slots.iter().map(Reg).collect(), vec![Nil]));
+  // A closure can capture only the last slot. Retain the lower
+  // declarations so the capture still refers to the same register.
+  let nil = RetainedInitializer(Box::new(Nil));
+  body.insert(0, Stmt::assign(slots.iter().map(Reg).collect(), vec![nil]));
   let plan = analyze_close_scope(
     body,
     close + 1,
