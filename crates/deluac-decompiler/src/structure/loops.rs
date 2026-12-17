@@ -85,7 +85,7 @@ fn loop_spans(graph: &ControlFlowGraph, dominators: &Dominators) -> Vec<LoopSpan
         continuation,
         back_edges: index + 1,
       };
-      if has_single_entry_and_continuation(graph, span, &latches[..=index]) {
+      if has_structured_exits(graph, span, &latches[..=index]) {
         spans.push(span);
       }
     }
@@ -93,17 +93,16 @@ fn loop_spans(graph: &ControlFlowGraph, dominators: &Dominators) -> Vec<LoopSpan
   spans
 }
 
-fn has_single_entry_and_continuation(
-  graph: &ControlFlowGraph,
-  span: LoopSpan,
-  back_edges: &[BlockId],
-) -> bool {
+fn has_structured_exits(graph: &ControlFlowGraph, span: LoopSpan, back_edges: &[BlockId]) -> bool {
   let LoopSpan {
     header,
     latch,
     continuation,
     ..
   } = span;
+  // Require a single entry. A standalone jump can leave a nested loop
+  // for a label in an enclosing block. The lift must still resolve it
+  // and respect all declarations on the way to its target.
   let region = header..=latch;
   region.clone().all(|id| {
     let block = &graph.blocks[id];
@@ -111,6 +110,10 @@ fn has_single_entry_and_continuation(
     single_entry
       && block.successors.into_iter().flatten().all(|next| {
         next == continuation
+          || graph.allow_loop_transfers
+            && !region.contains(&next)
+            && block.plain_jump
+            && !graph.is_test_jump(id)
           || (Some(next) == span.after_break_close && graph.is_test_jump(id))
           || (region.contains(&next) && (next != header || back_edges.binary_search(&id).is_ok()))
       })

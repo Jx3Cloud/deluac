@@ -753,7 +753,23 @@ impl Lift<'_> {
             .is_some_and(|slots| slots & live != Registers::EMPTY)
         })
         .map_or(0, |index| index + 1);
-      let block = result.split_off(start);
+      let mut block = result.split_off(start);
+      // The terminal label consumes the physical CLOSE. Retain the
+      // boundary for locals first captured in this block.
+      if let Some((Op::Close, close_base, ..)) = self.ins(target) {
+        let slots = crate::simplify::captures(&block)
+          & !Registers::below(close_base)
+          & !self.captured_at(body.start);
+        if slots != Registers::EMPTY {
+          block.push(Stmt::Close {
+            slots: Registers::EMPTY,
+            pc: target,
+            base: close_base,
+            live_after: live,
+            kind: super::CloseKind::Scope(slots),
+          });
+        }
+      }
       result.push(Stmt::Locals(
         Registers::EMPTY,
         block,
@@ -1086,7 +1102,14 @@ impl Lift<'_> {
         latch,
       } => {
         // Keep both closes visible for iteration scope recovery.
-        let done = self.complete_loop_range(done, restart, depth, region.continuation)?;
+        let mut done = self.complete_loop_range(done, restart, depth, region.continuation)?;
+        // The true arm of the repeat test leaves this loop. Another
+        // transfer can give its destination a name, but this edge is
+        // still the loop's own exit and takes its own CLOSE.
+        if matches!(done.last(), Some(Stmt::Goto { label, .. }) if *label == region.continuation) {
+          done.pop();
+          done.push(Stmt::Break);
+        }
         body.push(Stmt::If(condition, done, Vec::new()));
         body.extend(self.complete_loop_range(restart, latch, depth, region.continuation)?);
         let scope = self.conditional_scope(&mut body, region.entry, latch, region.continuation);

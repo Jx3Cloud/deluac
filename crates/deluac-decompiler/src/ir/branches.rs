@@ -171,7 +171,7 @@ impl Lift<'_> {
     {
       return Some(Stmt::Goto {
         label: target,
-        live: self.live_at(target) & !self.attempt.hidden_slots,
+        live: self.live_on_entry(target, self.captured_at(pc)) & !self.attempt.hidden_slots,
         site: self.jump_site(pc),
       });
     }
@@ -877,6 +877,13 @@ impl Lift<'_> {
     let saved = self.attempt.checkpoint();
     if let Some((join, value)) =
       self.guarded_boolean_tail(first, fall, raw_jump, end, depth, &test.predicate)
+    {
+      return Some(BranchStep::value(join, value));
+    }
+    self.attempt.restore(saved);
+    let saved = self.attempt.checkpoint();
+    if let Some((join, value)) =
+      self.coerced_choice(first, fall, raw_jump, end, depth, &test.predicate)
     {
       return Some(BranchStep::value(join, value));
     }

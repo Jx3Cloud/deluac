@@ -395,6 +395,72 @@ impl Lift<'_> {
     Some((Stmt::assign(vec![Expr::Reg(dst)], vec![value]), join))
   }
 
+  // In a double negation, earlier operands branch directly to a
+  // boolean load. The last operand instead runs both NOTs and jumps
+  // past the pair of loads. Both paths define the same result.
+  pub(super) fn coerced_choice(
+    &mut self,
+    first: usize,
+    fall: usize,
+    jump: usize,
+    end: usize,
+    depth: usize,
+    guard: &Expr,
+  ) -> Option<(usize, Stmt)> {
+    let (Op::LoadBool, dst, _, skip, _) = self.ins(jump)? else {
+      return None;
+    };
+    let join = jump + 1 + usize::from(skip != 0);
+    if join > end
+      || join < fall + 5
+      || dst >= self.f.signature.stack as usize
+      || self.plain_jump_target(join - 3) != Some(join)
+      || self.graph.lift(join - 2).ok()?.boolean_load(false, true)? != dst
+      || self.graph.lift(join - 1).ok()?.boolean_load(true, false)? != dst
+      || self.has_external_entry(first, join)
+    {
+      return None;
+    }
+    let (Op::Not, result, reg, ..) = self.ins(join - 4)? else {
+      return None;
+    };
+    let (Op::Not, temp, input, ..) = self.ins(join - 5)? else {
+      return None;
+    };
+    if result != dst || temp != reg {
+      return None;
+    }
+    let (operand, written) = self.inline_operand(fall, join - 5, Expr::Reg(input), depth)?;
+    // Keep simple operands on the existing register-preserving path.
+    // Pulling a named slot into this expression can erase its declaration.
+    if self.optimization == OptimizationLevel::Roundtrip
+      && (written == Registers::EMPTY
+        || operand.is_boolean()
+        || matches!(operand, Expr::Closure { .. }))
+    {
+      return None;
+    }
+    if (written | slot(reg)) & (self.captured_at(fall) | (self.live_at(join) & !slot(dst)))
+      != Registers::EMPTY
+    {
+      return None;
+    }
+    let cond = if first + 2 == fall {
+      self.predicate_with_base(first, dst)?
+    } else {
+      guard.clone()
+    };
+    let value = if skip == 0 {
+      binary("or", invert_guard(cond), operand)
+    } else {
+      binary("and", cond, operand)
+    };
+    Some((
+      join,
+      Stmt::assign(vec![Expr::Reg(dst)], vec![boolean(value)]),
+    ))
+  }
+
   pub(super) fn boolean_value(
     &self,
     first: usize,

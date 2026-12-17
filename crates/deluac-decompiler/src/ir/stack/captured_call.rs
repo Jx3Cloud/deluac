@@ -37,11 +37,12 @@ impl Plan<&CallFrameInput<'_, '_>> for PlanCapturedCallFrame {
     // A closure in another region can capture a slot that this call
     // uses as scratch. Use the captures and liveness at this site.
     // The result window overwrites the previous operands in those slots.
+    let open = lift.captured_at(instruction.pc);
     let (start, call) = PlanCapturedCallOperands.plan(CapturedCallOperands {
       setup: input.body,
       call: input.call,
-      open: lift.captured_at(instruction.pc),
-      live_after: lift.live_at(continuation) & !range(callee, callee + results),
+      open,
+      live_after: lift.live_on_entry(continuation, open) & !range(callee, callee + results),
       cells: Registers::EMPTY,
       constants: lift.f.constant_pool(),
       optimization: lift.optimization,

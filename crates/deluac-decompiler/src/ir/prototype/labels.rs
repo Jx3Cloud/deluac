@@ -5,9 +5,9 @@ use crate::bytecode::{Arity, Op, Operation, WordOrigin};
 use crate::dialect::GotoMode;
 use crate::ir::write::copies_assignment;
 use crate::ir::{Expr, Lift, LocalScopeEnd, Stmt};
-use crate::registers::Registers;
+use crate::registers::{range, slot, Registers};
 use crate::structure::LoopRegion;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Return label sets in retry order. Even an empty set enables
 /// unmarked transfers to the terminal label of an enclosing loop.
@@ -487,6 +487,26 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
   }
 }
 
+// A label at the entry of a recognized loop suppresses its structured
+// lowering. Prefer the actual loop while resolving transfers out of it,
+// so each iteration still owns its captured locals.
+pub(super) fn keep_loops(lift: &Lift<'_>, expanded: &LabelPlan) -> Option<LabelPlan> {
+  if lift.all_captures == Registers::EMPTY
+    || !expanded
+      .targets
+      .iter()
+      .any(|pc| lift.loop_regions.contains_key(pc))
+  {
+    return None;
+  }
+  let mut targets = expanded.targets.clone();
+  targets.retain(|pc| !lift.loop_regions.contains_key(pc));
+  Some(LabelPlan {
+    targets,
+    transfers: expanded.transfers.clone(),
+  })
+}
+
 // A candidate can mark a jump which the structured body already
 // represents as a break. Only explicit transfers still need labels.
 pub(super) fn jump_targets(body: &[Stmt]) -> HashSet<usize> {
@@ -500,17 +520,97 @@ pub(super) fn jump_targets(body: &[Stmt]) -> HashSet<usize> {
 }
 
 // A shared tail can put a label inside a sibling branch, or omit
-// its block entirely. Validate forward and backward gotos against
-// declarations in the current block and its enclosing blocks only.
+// its block entirely. Before local recovery only lexical visibility
+// is known. Afterwards a forward jump must also respect declarations.
 pub(super) fn resolved(body: &[Stmt]) -> bool {
+  valid_bindings(body, Registers::ALL)
+}
+
+fn valid_bindings(body: &[Stmt], bound: Registers) -> bool {
+  LabelScopes::default().block(&[], body, None, bound, false)
+}
+
+// A call at the base of its result group starts a fresh frame. Even
+// when a previous temporary used the same slot, the declaration plan
+// may start a new local here. An enclosing binding stays in scope.
+fn initializer(stmt: &Stmt, outer: Registers, seen: Registers) -> Option<(Registers, Registers)> {
+  let slots = stmt.local_initializer()?;
+  let existing = if stmt.call_initializer().is_some() {
+    outer
+  } else {
+    seen
+  };
+  Some((slots, slots & !existing))
+}
+
+fn skipped_block(
+  body: &[Stmt],
+  bound: Registers,
+  seen: Registers,
+  jumps: &HashMap<usize, Registers>,
+) -> Option<(usize, Registers)> {
+  if jumps.is_empty() {
+    return None;
+  }
+  let (slots, fresh) = initializer(&body[0], bound, seen)?;
+  if slots != fresh {
+    return None;
+  }
+  let end=body.iter().position(|stmt| {
+    matches!(stmt, Stmt::Label(pc) if jumps.get(pc).is_some_and(|live| *live & slots == Registers::EMPTY))
+  })?;
+  body[end..]
+    .iter()
+    .all(|s| s.free_registers() & slots == Registers::EMPTY)
+    .then_some((end, slots))
+}
+
+// A branch may skip a complete lexical block. Make that boundary
+// explicit before discarding an otherwise faithful lift. Keep labels
+// before the first declaration outside the block for other incoming edges.
+pub(super) fn scope_skipped_locals(body: &mut Vec<Stmt>, bound: Registers) -> bool {
+  if valid_bindings(body, bound) {
+    return true;
+  }
+  let mut seen = bound;
+  let mut jumps = HashMap::<usize, Registers>::new();
+  let mut i = 0;
+  while i < body.len() {
+    if let Some((length, slots)) = skipped_block(&body[i..], bound, seen, &jumps) {
+      let inner = body.drain(i..i + length).collect();
+      body.insert(i, Stmt::Locals(slots, inner, LocalScopeEnd::Explicit));
+    }
+    Stmt::visit(std::slice::from_ref(&body[i]), |stmt| {
+      if let Stmt::Goto { label, live, .. } = stmt {
+        *jumps.entry(*label).or_default() |= *live;
+      }
+    });
+    seen |= body[i].free_registers();
+    i += 1;
+  }
+  valid_bindings(body, bound)
+}
+
+// Record the first jump to each visible label in declaration order.
+// Only declarations in the label's own block can prevent entry.
+// A jump inside a nested block may leave that block freely.
+#[derive(Default)]
+struct LabelScopes {
+  first_jump: HashMap<usize, usize>,
+  declarations: usize,
+}
+
+impl LabelScopes {
   fn block(
+    &mut self,
     setup: &[Stmt],
     body: &[Stmt],
     terminal: Option<usize>,
-    visible: &mut HashSet<usize>,
+    mut bound: Registers,
+    repeat: bool,
   ) -> bool {
     let statements = || setup.iter().chain(body);
-    let declarations = || {
+    let labels = || {
       terminal
         .into_iter()
         .chain(statements().filter_map(|stmt| match stmt {
@@ -518,29 +618,70 @@ pub(super) fn resolved(body: &[Stmt]) -> bool {
           _ => None,
         }))
     };
-    if !declarations().all(|pc| visible.insert(pc)) {
+    if !labels().all(|pc| self.first_jump.insert(pc, usize::MAX).is_none()) {
       return false;
     }
-    let valid = statements().all(|stmt| match stmt {
-      Stmt::Goto { label, .. } => visible.contains(label),
-      Stmt::Locals(_, b, LocalScopeEnd::Label(pc)) => block(&[], b, Some(*pc), visible),
-      Stmt::Locals(_, b, _) | Stmt::Repeat(b, ..) => block(&[], b, None, visible),
-      Stmt::For(_, _, b, scope) | Stmt::Each(_, _, _, b, scope) => {
-        block(&[], b, scope.label, visible)
+    // Trailing labels are outside the locals' scope except in a
+    // repeat loop, where the until condition still follows them.
+    let tail = if repeat {
+      usize::MAX
+    } else {
+      setup.len()
+        + body
+          .iter()
+          .rposition(|s| !matches!(s, Stmt::Label(_) | Stmt::Empty))
+          .map_or(0, |i| i + 1)
+    };
+    let outer = bound;
+    let mut last = 0;
+    let valid = statements().enumerate().all(|(i, stmt)| {
+      let valid = match stmt {
+        Stmt::Goto { label, .. } => {
+          let Some(first) = self.first_jump.get_mut(label) else {
+            return false;
+          };
+          *first = (*first).min(self.declarations);
+          true
+        }
+        Stmt::Label(pc) => i >= tail || self.first_jump[pc] >= last,
+        Stmt::Locals(slots, b, end) => {
+          let label = match end {
+            LocalScopeEnd::Label(pc) => Some(*pc),
+            _ => None,
+          };
+          self.block(&[], b, label, bound | *slots, false)
+        }
+        Stmt::Repeat(b, ..) => self.block(&[], b, None, bound, true),
+        Stmt::For(i, _, b, scope) => self.block(&[], b, scope.label, bound | slot(*i), false),
+        Stmt::Each(i, n, _, b, scope) => {
+          self.block(&[], b, scope.label, bound | range(*i, *i + *n), false)
+        }
+        Stmt::While(setup, _, b, _) => self.block(setup, b, None, bound, false),
+        Stmt::If(_, a, b) => {
+          self.block(&[], a, None, bound, false) && self.block(&[], b, None, bound, false)
+        }
+        Stmt::ElseIf(arms, tail) => {
+          arms
+            .iter()
+            .all(|(_, b)| self.block(&[], b, None, bound, false))
+            && self.block(&[], tail, None, bound, false)
+        }
+        _ => true,
+      };
+      if bound != Registers::ALL {
+        if initializer(stmt, outer, bound).is_some_and(|(_, fresh)| fresh != Registers::EMPTY) {
+          self.declarations += 1;
+          last = self.declarations;
+        }
+        bound |= stmt.free_registers();
       }
-      Stmt::While(setup, _, b, _) => block(setup, b, None, visible),
-      Stmt::If(_, a, b) => block(&[], a, None, visible) && block(&[], b, None, visible),
-      Stmt::ElseIf(arms, tail) => {
-        arms.iter().all(|(_, b)| block(&[], b, None, visible)) && block(&[], tail, None, visible)
-      }
-      _ => true,
+      valid
     });
-    for pc in declarations() {
-      visible.remove(&pc);
+    for pc in labels() {
+      self.first_jump.remove(&pc);
     }
     valid
   }
-  block(&[], body, None, &mut HashSet::new())
 }
 
 #[test]
@@ -558,4 +699,45 @@ fn jumps_can_see_enclosing_labels_but_not_sibling_labels() {
   assert!(!resolved(&[scope(Stmt::Label(2)), scope(jump())]));
   assert!(!resolved(&[jump(), scope(Stmt::Label(2))]));
   assert!(!resolved(&[Stmt::Label(2), Stmt::Label(2)]));
+}
+
+#[test]
+fn a_jump_may_leave_locals_but_cannot_enter_their_scope() {
+  use crate::ir::{Condition, JumpSite};
+
+  let jump = || Stmt::Goto {
+    label: 2,
+    live: Registers::EMPTY,
+    site: JumpSite { pc: 0, scope: None },
+  };
+  let init = || Stmt::assign(vec![Expr::Reg(0)], vec![Expr::Nil]);
+  let inner = || Stmt::locals(slot(1), vec![jump()]);
+  let body = [inner(), init(), Stmt::Label(2), Stmt::Break];
+  assert!(resolved(&body));
+  assert!(!valid_bindings(&body, Registers::EMPTY));
+  assert!(valid_bindings(&body, slot(0)));
+  assert!(valid_bindings(
+    &[init(), inner(), Stmt::Label(2), Stmt::Break],
+    Registers::EMPTY
+  ));
+  assert!(valid_bindings(
+    &[inner(), init(), Stmt::Label(2), Stmt::Label(3)],
+    Registers::EMPTY
+  ));
+  let repeat = Stmt::Repeat(
+    vec![inner(), init(), Stmt::Label(2)],
+    Condition::synthetic(Expr::Bool(true)),
+    None,
+    None,
+  );
+  assert!(!valid_bindings(&[repeat], Registers::EMPTY));
+
+  let mut skipped = vec![jump(), init(), Stmt::Label(2), Stmt::Break];
+  assert!(scope_skipped_locals(&mut skipped, Registers::EMPTY));
+  assert!(matches!(
+    &skipped[1],
+    Stmt::Locals(_, _, LocalScopeEnd::Explicit)
+  ));
+  let mut reused = vec![jump(), init(), Stmt::Label(2), init()];
+  assert!(!scope_skipped_locals(&mut reused, Registers::EMPTY));
 }

@@ -1,5 +1,6 @@
 //! Exercise the shared language subset against each stock compiler and VM.
 mod iterator_guards;
+mod loop_transfers;
 mod readable;
 mod reuse;
 
@@ -262,6 +263,110 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   }
 
   let cases = [
+    // A jump from a repeat can be threaded back to the header of
+    // the enclosing while. Each repeat still creates its own binding.
+    (
+      r#"local saved = {}
+local function save(f) saved[#saved + 1] = f end
+local function probe(_, v) return v end
+local function visit(a, b, c, probe, emit, save, obj)
+  local i = 0
+  while i < 3 do
+    i = i + 1
+    if a then
+      emit(i)
+      goto step
+    elseif c then
+      emit(b)
+      goto step
+    end
+    local j = 0
+    repeat
+      j = j + 1
+      local y = probe(2, j)
+      save(function() return y end)
+      if j == 1 and obj.x then
+        emit(j)
+        goto step
+      end
+      if c then break end
+    until probe(3, j) == 2
+    emit(i)
+    ::step::
+  end
+end
+visit(false, 2, false, probe, print, save, {})
+visit(false, 2, false, probe, print, save, {x = true})
+for _, f in ipairs(saved) do print(f()) end"#,
+      false,
+    ),
+    // The first call result is a guard. The second reuses its register
+    // for a captured local which the first jump never initializes.
+    (
+      r#"local function visit(probe, emit, save, skip)
+  local i = 2
+  do
+    if probe(1, skip) then
+      save(function() return i end)
+      goto step
+    end
+    local x = probe(1, i)
+    save(function() return x end)
+    local j = 0
+    while j < 2 do
+      j = j + 1
+      local y = probe(2, j)
+      save(function() return y end)
+      if j == i then goto step end
+      emit(j)
+    end
+    emit(i)
+    ::step::
+  end
+  emit(9)
+end
+local saved = {}
+local function save(f) saved[#saved + 1] = f end
+local function probe(_, v) return v end
+visit(probe, print, save, false)
+visit(probe, print, save, true)
+for _, f in ipairs(saved) do print(f()) end"#,
+      false,
+    ),
+    // The literal arms produce shared tails. A label at their join
+    // cannot skip the declaration that supplies the joined result.
+    (
+      r#"local function choose(a, b, c, probe)
+  local x = (not (probe(b) or false) or c)
+    and (probe(c) and false or true)
+    or (not not probe(a) or b)
+  return x
+end
+
+local function assign(a, b, c, probe)
+  local x
+  if (not ((nil and false) or (not c or b)) or (a or true) and c and probe(a)) or false then
+    x = a
+  else
+    x = probe(b) and a == false
+  end
+  return x
+end
+
+local function probe(v)
+  print("probe", v)
+  return v
+end
+
+for _, a in ipairs({false, true, 0}) do
+  for _, b in ipairs({false, true}) do
+    for _, c in ipairs({false, true}) do
+      print(choose(a, b, c, probe), assign(a, b, c, probe))
+    end
+  end
+end"#,
+      false,
+    ),
     // The first arm captures its own local. Only the other arm
     // captures the enclosing loop body's binding.
     (
@@ -1939,7 +2044,7 @@ print(collect({-1,3,1,4}))"#;
   let iteration_captures = iteration_capture_cases();
   let readable_cases: Vec<_> = readable::CASES
     .iter()
-    .chain([&iterator_guards::CASE])
+    .chain([&iterator_guards::CASE, &loop_transfers::CASE])
     .map(|case| (format!("{}\n{}", case.program, case.exercise), case.inspect))
     .collect();
   let programs = cases

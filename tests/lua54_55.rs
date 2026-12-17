@@ -353,6 +353,37 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // Exercise both kinds of early exit, successful and exceptional cleanup,
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
+  // The close on each repeat edge must precede the call following
+  // the loop. The early goto also closes the current outer resource.
+  (
+    r#"local function open(i)
+  return setmetatable({i}, {__close = function(t) print("close", t[1]) end})
+end
+local function run(probe, emit, skip)
+  local i = 0
+  while i < 3 do
+    i = i + 1
+    local outer <close> = open(i)
+    local j = 0
+    repeat
+      j = j + 1
+      local inner <close> = open(j + 10)
+      if skip then
+        goto step
+      elseif probe(4, false) then
+        return i, j
+      end
+      emit(j)
+    until probe(3, j) == 2
+    emit(i)
+    ::step::
+  end
+end
+local function probe(_, v) return v end
+run(probe, print, false)
+run(probe, print, true)"#,
+    false,
+  ),
   // The enclosing binding is closed on every path to the latch,
   // including an early goto before the closing alternative.
   (

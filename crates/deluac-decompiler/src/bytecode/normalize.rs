@@ -72,11 +72,45 @@ fn initializer_base(word: Word) -> Option<usize> {
 }
 
 struct LoopClose {
+  start: usize,
   // The first slot after the iterator variables.
   inner_base: usize,
   branches: Vec<BranchClose>,
   initialized: Option<usize>,
   captured_above: Option<usize>,
+}
+
+// A write in a later arm can hide a previous capture. A jump in
+// the first arm must still reach the loop body's own close before
+// the iterator close, unless that arm has already closed its locals.
+impl LoopClose {
+  fn closes_body(
+    &self,
+    words: &[Word],
+    captures: &[Option<usize>; 256],
+    pc: usize,
+    level: usize,
+    target: usize,
+  ) -> bool {
+    let closes = |at| closes_at(words, at, level, target);
+    level != 0
+      && level <= self.inner_base
+      && self.branches.is_empty()
+      && target > pc + 3
+      && (pc == 0 || !closes(pc - 1))
+      && closes(target - 1)
+      && closes(target - 2)
+      && !closes(target - 3)
+      && captures[self.inner_base..]
+        .iter()
+        .flatten()
+        .any(|&at| at >= self.start)
+  }
+}
+
+fn closes_at(words: &[Word], pc: usize, level: usize, target: usize) -> bool {
+  matches!(words.get(pc).copied().map(fields), Some((Op::JmpClose,a,..)) if a==level)
+    && jump_target(words, pc) == Some(target)
 }
 
 struct BranchClose {
@@ -97,10 +131,7 @@ fn loop_branch_closes(
   first: usize,
   level: usize,
 ) -> Vec<BranchClose> {
-  let closes_body = |pc| {
-    matches!(fields(words[pc]), (Op::JmpClose, a, ..) if a == level)
-      && jump_target(words, pc) == Some(end)
-  };
+  let closes_body = |pc| closes_at(words, pc, level, end);
   let body = end - 1 - usize::from(level != first + 1);
   let inner = (start..body)
     .rev()
@@ -228,6 +259,7 @@ fn loop_closes(f: &Function, words: &[Word]) -> BTreeMap<usize, LoopClose> {
       closes.insert(
         pc,
         LoopClose {
+          start,
           inner_base: first_local,
           branches,
           initialized,
@@ -368,6 +400,7 @@ fn arm_closes(
   let mut arms = BTreeMap::new();
   let mut guards = BTreeMap::new();
   let mut nested = BTreeMap::new();
+  let mut shared = BTreeMap::new();
   let mut captures = [None; 256];
   for (pc, &word) in words.iter().enumerate() {
     let (op, level, _, _, bx) = fields(word);
@@ -380,15 +413,23 @@ fn arm_closes(
     let Some(target) = jump_target(words, pc) else {
       continue;
     };
+    if loops
+      .get(&target)
+      .is_some_and(|scope| scope.closes_body(words, &captures, pc, level, target))
+    {
+      shared.insert(pc, ArmExit::Jump(target - 2));
+    }
     if pc > 0 && words[pc - 1].op.is_test() {
       if target > pc + 1 {
         arms.insert(target, pc + 1);
-        if level != 0 {
-          guards
-            .entry((level, target))
-            .or_insert_with(Vec::new)
-            .push(pc + 1);
-        }
+      }
+      // A failed guard can be threaded through the close of its
+      // enclosing while loop to the backward jump at its end.
+      if level != 0 && (target > pc + 1 || target < pc) {
+        guards
+          .entry((level, target))
+          .or_insert_with(Vec::new)
+          .push(pc + 1);
       }
       continue;
     }
@@ -399,10 +440,7 @@ fn arm_closes(
         .or_insert_with(Vec::new)
         .push(pc + 1);
     }
-    if level == 0
-      || !matches!(words.get(pc+1).copied().map(fields), Some((Op::JmpClose,a,..)) if a == level)
-      || jump_target(words, pc + 1) != Some(target)
-    {
+    if level == 0 || !closes_at(words, pc + 1, level, target) {
       continue;
     }
     // A guard can bypass both closes, even when a third jump skips
@@ -438,11 +476,16 @@ fn arm_closes(
       None
     };
     if let Some(entry) = inner {
-      nested.insert(pc, entry);
+      // A redundant jump between the arm and loop closes can be
+      // the fallthrough transfer over an empty else block.
+      let before_else = target < pc
+        && pc > 0
+        && (pc == 1 || !words[pc - 2].op.is_test())
+        && closes_at(words, pc - 1, level, target);
+      nested.insert(pc - usize::from(before_else), entry);
     }
   }
   let mut exits: BTreeMap<_, Vec<(Option<usize>, usize)>> = BTreeMap::new();
-  let mut shared = BTreeMap::new();
   for (pc, &word) in words.iter().enumerate().rev() {
     let (Op::JmpClose, base, ..) = fields(word) else {
       continue;
@@ -486,6 +529,11 @@ fn arm_closes(
     }
     match words.get(pc + 1).copied().map(fields) {
       Some((Op::JmpClose, 0, ..)) if target < pc => {
+        // A close immediately before the jump over an else arm
+        // belongs to that arm, even if the other arm closes the same slots.
+        if arms.contains_key(&(pc + 2)) {
+          shared.remove(&pc);
+        }
         // Exits threaded to a while loop's head still pass through the
         // last close immediately before the unconditional back edge.
         active.push((Some(target + 1), pc));
@@ -529,12 +577,7 @@ fn emit_close(
     && jump_target(words, pc + 1) == Some(target);
   // Share a final close at the join unless the next instruction is
   // already the jump over an else arm.
-  let closes_at = |from: usize| {
-    words.get(from).is_some_and(|&next| {
-      matches!(fields(next), (Op::JmpClose, base, ..) if base == a)
-        && jump_target(words, from) == Some(target)
-    })
-  };
+  let closes_at = |from| closes_at(words, from, a, target);
   // A break out of a repeat must bypass the until test's own
   // closing edges, even when the exit closes exactly the same slots.
   let until_exit = || {

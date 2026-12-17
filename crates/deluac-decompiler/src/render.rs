@@ -48,6 +48,31 @@ struct Render<'a> {
   choices: Option<RenderChoices<'a>>,
 }
 
+// Unlike an ordinary terminal label, a label before 'until' stays
+// inside the block. Flattening the last group of declarations would
+// make a jump from earlier in that block enter the locals' scope.
+fn repeat_needs_block(body: &[Stmt]) -> bool {
+  if matches!(
+    body,
+    [Stmt::Locals(_, _, crate::ir::LocalScopeEnd::Label(_))]
+  ) {
+    return true;
+  }
+  let Some((Stmt::Label(target), mut prefix)) = body.split_last() else {
+    return false;
+  };
+  while let Some((Stmt::Locals(_, nested, _), before)) = prefix.split_last() {
+    if Stmt::any_in(
+      before,
+      |stmt| matches!(stmt, Stmt::Goto { label, .. } if label == target),
+    ) {
+      return true;
+    }
+    prefix = nested;
+  }
+  false
+}
+
 // Suffix declarations can end at the same lexical close. When
 // consecutive closes end different scopes, a nested block is needed
 // even if the last declaration before it is not itself captured.
@@ -2544,10 +2569,7 @@ impl<'selection> Render<'selection> {
         let test = if let Some(base) = test_base {
           self.repeat_body(b, cond, *base, n, s, id, d + 1)?
         } else {
-          if matches!(
-            b.as_slice(),
-            [Stmt::Locals(_, _, crate::ir::LocalScopeEnd::Label(_))]
-          ) {
+          if repeat_needs_block(b) {
             self.block_statements(b, n, s, id, d + 1, false)?;
           } else {
             self.block(b, n, s, id, d + 1)?;

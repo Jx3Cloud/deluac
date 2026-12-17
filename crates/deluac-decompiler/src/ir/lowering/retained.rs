@@ -15,6 +15,41 @@ pub(in crate::ir) struct RetainDeadBlock {
 }
 
 impl RetainDeadBlock {
+  // An unconditional goto can skip the lexical CLOSE for this arm.
+  // A jump from a different arm may still use that same CLOSE as its
+  // iteration label. Retain the boundary without executing it twice.
+  fn skipped_close(&self, lift: &Lift<'_>, body: &[Stmt]) -> Option<Stmt> {
+    let pc = self.next;
+    if pc + 1 != self.end {
+      return None;
+    }
+    let Stmt::Goto { site, live, .. } = body.last()? else {
+      return None;
+    };
+    let (base, affected, live_after) =
+      if let Some(scope) = site.scope.filter(|s| s.lexical_pc == pc) {
+        (scope.base, scope.bindings(), *live & !scope.closed)
+      } else {
+        lift.active_iteration_label(pc)?;
+        let (Op::Close, base, ..) = lift.ins(pc)? else {
+          return None;
+        };
+        (
+          base,
+          lift.captured_at(pc) & !Registers::below(base),
+          lift.live_after_close(pc, self.end, base),
+        )
+      };
+    let slots = crate::simplify::captures(body) & affected;
+    (slots != Registers::EMPTY).then_some(Stmt::Close {
+      slots: Registers::EMPTY,
+      pc,
+      base,
+      live_after,
+      kind: CloseKind::Scope(slots),
+    })
+  }
+
   // A break may jump past separate lexical closes for the locals of
   // the body and the iterator itself. Assign each capture to the first
   // close that would have released it on the normal path.
@@ -82,23 +117,9 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
       depth,
       loop_exit,
     } = *self;
-    // An unconditional goto can leave the only lexical CLOSE of this
-    // arm unreachable. Keep the scope boundary without executing a close.
-    if let Some(Stmt::Goto { site, live, .. }) = body.last() {
-      if let Some(scope) = site
-        .scope
-        .filter(|s| s.lexical_pc == next && next + 1 == end)
-      {
-        let bindings = scope.bindings() & crate::simplify::captures(body);
-        if bindings != Registers::EMPTY {
-          body.push(Stmt::Close {
-            slots: Registers::EMPTY,
-            pc: next,
-            base: scope.base,
-            live_after: *live,
-            kind: CloseKind::Scope(bindings),
-          });
-        }
+    if matches!(body.last(), Some(Stmt::Goto { .. })) {
+      if let Some(close) = self.skipped_close(lift, body) {
+        body.push(close);
       }
       return;
     }

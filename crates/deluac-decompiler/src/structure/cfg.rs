@@ -52,10 +52,16 @@ impl Block {
 
 pub(crate) struct ControlFlowGraph {
   pub(super) blocks: Vec<Block>,
+  pub(super) allow_loop_transfers: bool,
   starts: Vec<Option<BlockId>>,
 }
 
 impl ControlFlowGraph {
+  pub fn with_loop_transfers(mut self, allow: bool) -> Self {
+    self.allow_loop_transfers = allow;
+    self
+  }
+
   pub fn for_regions(graph: &InstructionGraph<'_>) -> Option<Self> {
     graph
       .iter()
@@ -140,7 +146,11 @@ impl ControlFlowGraph {
         blocks[next].predecessors.push(id);
       }
     }
-    Some(Self { blocks, starts })
+    Some(Self {
+      blocks,
+      starts,
+      allow_loop_transfers: false,
+    })
   }
 
   pub(super) fn block_at(&self, pc: usize) -> Option<BlockId> {

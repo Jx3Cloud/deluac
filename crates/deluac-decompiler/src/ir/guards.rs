@@ -698,6 +698,13 @@ impl Lift<'_> {
     if !self.all_captures.contains(result) || !condition.reads().contains(result) {
       return None;
     }
+    // The guard's value can be dead while its binding is still live.
+    // A closure opened inside the arm can observe a write after the join.
+    if self.captured_at(jump).contains(result)
+      && !matches!(self.ins(jump), Some((Op::Close, base, ..)) if base <= result)
+    {
+      return None;
+    }
     // A field test can also give up its slot to a table receiver or a
     // call in the next arm. Reuse the same operand frame check as for
     // assignments, then prove the old value is dead on both edges.

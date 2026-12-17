@@ -34,6 +34,7 @@ pub(crate) type LiftAlternatives = HashMap<String, LiftOptions>;
 pub(crate) struct LiftOptions {
   pub terminal_assignments: bool,
   pub prefer_labels: bool,
+  pub structured_only: bool,
   pub capture_scopes: bool,
   pub lexical_goto_closes: bool,
   pub register_lifetimes: bool,
@@ -386,6 +387,26 @@ impl<'a> Node<'a> {
         }
       }
     }
+    // Scope recovery can put a speculative label behind a new local.
+    // Reuse the children and retry this prototype without explicit labels.
+    if !options.structured_only
+      && lift.attempt.labels.is_some()
+      && node.body.as_mut().is_some_and(|body| {
+        !labels::scope_skipped_locals(body, node.entry_locals | cells | Registers::below(incoming))
+      })
+    {
+      let structured = LiftOptions {
+        structured_only: true,
+        ..options
+      };
+      return Self::lift_function(
+        Lift::with_options(f, optimization, structured),
+        node.children,
+        target,
+        readability,
+        trace,
+      );
+    }
     let lost_release = optimization == OptimizationLevel::Readable
       && node
         .body
@@ -521,6 +542,21 @@ fn expose_cell_updates(body: &mut Vec<Stmt>, label: &mut Option<usize>, cells: R
   *label = None;
 }
 
+// Unlike for loops, while and repeat carry their label in the body.
+fn expose_loop_updates(body: &mut Vec<Stmt>, cells: Registers) {
+  if cells == Registers::EMPTY {
+    return;
+  }
+  if let Some(Stmt::Label(target)) = body.last() {
+    let mut label = Some(*target);
+    body.pop();
+    expose_cell_updates(body, &mut label, cells);
+    if let Some(target) = label {
+      body.push(Stmt::Label(target));
+    }
+  }
+}
+
 fn take_cell_updates(body: &mut Vec<Stmt>, target: usize, cells: Registers) -> Option<Vec<Stmt>> {
   if let Some(Stmt::Locals(_, nested, LocalScopeEnd::Inferred | LocalScopeEnd::Shared)) =
     body.last_mut()
@@ -564,8 +600,18 @@ fn expose_labels(
         expose_labels(lift, b, None, cells, jumps);
         expose_cell_updates(b, &mut scope.label, cells);
       }
-      Stmt::Repeat(b, _, _, base) => expose_labels(lift, b, *base, cells, jumps),
-      Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => {
+      Stmt::Repeat(b, _, _, base) => {
+        expose_labels(lift, b, *base, cells, jumps);
+        if base.is_none() {
+          expose_loop_updates(b, cells);
+        }
+      }
+      Stmt::While(setup, _, b, _) => {
+        expose_labels(lift, setup, None, cells, jumps);
+        expose_labels(lift, b, None, cells, jumps);
+        expose_loop_updates(b, cells);
+      }
+      Stmt::If(_, a, b) => {
         expose_labels(lift, a, None, cells, jumps);
         expose_labels(lift, b, None, cells, jumps);
       }
@@ -584,11 +630,19 @@ fn expose_labels(
     if in_test && index + 1 == len {
       continue;
     }
-    if let Stmt::Locals(slots, inner, _) = &mut body[index] {
+    let (prefix, after) = body.split_at_mut(index);
+    if let Stmt::Locals(slots, inner, _) = &mut after[0] {
       if let Some(Stmt::Label(target)) = inner.last() {
         // A terminal label at CLOSE is still inside the block whose
-        // slots it releases. Moving it out would jump past the CLOSE.
-        if matches!(lift.ins(*target), Some((Op::Close, base, ..)) if slots.contains(base)) {
+        // slots it releases. An earlier jump from outside those
+        // declarations needs the label in the enclosing scope. The
+        // loop then places any explicit cell updates after the label.
+        if matches!(lift.ins(*target), Some((Op::Close, base, ..)) if slots.contains(base))
+          && !Stmt::any_in(
+            prefix,
+            |stmt| matches!(stmt, Stmt::Goto {label,..} if label == target),
+          )
+        {
           continue;
         }
         let label = inner.pop().unwrap();
@@ -665,6 +719,8 @@ fn recover_function_body(
     return None;
   }
   if let Some(blocks) = ControlFlowGraph::for_regions(&lift.graph) {
+    let blocks = blocks
+      .with_loop_transfers(lift.f.language.goto_keyword && lift.all_captures != Registers::EMPTY);
     lift.loop_regions = AnalyzeLoopRegions.analyze(&blocks);
     lift.blocks = Some(blocks);
   }
@@ -706,7 +762,7 @@ fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<Function
       lift.lower_function(possible_cells, FlowRecovery::ThreadedLoops(budget), None)
     });
   }
-  if !f.language.goto_keyword {
+  if !f.language.goto_keyword || lift.options.structured_only {
     return structured;
   }
   let candidates = labels::candidates(
@@ -741,6 +797,11 @@ fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<Function
         return structured;
       }
       if let Some(body) = labeled(lift, shared, LabelPlan::new(simple.targets.clone())) {
+        return Some(body);
+      }
+    }
+    if let Some(nested) = labels::keep_loops(lift, &expanded) {
+      if let Some(body) = labeled(lift, FlowRecovery::Direct, nested) {
         return Some(body);
       }
     }

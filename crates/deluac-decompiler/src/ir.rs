@@ -621,11 +621,13 @@ impl<'a> Lift<'a> {
     // close after the loop. It ends the lifetime of the incoming values.
     let shared_exit =
       self.f.language.closing_variables || self.f.compiler.closes == CloseMode::Jump;
-    if let Some((Op::Close, first, ..)) = self.ins(exit).filter(|_| shared_exit) {
-      captures.shared_close = !Registers::below(first);
-    }
-    let after = exit + usize::from(captures.shared_close != Registers::EMPTY);
-    captures.live_at_exit = self.live_at(after);
+    captures.live_at_exit =
+      if let Some((Op::Close, first, ..)) = self.ins(exit).filter(|_| shared_exit) {
+        captures.shared_close = !Registers::below(first);
+        self.live_after_close(exit, exit + 1, first)
+      } else {
+        self.live_at(exit)
+      };
     let targets = if self.attempt.graph_budget.is_some() {
       self.exit_targets(exit)
     } else {
