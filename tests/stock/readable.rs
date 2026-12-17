@@ -37,6 +37,8 @@ mod predicates;
 mod receivers;
 #[path = "readable/records.rs"]
 mod records;
+#[path = "readable/references.rs"]
+mod references;
 #[path = "readable/results.rs"]
 mod results;
 #[path = "readable/roles.rs"]
@@ -73,6 +75,7 @@ pub const CASES: &[Case] = &[
   predicates::CASE,
   receivers::CASE,
   records::CASE,
+  references::CASE,
   results::CASE,
   roles::CASE,
 ];

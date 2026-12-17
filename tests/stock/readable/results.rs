@@ -127,7 +127,7 @@ pub(super) const CASE: Case = Case {
 fn inspect(source: &str, stripped: bool) {
   let body = |name| function(source, name);
   for name in [
-    "Apply", "Read", "Scalar", "First", "Branch", "Default", "Small", "Sized", "Pair",
+    "Apply", "Read", "Scalar", "First", "Branch", "Default", "Small", "Pair",
   ] {
     let part = body(name);
     assert!(!part.contains("local ") && !part.contains(" = "), "{part}");
@@ -135,10 +135,12 @@ fn inspect(source: &str, stripped: bool) {
   assert!(body("First").contains("return (...)"), "{source}");
   assert!(body("Scalar").contains("return ("), "{source}");
   assert!(body("Twice").contains("local "), "{source}");
+  // __len can produce an object with its own __le metamethod.
+  assert!(body("Sized").contains("local "), "{source}");
   if !stripped {
     for code in [
       "return read() < 5",
-      "return #read() >= 1",
+      "return #list >= 1",
       "return read(), ...",
       "return x, x.key",
       "local old = value",

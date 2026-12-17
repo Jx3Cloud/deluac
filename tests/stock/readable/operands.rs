@@ -176,6 +176,18 @@ pub(super) const CASE: Case = Case {
   assert(value == 8)
   local x, y, z, w = Several(read, read)
   assert(x == 9 and y.id == 10 and z == false and w == nil and n == 10)
+  local weak = setmetatable({}, {__mode="v"})
+  local function read_item()
+    local item = {id=1}
+    weak[1] = item
+    return item
+  end
+  local function check_item()
+    collectgarbage()
+    return weak[1] ~= nil
+  end
+  local value,held = Several(read_item,check_item)
+  assert(value == 1 and held)
   assert(Alias(count, 1, nil, 2) == 1 and Alias(count) == 1)
   local spec = { y = { z = { 1, 2 } } }
   assert(Complex(build, spec) == spec)
@@ -201,12 +213,13 @@ pub(super) const CASE: Case = Case {
 
 fn inspect(source: &str, stripped: bool) {
   for name in [
-    "Invoke", "Member", "Unlock", "Scalar", "Select", "Pair", "Access", "Several", "Alias",
+    "Invoke", "Member", "Unlock", "Scalar", "Select", "Pair", "Access", "Alias",
   ] {
     let body = function(source, name);
     assert!(!body.contains("local "), "{body}");
   }
   for name in [
+    "Several",
     "Preserve",
     "Lookup",
     "Conditional",
@@ -241,7 +254,7 @@ fn inspect(source: &str, stripped: bool) {
       "return flag, (read())",
       "return prev[replace()], x.id",
       "return use((...))",
-      "return read().id, other()",
+      "return x.id, other()",
       "local function map(",
       "return { map = map }",
     ] {

@@ -16,6 +16,7 @@ mod liveness;
 mod predicates;
 mod propagation;
 mod readability;
+mod references;
 mod rewrite;
 mod scopes;
 mod suffix;

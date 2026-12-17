@@ -1536,6 +1536,25 @@ print(saved[1](), saved[2]())"#;
   let intervening = capture.replace("::step::", "local extra = i\n  ::step::");
   let mut cases = extra.to_vec();
   cases.extend([
+    // An open return still calls watch with a live frame when a local
+    // must be closed after the call. The argument alone cannot keep it alive.
+    (
+      r#"local weak = setmetatable({}, {__mode='v'})
+local function watch(value)
+  weak[1] = value
+  value = nil
+  collectgarbage()
+  return weak[1] ~= nil, 2
+end
+local function run(token, make, inspect)
+  local guard <close> = token
+  local item = make()
+  return inspect(item)
+end
+local token = setmetatable({}, {__close=function() print('closed') end})
+print(run(token, function() return {} end, watch))"#,
+      true,
+    ),
     (capture, true),
     (intervening.as_str(), true),
     (wide.as_str(), true),

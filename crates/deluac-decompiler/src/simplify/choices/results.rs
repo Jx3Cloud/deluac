@@ -1,6 +1,7 @@
-//! Forward scalar writes into a return without moving earlier effects.
+//! Forward scalar writes to their only use without moving earlier effects.
 use super::{returned_value, ReadableChoices};
 use crate::ir::{Expr, Stmt};
+use crate::simplify::references::{needs_reference, retains_value};
 use crate::simplify::{propagation::substitute_return, readability::compact_result};
 use Expr::*;
 
@@ -69,7 +70,7 @@ impl ReadableChoices<'_> {
     if self.observable.contains(slot) || !self.readability.allows_inline(ret, slot, value) {
       return false;
     }
-    let Stmt::Return { values, .. } = ret else {
+    let Stmt::Return { values, site } = ret else {
       return false;
     };
     let Some(position) = values.iter().position(|e| e.reads().contains(slot)) else {
@@ -79,6 +80,21 @@ impl ReadableChoices<'_> {
     // still leaves the second result easy to identify.
     if position > 0 && values.len() > 2 {
       return false;
+    }
+    if needs_reference(value) {
+      // A single open result is still a normal call when an active
+      // to-be-closed local must be released after the call returns.
+      let tail = matches!(values.as_slice(), [Spread(_)])
+        && site
+          .as_ref()
+          .and_then(|site| site.instructions(&self.function.code))
+          .and_then(|words| words.last())
+          .is_some_and(|word| crate::bytecode::fields(*word).0 == crate::bytecode::Op::TailCall);
+      let result = &values[position];
+      let later = values[position + 1..].iter().any(|later| !later.inert());
+      if !retains_value(result, slot, later, tail) {
+        return false;
+      }
     }
     let simple = position == 0 && direct_operand(&values[0], slot);
     if self.grouped(&write, values) || !simple && matches!(value, Binary("and" | "or", ..)) {

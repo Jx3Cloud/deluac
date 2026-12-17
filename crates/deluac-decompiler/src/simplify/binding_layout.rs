@@ -224,7 +224,13 @@ pub(super) fn keeps_consumed_binding(
       }
     }
   }
-  keeps_result_slot(r, value, remaining, next, settings)
+  super::references::keeps_operand(
+    *r,
+    value,
+    next,
+    following.last().map(|(stmt, _)| stmt),
+    settings.optimization,
+  ) || keeps_result_slot(r, value, remaining, next, settings)
     || keeps_expression_setup(r, value, next, settings)
     || keeps_branch_slot(r, value, next, settings)
     || keeps_slot_for_following_use(r, value, next, following, settings)
