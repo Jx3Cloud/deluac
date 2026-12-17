@@ -64,7 +64,13 @@ Nested(save, function(k, v)
 end)
 for _, f in ipairs(saved) do print(f()) end
 "#,
-  inspect: |source, _| {
+  inspect: |source, stripped| {
+    if !stripped {
+      assert!(source.contains("if not check(v) then"), "{source}");
+      assert!(source.contains("local n = v + 10"), "{source}");
+      assert_eq!(source.matches("local x = v + 1").count(), 2, "{source}");
+      assert!(source.contains("local y = check(4, m)"), "{source}");
+    }
     assert!(!source.contains("Cell[1]"), "{source}");
     assert!(
       !source.contains("goto ") && !source.contains("::"),

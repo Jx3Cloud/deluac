@@ -121,17 +121,20 @@ pub(super) fn combine_tests(body: &mut Vec<Stmt>) {
         *stmt = Stmt::If(test, arm, std::mem::take(tail));
       }
     }
-    let Stmt::If(test, yes, no) = stmt else {
-      continue;
+    let (test, yes) = match stmt {
+      Stmt::If(test, yes, no) if no.is_empty() => (test, yes),
+      Stmt::ElseIf(arms, tail) if tail.is_empty() => {
+        let Some((test, yes)) = arms.last_mut() else {
+          continue;
+        };
+        (test, yes)
+      }
+      _ => continue,
     };
     let [Stmt::If(inner, arm, rest)] = yes.as_mut_slice() else {
       continue;
     };
-    if can_chain(test)
-      && no.is_empty()
-      && rest.is_empty()
-      && !(arm.is_empty() && inner.observed_result())
-    {
+    if can_chain(test) && rest.is_empty() && !(arm.is_empty() && inner.observed_result()) {
       let combined = test.clone().and(inner.clone());
       if fits_expression(&combined) {
         *test = combined;
@@ -427,4 +430,30 @@ fn insert_tails(body: &mut Vec<Stmt>, edits: Vec<(usize, Vec<Stmt>)>) {
   }
   body.extend(original);
   body.retain(|stmt| !matches!(stmt, Stmt::Empty));
+}
+
+#[test]
+fn only_the_last_alternative_can_share_an_empty_failure_path() {
+  let test = |r| Condition::synthetic(Expr::Reg(r));
+  let chain = |tail| {
+    vec![Stmt::ElseIf(
+      vec![
+        (test(0), vec![Stmt::Break]),
+        (test(1), vec![Stmt::If(test(2), vec![Stmt::Break], vec![])]),
+      ],
+      tail,
+    )]
+  };
+  let mut body = chain(vec![]);
+  combine_tests(&mut body);
+  let [Stmt::ElseIf(arms, _)] = &body[..] else {
+    panic!("{body:?}")
+  };
+  assert!(matches!(arms[1].0.expr, Expr::Binary("and", ..)));
+  assert_eq!(arms[1].1, [Stmt::Break]);
+
+  // When test 1 succeeds but test 2 fails the final else must not run.
+  let mut fallback = chain(vec![Stmt::Break]);
+  combine_tests(&mut fallback);
+  assert_eq!(fallback, chain(vec![Stmt::Break]));
 }

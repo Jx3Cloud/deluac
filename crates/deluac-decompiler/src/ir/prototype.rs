@@ -311,7 +311,8 @@ impl<'a> Node<'a> {
       snapshot("simplify", false, body);
       if f.language.goto_keyword {
         snapshot("expose-labels", true, body);
-        expose_labels(&lift, body, None, cells);
+        let jumps = (target == OptimizationLevel::Readable).then(|| labels::jump_targets(body));
+        expose_labels(&lift, body, None, cells, jumps.as_ref());
         snapshot("expose-labels", false, body);
       }
       // Keep the original edges through lexical scope and label recovery.
@@ -543,7 +544,11 @@ fn expose_labels(
   body: &mut Vec<Stmt>,
   repeat_test: Option<usize>,
   cells: Registers,
+  jumps: Option<&HashSet<usize>>,
 ) {
+  if let Some(targets) = jumps {
+    body.retain(|stmt| !matches!(stmt, Stmt::Label(pc) if !targets.contains(pc)));
+  }
   // A repeat's trailing bindings can include the until test. Leave its
   // label inside those bindings so the condition reads the same locals.
   let in_test = matches!(body.last(), Some(Stmt::Locals(slots, _, end))
@@ -552,23 +557,23 @@ fn expose_labels(
   for (index, stmt) in body.iter_mut().enumerate() {
     match stmt {
       Stmt::Locals(_, b, _) if in_test && index + 1 == len => {
-        expose_labels(lift, b, repeat_test, cells)
+        expose_labels(lift, b, repeat_test, cells, jumps)
       }
-      Stmt::Locals(_, b, _) => expose_labels(lift, b, None, cells),
+      Stmt::Locals(_, b, _) => expose_labels(lift, b, None, cells, jumps),
       Stmt::For(_, _, b, scope) | Stmt::Each(_, _, _, b, scope) => {
-        expose_labels(lift, b, None, cells);
+        expose_labels(lift, b, None, cells, jumps);
         expose_cell_updates(b, &mut scope.label, cells);
       }
-      Stmt::Repeat(b, _, _, base) => expose_labels(lift, b, *base, cells),
+      Stmt::Repeat(b, _, _, base) => expose_labels(lift, b, *base, cells, jumps),
       Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => {
-        expose_labels(lift, a, None, cells);
-        expose_labels(lift, b, None, cells);
+        expose_labels(lift, a, None, cells, jumps);
+        expose_labels(lift, b, None, cells, jumps);
       }
       Stmt::ElseIf(arms, tail) => {
         for (_, b) in arms {
-          expose_labels(lift, b, None, cells);
+          expose_labels(lift, b, None, cells, jumps);
         }
-        expose_labels(lift, tail, None, cells);
+        expose_labels(lift, tail, None, cells, jumps);
       }
       _ => {}
     }

@@ -477,6 +477,41 @@ impl Transform<&mut Expr> for NormalizeTest {
   }
 }
 
+// A whole group of negative tests can share a single "not".
+// Stop at operands that consume a value, including comparisons and
+// calls. Inverting an ordering comparison would change NaN handling.
+fn group_negations(test: &mut Condition) {
+  fn factor(e: &mut Expr, count: usize) {
+    // The shared "not" and its parentheses cost three tokens.
+    if count >= 3 {
+      let grouped = crate::ir::negate(invert_guard(e.clone()));
+      if crate::render::fits_expression(&grouped) {
+        *e = grouped;
+      }
+    }
+  }
+  fn group(e: &mut Expr) -> usize {
+    match e {
+      Unary(UnaryOp::Not, _) => 1,
+      Binary("and" | "or", left, right, _) => {
+        let a = group(left);
+        let b = group(right);
+        if a != 0 && b != 0 {
+          return a + b;
+        }
+        factor(left, a);
+        factor(right, b);
+        0
+      }
+      _ => 0,
+    }
+  }
+  if !test.retains_write() && !test.retains_negation() {
+    let n = group(&mut test.expr);
+    factor(&mut test.expr, n);
+  }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ReadableChoices<'a> {
   pub function: &'a crate::bytecode::NormalizedPrototype<'a>,
@@ -642,6 +677,17 @@ fn simplify_choice_block(
     unused::remove_call_clears(body, options);
     guards::combine_tests(body);
     for stmt in body.iter_mut() {
+      match stmt {
+        Stmt::If(test, ..) | Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => {
+          group_negations(test)
+        }
+        Stmt::ElseIf(arms, _) => {
+          for (test, _) in arms {
+            group_negations(test);
+          }
+        }
+        _ => {}
+      }
       if let Some(action) = options.shared_action(stmt) {
         *stmt = action;
       }

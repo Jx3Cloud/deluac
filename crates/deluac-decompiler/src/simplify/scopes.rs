@@ -1935,6 +1935,81 @@ fn analyze_close_scope(
   })
 }
 
+// A loop guard and a later captured local can use the same register.
+// The test identifies the inputs that die on both edges. A fresh
+// declaration belongs to the arm that actually opens the upvalue.
+// A guard and a later captured local can use the same register.
+// The guard's result dies on both edges. The arm opening an upvalue
+// must provide its own initializer before any use of that register.
+fn scope_guarded_captures(local: &mut [Stmt], declarations: &mut Vec<(usize, Live)>) {
+  let Some((Stmt::If(test, yes, no), prefix)) = local.split_last_mut() else {
+    return;
+  };
+  let prepared = test.prepared_inputs();
+  let Some(index) = declarations
+    .iter()
+    .position(|(_, bindings)| *bindings & prepared != Live::EMPTY)
+  else {
+    return;
+  };
+  let (offset, first) = declarations[index];
+  let Some(base) = first.iter().next() else {
+    return;
+  };
+  let moved = &declarations[index..];
+  let slots = moved
+    .iter()
+    .fold(Live::EMPTY, |live, &(_, slots)| live | slots);
+  if offset >= prefix.len()
+    || !prefix[offset..].iter().all(|s| {
+      matches!(s, Stmt::Set(to, _) if to.attributes.is_empty() && !to.declares_globals
+        && matches!(to.as_slice(), [Reg(r)] if *r >= base))
+    })
+    || captures(&prefix[offset..]) != Live::EMPTY
+    || expression_captures(test) & slots != Live::EMPTY
+    || test.retains_write()
+  {
+    return;
+  }
+  let opens = |arm: &[Stmt]| {
+    if before(arm, Live::EMPTY, Live::ALL) & slots != Live::EMPTY {
+      return None;
+    }
+    let open = captures(arm) & slots;
+    if open == Live::EMPTY {
+      return Some(false);
+    }
+    let initializers = arm.get(..moved.len())?;
+    let fresh = initializers.iter().zip(moved).all(|(stmt, (_, bindings))| {
+      matches!(stmt, Stmt::Set(to, _) if to.attributes.is_empty() && !to.declares_globals)
+        && stmt.local_initializer() == Some(*bindings)
+    });
+    // A transfer with its own closing boundary already owns the
+    // lifetime of these slots. Keep that scope intact.
+    (open == slots
+      && fresh
+      && !Stmt::any_in(arm, |s| {
+        matches!(s, Stmt::Label(_)) || matches!(s, Stmt::Goto { site, .. } if site.scope.is_some())
+      }))
+    .then_some(true)
+  };
+  let (Some(then_opens), Some(else_opens)) = (opens(yes), opens(no)) else {
+    return;
+  };
+  if !then_opens && !else_opens {
+    return;
+  }
+  for (arm, captured) in [(yes, then_opens), (no, else_opens)] {
+    if captured {
+      for (i, &(_, bindings)) in moved.iter().enumerate().rev() {
+        let suffix = arm.split_off(i);
+        arm.push(Stmt::Locals(bindings, suffix, LocalScopeEnd::Inferred));
+      }
+    }
+  }
+  declarations.truncate(index);
+}
+
 impl CloseScopePlan {
   // A late scope may only hide its private writes. Moving a temporary
   // or a neighbouring local inside the block would force an unrelated
@@ -2004,6 +2079,13 @@ impl CloseScopePlan {
     }
     if in_iteration {
       remove_implicit_break_closes(&mut local, slots);
+    }
+    if optimization == OptimizationLevel::Readable {
+      scope_guarded_captures(&mut local, &mut declarations);
+      if declarations.is_empty() {
+        body.splice(start..=start, local);
+        return;
+      }
     }
     for (index, &(offset, bindings)) in declarations.iter().enumerate().rev() {
       // An initializer can assign a closure to a forward declaration

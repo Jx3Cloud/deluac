@@ -487,6 +487,18 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
   }
 }
 
+// A candidate can mark a jump which the structured body already
+// represents as a break. Only explicit transfers still need labels.
+pub(super) fn jump_targets(body: &[Stmt]) -> HashSet<usize> {
+  let mut targets = HashSet::new();
+  Stmt::visit(body, |stmt| {
+    if let Stmt::Goto { label, .. } = stmt {
+      targets.insert(*label);
+    }
+  });
+  targets
+}
+
 // A shared tail can put a label inside a sibling branch, or omit
 // its block entirely. Validate forward and backward gotos against
 // declarations in the current block and its enclosing blocks only.
