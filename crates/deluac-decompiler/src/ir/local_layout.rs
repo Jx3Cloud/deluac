@@ -191,10 +191,12 @@ impl Analyze<(&Lift<'_>, &[Stmt])> for AnalyzeStoredBinding {
       end: self.end,
     };
     let next = self.pc + 1;
-    // A completed constructor can be followed by a single initializer
-    // before the next call frame is established.
+    // A completed constructor or a copy of a lower binding can start
+    // a new local above the stored value. Inlining the store would
+    // allocate that local one slot too low.
     if lift.graph.value_destination(next) == Some(source + 1)
-      && remaining_record_fields(prefix, stored) == Some(0)
+      && (remaining_record_fields(prefix, stored) == Some(0)
+        || matches!(lift.ins(next), Some((Op::Move, _, from, ..)) if from < source))
     {
       return Some(stored);
     }

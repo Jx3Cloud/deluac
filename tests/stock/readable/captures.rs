@@ -27,6 +27,17 @@ pub(super) const CASE: Case = Case {
     end
   end
 
+  function Update(initial, active, replacement, save, emit)
+    local x = initial()
+    if active then
+      x = true
+      emit(x)
+      save(function() return x end)
+    end
+    x = replacement
+    emit(x)
+  end
+
   function Branches(flag, save)
     local i = 0
     while i < 3 do
@@ -97,6 +108,9 @@ pub(super) const CASE: Case = Case {
     local left, right = saved[i]()
     assert(left == i + 1 and right == left)
   end
+  saved = {}
+  Update(function() return 1 end, true, 42, save, function() end)
+  assert(saved[1]() == 42)
   assert(trace == "xyxxxx")
   return trace
 "#,

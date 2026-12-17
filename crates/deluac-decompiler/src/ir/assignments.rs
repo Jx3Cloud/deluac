@@ -914,7 +914,18 @@ impl Lift<'_> {
       }
       values.push(value.clone());
     }
-    if self.has_external_entry(first, pc + 1) {
+    // Lua interns a field key before the right-hand side of the
+    // assignment. Earlier values can instead belong to separate locals.
+    let references = self.first_constant_references();
+    if self.has_external_entry(first, pc + 1)
+      || !crate::simplify::assignment_constants_in_order(
+        &body[..previous],
+        to.as_slice(),
+        &values,
+        self.f.constant_pool(),
+        |index| references.get(index).is_some_and(|&pc| pc < first),
+      )
+    {
       return None;
     }
     body.truncate(previous);

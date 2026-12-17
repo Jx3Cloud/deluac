@@ -321,8 +321,16 @@ scan({{key="a"},{key="z"}})"#,
 }
 
 fn check_without_search(sample: &str, exercise: &str) -> Result<()> {
+  check_without_search_with_runner(sample, exercise, run)
+}
+
+fn check_without_search_with_runner(
+  sample: &str,
+  exercise: &str,
+  run: fn(&[u8], &str) -> Result<String>,
+) -> Result<()> {
   check_executable_roundtrip(sample)?;
-  check(sample, exercise, &[])?;
+  check_with_runner(sample, exercise, &[], run)?;
   let lua = Lua::new();
   let original = lua.load(sample).into_function()?.dump(true);
   let chunk = Chunk::decode(&original)?;
@@ -9535,7 +9543,7 @@ fn keeps_nil_initialized_locals_before_assignment() -> Result<()> {
 }
 
 #[test]
-fn preserves_unused_local_copies_in_roundtrip_mode() -> Result<()> {
+fn removes_only_unobservable_copies_in_readable_mode() -> Result<()> {
   let sample = r#"
     function Pick(useCurrent)
       local entry, owner
@@ -9555,6 +9563,11 @@ fn preserves_unused_local_copies_in_roundtrip_mode() -> Result<()> {
       local count = math.floor(target.Value)
       local spare = mode
       if count >= 109 then target.Alert(mode) end
+    end
+
+    function Keep(value, mode)
+      local spare = mode
+      return value
     end
   "#;
   check(
@@ -9582,6 +9595,21 @@ fn preserves_unused_local_copies_in_roundtrip_mode() -> Result<()> {
       Send(target, "above")
       local result = table.concat(trace, ",")
       assert(result == "current,fallback,owner,default below,default above,alert above", result)
+      assert(Keep(7, {}) == 7)
+
+      -- The copy in Send overwrites the last reference to the argument
+      -- of floor. Looking up Alert can observe when that happened.
+      local weak = setmetatable({}, {__mode = "v"})
+      local function ignore() end
+      local floor = math.floor
+      math.floor = function(value) weak[1] = value return 110 end
+      Send(setmetatable({Default = ignore}, {__index = function(_, key)
+        if key == "Value" then return {} end
+        collectgarbage()
+        assert(key == "Alert" and weak[1] == nil)
+        return ignore
+      end}), {})
+      math.floor = floor
       return result
     "#,
     &[],
@@ -9594,7 +9622,11 @@ fn preserves_unused_local_copies_in_roundtrip_mode() -> Result<()> {
   let mut recovered = Vec::new();
   reconstruct_with_optimization(&original, &mut recovered, OptimizationLevel::Readable)?;
   let optimized = Chunk::decode(&lua.load(&recovered).into_function()?.dump(true))?;
-  for (prototype, copy) in [(0, abc(0, 2, 1, 0)), (1, abc(0, 3, 1, 0))] {
+  for (prototype, copy, removed) in [
+    (0, abc(0, 2, 1, 0), 1),
+    (1, abc(0, 3, 1, 0), 0),
+    (2, abc(0, 2, 1, 0), 1),
+  ] {
     let occurrences = |f: &Function| {
       f.code
         .iter()
@@ -9603,7 +9635,7 @@ fn preserves_unused_local_copies_in_roundtrip_mode() -> Result<()> {
     };
     assert_eq!(
       occurrences(&original.main.children[prototype]),
-      occurrences(&optimized.main.children[prototype]) + 1,
+      occurrences(&optimized.main.children[prototype]) + removed,
       "{}",
       String::from_utf8_lossy(&recovered),
     );
@@ -32716,8 +32748,33 @@ mod reuse;
 
 #[test]
 fn weak_tables_observe_when_assignments_release_locals() -> Result<()> {
+  // Compare the same trace as the stock VMs. Install the recorder before
+  // loading the chunk so it cannot affect its register allocation.
+  fn observe(source: &[u8], exercise: &str) -> Result<String> {
+    let lua = Lua::new();
+    lua
+      .load(
+        r#"
+        observations = {}
+        function print(...)
+          local row = {}
+          for i = 1, select('#', ...) do row[i] = tostring(select(i, ...)) end
+          observations[#observations + 1] = table.concat(row, "\t")
+        end
+      "#,
+      )
+      .exec()?;
+    lua.load(source).exec()?;
+    Ok(lua.load(exercise).eval()?)
+  }
+
   for program in reuse::WEAK_REFERENCES {
-    check_without_search(program, "return 'ok'").with_context(|| program.to_string())?;
+    check_without_search_with_runner(
+      program,
+      r#"return table.concat(observations, "\n")"#,
+      observe,
+    )
+    .with_context(|| program.to_string())?;
   }
   Ok(())
 }

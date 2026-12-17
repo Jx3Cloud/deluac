@@ -3,6 +3,82 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // The lookup after the call can observe a reference left in a
+  // temporary when the intervening local copy is omitted.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function ignore() end
+local target = setmetatable({Default = ignore}, {__index = function(_, key)
+  if key == "Value" then return {} end
+  collectgarbage()
+  print(key, weak[1] == nil)
+  return ignore
+end})
+local function send(target, mode)
+  if not target then return end
+  target.Default(mode)
+  local count = math.floor(target.Value)
+  local spare = mode
+  if count >= 109 then target.Alert(mode) end
+end
+local floor = math.floor
+math.floor = function(value) weak[1] = value return 110 end
+send(target, {})
+math.floor = floor
+"#,
+  // Copies to and from a dead local still affect the frame seen by
+  // the next call or metamethod. Check both branches on the same VM.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function make()
+  local item = {}
+  weak[1] = item
+  return item
+end
+local function read()
+  collectgarbage()
+  print(weak[1] ~= nil)
+  return true
+end
+local function send() end
+local probe = setmetatable({}, { __index = read })
+local factory = setmetatable({}, { __index = make })
+local function overwrite(make, warm, active, probe)
+  do local a = make() local b = warm end
+  if active then local cleared = warm return probe.y end
+  return probe.x
+end
+local function copy(factory, active, send, probe)
+  do local a = factory.value local b = a end
+  if active then send(1) else send(2) end
+  return probe.x
+end
+local function store(factory, box, warm, probe)
+  do local a = factory.value local b = warm box.a = a end
+  if probe.x then end
+  return probe.y
+end
+local function reserve(factory, box, warm, make, probe)
+  do local a = factory.value box.a = a local b = warm end
+  if make() and false then end
+  return probe.x
+end
+local function release(make, warm, probe, read)
+  do local a = make() local b = warm a = warm end
+  if probe.x and false then return read(1) else return read(2) end
+end
+local function reuse(make, warm, active, send, probe)
+  do local a = 1 local b = make() local c = warm end
+  if not active then local n = 2 send(n) end
+  return probe.x
+end
+for _, active in ipairs({true, false}) do
+  overwrite(make, send, active, probe)
+  copy(factory, active, send, probe)
+  reuse(make, send, active, send, probe)
+end
+store(factory, weak, send, probe)
+reserve(factory, weak, send, make, probe)
+release(make, send, probe, read)
+"#,
   // A method or field test can leave its result live until the next
   // lookup. A shared return still reuses the original first result slot.
   r#"local box = setmetatable({}, { __mode = "v" })

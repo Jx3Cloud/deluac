@@ -4,7 +4,9 @@ use crate::dialect::ClosureTarget;
 use crate::ir::{Expr, Node, Stmt};
 use crate::registers::{slot, Registers};
 use crate::render::{arithmetic_opcode, register_or_constant};
-use crate::simplify::{direct_guard_frame, loop_local_limit, operand_frame_base};
+use crate::simplify::{
+  branch_local_frame, direct_guard_frame, loop_local_limit, operand_frame_base,
+};
 
 // Recover the first allocation made while computing a receiver such as
 // (some_table or {}).field. Both paths must use the temporary before
@@ -38,6 +40,15 @@ fn arithmetic_frame(mut value: &Expr) -> Option<usize> {
 
 fn direct_frame(stmt: &Stmt, n: &Node, available: Registers) -> Option<usize> {
   if let Stmt::Locals(bindings, body, _) = stmt {
+    // A discarded condition can be the only statement before the
+    // selected return. Neither arm binds a local, so the return still
+    // identifies the first free slot at the start of this block.
+    if let [Stmt::If(test, yes, no), ret @ Stmt::Return { .. }] = body.as_slice() {
+      if *bindings == Registers::EMPTY && yes.is_empty() && no.is_empty() {
+        return operand_frame_base(ret)
+          .filter(|&base| test.reads() & !Registers::below(base) == Registers::EMPTY);
+      }
+    }
     // A new lexical block can reuse a slot before evaluating any
     // calls. The first declaration gives its exact allocation base.
     if body.first()?.local_initializer() == Some(*bindings) {
@@ -235,7 +246,13 @@ impl Allocation {
         // Testing direct operands or skipping an arm with an unconditional jump
         // needs no temporary. The first allocation in the arms can show
         // that a slot was already free on entry.
-        if let Some(base) = direct_guard_frame(test, yes, no) {
+        if let Some(base) = direct_guard_frame(test, yes, no).or_else(|| {
+          // An existing local can be assigned a literal before a call.
+          // Its slot can start a new local here only if the call also
+          // reuses a higher binding and no closure shares the old slot.
+          branch_local_frame(test, yes, no)
+            .filter(|&base| available.contains(base + 1) && !n.captured.contains(base))
+        }) {
           return Allocation {
             candidates: slot(base),
             confirmed: Some(base),

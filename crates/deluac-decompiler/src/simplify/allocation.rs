@@ -131,9 +131,9 @@ pub(crate) fn direct_guard_frame(test: &Condition, yes: &[Stmt], no: &[Stmt]) ->
 
 // Only infer fresh locals when the test itself needs no temporary.
 // A field lookup in the guard could otherwise occupy the candidate slot.
-pub(super) fn branch_local_frame(test: &Expr, yes: &[Stmt], no: &[Stmt]) -> Option<usize> {
+pub(crate) fn branch_local_frame(test: &Condition, yes: &[Stmt], no: &[Stmt]) -> Option<usize> {
   let base = common_arm_frame(yes, no, true)?;
-  lower_test(test, base, Live::EMPTY).then_some(base)
+  (test.can_use_arm_frame() && test.reads() & !Live::below(base) == Live::EMPTY).then_some(base)
 }
 
 // A returning arm can declare the control variables of a while loop in
@@ -161,9 +161,46 @@ fn while_local_frame(arm: &[Stmt]) -> Option<usize> {
     .then_some(start)
 }
 
+// A return can reveal the new binding even when its initializer is
+// never read. Otherwise require both a use before the next write and
+// an allocation immediately above the binding. A computed expression
+// also needs evidence of the slot's release inside this arm.
+fn arm_initializer_frame(
+  dst: usize,
+  value: &Expr,
+  tail: &[Stmt],
+  infer_locals: bool,
+) -> Option<usize> {
+  if value.reads() & !Live::below(dst) != Live::EMPTY {
+    return None;
+  }
+  let next = match tail.first()? {
+    Stmt::If(_, yes, no) => first_arm_frame(yes, no),
+    stmt => operand_frame_base(stmt),
+  };
+  if next != Some(dst + 1) {
+    return None;
+  }
+  let literal = matches!(value, K(_) | Nil | Bool(_));
+  if matches!(tail, [Stmt::Return { .. }])
+    && (literal || matches!(value, Reg(_) | RetainedLocal(_)))
+  {
+    return Some(dst);
+  }
+  (infer_locals
+    && (literal
+      || tail
+        .iter()
+        .any(|stmt| operand_frame_base(stmt) == Some(dst)))
+    && super::before(tail, Live::EMPTY, Live::EMPTY).contains(dst))
+  .then_some(dst)
+}
+
 fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usize> {
   let mut arms = [yes, no].into_iter().filter_map(|mut arm| {
+    let mut scoped = Live::EMPTY;
     while let [Stmt::Locals(bindings, body, _), rest @ ..] = arm {
+      scoped |= *bindings;
       // Scope recovery can have already removed the final allocation
       // from the arm's inner block. It still fixes the lifetime of the
       // binding introduced at the start of that block.
@@ -183,9 +220,15 @@ fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usi
     }
     let (first, tail) = arm.split_first()?;
     if let Stmt::If(guard, yes, no) = first {
-      return guard
-        .temporary_base()
-        .or_else(|| direct_guard_frame(guard, yes, no));
+      // A constant guard allocates no operands. Its skipped arm is
+      // still compiled and can reveal the original declaration frame.
+      return guard.temporary_base().or_else(|| {
+        if infer_locals && matches!(guard.expr, Bool(_)) {
+          branch_local_frame(guard, yes, no)
+        } else {
+          direct_guard_frame(guard, yes, no)
+        }
+      });
     }
     if let Stmt::Set(to, values) = first {
       if let ([Reg(dst)], [value]) = (to.as_slice(), values.as_slice()) {
@@ -198,25 +241,10 @@ fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usi
           }
           _ => {}
         }
-        // An initializer in the arm may shadow an earlier binding. The
-        // next allocation must be above the new value, and the arm must
-        // read it before overwriting it. For computed initializers require
-        // evidence that the arm itself later releases this same slot.
-        if infer_locals
-          && value.reads() & !Live::below(*dst) == Live::EMPTY
-          && (matches!(value, K(_) | Nil | Bool(_))
-            || tail
-              .iter()
-              .any(|stmt| operand_frame_base(stmt) == Some(*dst)))
+        if let Some(base) =
+          arm_initializer_frame(*dst, value, tail, infer_locals || scoped.contains(*dst))
         {
-          let next = match tail.first()? {
-            Stmt::If(_, yes, no) => first_arm_frame(yes, no),
-            stmt => operand_frame_base(stmt),
-          };
-          if next == Some(*dst + 1) && super::before(tail, Live::EMPTY, Live::EMPTY).contains(*dst)
-          {
-            return Some(*dst);
-          }
+          return Some(base);
         }
       }
     }
