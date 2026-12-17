@@ -71,7 +71,7 @@ impl UseSite {
     match value {
       Reg(slot) | RetainedLocal(slot)
         if !self.cells.contains(*slot)
-          && !(self.mode == Substitution::FinalWrite && self.captured.contains(*slot)) =>
+          && !(self.mode == Substitution::SingleUse && self.captured.contains(*slot)) =>
       {
         Some(*slot)
       }
@@ -109,7 +109,7 @@ impl UseSite {
       self.count = 2;
       return;
     }
-    if self.mode != Substitution::FinalWrite && matches!(e, RetainedLocal(r) if *r == self.reg) {
+    if self.mode != Substitution::SingleUse && matches!(e, RetainedLocal(r) if *r == self.reg) {
       // Replacing this read would free a slot that the original compiler
       // kept reserved. Keep the producer as its own assignment.
       self.count += 2;
@@ -174,7 +174,7 @@ impl UseSite {
           self.visit(v, level + 1)
         }
       }
-      Table { .. } | Closure { .. } if self.mode == Substitution::FinalWrite => {
+      Table { .. } | Closure { .. } if self.mode == Substitution::SingleUse => {
         if e.reads().contains(self.reg) {
           self.count += 2;
         }
@@ -238,22 +238,27 @@ pub(super) fn substitute_callee_alias(
   substitute_in(s, reg, value, captured, cells, Substitution::CalleeAlias)
 }
 
-pub(super) fn substitute_return(s: &mut Stmt, reg: usize, value: &Expr, captured: Live) -> bool {
+pub(super) fn substitute_single_read(
+  s: &mut Stmt,
+  reg: usize,
+  value: &Expr,
+  captured: Live,
+) -> bool {
   substitute_in(
     s,
     reg,
     value,
     captured,
     Live::EMPTY,
-    Substitution::FinalWrite,
+    Substitution::SingleUse,
   )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Substitution {
-  // Lexical scopes are fixed and the function exits here. Retained
+  // Lexical scopes are fixed and this is the last use of the value. Retained
   // reads may consume the write, but never across an earlier effect.
-  FinalWrite,
+  SingleUse,
   Temporary,
   InertOperand,
   CalleeAlias,
@@ -281,7 +286,7 @@ fn substitute_in(
     cells,
     delays_captured_read: matches!(value, Reg(slot) | RetainedLocal(slot)
       if captured.contains(*slot) && !cells.contains(*slot))
-      || mode == Substitution::FinalWrite && matches!(value, Up(_) | TableUpvalue(_)),
+      || mode == Substitution::SingleUse && matches!(value, Up(_) | TableUpvalue(_)),
     count: 0,
     earlier_effect: false,
     ordered: true,
@@ -295,7 +300,7 @@ fn substitute_in(
     && !matches!(value, Up(_));
   if site.count != 1
     || (mode == Substitution::CalleeAlias && !site.found_callee_alias)
-    || (!site.ordered && (!stable || mode == Substitution::FinalWrite))
+    || (!site.ordered && (!stable || mode == Substitution::SingleUse))
   {
     return false;
   }

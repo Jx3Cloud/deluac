@@ -1076,6 +1076,46 @@ fn readable_branches_honor_argument_and_return_limits() -> Result<()> {
 }
 
 #[test]
+fn readable_initializers_respect_operand_limits() -> Result<()> {
+  for (initializer, update, flag, combined) in [
+    (
+      "not read()",
+      "apply(x)",
+      "--args-inline-max-complexity",
+      "apply(not read())",
+    ),
+    (
+      "read()",
+      "t[x]",
+      "--index-inline-max-complexity",
+      "t[read()]",
+    ),
+    (
+      "read()",
+      "x.field",
+      "--access-base-inline-max-complexity",
+      "read().field",
+    ),
+  ] {
+    let bytes = compile(&format!(
+      "function Update(read, apply, t) local x = {initializer} x = {update} return x,x end"
+    ))?;
+    let render = |n| text(pipe(&["-O3", "--comment", "none", flag, n, "-"], &bytes)?);
+    let compact = render("4")?;
+    let separate = render("0")?;
+    assert!(
+      compact.contains(&format!("local x = {combined}")),
+      "{flag}\n{compact}"
+    );
+    assert!(
+      separate.contains(&format!("local x = {initializer}")) && separate.contains(update),
+      "{flag}\n{separate}"
+    );
+  }
+  Ok(())
+}
+
+#[test]
 fn verification_reports_stdin_and_compiled_source_distinctly() -> Result<()> {
   let bytes = compile("return 40 + 2")?;
   let report = text(pipe(

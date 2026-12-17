@@ -43,6 +43,8 @@ mod references;
 mod results;
 #[path = "readable/roles.rs"]
 mod roles;
+#[path = "readable/updates.rs"]
+mod updates;
 
 pub struct Case {
   pub program: &'static str,
@@ -78,6 +80,7 @@ pub const CASES: &[Case] = &[
   references::CASE,
   results::CASE,
   roles::CASE,
+  updates::CASE,
 ];
 
 const PROGRAM: &str = r#"

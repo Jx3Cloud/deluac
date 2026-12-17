@@ -599,6 +599,7 @@ fn simplify_choice_block(
         *stmt = action;
       }
     }
+    options.combine_updates(body);
     // Loop setup falls through to a test in the same Lua block. A
     // top-level return or break here would make that test illegal.
     if end == BlockEnd::BeforeLoopTest {

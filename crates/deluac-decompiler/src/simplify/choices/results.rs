@@ -2,7 +2,8 @@
 use super::{returned_value, ReadableChoices};
 use crate::ir::{Expr, Stmt};
 use crate::simplify::references::{needs_reference, retains_value};
-use crate::simplify::{propagation::substitute_return, readability::compact_result};
+use crate::simplify::{propagation::substitute_single_read, readability::compact_result};
+use crate::source::OptimizationLevel;
 use Expr::*;
 
 struct ScalarWrite<'a> {
@@ -42,6 +43,61 @@ fn direct_operand(result: &Expr, slot: usize) -> bool {
 }
 
 impl ReadableChoices<'_> {
+  // A fresh binding can use its first update as the initializer. Keep
+  // the first write's declaration site. A callback could see the old
+  // value of a captured binding while the update is evaluated.
+  fn initialize_with_update(&self, first: &mut Stmt, next: &Stmt) -> bool {
+    let Some(ScalarWrite { slot, value, .. }) = scalar_write(first) else {
+      return false;
+    };
+    if self.reserved.contains(slot) || value.reads().contains(slot) {
+      return false;
+    }
+    let Some(update) = scalar_write(next) else {
+      return false;
+    };
+    if update.slot != slot
+      || !update.value.reads().contains(slot)
+      || needs_reference(value) && !retains_value(update.value, slot, false, false)
+    {
+      return false;
+    }
+    let mut candidate = Stmt::assign(vec![Reg(slot)], vec![update.value.clone()]);
+    if !self.readability.allows_inline(&mut candidate, slot, value)
+      || !substitute_single_read(&mut candidate, slot, value, self.observable)
+    {
+      return false;
+    }
+    let Stmt::Set(_, mut result) = candidate else {
+      unreachable!()
+    };
+    crate::simplify::simplify_expr(
+      &mut result[0],
+      self.observable,
+      &self.function.constants,
+      OptimizationLevel::Readable,
+    );
+    if !crate::render::fits_expression(&result[0])
+      || !compact_result(&result[0], &self.function.constants)
+    {
+      return false;
+    }
+    let Stmt::Set(_, values) = first else {
+      unreachable!()
+    };
+    *values = result;
+    true
+  }
+
+  pub(super) fn combine_updates(mut self, body: &mut Vec<Stmt>) {
+    body.dedup_by(|next, first| {
+      let merged = self.initialize_with_update(first, next);
+      // Keep later updates to the same binding as separate statements.
+      self.reserved |= first.free_registers();
+      merged
+    });
+  }
+
   // Preserve groups such as "local x, y = p.x, p.y" when a return
   // uses both names. The two writes can be in different lexical blocks.
   fn grouped(&self, write: &ScalarWrite<'_>, values: &[Expr]) -> bool {
@@ -101,7 +157,7 @@ impl ReadableChoices<'_> {
       return false;
     }
     let mut candidate = Stmt::synthetic_return(values.clone());
-    if !substitute_return(&mut candidate, slot, value, self.observable) {
+    if !substitute_single_read(&mut candidate, slot, value, self.observable) {
       return false;
     }
     let Stmt::Return { values: result, .. } = &candidate else {
