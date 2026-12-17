@@ -13,6 +13,7 @@ mod loops;
 mod names;
 mod operand;
 mod sites;
+mod strings;
 mod table;
 mod terminal;
 mod value;
@@ -671,10 +672,29 @@ impl<'selection> Render<'selection> {
     level: usize,
     offset: usize,
   ) -> Result<String> {
+    self.operand_at(e, n, s, id, (level, offset), (0, false))
+  }
+
+  fn operand_at(
+    &mut self,
+    e: &Expr,
+    n: &Node,
+    s: &Scope,
+    id: &str,
+    (level, offset): (usize, usize),
+    (prec, group): (u8, bool),
+  ) -> Result<String> {
     use Expr::*;
+    // A folded string has literal precedence even though the original
+    // expression was a binary operator.
+    if n.optimization == OptimizationLevel::Readable && matches!(e, Binary("..", ..)) {
+      if let Some(text) = self.joined_string(e, n, level, offset) {
+        return Ok(text);
+      }
+    }
     let step = self.options.generate.indent_width;
     let mut sub = |v: &Expr, position| self.expr_at(v, n, s, id, level, position);
-    Ok(match e {
+    let text = match e {
       Reg(r) | RetainedLocal(r) => s.register(*r)?.read(),
       RetainedInitializer(value) => sub(value, offset)?,
       Up(i) | TableUpvalue(i) => s.up.get(*i).ok_or(Error::InvalidUpvalue(*i))?.read(),
@@ -701,7 +721,14 @@ impl<'selection> Render<'selection> {
           UnaryOp::Not | UnaryOp::MaterializedNot => "not ".len(),
           _ => 1,
         };
-        let rhs = operand(v, sub(v, offset + width)?, UNARY_PRECEDENCE, false);
+        let rhs = self.operand_at(
+          v,
+          n,
+          s,
+          id,
+          (level, offset + width),
+          (UNARY_PRECEDENCE, false),
+        )?;
         match op {
           UnaryOp::Minus if rhs.starts_with('-') => format!("- {rhs}"),
           UnaryOp::Minus => format!("-{rhs}"),
@@ -721,9 +748,9 @@ impl<'selection> Render<'selection> {
             (l, r)
           };
         let prec = precedence(e);
-        let ((left_level, group_left), (right_level, group_right)) = binary_operands(op, prec);
-        let left = operand(l, sub(l, offset)?, left_level, group_left);
-        let right = operand(r, sub(r, step + op.len() + 1)?, right_level, group_right);
+        let (lhs, rhs) = binary_operands(op, prec);
+        let left = self.operand_at(l, n, s, id, (level, offset), lhs)?;
+        let right = self.operand_at(r, n, s, id, (level, step + op.len() + 1), rhs)?;
         self.layout_at(n, level, offset).infix(&left, op, &right)
       }
       Field(t, k) => {
@@ -732,10 +759,10 @@ impl<'selection> Render<'selection> {
         } else {
           prefix(t, sub(t, offset)?)
         };
-        if let Some(name) = key(n, k) {
+        if let Some(name) = self.field_name(n, k, level) {
           format!("{table}.{name}")
         } else {
-          format!("{table}[{}]", sub(k, step)?)
+          format!("{table}[{}]", self.expr_at(k, n, s, id, level, step)?)
         }
       }
       Call(f, args, _) => {
@@ -756,7 +783,12 @@ impl<'selection> Render<'selection> {
         captures: up,
         ..
       } => self.closure(&n.children[*i], s, &id_for(id, *i), up, level, None)?,
-    })
+    };
+    if prec == 0 {
+      Ok(text)
+    } else {
+      Ok(operand(e, text, prec, group))
+    }
   }
   fn returns(
     &mut self,
@@ -2159,7 +2191,7 @@ impl<'selection> Render<'selection> {
         let name = allocate(format!("receiver{}", index + 1), &mut used);
         let receiver = self.expr(receiver, n, s, id, level)?;
         self.line(level, &format!("local {name} = {receiver}"));
-        let field = if let Some(field) = self::key(n, key) {
+        let field = if let Some(field) = self.field_name(n, key, level) {
           format!(".{field}")
         } else {
           format!("[{}]", self.expr(key, n, s, id, level)?)

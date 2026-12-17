@@ -1,5 +1,5 @@
 //! Lay out constructors from structured fields. Keys and values stay in evaluation order.
-use super::{key, Expr, Node, Render, Scope};
+use super::{Expr, Node, Render, Scope};
 use crate::func::{Constant, Layout};
 use crate::source::{GenerateOptions, TableCellAlign, TableStyle};
 use crate::Result;
@@ -29,8 +29,8 @@ impl Render<'_> {
     let mut fields = Vec::with_capacity(entries.len());
     for (index, value) in entries {
       let field = match index {
-        Some(k) if !drop_keys => Some(match key(node, k) {
-          Some(name) => name.to_string(),
+        Some(k) if !drop_keys => Some(match self.field_name(node, k, level + 1) {
+          Some(name) => name.into_owned(),
           None => format!("[{}]", self.expr(k, node, scope, id, level + 1)?),
         }),
         _ => None,

@@ -22,7 +22,10 @@ pub(super) enum ReleasePlan {
   Preserve,
   // Live writes can survive in the simplified body. Keep their instruction
   // positions until we know whether we have to recover the original frame.
-  Check(Vec<(usize, Registers)>),
+  Check {
+    pending: Vec<(usize, Registers)>,
+    strings: Vec<usize>,
+  },
 }
 
 impl ReleasePlan {
@@ -30,9 +33,16 @@ impl ReleasePlan {
     matches!(self, Self::Preserve)
   }
 
+  pub(super) fn take_strings(&mut self) -> Vec<usize> {
+    match self {
+      Self::Check { strings, .. } => std::mem::take(strings),
+      Self::Preserve => Vec::new(),
+    }
+  }
+
   pub(super) fn lost(self, lift: &Lift<'_>, body: &[Stmt]) -> bool {
     match self {
-      Self::Check(pending) => layout::lost(lift, body, pending),
+      Self::Check { pending, .. } => layout::lost(lift, body, pending),
       Self::Preserve => false,
     }
   }
@@ -135,6 +145,7 @@ fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<References>> {
 #[derive(Default)]
 struct Following {
   operands: Registers,
+  concat_operands: Registers,
   overwritten: Registers,
   effect: usize,
 }
@@ -142,9 +153,16 @@ struct Following {
 impl Following {
   fn prepend(&mut self, graph: &InstructionGraph<'_>, pc: usize, step: &GraphInstruction<'_>) {
     let writes = step.fallthrough_writes();
-    self.operands = writes.map_or(Registers::EMPTY, |writes| {
-      self.operands & !(writes | step.flow.reads)
-    }) | operands(graph, step);
+    let untouched = writes.map_or(Registers::EMPTY, |writes| !(writes | step.flow.reads));
+    self.concat_operands &= untouched;
+    if let Operation::Load {
+      value: RegisterValue::Concat { .. },
+      ..
+    } = step.operation
+    {
+      self.concat_operands |= step.flow.reads;
+    }
+    self.operands = (self.operands & untouched) | operands(graph, step);
     if let Some(writes) = writes.filter(|_| {
       matches!(
         step.operation,
@@ -267,7 +285,10 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
   type Facts = ReleasePlan;
   fn analyze(&self, lift: &Lift<'_>) -> Self::Facts {
     if lift.optimization != OptimizationLevel::Readable {
-      return ReleasePlan::Check(Vec::new());
+      return ReleasePlan::Check {
+        pending: Vec::new(),
+        strings: Vec::new(),
+      };
     }
     let graph = &lift.graph;
     // A back edge through a possible callback extends the interval in
@@ -296,8 +317,9 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       }
     }
     let mut pending = Vec::new();
+    let mut strings = Vec::new();
     if !has_literal || last == 0 {
-      return ReleasePlan::Check(pending);
+      return ReleasePlan::Check { pending, strings };
     }
     let anchored = Registers::below(lift.f.incoming_registers()) & !(written | lift.all_captures);
     let before = references(lift, anchored);
@@ -308,6 +330,26 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
           slots: incoming,
           first_temporary,
         } = before[pc].unwrap_or(References::EMPTY);
+        // A literal key can take no slot at all. Even joining just the
+        // suffix of a concatenation can change the top of the frame.
+        // A prior call can leave hidden references above its results.
+        if let Operation::Load {
+          destination,
+          value: RegisterValue::Constant(i),
+        } = step.operation
+        {
+          if following.concat_operands.contains(destination)
+            && (first_temporary < lift.f.signature.stack as usize
+              || incoming & !Registers::below(destination) != Registers::EMPTY)
+            && lift
+              .f
+              .constants
+              .get(i)
+              .is_some_and(|k| k.as_string().is_some())
+          {
+            strings.push(i);
+          }
+        }
         // A shifted operand frame can expose a higher slot. At a
         // branch boundary only the actual overwritten registers
         // identify the binding shared by both paths.
@@ -339,7 +381,9 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       following.prepend(graph, pc, step);
     }
     pending.reverse();
-    ReleasePlan::Check(pending)
+    strings.sort_unstable();
+    strings.dedup();
+    ReleasePlan::Check { pending, strings }
   }
 }
 // Moving a call down into the cleared group writes its callee and

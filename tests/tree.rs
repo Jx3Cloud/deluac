@@ -185,6 +185,109 @@ fn named_codecs_preserve_string_bytes_and_lua_syntax() -> Result<()> {
 }
 
 #[test]
+fn readable_joins_quote_the_combined_bytes_in_the_selected_codec() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let path = dir.path().join("parts.luac");
+  let lua = Lua::new();
+  for (strings, output, sample, expected) in [
+    ("utf-8", "utf-8", r#"return "\228" .. "\184\173""#, "'中'"),
+    (
+      "gb18030",
+      "utf-8",
+      r#"return "\214" .. "\208""#,
+      r"'\214\208' --[=[中]=]",
+    ),
+    (
+      "gb18030",
+      "gb18030",
+      r#"return "\129" .. "\092\129" .. "\093=]""#,
+      r"'\129\\\129]=]' --[==[乗乚=]]==]",
+    ),
+    (
+      "utf-16le",
+      "utf-8",
+      r#"return "A" .. "B""#,
+      "'AB' --[=[䉁]=]",
+    ),
+    (
+      "utf-8",
+      "utf-8",
+      r#"return "\000" .. "78" .. "\000""#,
+      r"'\00078\000'",
+    ),
+  ] {
+    let compiled = lua.load(sample).into_function()?.dump(true);
+    fs::write(&path, &compiled)?;
+    for level in ["-O0", "-O3"] {
+      let result = Command::new(env!("CARGO_BIN_EXE_deluac"))
+        .args([
+          level,
+          "--string-encoding",
+          strings,
+          "--output-encoding",
+          output,
+          "--quote-style",
+          "prefer-single",
+        ])
+        .arg(&path)
+        .output()?;
+      assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+      );
+      let codec = encoding_rs::Encoding::for_label(output.as_bytes()).unwrap();
+      let source = codec
+        .decode_without_bom_handling_and_without_replacement(&result.stdout)
+        .unwrap();
+      if level == "-O3" {
+        assert!(source.contains(expected), "{source}");
+      } else {
+        assert!(source.contains(" .. "), "{source}");
+      }
+      let eval = |bytes: &[u8]| lua.load(bytes).eval::<mlua::String>();
+      assert_eq!(
+        eval(&compiled)?.as_bytes(),
+        eval(&result.stdout)?.as_bytes(),
+        "{source}"
+      );
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn a_joined_literal_has_to_fit_after_quoting() -> Result<()> {
+  let lua = Lua::new();
+  let dir = tempfile::tempdir()?;
+  let path = dir.path().join("width.luac");
+  let compiled = lua
+    .load(r#"return "ab" .. "\0007""#)
+    .into_function()?
+    .dump(true);
+  fs::write(&path, &compiled)?;
+  // The joined literal is nine columns wide, plus seven for "return ".
+  for (width, joined) in [("16", true), ("15", false)] {
+    let result = Command::new(env!("CARGO_BIN_EXE_deluac"))
+      .args(["-O3", "--max-line-length", width])
+      .arg(&path)
+      .output()?;
+    assert!(
+      result.status.success(),
+      "{}",
+      String::from_utf8_lossy(&result.stderr)
+    );
+    let source = String::from_utf8(result.stdout)?;
+    assert_eq!(source.contains(r#""ab\0007""#), joined, "{source}");
+    assert_eq!(
+      lua.load(&source).eval::<mlua::String>()?.as_bytes(),
+      b"ab\x007"
+    );
+  }
+  Ok(())
+}
+
+#[test]
 fn readability_optimization_removes_dead_initializers_and_preserves_bindings() -> Result<()> {
   let dir = tempfile::tempdir()?;
   let input = dir.path().join("input");

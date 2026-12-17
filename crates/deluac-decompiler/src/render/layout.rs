@@ -4,6 +4,8 @@
 
 use super::{Node, Render};
 
+pub(super) const READABLE_WIDTH: usize = 100;
+
 #[derive(Clone, Copy)]
 pub(super) struct Line {
   level: usize,
@@ -24,7 +26,7 @@ impl Render<'_> {
       step: style.indent_width,
       limit: style
         .max_line_length
-        .or_else(|| (n.readable_syntax() && !one_line).then_some(100)),
+        .or_else(|| (n.readable_syntax() && !one_line).then_some(READABLE_WIDTH)),
     }
   }
 }

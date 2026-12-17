@@ -437,6 +437,9 @@ pub(crate) struct Node<'a> {
   // observable. Rendering must follow the same policy as this lift.
   pub optimization: crate::source::OptimizationLevel,
   pub layout_recovery: Option<LayoutRecovery>,
+  // A literal operand can also overwrite the last reference to an object.
+  // The simplified expression retains the constant index but not its pc.
+  pub retained_strings: Vec<usize>,
   pub body: Option<Vec<Stmt>>,
   pub children: Vec<Node<'a>>,
   pub cells: Registers,

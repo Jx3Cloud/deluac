@@ -265,6 +265,36 @@ for _, fn in ipairs({ previous, entry, copied }) do
 end
 assert(replace(warm, make, probe) == probe)
 assert(rawget(probe, "aempty") == "empty")"#,
+  // The final string operand clears the previous item. Even a table
+  // key can expose this difference if it becomes an immediate operand.
+  r#"local w = setmetatable({}, { __mode = "v" })
+local function make()
+  local item = {}
+  w[1] = item
+  return item
+end
+local probe = setmetatable({}, { __index = function()
+  collectgarbage()
+  return w[1] and "L" or "E"
+end })
+local function result(make, probe)
+  do local a, b, c = 1, 2, make() end
+  local s = "a" .. "b" .. "c"
+  return probe.x, s
+end
+local function key(make, probe)
+  do local b = make() end
+  return probe["a" .. "b"]
+end
+local function tail(make, probe)
+  do local a, b, c = 1, 2, make() end
+  return "a" .. "b" .. "c", probe.x
+end
+local status, value = result(make, probe)
+assert(status == "E" and value == "abc")
+assert(key(make, probe) == "E")
+value, status = tail(make, probe)
+assert(status == "E" and value == "abc")"#,
   // The last argument to watch can outlive the call in an unused slot.
   // The first lookup observes the size of the enclosing frame. The next
   // two lookups also depend on where the new operands are evaluated.

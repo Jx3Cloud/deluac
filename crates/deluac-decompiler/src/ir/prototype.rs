@@ -199,7 +199,7 @@ impl<'a> Node<'a> {
     // These bindings make lexical scope observable even at -O3. A
     // skipped close can expose a previous iteration, TBC runs a finalizer,
     // and a checked global must resolve through the active _ENV.
-    let release_plan = if has_checked_globals
+    let mut release_plan = if has_checked_globals
       || !environments.is_empty()
       || has_explicit_close
         && (has_closing_local
@@ -245,6 +245,7 @@ impl<'a> Node<'a> {
     let mut node = Self {
       f,
       optimization,
+      retained_strings: release_plan.take_strings(),
       layout_recovery: if retry {
         Some(LayoutRecovery::Retry)
       } else if target != optimization {
