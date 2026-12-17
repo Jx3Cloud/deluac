@@ -45,6 +45,31 @@ function Nested(save, check)
     ::step::
   end
 end
+
+function Seek(skip, equal, use)
+  for i = 1, 3 do
+    if skip(i) then goto step end
+    for j = 1, 3 do
+      if equal(i, j) then
+        use(i, j)
+        goto step
+      end
+    end
+    ::step::
+  end
+end
+
+function SkipTwice(first, second, use)
+  local i = 0
+  while i < 4 do
+    i = i + 1
+    if first(i) then goto step end
+    local j = i * 10
+    if second(j) then goto step end
+    use(j)
+    ::step::
+  end
+end
 "#,
   exercise: r#"
 local saved = {}
@@ -63,6 +88,18 @@ Nested(save, function(k, v)
   return v + k
 end)
 for _, f in ipairs(saved) do print(f()) end
+local trace = ""
+Seek(function(i) return i == 2 end, function(i, j) return i == j end, function(i, j)
+  trace = trace .. i .. j
+end)
+assert(trace == "1133")
+SkipTwice(function(i) return i == 1 end, function(j)
+  assert(j ~= 10)
+  return j == 30
+end, function(j)
+  trace = trace .. j
+end)
+assert(trace == "11332040")
 "#,
   inspect: |source, stripped| {
     if !stripped {
@@ -71,6 +108,7 @@ for _, f in ipairs(saved) do print(f()) end
       assert_eq!(source.matches("local x = v + 1").count(), 2, "{source}");
       assert!(source.contains("local y = check(4, m)"), "{source}");
     }
+    assert!(source.contains("break"), "{source}");
     assert!(!source.contains("Cell[1]"), "{source}");
     assert!(
       !source.contains("goto ") && !source.contains("::"),

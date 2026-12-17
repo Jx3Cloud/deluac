@@ -1245,6 +1245,8 @@ impl<'selection> Render<'selection> {
       }
       self.line(level, &format!("::continue_{label}::"));
       Ok(())
+    } else if n.readable_syntax() {
+      self.branch(body, n, s, id, level)
     } else {
       self.block(body, n, s, id, level)
     }
@@ -2621,7 +2623,7 @@ impl<'selection> Render<'selection> {
         self.line(level, &format!("while {test} do"));
         // A backward goto must see the label and the locals it leaves
         // in the same block. A synthetic do would change the close level.
-        if matches!(body.first(), Some(Stmt::Label(_))) {
+        if n.readable_syntax() || matches!(body.first(), Some(Stmt::Label(_))) {
           self.branch(body, n, s, id, level + 1)?;
         } else {
           self.block(body, n, s, id, level + 1)?;
@@ -2660,7 +2662,7 @@ impl<'selection> Render<'selection> {
           }
         };
         self.line(level + 1, &format!("if {test} then break end"));
-        self.block(body, n, s, id, level + 1)?;
+        self.iteration_body(body, n, s, id, level + 1, None)?;
         self.line(level, "end");
       }
     }

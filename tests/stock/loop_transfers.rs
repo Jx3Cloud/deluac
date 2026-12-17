@@ -47,6 +47,20 @@ function Again(save, probe, emit, skip)
   until i == 3
   emit(9)
 end
+
+function SkipWork(skip, equal, use)
+  for i = 1, 3 do
+    if skip(i) then goto step end
+    for j = 1, 3 do
+      if equal(i, j) then
+        use(i, j)
+        goto step
+      end
+    end
+    use(i)
+    ::step::
+  end
+end
 "#,
   exercise: r#"
 local saved = {}
@@ -67,6 +81,11 @@ Again(save, probe, print, false)
 check({1,1,2,2,1,2,3,1,2})
 Again(save, probe, print, true)
 check({1,1,2,1,3,1})
+local trace = ""
+SkipWork(function(i) return i == 2 end, function(i, j) return i == 1 and j == 2 end, function(i, j)
+  trace = trace .. i .. (j or "-")
+end)
+assert(trace == "123-")
 "#,
   inspect: |source, _| {
     assert!(

@@ -111,6 +111,10 @@ pub(super) const CASE: Case = Case {
       let body = function(source, name);
       assert!(!body.contains("[1]") && !body.contains("goto "), "{body}");
     }
+    for name in ["Branches", "Guarded"] {
+      let body = function(source, name);
+      assert!(!body.lines().any(|line| line.trim() == "do"), "{body}");
+    }
     let guarded = function(source, "Guarded");
     assert!(
       guarded.contains("not not (") && guarded.contains(" or "),

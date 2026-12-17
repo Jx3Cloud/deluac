@@ -14,6 +14,7 @@ pub(crate) use exits::trim_final_returns;
 mod guards;
 mod loops;
 mod results;
+mod transfers;
 mod unused;
 mod values;
 
@@ -555,6 +556,7 @@ enum BlockEnd {
   Ordinary,
   Alternative,
   BeforeLoopTest,
+  WhileBody,
 }
 
 fn simplify_choice_block(
@@ -562,6 +564,9 @@ fn simplify_choice_block(
   settings: Option<ReadableChoices<'_>>,
   end: BlockEnd,
 ) {
+  if settings.is_some() && matches!(end, BlockEnd::Ordinary | BlockEnd::Alternative) {
+    transfers::simplify_labels(body, &[]);
+  }
   let normalize = |test: &mut Condition| {
     if test.retains_write()
       || unused::keeps_skipped_arm(test)
@@ -591,6 +596,7 @@ fn simplify_choice_block(
   while let Some((stmt, tail)) = rest.split_first_mut() {
     rest = tail;
     if let Some(opts) = settings {
+      transfers::simplify_iteration_exit(stmt);
       unused::preserve_frame(stmt, opts);
       guards::collect_alternatives(stmt);
     }
@@ -626,7 +632,7 @@ fn simplify_choice_block(
               .fold(Live::EMPTY, |set, stmt| set | stmt.free_registers()),
           )
         });
-        simplify_choices(b, inner);
+        simplify_choice_block(b, inner, BlockEnd::WhileBody);
       }
       Stmt::Repeat(b, test, ..) => {
         normalize(test);
@@ -664,6 +670,7 @@ fn simplify_choice_block(
         opts.stack_limit(),
       );
       super::assignments::simplify_padding(stmt, opts.function);
+      transfers::fold_guards(stmt);
       loops::simplify(stmt);
       opts.reserved |= stmt.free_registers();
     }
