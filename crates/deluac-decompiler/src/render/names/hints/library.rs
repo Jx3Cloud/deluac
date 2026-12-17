@@ -1,8 +1,8 @@
-//! Local names suggested by direct calls to the Lua standard library.
+//! Local names suggested by calls to the Lua standard library.
 //! An unrelated receiver can expose the same field with different semantics.
+use super::Hints;
 use crate::dialect::constant_text;
-use crate::ir::{global_name, Expr, Node};
-use crate::render::key;
+use crate::ir::{Expr, Node};
 use Expr::*;
 
 type Roles = &'static [&'static str];
@@ -17,19 +17,9 @@ fn roles(inputs: Roles, results: Roles) -> Signature {
   Signature { inputs, results }
 }
 
-pub(super) fn signature(node: &Node, callee: &Expr, args: &[Expr]) -> Signature {
-  let global = |k| global_name(node.f, k);
-  let (table, name) = match callee {
-    Global(k) => (Some(""), global(*k)),
-    Field(owner, k) => {
-      let Global(table) = **owner else {
-        return Signature::default();
-      };
-      (global(table), key(node, k))
-    }
-    _ => return Signature::default(),
-  };
-  let (Some(table), Some(name)) = (table, name) else {
+pub(super) fn signature(hints: &Hints, callee: &Expr, args: &[Expr]) -> Signature {
+  let node = hints.node;
+  let Some((table, name)) = hints.aliases.symbol(node, callee) else {
     return Signature::default();
   };
   match (table, name) {
@@ -41,7 +31,7 @@ pub(super) fn signature(node: &Node, callee: &Expr, args: &[Expr]) -> Signature 
     ("", "getmetatable") => roles(&[], &["mt"]),
     ("", "pcall") => roles(&["fn"], &["ok", "result"]),
     ("", "xpcall") => roles(&["fn", "handler"], &["ok", "result"]),
-    ("", "require") => roles(&["module"], &[]),
+    ("", "require") => roles(&["moduleName"], &[]),
     ("", "dofile") => roles(&["path"], &[]),
     ("", "loadfile") => roles(&["path"], &["chunk", "err"]),
     ("", "load" | "loadstring") => roles(&[], &["chunk", "err"]),

@@ -12,7 +12,7 @@ use crate::bytecode::{
 };
 use crate::dialect::EntryNils;
 use crate::inspection::{Snapshot, Trace};
-use crate::ir::ReturnSite;
+use crate::ir::{Capture, ReturnSite};
 use crate::pass::{Analyze, Transform};
 use crate::registers::{range, slot, Registers};
 use crate::simplify::{PropagateInitialNil, RecoverCloseScopes, ScopeTerminalCaptures};
@@ -172,6 +172,8 @@ impl<'a> Node<'a> {
       .flat_map(|child| child.globals.iter().copied())
       .collect();
     let mut possible_cells = Registers::EMPTY;
+    let mut written_captures = Registers::EMPTY;
+    let mut written_upvalues = Registers::EMPTY;
     let mut has_explicit_close = false;
     let mut has_tests = false;
     let mut has_closing_local = false;
@@ -184,6 +186,29 @@ impl<'a> Node<'a> {
           ..
         }
         | Operation::Store(Store::Global { name, .. }) => globals.extend(global_name(f, name)),
+        Operation::Store(Store::Upvalue { index, .. }) => written_upvalues |= slot(index),
+        Operation::Closure {
+          prototype,
+          bindings,
+          ..
+        } => {
+          // Children are complete when their parent is lifted. Follow
+          // each write back through intermediate upvalues to its owner.
+          if let Some(child) = children
+            .get(prototype)
+            .filter(|c| c.written_upvalues != Registers::EMPTY)
+          {
+            for (i, capture) in bindings.iter().enumerate() {
+              if child.written_upvalues.contains(i) {
+                match capture {
+                  Ok(Capture::Local(r)) => written_captures |= slot(r),
+                  Ok(Capture::Up(r)) => written_upvalues |= slot(r),
+                  Err(_) => {}
+                }
+              }
+            }
+          }
+        }
         Operation::CheckGlobal(_, key) => {
           has_checked_globals = true;
           if let Some(index) = key.checked_sub(1) {
@@ -265,6 +290,8 @@ impl<'a> Node<'a> {
       children,
       cells,
       captured: lift.all_captures,
+      written_captures,
+      written_upvalues,
       test_reservations: if has_tests && optimization == OptimizationLevel::Roundtrip {
         super::flow::AnalyzeTestReservations.analyze(&lift)
       } else {

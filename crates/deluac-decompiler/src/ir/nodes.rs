@@ -445,6 +445,9 @@ pub(crate) struct Node<'a> {
   pub cells: Registers,
   // Registers captured by child prototypes in the original instructions.
   pub captured: Registers,
+  // Writes through any descendant invalidate a stable local alias.
+  pub written_captures: Registers,
+  pub(super) written_upvalues: Registers,
   pub(super) test_reservations: super::flow::TestReservations,
   pub has_explicit_close: bool,
   // Register level of a lexical block ending after the explicit return.

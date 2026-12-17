@@ -31,6 +31,8 @@ mod initializers;
 mod layout;
 #[path = "readable/library.rs"]
 mod library;
+#[path = "readable/library_aliases.rs"]
+mod library_aliases;
 #[path = "readable/lifetimes.rs"]
 mod lifetimes;
 #[path = "readable/literal_guards.rs"]
@@ -108,6 +110,7 @@ pub const CASES: &[Case] = &[
   initializers::CASE,
   layout::CASE,
   library::CASE,
+  library_aliases::CASE,
   lifetimes::CASE,
   literal_guards::CASE,
   literals::CASE,

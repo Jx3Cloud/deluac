@@ -166,6 +166,7 @@ struct Scope {
   declarations: Option<Rc<names::DeclarationNames>>,
   cells: HashMap<usize, String>,
   up: Vec<Binding>,
+  aliases: Option<Rc<names::Aliases>>,
   locals: Registers,
   planned_initializers: Vec<*const Stmt>,
   nested_closes: Registers,
@@ -414,17 +415,24 @@ impl<'selection> Render<'selection> {
       .map(|choices| move |stmt: &Stmt, layout| choices.choose(stmt, layout).is_some())
   }
 
-  fn scope(&self, node: &Node, up: Vec<Binding>, implicit_arg: bool, receiver: bool) -> Scope {
+  fn scope(
+    &self,
+    node: &Node,
+    up: Vec<Binding>,
+    implicit_arg: bool,
+    receiver: bool,
+    parent: Option<(&names::Aliases, &[Capture])>,
+  ) -> Scope {
     let style = &self.options.generate;
     let mut used = reserved_names(node);
     used.extend(up.iter().map(|u| u.name().to_owned()));
     let f = node.f;
     let names = names::DebugLocals::new(node);
-    let inferred = node
+    let mut inferred = node
       .body
       .as_deref()
       .filter(|_| style.naming_mode == NamingMode::Heuristic)
-      .map(|body| names::infer(node, body, &used, receiver))
+      .map(|body| names::infer(node, body, &used, receiver, parent))
       .unwrap_or_default();
     let native_arg = node.native_arg_binding();
     let mut generated_names = Registers::EMPTY;
@@ -503,6 +511,7 @@ impl<'selection> Render<'selection> {
       });
     Scope {
       implicit_arg,
+      aliases: inferred.aliases.take(),
       declarations: names.declarations(node, used, inferred),
       regs,
       unread_names,
@@ -650,6 +659,7 @@ impl<'selection> Render<'selection> {
       up,
       s.implicit_arg || compatibility_arg(child),
       receiver,
+      s.aliases.as_deref().map(|aliases| (aliases, bindings)),
     );
     let buffer = std::mem::take(&mut self.out);
     let outer_indent = self.last_indent.take();
@@ -2696,7 +2706,7 @@ impl<'selection> Render<'selection> {
       let up = (0..n.f.signature.upvalues)
         .map(|i| Binding::Value(format!("__lua_up[{i}][1][__lua_up[{i}][2]]")))
         .collect();
-      let scope = self.scope(n, up, compatibility_arg(n), false);
+      let scope = self.scope(n, up, compatibility_arg(n), false, None);
       self.line(0, &format!("functions[\"{id}\"] = function(__lua_up)"));
       self.line(
         1,
@@ -2957,7 +2967,7 @@ pub(super) fn write_function(
     })
     .collect();
   if root.body.is_some() {
-    let scope = renderer.scope(root, up, compatibility_arg(root), false);
+    let scope = renderer.scope(root, up, compatibility_arg(root), false, None);
     renderer.line(
       0,
       &format!(
@@ -3016,6 +3026,7 @@ pub(super) fn write_node(
       up.iter().cloned().map(Binding::Value).collect(),
       wrapper && compatibility_arg(root),
       false,
+      None,
     );
     let unbound = &up[usize::from(environment.is_some())..];
     if !unbound.is_empty() {

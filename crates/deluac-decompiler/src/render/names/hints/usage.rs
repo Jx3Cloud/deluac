@@ -87,7 +87,7 @@ impl<'a> Assignments<'a> {
           self.uses.called.insert(self.binding(slot));
         }
         if hints.readable {
-          let roles = library::signature(hints.node, f, args).inputs;
+          let roles = library::signature(hints, f, args).inputs;
           for (arg, role) in args.iter().zip(roles) {
             self.argument(
               hints.node,

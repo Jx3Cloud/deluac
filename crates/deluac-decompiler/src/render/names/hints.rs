@@ -1,14 +1,18 @@
 //! Use a name only when all surviving assignments to a binding agree.
 
+mod aliases;
 mod library;
 mod receivers;
 mod usage;
 
+pub(in crate::render) use aliases::Aliases;
+
 use crate::dialect::constant_text;
-use crate::ir::{global_name, Expr, Node, Stmt, UnaryOp};
+use crate::ir::{global_name, Capture, Expr, Node, Stmt, UnaryOp};
 use crate::registers::Registers;
 use crate::render::key;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use usage::Uses;
 use Expr::*;
 
@@ -35,6 +39,7 @@ pub(in crate::render) struct Inferred {
   pub locals: HashMap<(*const Stmt, usize), String>,
   pub receivers: HashSet<usize>,
   pub priority: NamePriority,
+  pub aliases: Option<Rc<Aliases>>,
 }
 
 // Suffixes are chosen only when the lexical allocator knows which
@@ -175,12 +180,19 @@ pub(in crate::render) fn infer(
   body: &[Stmt],
   reserved: &HashSet<String>,
   receiver: bool,
+  parent: Option<(&Aliases, &[Capture])>,
 ) -> Inferred {
   let mut assignments = Assignments::default();
   let readable = node.readable_syntax() && node.f.locals.is_empty();
+  let aliases = if readable {
+    Aliases::collect(node, body, parent)
+  } else {
+    Aliases::default()
+  };
   let names = Hints {
     node,
     readable,
+    aliases: &aliases,
     exports: if readable && node.f.id == 0 {
       exported_table(node, body)
     } else {
@@ -192,8 +204,14 @@ pub(in crate::render) fn infer(
   let mut bindings = assignments.bindings;
   let uses = assignments.uses;
   for (binding, writes) in &mut bindings {
-    if writes.requires_call && !uses.called.contains(binding) {
-      writes.hint = None;
+    if uses.called.contains(binding) {
+      if writes.single_value && writes.hint.is_none() {
+        writes.hint = aliases
+          .callee_name(binding.slot)
+          .map(|name| Hint::Name(lower_initial_word(name)));
+      }
+    } else if writes.requires_call {
+      writes.hint = aliases.library_name(binding.slot).map(Hint::Result);
     }
     // A field can identify an otherwise unnamed local only when it
     // holds one value and all of its named stores agree.
@@ -293,6 +311,7 @@ pub(in crate::render) fn infer(
   if !names.priority.roles.is_empty() {
     names.priority.claimed = seen.into_iter().map(str::to_owned).collect();
   }
+  names.aliases = aliases.for_children(node);
   names
 }
 
@@ -300,6 +319,7 @@ struct Hints<'a, 'f> {
   node: &'a Node<'f>,
   readable: bool,
   exports: Option<usize>,
+  aliases: &'a Aliases,
 }
 
 impl Hints<'_, '_> {
@@ -308,9 +328,21 @@ impl Hints<'_, '_> {
     // or a non-call operand never imply a name for a later slot.
     let index = position.min(values.len().checked_sub(1)?);
     let result = position - index;
-    let source = &values[index];
+    let mut source = &values[index];
     if self.readable {
+      source = match source {
+        Spread(value) => value,
+        SingleResult(value) | RetainedInitializer(value) if result == 0 => value,
+        value => value,
+      };
       if let Call(f, args, _) = source {
+        // On success assert forwards its arguments, including multiple
+        // results only when the final argument has an open result list.
+        if self.aliases.symbol(self.node, f) == Some(("", "assert"))
+          && (result < args.len() || matches!(args.last(), Some(Spread(_))))
+        {
+          return self.result(r, args, result);
+        }
         if let Some(name) = self.call(f, args, result) {
           return Some(name);
         }
@@ -350,24 +382,29 @@ impl Hints<'_, '_> {
 
   fn call(&self, f: &Expr, args: &[Expr], result: usize) -> Option<Hint> {
     // A module path is more informative than the generic pcall result.
-    if let Global(k) = f {
-      let global = |k| global_name(self.node.f, k);
-      match (global(*k)?, result, args) {
-        ("require", 0, [K(path)]) => return self.module(*path),
-        ("pcall", 1, [Global(load), K(path)]) if global(*load) == Some("require") => {
-          return self.module(*path);
-        }
-        _ => {}
+    let symbol = |f| self.aliases.symbol(self.node, f);
+    match (symbol(f)?, result, args) {
+      (("", "require"), 0, [path]) => return self.module(path),
+      (("", "pcall"), 1, [load, path]) if symbol(load) == Some(("", "require")) => {
+        return self.module(path);
       }
+      _ => {}
     }
-    library::signature(self.node, f, args)
+    library::signature(self, f, args)
       .results
       .get(result)
       .copied()
       .map(Hint::Result)
   }
 
-  fn module(&self, index: usize) -> Option<Hint> {
+  fn module(&self, expr: &Expr) -> Option<Hint> {
+    let index = match expr {
+      K(index) => *index,
+      Reg(_) | RetainedLocal(_) | Global(_) | Up(_) | Field(..) | Binary("..", ..) => {
+        return Some(Hint::Result("module"))
+      }
+      _ => return None,
+    };
     let path = constant_text(self.node.f.constants.get(index)?.as_string()?)?;
     if !path
       .bytes()
