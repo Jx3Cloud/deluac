@@ -11,8 +11,8 @@ use Expr::*;
 // One LOADNIL can reset an existing binding and declare its neighbours.
 // The declaration already initializes the fresh slots. Only the old ones
 // need explicit writes. A cell can have an observable assignment.
-pub(super) fn remaining_clears(n: &Node, stmt: &Stmt, fresh: Registers) -> Option<Registers> {
-  if n.optimization != OptimizationLevel::Readable || fresh == Registers::EMPTY {
+fn remaining_clears(n: &Node, stmt: &Stmt, fresh: Registers) -> Option<Registers> {
+  if fresh == Registers::EMPTY {
     return None;
   }
   let Stmt::Set(lhs, rhs) = stmt else {
@@ -163,6 +163,34 @@ impl<'a> Plan<(&Node<'_>, &Scope)> for PlanDeclaration<'a> {
 }
 
 impl Render<'_> {
+  // Lua 5.1 can extend a LOADNIL to higher slots. Clear existing
+  // locals first so the declarations join that same instruction.
+  pub(super) fn mixed_clear(
+    &mut self,
+    n: &Node,
+    s: &Scope,
+    stmt: &Stmt,
+    fresh: Registers,
+    level: usize,
+  ) -> Result<bool> {
+    let Some(old) = remaining_clears(n, stmt, fresh) else {
+      return Ok(false);
+    };
+    let Some(first) = fresh.iter().next() else {
+      return Ok(false);
+    };
+    if old & !s.locals != Registers::EMPTY
+      || (n.optimization != OptimizationLevel::Readable
+        && (old == Registers::EMPTY || old & !Registers::below(first) != Registers::EMPTY))
+    {
+      return Ok(false);
+    }
+    for slot in old.iter() {
+      self.line(level, &format!("{} = nil", s.register(slot)?.read()));
+    }
+    Ok(true)
+  }
+
   pub(super) fn local_group<'a>(
     &mut self,
     body: &'a [Stmt],

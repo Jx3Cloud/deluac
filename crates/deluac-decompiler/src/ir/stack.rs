@@ -266,7 +266,10 @@ impl<'code> Lift<'code> {
       values: if final_frame.map_or(updated_local || stored_choice || entry_local, |first| {
         // A nested block can have additional locals. Copying a result
         // down to the returned slot proves it was already allocated.
-        base < first || matches!(body.last(), Some(Stmt::Set(to, from)) if
+        // A jump to the implicit return can bypass the whole arm.
+        // In that case its outer frame cannot disprove a local update
+        // inside the arm.
+        base < first || (updated_local || stored_choice || entry_local) && self.has_external_entry(pc,pc+2) || matches!(body.last(), Some(Stmt::Set(to, from)) if
           matches!((to.as_slice(), from.as_slice()), ([Reg(dst)], [Reg(src)]) if *dst == base && src > dst))
       }) {
         vec![Expr::RetainedLocal(base)]

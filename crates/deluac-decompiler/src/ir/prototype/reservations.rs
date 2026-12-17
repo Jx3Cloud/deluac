@@ -663,6 +663,54 @@ fn copied_result_sites(lift: &Lift<'_>, reserved: Registers) -> Vec<usize> {
   sites
 }
 
+// Lua 5.1 merges successive LOADNILs starting at the same register,
+// except at a block boundary. Preserve the first declaration inside
+// its own block if the second one starts a fresh lifetime.
+pub(super) fn separate_nils(body: &mut Vec<Stmt>, mut occupied: Registers, readable: bool) {
+  fn clear(stmt: &Stmt) -> Option<(usize, usize, Registers)> {
+    let Stmt::Set(targets, values) = stmt else {
+      return None;
+    };
+    let ([Expr::Reg(base), ..], [Expr::Nil]) = (targets.as_slice(), values.as_slice()) else {
+      return None;
+    };
+    if !targets.attributes.is_empty() || targets.declares_globals {
+      return None;
+    }
+    let span = targets.range()?;
+    let slots = range(*base, *base + targets.len());
+    (span.len() == 1 && stmt.local_initializer() == Some(slots))
+      .then_some((span.start, *base, slots))
+  }
+  fn adjacent(stmt: &Stmt, next: &Stmt) -> Option<(Registers, Registers)> {
+    let (pc, base, first) = clear(stmt)?;
+    let (after, slot, second) = clear(next)?;
+    // At entry the first declaration can be implicit. A LOADNIL
+    // there already refers to a bound slot.
+    (pc > 0 && base == slot && pc + 1 == after).then_some((first, second))
+  }
+
+  if !body
+    .windows(2)
+    .any(|pair| adjacent(&pair[0], &pair[1]).is_some())
+  {
+    return;
+  }
+  let mut statements = std::mem::take(body).into_iter().peekable();
+  while let Some(stmt) = statements.next() {
+    if let Some((first, second)) = statements.peek().and_then(|next| adjacent(&stmt, next)) {
+      if first & occupied == Registers::EMPTY {
+        if !readable || first & !second != Registers::EMPTY {
+          body.push(Stmt::Locals(first, vec![stmt], LocalScopeEnd::BeforeReuse));
+        }
+        continue;
+      }
+    }
+    occupied |= stmt.free_registers();
+    body.push(stmt);
+  }
+}
+
 #[cfg(all(test, feature = "lua51"))]
 mod tests {
   use super::*;

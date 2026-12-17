@@ -966,12 +966,10 @@ impl<'selection> Render<'selection> {
       scope.name_unread_locals(n, plan.slots, read);
       scope.name_declarations(plan.slots, &body[index..]);
       if !inline {
+        let clear = self.mixed_clear(n, &scope, stmt, plan.slots, level)?;
         self.declare_locals(&scope, plan.slots, level);
         scope.locals |= plan.slots;
-        if let Some(clears) = declarations::remaining_clears(n, stmt, plan.slots) {
-          for slot in clears.iter() {
-            self.line(level, &format!("{} = nil", scope.register(slot)?.read()));
-          }
+        if clear {
           continue;
         }
       }
@@ -1118,10 +1116,16 @@ impl<'selection> Render<'selection> {
       }
       return Ok((inner, rest));
     }
+    let mut rest = body;
+    if let Some((first, tail)) = body.split_first() {
+      if self.mixed_clear(n, s, first, slots, level)? {
+        rest = tail;
+      }
+    }
     if !names.is_empty() {
       self.line(level, &format!("local {}", names.join(", ")));
     }
-    Ok((inner, body))
+    Ok((inner, rest))
   }
   fn iteration_body(
     &mut self,

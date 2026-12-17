@@ -281,6 +281,15 @@ impl<'a> Node<'a> {
     if let Some(body) = &mut node.body {
       snapshot("simplify", true, body);
       layout.simplify_body(&lift, body, cells, returned_local, entry_after_prefix);
+      if optimization == OptimizationLevel::Roundtrip
+        && f.compiler.entry_nils == EntryNils::Implicit
+      {
+        reservations::separate_nils(
+          body,
+          Registers::below(incoming) | cells | lift.all_captures | lift.live_at(0),
+          target == OptimizationLevel::Readable,
+        );
+      }
       snapshot("simplify", false, body);
       if f.language.goto_keyword {
         snapshot("expose-labels", true, body);

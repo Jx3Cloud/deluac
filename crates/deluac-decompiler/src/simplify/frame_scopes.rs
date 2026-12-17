@@ -236,10 +236,18 @@ impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
             None
           }
         });
+      let shorter = (self.roundtrip && self.captured_reuse.is_none())
+        .then(|| shorter_group(&body[index..], &declarations))
+        .flatten();
       let named = named_change(statement, self.changes);
-      if let Some(base) = reuse.or(named).filter(|&base| base < declarations.len()) {
+      if let Some(base) = reuse
+        .or(shorter)
+        .or(named)
+        .filter(|&base| base < declarations.len())
+      {
         if let Some(declaration) = declarations[base] {
-          if let Some(exit) = self.exit(body, declaration, base, index, live) {
+          if let Some(exit) = self.exit(body, declaration, base, index, live, shorter == Some(base))
+          {
             let after = finished.partition_point(|span| span.end <= exit.span.start);
             if finished
               .get(after)
@@ -289,6 +297,65 @@ impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
     }
     exits
   }
+}
+
+// A CALL can reserve several locals even if none of its results is
+// read. A shorter run of new initializers followed by an allocation
+// inside that group establishes where the previous locals ended.
+fn shorter_group(tail: &[Stmt], declarations: &[Option<Declaration>]) -> Option<usize> {
+  let Stmt::Set(targets, _) = tail.first()? else {
+    return None;
+  };
+  let Expr::Reg(base) = targets.first()? else {
+    return None;
+  };
+  let base = *base;
+  let width = declarations.get(base)?.as_ref()?.bindings.count();
+  if width < 2 {
+    return None;
+  }
+  let mut top = base;
+  for stmt in tail {
+    if matches!(stmt, Stmt::Set(_, from)
+        if matches!(from.as_slice(), [Expr::Nil | Expr::Bool(_) | Expr::K(_) | Expr::Field(..)]))
+    {
+      if let Some(slots) = stmt
+        .local_initializer()
+        .filter(|s| *s == range(top, top + s.count()))
+      {
+        top += slots.count();
+        if top >= base + width {
+          return None;
+        }
+        continue;
+      }
+    }
+    if top == base {
+      return None;
+    }
+    if matches!(stmt, Stmt::Return { site: Some(site), .. } if site.reserved == Live::below(top)) {
+      return Some(base);
+    }
+    if let Some(frame) = operand_frame_base(stmt) {
+      return (frame == top).then_some(base);
+    }
+    let lower = |stmt: &Stmt| {
+      uses_only_lower_registers(stmt, top, Live::EMPTY)
+        || matches!(stmt, Stmt::Set(to, from) if matches!((to.as_slice(), from.as_slice()),
+        ([Expr::RetainedLocal(r)], [Expr::K(_) | Expr::Bool(_) | Expr::Nil]) if *r < top))
+    };
+    if let Stmt::If(test, yes, no) = stmt {
+      if matches!(first_test(test), Expr::Reg(r) | Expr::RetainedLocal(r) if *r < top)
+        && yes.iter().chain(no).all(lower)
+      {
+        continue;
+      }
+    }
+    if !lower(stmt) {
+      return None;
+    }
+  }
+  None
 }
 
 fn named_change(stmt: &Stmt, changes: &[(usize, usize)]) -> Option<usize> {
@@ -369,6 +436,7 @@ impl PlanFrameScopes<'_> {
     base: usize,
     end: usize,
     live: Live,
+    shorter: bool,
   ) -> Option<FrameScopeExit> {
     let span = declaration.at..end;
     let reused = !Live::below(base);
@@ -414,7 +482,8 @@ impl PlanFrameScopes<'_> {
         let tested = self.roundtrip
           && matches!(uses,
           [Stmt::If(test, ..)] if matches!(&test.expr, Expr::Reg(r) | Expr::RetainedLocal(r) if *r == base));
-        *allocated == base && (tested || uses.iter().any(|stmt| uses_higher_frame(stmt, top)))
+        *allocated == base
+          && (tested || shorter || uses.iter().any(|stmt| uses_higher_frame(stmt, top)))
       }
       [Expr::Nil | Expr::Bool(_) | Expr::K(_) | Expr::Unary(..) | Expr::Binary(..)] => {
         uses.iter().any(

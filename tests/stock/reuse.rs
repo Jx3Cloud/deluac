@@ -69,6 +69,114 @@ check(true)"#,
 ];
 
 pub const CASES: &[&str] = &[
+  // Return expressions and assignments can reuse part of an earlier
+  // call's result group. A mixed nil write must still reach every slot.
+  r#"function Arm(flag, make, save)
+  if flag then
+    do local x = make() save(x) end
+    local result
+    save(result)
+    return result
+  end
+end
+
+function Context(flag, make, probe)
+  if flag then
+    do local a, b = 1, make() end
+    local result
+    result = probe[probe.x]
+    return result
+  end
+end
+
+function Mixed(flag, make, probe, save)
+  if flag then
+    do local x = make() save(x) end
+    local result, unused
+    result = probe[probe.x]
+    return result
+  end
+end
+
+function Iteration(make, probe, save)
+  for i = 1, 1 do
+    do local x = make() save(x) end
+    local result, unused
+    result = probe[probe.x]
+    return result
+  end
+end
+
+function Shorter(make, probe)
+  do local x, y, z = make() end
+  local result
+  result = probe.fn()
+  return result
+end
+
+function Two(make, probe)
+  do local x, y, z = make() end
+  local result, tmp
+  result = probe[probe.x]
+  return result
+end
+
+function Key(make, probe)
+  make(1, 2, 3)
+  local result
+  return probe[result or probe.x]
+end
+
+function Choice(make, probe)
+  do local a, b = 1, make() end
+  local result
+  return result or probe[probe.x]
+end
+
+function Guard(warm, make, probe, yes)
+  do local x, y = warm(make()) end
+  local result = nil
+  if not yes then result = 1 end
+  result = probe[probe.x]
+  return result
+end
+
+function Width(watch, make, probe)
+  do local a local x = make() watch(x) end
+  local result, dummy1, dummy2 = nil, 1, 2
+  result = probe.x
+  return result
+end
+
+function Offset(warm, make, probe)
+  do local x, y = warm(make()) end
+  local dummy = true
+  local result
+  result = probe.x
+  return result
+end
+
+function Neighbors(emit, make, probe)
+  emit(1)
+  do local x, y end
+  local result, tmp
+  result = probe.fn()
+  return result
+end
+local function make() return 1, 2, 3 end
+local function discard() end
+local probe = { x = "k", k = 17, fn = function() return 33, 41 end }
+assert(Arm(true, make, discard) == nil)
+assert(Context(true, make, probe) == 17)
+assert(Mixed(true, make, probe, discard) == 17)
+assert(Iteration(make, probe, discard) == 17)
+assert(Shorter(make, probe) == 33 and Two(make, probe) == 17)
+assert(Key(make, probe) == 17 and Choice(make, probe) == 17)
+assert(Guard(make, make, probe, true) == 17)
+assert(Guard(make, make, probe, false) == 17)
+assert(Width(discard, make, probe) == "k")
+assert(Offset(make, make, probe) == "k")
+assert(Neighbors(discard, make, probe) == 33)"#,
   // The final call declares both results read by the until condition.
   r#"local function untilChanged(pair, t)
   local a, b = pair(t)

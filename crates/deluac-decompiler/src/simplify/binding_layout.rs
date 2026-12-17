@@ -281,6 +281,35 @@ fn keeps_result_slot(
   }
   // Reuse a local already returned by the preceding guard.
   let returns_slot = |stmt: &Stmt| matches!(stmt, Stmt::Return { values: v, .. } if matches!(v.as_slice(), [Reg(dst)] if dst == r));
+  // A choice held beneath the return expression is a separate local.
+  // Inlining a literal can remove its test or change which register is
+  // overwritten before invoking a lookup.
+  if keep_unused_initializers
+    && matches!(value, K(_) | Bool(_) | Nil)
+    && matches!(next, Stmt::Return { site: Some(ReturnSite { base, .. }), values }
+      if *base == *r + 1 && matches!(values.as_slice(), [Field(_, key)]
+        if matches!(key.as_ref(), Binary("or" | "and", ..)) && choice_tests_register(key, *r)))
+  {
+    return true;
+  }
+  // A new declaration may occupy higher registers even when their
+  // values are never read. A direct result in a slot just cleared
+  // below them must use that slot, including on the final return.
+  if keep_unused_initializers
+    && returns_slot(next)
+    && matches!(
+      value,
+      Field(..) | Binary("==" | "~=" | "<" | "<=" | ">" | ">=", ..)
+    )
+    && remaining
+      .iter()
+      .rev()
+      .take_while(|stmt| matches!(stmt, Stmt::Set(..)))
+      .find(|stmt| stmt.free_registers().contains(*r))
+      .is_some_and(|stmt| matches!(single_store(stmt), Some((Reg(slot), Nil)) if slot == r))
+  {
+    return true;
+  }
   // A return reads the existing binding after the write. Inlining a
   // literal would allocate its result above the inherited locals.
   let returns_outer_assignment = keep_unused_initializers
@@ -335,14 +364,20 @@ fn keeps_result_slot(
     matches!(value, Binary("and" | "or", ..)) && matches!(fallback, RetainedLocal(dst) if dst == r);
   // A direct return can read a local updated by a choice, or a
   // separate result compiled above its prepared operand.
+  // TESTSET can read a retained operand directly below the result.
+  // The operand already occupies its own local. The choice above it
+  // is the return expression, so it needs no second declaration.
+  let staged_choice = || {
+    matches!(remaining.last(), Some(Stmt::Set(to, _))
+    if matches!(to.as_slice(), [Reg(prior)] if *prior + 1 == *r && value.reads().contains(*prior)
+      && !matches!(value, Binary(_, lhs, ..) if matches!(lhs.as_ref(), RetainedLocal(src) if src == prior))))
+  };
   let before_choice_return = matches!(next, Stmt::Return { site: Some(ReturnSite { base, .. }), values }
       if *base == *r && matches!(values.as_slice(), [Reg(dst)] if dst == r))
     && (retains_fallback
       || keep_unused_initializers
         && matches!(value, Binary("and" | "or", ..))
-        && (value.reads().contains(*r)
-          || matches!(remaining.last(), Some(Stmt::Set(to, _))
-          if matches!(to.as_slice(), [Reg(prior)] if *prior + 1 == *r && value.reads().contains(*prior)))));
+        && (value.reads().contains(*r) || staged_choice()));
   // A table and its key in lower locals can use the source register
   // directly. The extra MOVE therefore belongs to a binding of its own.
   let indexed_copy = keep_unused_initializers

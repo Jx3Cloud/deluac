@@ -740,17 +740,32 @@ fn plan_declarations(
     .iter()
     .enumerate()
     .filter_map(|(index, statement)| {
-      let local = statement.local_initializer().filter(|slots| {
-        *slots & seen == Live::EMPTY
-          && (*slots & reserved == Live::EMPTY
-            || can_reuse_reserved_slots(statement, body.get(index + 1), kind, reservations))
-          && (index == 0
-            || slots.count() == 1
-            || kind == ScopeKind::Arm
-            || !matches!(statement, Stmt::Set(targets, _)
+      let local = statement
+        .local_initializer()
+        .and_then(|slots| {
+          // A single LOADNIL can update an earlier declaration and
+          // introduce the rest of its slots inside this same block.
+          // Hoisting the new slots would shift the preceding calls.
+          if matches!(statement, Stmt::Set(_, values) if matches!(values.as_slice(), [Nil]))
+            && slots & (outside | reservations.captured) == Live::EMPTY
+          {
+            let fresh = slots & !seen;
+            (fresh != Live::EMPTY).then_some(fresh)
+          } else {
+            Some(slots)
+          }
+        })
+        .filter(|slots| {
+          *slots & seen == Live::EMPTY
+            && (*slots & reserved == Live::EMPTY
+              || can_reuse_reserved_slots(statement, body.get(index + 1), kind, reservations))
+            && (index == 0
+              || slots.count() == 1
+              || kind == ScopeKind::Arm
+              || !matches!(statement, Stmt::Set(targets, _)
               if targets.range().is_some_and(|span|
                 reservations.copied_results.binary_search(&span.end).is_ok())))
-      });
+        });
       seen |= statement.free_registers();
       local.map(|slots| (index, slots))
     })
@@ -817,9 +832,16 @@ fn can_reuse_reserved_slots(
   }
   match values.as_slice() {
     [Nil] => {
-      (kind == ScopeKind::Arm
-        || (kind == ScopeKind::ConditionalLoop && reservations.keep_nil_declarations))
-        && (targets.len() > 1 || reservations.keep_nil_declarations)
+      // A private clear inside one arm need not reserve a slot
+      // before the condition or shadow a sibling's first write.
+      let private = statement
+        .local_initializer()
+        .is_some_and(|slots| slots & (reservations.entry | reservations.captured) == Live::EMPTY);
+      match kind {
+        ScopeKind::Arm => private || targets.len() > 1 || reservations.keep_nil_declarations,
+        ScopeKind::ConditionalLoop => reservations.keep_nil_declarations,
+        ScopeKind::Iterator => false,
+      }
     }
     // Direct results can declare locals at the call's temporary slots.
     [Call(_, _, base) | Method(_, _, _, base)] => targets

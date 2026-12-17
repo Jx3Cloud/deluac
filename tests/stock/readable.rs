@@ -3,6 +3,8 @@
 mod access;
 #[path = "readable/actions.rs"]
 mod actions;
+#[path = "readable/arm_slots.rs"]
+mod arm_slots;
 #[path = "readable/bindings.rs"]
 mod bindings;
 #[path = "readable/choices.rs"]
@@ -74,6 +76,7 @@ pub const CASES: &[Case] = &[
   },
   access::CASE,
   actions::CASE,
+  arm_slots::CASE,
   bindings::CASE,
   choices::CASE,
   declarations::CASE,
