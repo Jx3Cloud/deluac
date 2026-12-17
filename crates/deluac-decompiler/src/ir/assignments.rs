@@ -75,23 +75,24 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
         vec![Expr::RetainedInitializer(Box::new(Expr::Nil))],
       )));
     }
-    if count > 1 && self.lift.optimization == OptimizationLevel::Roundtrip {
-      if (AnalyzeNilCopyBeforeIterator {
+    if count > 1
+      && self.lift.optimization == OptimizationLevel::Roundtrip
+      && (AnalyzeNilCopyBeforeIterator {
         clear: self.pc,
         end: self.end,
       })
       .analyze((self.lift, first..=last))
-      {
-        return Some(NilAssignment::Assignment(Stmt::assign(
-          regs(first, count),
-          vec![Expr::RetainedInitializer(Box::new(Expr::Nil))],
-        )));
-      }
+    {
+      return Some(NilAssignment::Assignment(Stmt::assign(
+        regs(first, count),
+        vec![Expr::RetainedInitializer(Box::new(Expr::Nil))],
+      )));
+    }
+    if count > 1 {
       let split = self.staged_suffix(first, last).or_else(|| {
-        self
-          .lift
-          .nil_store_reuses_top_slot(self.pc, self.end, last)
-          .then_some(last)
+        (self.lift.optimization == OptimizationLevel::Roundtrip
+          && self.lift.nil_store_reuses_top_slot(self.pc, self.end, last))
+        .then_some(last)
       });
       if let Some(base) = split {
         return Some(NilAssignment::Split {
@@ -111,19 +112,69 @@ impl Transform<(usize, usize)> for LiftNilAssignment<'_, '_> {
 }
 
 impl LiftNilAssignment<'_, '_> {
+  // A single target can consume the last cleared slot after evaluating
+  // extra scalar operands. Every extra value must start above that slot
+  // and leave the destination and earlier local bindings untouched.
+  fn single_nil_store(&self, mut pc: usize, last: usize) -> Option<usize> {
+    let Self { lift, end, .. } = *self;
+    let mut expected = last + 1;
+    while pc < end {
+      let step = lift.graph.at(pc)?;
+      if step.value_destination() != Some(expected) {
+        break;
+      }
+      if step.flow.reads & !Registers::below(last) != Registers::EMPTY {
+        return None;
+      }
+      expected += 1;
+      pc = step.end;
+    }
+    let store = lift.staged_at(pc)?;
+    let after = lift.graph.at(pc)?.end;
+    (store.source == last
+      && after < end
+      && !lift.captured_at(pc).contains(last)
+      && !lift.live_at(after).contains(last))
+    .then_some(after)
+  }
+
+  // One load can supply a single-result return. Other consumers
+  // expose their operand frame through assignment_reuse_base.
+  fn reused_after_store(&self, after: usize, base: usize) -> bool {
+    let Self { lift, end, .. } = *self;
+    if lift.assignment_reuse_base(after, end, false) == Some(base) {
+      return true;
+    }
+    let Some(step) = lift.graph.at(after) else {
+      return false;
+    };
+    step.end < end
+      && step.value_destination() == Some(base)
+      && !step.flow.reads.contains(base)
+      && matches!(lift.ins(step.end), Some((Op::Return, slot, 2, ..)) if slot == base)
+  }
+
   // The compiler can coalesce initialization of locals and staging of
   // nil operands into one clear. Split only at a proven store boundary.
   fn staged_suffix(&self, first: usize, last: usize) -> Option<usize> {
     let Self { lift, pc, end } = *self;
     let next = lift.graph.at(pc)?.end;
-    let stores = (AnalyzeStagedResult { result: last, end }).analyze((lift, next))?;
-    let mut after = stores.end;
+    let mut after = (AnalyzeStagedResult { result: last, end })
+      .analyze((lift, next))
+      .map(|stores| stores.end)
+      .or_else(|| self.single_nil_store(next, last))?;
     let mut base = last;
     while base > first && lift.continues_assignment(after - 1, after, end) {
       base -= 1;
       after = lift.graph.at(after)?.end;
     }
-    (base > first && AnalyzeParallelNameOrder.analyze((lift, pc..after))).then_some(base)
+    if base <= first || lift.has_external_entry(pc, after) {
+      return None;
+    }
+    (self.reused_after_store(after, base)
+      || lift.optimization == OptimizationLevel::Roundtrip
+        && AnalyzeParallelNameOrder.analyze((lift, pc..after)))
+    .then_some(base)
   }
 }
 
@@ -526,6 +577,32 @@ impl Plan<(&[Stmt], &StatementOrigins)> for PlanParallelAssignment<'_, '_> {
   }
 }
 
+impl AssignmentRewrite {
+  // A surplus initializer can occupy the slot where the next
+  // assignment saves a table key. The copy overwrites it before
+  // any callbacks. Only a roundtrip needs the discarded write.
+  fn finish_initializer(&self, lift: &Lift<'_>, body: &mut [Stmt]) {
+    let base = self.base;
+    let pc = self.group.origin.instruction;
+    let Some(previous @ Stmt::Set(..)) = body.last_mut() else {
+      return;
+    };
+    if !matches!(&*previous, Stmt::Set(to, values)
+      if to.as_slice() == [Expr::Reg(base)] && matches!(values.as_slice(), [Expr::Nil])
+        && to.range().is_some_and(|range| range.end == pc)
+        && to.attributes.is_empty())
+      || !matches!(lift.ins(pc), Some((Op::Move, dst, src, ..)) if dst == base && src < base)
+      || lift.captured_at(pc).contains(base)
+    {
+      return;
+    }
+    let clear = std::mem::replace(previous, Stmt::Empty);
+    if lift.optimization == OptimizationLevel::Roundtrip {
+      *previous = Stmt::Locals(slot(base), vec![clear], LocalScopeEnd::BeforeReuse);
+    }
+  }
+}
+
 struct ApplyParallelAssignment;
 
 impl
@@ -562,6 +639,7 @@ impl
         }),
       );
     body.truncate(origin.statement);
+    rewrite.finish_initializer(lift, body);
     if lift.optimization == OptimizationLevel::Roundtrip
       && matches!(rewrite.statement, Stmt::Set(..))
     {

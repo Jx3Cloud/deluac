@@ -331,6 +331,47 @@ assert(left == "L" and text == "abcd" and right == "E" and trace == "LE", trace)
 trace = ""
 text = after(box, make, probe)
 assert(text == "LEabcd" and trace == "LLE", trace)"#,
+  // An explicit final nil goes directly into key. Omitting it would
+  // make Lua clear the temporary that still holds make's table.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local box = setmetatable({}, { __newindex = function()
+  collectgarbage()
+  assert(weak[1] ~= nil)
+end })
+local function run(make, input)
+  local out = make(input)
+  local key, slot, saved = input.key, 4, input.seed
+  out[key], key = input.first, nil
+  return out, slot, key, saved
+end
+local function make(input)
+  local a, b, c, d = 1, 2, 3, 4
+  local v = {}
+  weak[1] = v
+  return box, v
+end
+local out, slot, key, saved = run(make, { key = "x", seed = "s", first = "f" })
+assert(out == box and slot == 4 and key == nil and saved == "s")"#,
+  // The excess nil overwrites make's temporary before the table store.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local box = setmetatable({}, { __newindex = function()
+  collectgarbage()
+  assert(weak[1] == nil)
+end })
+local function run(make, input)
+  local out = make(input)
+  local key, slot, saved = input.key, 4, input.seed
+  out[key], key = nil, input.first, nil
+  return out, slot, key, saved
+end
+local function make(input)
+  local a, b, c, d, e = 1, 2, 3, 4, 5
+  local v = {}
+  weak[1] = v
+  return box
+end
+local out, slot, key, saved = run(make, { key = "x", seed = "s", first = "f" })
+assert(out == box and slot == 4 and key == "f" and saved == "s")"#,
   // The first write to reserved clears the slot used by GetMarker's
   // local table. The later update occurs after the observable lookup.
   r#"function Apply(actor)
@@ -367,6 +408,69 @@ assert(amount == 0 and status == "E")"#,
 ];
 
 pub const CASES: &[&str] = &[
+  // One clear can initialize locals and prepare a later store. Extra
+  // lookups still run to completion before any of the stores.
+  r#"function Staged(make, row, probe)
+  local out = make(row)
+  local key, n, y = row.key
+  out[key], y = nil
+  return probe.x, out, n, key, y
+end
+function Clearing(make, row, probe)
+  local out = make(row)
+  local key, n, y = row.key
+  key, n = nil, nil
+  return probe.x, out, n, key, y
+end
+function Spare(make, row, probe)
+  local out = make(row)
+  local key, n, y = row.key, 4, row.seed, nil
+  out[key], key = probe.i
+  return out, n, key, y
+end
+function Extra(make, row, probe)
+  local out = make(row)
+  local key, n, y = row.key, 4, row.seed
+  out[key] = row.first, probe.i
+  return out, n, key, y
+end
+function Parallel(make, row, probe)
+  local out = make(row)
+  local key, n, y = row.key, 4, row.seed
+  out[key], key = row.first, nil, probe.i
+  return out, n, key, y
+end
+function Store(make, row, probe)
+  local out = make(row)
+  local key, n, y = row.key, 4, row.seed
+  out[key], y = nil, nil
+  return out, n, key, y
+end
+local order = ""
+local function write(_, key, value)
+  assert(key == "x")
+  order = order .. tostring(value)
+end
+local probe = setmetatable({}, { __index = function(_, key)
+  order = order .. key
+  return 8
+end })
+local box = setmetatable({}, { __newindex = write })
+local row = { key = "x", seed = "s", first = "f" }
+local function make(input) assert(input == row) return box end
+local p, obj, n, k, y = Staged(make, row, probe)
+assert(order == "nilx" and p == 8 and obj == box and not n and k == "x" and y == nil)
+p, obj, n, k, y = Clearing(make, row, probe)
+assert(order == "nilxx" and p == 8 and obj == box and n == nil and k == nil and y == nil)
+obj, n, k, y = Spare(make, row, probe)
+assert(order == "nilxxi8" and obj == box and n == 4 and k == nil and y == "s")
+obj, n, k, y = Extra(make, row, probe)
+assert(order == "nilxxi8if" and obj == box and n == 4 and k == "x" and y == "s")
+obj, n, k, y = Parallel(make, row, probe)
+assert(order == "nilxxi8ifif" and obj == box and n == 4 and k == nil and y == "s")
+obj, n, k, y = Store(make, row, probe)
+assert(order == "nilxxi8ififnil" and obj == box and n == 4 and k == "x" and y == nil)
+print(order)"#,
   // The final call declares both results read by the until condition.
   r#"local function untilChanged(pair, t)
   local a, b = pair(t)

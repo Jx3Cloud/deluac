@@ -17,6 +17,12 @@ pub(super) const CASE: Case = Case {
     emit(a, b, c)
     a, b, c = nil, nil, nil
     emit(a, b, c)
+    a, b, c = f(), nil
+    emit(a, b, c)
+    a, b, c = ..., nil
+    emit(a, b, c)
+    a, b, c = nil, nil
+    emit(a, b, c)
     return f(), nil, nil
   end
 "#,
@@ -38,12 +44,12 @@ pub(super) const CASE: Case = Case {
     local a, b, c = ...
     count = count + 1
     assert(b == nil and c == nil)
-    if count == 1 then assert(a == 1) end
-    if count == 2 then assert(a == 3) end
-    if count == 3 then assert(a == nil) end
+    if count == 1 or count == 4 then assert(a == 1) end
+    if count == 2 or count == 5 then assert(a == 3) end
+    if count == 3 or count == 6 then assert(a == nil) end
   end
   assert(select("#", Assign(4, 5, 6, state, 3, 4)) == 3)
-  assert(count == 3)
+  assert(count == 6)
   return seen
 "##,
   inspect,
@@ -56,11 +62,13 @@ fn inspect(source: &str, _: bool) {
   assert!(loops.contains(", (...) do"), "{loops}");
   assert!(loops.contains(", nil, false do"), "{loops}");
   let assignments = function(source, "Assign");
+  // A full assignment can store the last nil directly. Only the
+  // three shorter lists already use a temporary for that value.
   assert_eq!(assignments.matches(" = (").count(), 2, "{assignments}");
   assert!(assignments.contains(" = nil\n"), "{assignments}");
   assert_eq!(
     assignments.matches(", nil, nil").count(),
-    1,
+    4,
     "{assignments}"
   );
 }

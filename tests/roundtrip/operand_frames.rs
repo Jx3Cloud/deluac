@@ -246,3 +246,28 @@ fn generated_operand_frames_check_runtime_and_bytecode() -> Result<()> {
   println!("Combined fixture suite checked {total} fixtures with {total} exact at -O0 and {total} exact with --solve.");
   Ok(())
 }
+
+#[test]
+fn nil_fields_above_the_constant_operand_limit_stay_in_the_constructor() -> Result<()> {
+  // Intern the keys while they fit in RK, then place the nil constant
+  // beyond it. Each standalone LOADNIL is an ordinary field value.
+  let mut sample = String::from("function Build(post)\npost('lead', {left=1,right=1,tag=1})\n");
+  for i in 0..280 {
+    sample.push_str(&format!("post('v{i}')\n"));
+  }
+  sample.push_str("post('record', {left=nil,right=nil,tag='tail'})\nend");
+  super::check_without_search(
+    &sample,
+    r#"
+    local count = 0
+    Build(function(name, t)
+      count = count + 1
+      if name == "record" then
+        assert(t.tag == "tail" and t.left == nil and t.right == nil)
+      end
+    end)
+    assert(count == 282)
+    return tostring(count)
+  "#,
+  )
+}

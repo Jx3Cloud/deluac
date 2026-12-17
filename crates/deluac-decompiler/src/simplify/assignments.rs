@@ -288,7 +288,8 @@ fn staged_nil_pair(body: &[Stmt], live: Live) -> Option<(usize, Stmt)> {
     Reg(slot) if *slot < *last => RetainedLocal(*slot),
     Field(t, k)
       if matches!(t.as_ref(), Reg(slot) | RetainedLocal(slot) if slot < last)
-        && matches!(k.as_ref(), K(_)) =>
+        && matches!(k.as_ref(), K(_) | Reg(_) | RetainedLocal(_))
+        && k.reads() & !Live::below(*last) == Live::EMPTY =>
     {
       target.clone()
     }
@@ -798,6 +799,33 @@ fn operand_setup_start(body: &[Stmt], base: usize, allow_records: bool) -> usize
     .map_or(0, |index| index + 1)
 }
 
+// A split LOADNIL leaves the lower part as a retained initializer.
+// A lone LOADNIL can instead be a field value that did not fit in RK.
+fn follows_clear(prefix: &[Stmt], base: usize) -> bool {
+  let Some(Stmt::Set(lower, values)) = prefix.last() else {
+    return false;
+  };
+  matches!(lower.last(), Some(Reg(last)) if last + 1 == base)
+    && matches!(values.as_slice(), [RetainedInitializer(value)] if matches!(**value, Nil))
+}
+
+// A discarded nil immediately below a saved address belongs to the
+// previous statement. The copy needs the same slot for the key.
+fn address_setup_start(body: &[Stmt], base: usize) -> usize {
+  let start = assignment_setup_start(body, base);
+  let [clear, saved, ..] = &body[start..] else {
+    return start;
+  };
+  match (single_store(clear), single_store(saved)) {
+    (Some((Reg(dst), Nil)), Some((Reg(copy), Reg(old) | RetainedLocal(old))))
+      if *dst == base && dst == copy && old < dst =>
+    {
+      start + 1
+    }
+    _ => start,
+  }
+}
+
 fn simplify_assignment_setup(
   body: &[Stmt],
   base: usize,
@@ -970,7 +998,7 @@ fn surplus_assignment_values(
     ) => (prefix, Some((*slot, expression)), slot + 1),
     _ => return None,
   };
-  if count < 2 || end <= base + count || occupied & range(base + count, end) != Live::EMPTY {
+  if count == 0 || end <= base + count || occupied & range(base + count, end) != Live::EMPTY {
     return None;
   }
   let (start, mut values) =
@@ -999,7 +1027,16 @@ fn surplus_assignment_values(
     || !values[count..].iter().all(|expr| {
       matches!(
         expr,
-        Nil | Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Call(..) | Method(..)
+        Nil
+          | Reg(_)
+          | RetainedLocal(_)
+          | K(_)
+          | Bool(_)
+          | Call(..)
+          | Method(..)
+          | Field(..)
+          | Up(_)
+          | Global(_)
       )
     })
   {
@@ -1155,20 +1192,31 @@ pub(crate) fn parallel_assignment(
   let saved_address = tail.and_then(|target| target.saved_address);
   let first_temporary = saved_address.map_or(first_temporary, |slot| slot.min(first_temporary));
   let unchanged = tail.map(|target| Reg(target.register));
-  if let [target @ (Field(..) | Global(_) | Up(_))] = targets.as_slice() {
+  if let [target] = targets.as_slice() {
     if unchanged.is_none() && first_temporary == base && body.len() >= 2 {
       let start = body.len() - 2;
-      if let Some((Reg(dst), source @ (Reg(from) | RetainedLocal(from)))) =
+      if let Some((Reg(dst), source @ (Reg(_) | RetainedLocal(_) | Nil))) =
         single_store(&body[start])
       {
         let slots = bit(base);
         let (live, captured) = *registers_at_end;
-        if *dst == base && *from < base && (live | captured) & slots == Live::EMPTY {
-          // When the last destination is an unchanged local, Lua emits
-          // no store for it. Keep the staged copy used by the visible store.
+        if *dst == base
+          && match source {
+            Nil => matches!(target, Reg(_) | Field(..)) && follows_clear(&body[..start], base),
+            _ => !matches!(target, Reg(_)),
+          }
+          && source.reads() & !Live::below(base) == Live::EMPTY
+          && (live | captured) & slots == Live::EMPTY
+        {
+          // A staged nil or a copy before an omitted self-assignment
+          // still occupies a slot while the visible store executes.
+          let target = match target {
+            Reg(slot) => RetainedLocal(*slot),
+            _ => (*target).clone(),
+          };
           let stores = vec![
             Stmt::assign(vec![Reg(base)], vec![source.clone()]),
-            Stmt::assign(vec![(*target).clone()], vec![RetainedLocal(base)]),
+            Stmt::assign(vec![target], vec![RetainedLocal(base)]),
           ];
           return Some(ParallelAssignment {
             start,
@@ -1330,7 +1378,9 @@ pub(crate) fn parallel_assignment(
     targets.push(target);
     staged
   };
-  if targets.len() < 2 || reads(&values) & scratch != Live::EMPTY {
+  // One destination can still have several evaluated operands.
+  if (targets.len() < 2 && values.len() <= targets.len()) || reads(&values) & scratch != Live::EMPTY
+  {
     return None;
   }
   let (live, captured) = *registers_at_end;
@@ -1356,7 +1406,7 @@ pub(crate) fn parallel_assignment(
   let setup_start = if first_temporary == base {
     producer
   } else {
-    assignment_setup_start(&body[..producer], first_temporary)
+    address_setup_start(&body[..producer], first_temporary)
   };
   let prepared_slots = range(first_temporary, base);
   let setup = simplify_assignment_setup(
@@ -1397,20 +1447,28 @@ pub(crate) fn parallel_assignment(
 }
 
 fn use_assignment_padding(values: &mut Vec<Expr>, count: usize) {
-  trim_trailing_nils(values, &[]);
+  trim_trailing_nils(values, count, &[]);
   pad_assignment(values, count);
 }
 
 // A fixed-width list supplies nil for missing results. A call that
 // moves to the last position must still supply just one result, even
 // when it returns a control variable or a fourth, closing iterator value.
-pub(super) fn simplify_padding(stmt: &mut Stmt, constants: &[Constant]) {
+pub(super) fn simplify_padding(
+  stmt: &mut Stmt,
+  function: &crate::bytecode::NormalizedPrototype<'_>,
+) {
+  let constants = &function.constants;
   match stmt {
-    Stmt::Set(targets, values) => {
+    // In a full assignment the last expression can write an existing
+    // destination directly. Implicit padding instead clears a temporary.
+    Stmt::Set(targets, values)
+      if values.len() < targets.len() || targets.iter().all(|target| matches!(target, Reg(_))) =>
+    {
       simplify_assignment_padding(values, targets.len(), constants);
     }
     Stmt::Each(_, _, controls, ..) => {
-      if trim_trailing_nils(controls, constants) {
+      if trim_trailing_nils(controls, function.compiler.loops.generic_inputs, constants) {
         keep_one_result(controls);
       }
     }
@@ -1423,12 +1481,17 @@ pub(crate) fn simplify_assignment_padding(
   count: usize,
   constants: &[Constant],
 ) {
-  if trim_trailing_nils(values, constants) {
+  if trim_trailing_nils(values, count, constants) {
     pad_assignment(values, count);
   }
 }
 
-fn trim_trailing_nils(values: &mut Vec<Expr>, constants: &[Constant]) -> bool {
+fn trim_trailing_nils(values: &mut Vec<Expr>, count: usize, constants: &[Constant]) -> bool {
+  // Implicit nils still fill all the destinations. An excess expression
+  // clears a separate temporary before any stores or their metamethods.
+  if values.len() > count {
+    return false;
+  }
   let original = values.len();
   while let [_, .., last] = values.as_slice() {
     if !matches!(last, Nil | PaddedNil)
