@@ -51,7 +51,7 @@ pub(super) fn lost(lift: &Lift<'_>, body: &[Stmt], mut pending: Vec<(usize, Regi
   pending.iter().any(|&(_, slots)| slots != Registers::EMPTY)
 }
 
-fn same_literal(op: Operation, value: &Expr) -> bool {
+pub(super) fn same_literal(op: Operation, value: &Expr) -> bool {
   match (op, value) {
     (Operation::Clear { .. }, Expr::Nil) => true,
     (

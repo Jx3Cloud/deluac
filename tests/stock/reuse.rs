@@ -265,6 +265,75 @@ for _, fn in ipairs({ previous, entry, copied }) do
 end
 assert(replace(warm, make, probe) == probe)
 assert(rawget(probe, "aempty") == "empty")"#,
+  // The last argument to watch can outlive the call in an unused slot.
+  // The first lookup observes the size of the enclosing frame. The next
+  // two lookups also depend on where the new operands are evaluated.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local box = setmetatable({}, { __mode = "kv" })
+local function watch(v)
+  weak[1] = v
+end
+local function make()
+  local value = {}
+  watch(value)
+  return value
+end
+local trace = ""
+local probe = setmetatable({}, { __index = function()
+  collectgarbage()
+  local mark = weak[1] and "L" or "E"
+  trace = trace .. mark
+  return mark
+end })
+local function discard() end
+local function before(discard, make, probe)
+  discard(make(), 3, 4)
+  return probe.x, "a" .. "b" .. "c" .. "d", probe.x
+end
+local function after(box, make, probe)
+  box.a = make()
+  local a = probe.x
+  local b, c = 1, 2
+  return probe.x .. probe.y .. "a" .. "b" .. "c" .. "d"
+end
+local left, text, right = before(discard, make, probe)
+assert(left == "L" and text == "abcd" and right == "E" and trace == "LE", trace)
+trace = ""
+text = after(box, make, probe)
+assert(text == "LEabcd" and trace == "LLE", trace)"#,
+  // The first write to reserved clears the slot used by GetMarker's
+  // local table. The later update occurs after the observable lookup.
+  r#"function Apply(actor)
+  local marker = actor.GetMarker(29, 0)
+  if not marker then return end
+  local charges = marker.customValue % 4
+  local limit = 1
+  local reserved = 1
+  if actor.GetOptionLevel(73) == 1 then
+    limit = 2
+    reserved = 2
+  end
+  if charges >= limit then return end
+  return Collect(actor, charges)
+end
+local weak = setmetatable({}, {__mode="v"})
+local actor = setmetatable({}, {__index = function(_, k)
+  collectgarbage()
+  assert(k == "GetOptionLevel" and weak[1] == nil)
+  return function() return 1 end
+end})
+local marker = { customValue = 8 }
+function actor.GetMarker(id, level)
+  local obj = {}
+  weak[1] = obj
+  return marker
+end
+function Collect(actor, n)
+  collectgarbage()
+  return n, weak[1] and "L" or "E"
+end
+local amount, status = Apply(actor)
+assert(amount == 0 and status == "E")"#,
 ];
 
 pub const CASES: &[&str] = &[

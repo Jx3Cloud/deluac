@@ -11,6 +11,8 @@ use crate::source::OptimizationLevel;
 use std::collections::VecDeque;
 
 mod layout;
+mod updates;
+pub(super) use updates::discard_scalar_updates;
 
 pub(super) struct AnalyzeReleases;
 
@@ -42,17 +44,31 @@ struct Site {
   join: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct References {
+  slots: Registers,
+  // The lowest slot that may still hold an object left by a callee.
+  first_temporary: usize,
+}
+
+impl References {
+  const EMPTY: Self = Self {
+    slots: Registers::EMPTY,
+    first_temporary: usize::MAX,
+  };
+}
+
 // Incoming parameters with no writes or captures keep their original
 // value live. An extra copy of one cannot be the last strong reference.
-fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<Registers>> {
+fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<References>> {
   let mut before = vec![None; lift.f.code.len()];
   let mut queue = VecDeque::from([0]);
-  before[0] = Some(Registers::EMPTY);
+  before[0] = Some(References::EMPTY);
   while let Some(pc) = queue.pop_front() {
     let Some(step) = lift.graph.at(pc) else {
       continue;
     };
-    let incoming = before[pc].unwrap_or_default();
+    let incoming = before[pc].unwrap_or(References::EMPTY);
     // Scalar writes themselves can disappear, so a later clear still
     // needs to consider every earlier reference on that path.
     for &(next, writes) in step.flow.successors.iter().flatten() {
@@ -89,7 +105,21 @@ fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<Registers>> {
         | Operation::TestSet(..) => writes,
         _ => Registers::EMPTY,
       };
-      let merged = known.unwrap_or_default() | incoming | added;
+      let prior = known.unwrap_or(References::EMPTY);
+      // The callee's own stack starts above the function. Its return
+      // values are already represented by the explicit writes.
+      let base = match step.operation {
+        Operation::Call { callee, .. } => callee + 1,
+        Operation::IteratorStep { base, .. } => base + lift.f.compiler.loops.generic_index,
+        _ => usize::MAX,
+      };
+      let merged = References {
+        slots: prior.slots | incoming.slots | added,
+        first_temporary: prior
+          .first_temporary
+          .min(incoming.first_temporary)
+          .min(base),
+      };
       if *known != Some(merged) {
         *known = Some(merged);
         queue.push_back(next);
@@ -274,7 +304,10 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     let mut following = Following::default();
     for (pc, step) in graph.iter().rev() {
       if pc < last && literal(graph, pc, step) {
-        let incoming = before[pc].unwrap_or_default();
+        let References {
+          slots: incoming,
+          first_temporary,
+        } = before[pc].unwrap_or(References::EMPTY);
         // A shifted operand frame can expose a higher slot. At a
         // branch boundary only the actual overwritten registers
         // identify the binding shared by both paths.
@@ -285,7 +318,10 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         {
           incoming
         } else {
-          Registers::below(incoming.iter().last().map_or(0, |r| r + 1))
+          // A dead write can displace the next operand into the previous
+          // callee's temporary slots even when every result is still live.
+          let temporary = !Registers::below(first_temporary) & !lift.live_at(step.end);
+          temporary | Registers::below(incoming.iter().last().map_or(0, |r| r + 1))
         };
         let risk = step.possible_writes()
           & exposed
