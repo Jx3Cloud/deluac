@@ -1,7 +1,7 @@
 //! Rejoin short local declarations that the lifter split into separate writes.
 
 use super::{names::AnalyzeLocalReads, Render, Scope};
-use crate::ir::{Capture, Expr, LocalScopeEnd, Node, Stmt};
+use crate::ir::{Capture, Expr, LocalScopeEnd, Node, Stmt, UnaryOp};
 use crate::pass::{Analyze, Plan};
 use crate::registers::{range, Registers};
 use crate::source::OptimizationLevel;
@@ -29,7 +29,13 @@ fn remaining_clears(n: &Node, stmt: &Stmt, fresh: Registers) -> Option<Registers
 // Inside a branch each nested Locals statement owns its bindings.
 #[derive(Clone, Copy)]
 pub(super) enum Site {
-  Function { reads: Registers },
+  Function {
+    reads: Registers,
+  },
+  Scoped {
+    slots: Registers,
+    continuation_reads: Registers,
+  },
   Branch,
 }
 
@@ -58,15 +64,112 @@ fn simple(value: &Expr) -> bool {
   }
 }
 
+// No callback can inspect the cleared slot during these expressions.
+// Equality against a literal cannot dispatch __eq, even if its other
+// operand is a table or userdata. Ordering and arithmetic can run Lua.
+fn scalar_initializer(value: &Expr) -> bool {
+  match value {
+    Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Nil | Up(_) | TableUpvalue(_) | Varargs => true,
+    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) => scalar_initializer(inner),
+    Binary("and" | "or", a, b, None) => scalar_initializer(a) && scalar_initializer(b),
+    Binary("==" | "~=", a, b, None) => match (a.as_ref(), b.as_ref()) {
+      (K(_) | Bool(_) | Nil, value) | (value, K(_) | Bool(_) | Nil) => scalar_initializer(value),
+      _ => false,
+    },
+    _ => false,
+  }
+}
+
 struct PlanDeclaration<'a> {
   body: &'a [Stmt],
   site: Site,
+}
+
+impl<'a> PlanDeclaration<'a> {
+  // Even when a layout retry keeps LOADNIL, a direct scalar overwrite
+  // can initialize the new local. Neither statement can invoke Lua,
+  // and both forms write the same slot. A call or lookup can depend
+  // on the extra slot occupied by the declaration.
+  fn overwritten_nil(&self, n: &Node, s: &Scope) -> Option<Declaration<'a>> {
+    let bound = match self.site {
+      Site::Function { .. } => None,
+      Site::Scoped { slots, .. } => Some(slots),
+      Site::Branch => return None,
+    };
+    let body = self.body;
+    let [Stmt::Set(to, initial), updates @ ..] = body else {
+      return None;
+    };
+    let slots = body[0].local_initializer()?;
+    if !matches!(initial.as_slice(), [Nil])
+      || slots.count() > MAX_BINDINGS
+      || slots & (s.locals | n.cells) != Registers::EMPTY
+      || bound.is_some_and(|active| active != slots)
+      || n.local_environments(body) & slots != Registers::EMPTY
+      || to.declares_globals
+      || !to.attributes.is_empty()
+      || n
+        .environments
+        .iter()
+        .any(|c| matches!(c, Capture::Local(r) if slots.contains(*r)))
+    {
+      return None;
+    }
+    // Each update can see earlier values. A direct copy from a slot that
+    // still contains its initial nil needs no reference to an outer name.
+    let mut visible = s.locals;
+    let mut cleared = slots;
+    let mut rest = updates;
+    let mut initializers = Vec::new();
+    for (target, slot) in to.iter().zip(slots.iter()) {
+      let [Stmt::Set(update, values), tail @ ..] = rest else {
+        return None;
+      };
+      let [value] = values.as_slice() else {
+        return None;
+      };
+      let value = match value {
+        Reg(r) | RetainedLocal(r) if cleared.contains(*r) => &initial[0],
+        _ => value,
+      };
+      if slot >= s.regs.len()
+        || *target != Reg(slot)
+        || update.as_slice() != [Reg(slot)]
+        || update.declares_globals
+        || !update.attributes.is_empty()
+        || !scalar_initializer(value)
+        || value.reads() & !visible != Registers::EMPTY
+      {
+        return None;
+      }
+      let binding = range(slot, slot + 1);
+      visible |= binding;
+      if !matches!(value, Nil) {
+        cleared &= !binding;
+      }
+      initializers.push(Initializer {
+        slots: binding,
+        body,
+        value,
+      });
+      rest = tail;
+    }
+    Some(Declaration {
+      slots,
+      initializers,
+      rest,
+    })
+  }
 }
 
 impl<'a> Plan<(&Node<'_>, &Scope)> for PlanDeclaration<'a> {
   type Output = Option<Declaration<'a>>;
 
   fn plan(&self, (n, s): (&Node, &Scope)) -> Self::Output {
+    let merged = self.overwritten_nil(n, s);
+    if merged.is_some() || matches!(self.site, Site::Scoped { .. }) {
+      return merged;
+    }
     let mut body = self.body;
     let stripped = n.f.locals.is_empty();
     if !stripped && s.declarations.is_none()
@@ -209,36 +312,52 @@ impl Render<'_> {
     let mut inner = s.clone();
     let reads = match site {
       Site::Function { reads } => reads,
+      Site::Scoped {
+        continuation_reads, ..
+      } => continuation_reads | AnalyzeLocalReads.analyze(body),
       Site::Branch => AnalyzeLocalReads.analyze(body),
     };
     inner.name_unread_locals(n, group.slots, reads);
-    let mut values = Vec::new();
-    for step in group.initializers {
-      inner.name_declarations(step.slots, step.body);
-      values.push(step.value.clone());
-    }
-    let names = group
-      .slots
+    // In Lua, none of the new names is in scope on the right of a
+    // declaration. Emit dependent initializers as successive locals.
+    let separate = group
+      .initializers
       .iter()
-      .map(|r| inner.regs[r].as_str())
-      .collect::<Vec<_>>()
-      .join(", ");
-    crate::simplify::simplify_assignment_padding(&mut values, group.slots.count(), &n.f.constants);
-    let text = if matches!(values.as_slice(), [Nil | PaddedNil]) {
-      format!("local {names}")
-    } else {
-      self.assignment(&format!("local {names} ="), &values, n, s, id, level)?
-    };
-    if text.contains('\n')
-      || self
-        .layout_at(n, level, 0)
-        .remaining()
-        .is_some_and(|limit| text.chars().count() > limit)
+      .any(|step| step.value.reads() & group.slots != Registers::EMPTY);
+    let mut lines = Vec::new();
+    let limit = self.layout_at(n, level, 0).remaining();
+    for steps in group
+      .initializers
+      .chunks(if separate { 1 } else { MAX_BINDINGS })
     {
-      return Ok(None);
+      let mut slots = Registers::EMPTY;
+      let mut values = Vec::new();
+      for step in steps {
+        inner.name_declarations(step.slots, step.body);
+        slots |= step.slots;
+        values.push(step.value.clone());
+      }
+      let names = slots
+        .iter()
+        .map(|r| inner.regs[r].as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+      crate::simplify::simplify_assignment_padding(&mut values, slots.count(), &n.f.constants);
+      let text = if matches!(values.as_slice(), [Nil | PaddedNil]) {
+        format!("local {names}")
+      } else {
+        let scope = if separate { &inner } else { s };
+        self.assignment(&format!("local {names} ="), &values, n, scope, id, level)?
+      };
+      if text.contains('\n') || limit.is_some_and(|limit| text.chars().count() > limit) {
+        return Ok(None);
+      }
+      lines.push(text);
+      inner.locals |= slots;
     }
-    self.line(level, &text);
-    inner.locals |= group.slots;
+    for line in lines {
+      self.line(level, &line);
+    }
     Ok(Some((inner, group.rest)))
   }
 }

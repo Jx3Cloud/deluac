@@ -796,7 +796,7 @@ pub(super) fn preserves_declaration_frame(
         Reg(slot) | RetainedLocal(slot) if locals.contains(*slot) => {
           to.len() == values.len()
             && match values.get(index) {
-              Some(Reg(src)) => *src >= end,
+              Some(Reg(src) | RetainedLocal(src)) => *src >= end,
               Some(Binary("+" | "-" | "*" | "/" | "^" | "%", left, right, None)) => {
                 matches!(left.as_ref(), Reg(r) | RetainedLocal(r) if r == slot)
                   && matches!(right.as_ref(), Reg(_) | RetainedLocal(_) | K(_))
@@ -844,6 +844,20 @@ pub(super) fn preserves_declaration_frame(
   }
 }
 
+// Tests and choices on registers or constants need no intervening
+// result slot. All paths can assign directly to the same active local.
+fn direct_choice(value: &Expr) -> bool {
+  match value {
+    Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Nil => true,
+    Binary("and" | "or", left, right, None) => direct_choice(left) && direct_choice(right),
+    Binary("==" | "~=" | "<" | "<=" | ">" | ">=", left, right, None) => [left, right]
+      .into_iter()
+      .all(|v| matches!(v.as_ref(), Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Nil)),
+    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) => direct_choice(inner),
+    _ => false,
+  }
+}
+
 fn direct_local_update(stmt: &Stmt, locals: Live) -> bool {
   let Stmt::Set(to, from) = stmt else {
     return false;
@@ -858,28 +872,19 @@ fn direct_local_update(stmt: &Stmt, locals: Live) -> bool {
   // These simple assignments write straight into the active local.
   locals.contains(*slot)
     && match value {
-      Reg(_) | RetainedLocal(_) | Global(_) | Up(_) | K(_) | Bool(_) | Nil => true,
+      Global(_) | Up(_) | Varargs => true,
       Closure { base, .. } => base == slot,
       Field(table, key) => {
         matches!(table.as_ref(), Reg(_) | RetainedLocal(_) | TableUpvalue(_))
           && matches!(key.as_ref(), Reg(_) | RetainedLocal(_) | K(_))
       }
-      // TESTSET can assign either an existing register or its fallback
-      // to the same active slot without opening another local.
-      Binary("and" | "or", left, right, None) => {
-        matches!(left.as_ref(), Reg(_) | RetainedLocal(_))
-          && matches!(
-            right.as_ref(),
-            Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Nil
-          )
-      }
       Binary("+" | "-" | "*" | "/" | "^" | "%", left, right, None) => [left, right]
         .iter()
         .all(|v| matches!(v.as_ref(), Reg(_) | RetainedLocal(_) | K(_))),
-      Unary(UnaryOp::Minus | UnaryOp::Length | UnaryOp::Not, inner) => {
+      Unary(UnaryOp::Minus | UnaryOp::Length, inner) => {
         matches!(inner.as_ref(), Reg(_) | RetainedLocal(_) | K(_))
       }
-      _ => false,
+      _ => direct_choice(value),
     }
 }
 
@@ -930,10 +935,8 @@ fn prepare_adjacent_locals(
   // A nil or multi-result initializer can be followed by assignments
   // before the first capture. Keep the declaration separate from those
   // updates when they allocate all their temporaries above it.
-  if settings.optimization == OptimizationLevel::Roundtrip {
-    if let Some(group) = frame_declaration(prefix, locals, end) {
-      return Some(group);
-    }
+  if let Some(start) = declaration_start(prefix, locals, end) {
+    return frame_declaration(prefix, locals, start);
   }
   let adjacent = complete.then(|| prepare(prefix.len())).flatten();
   adjacent.or_else(|| {
@@ -958,7 +961,32 @@ fn nil_bindings(stmt: &Stmt) -> Option<Live> {
   }
 }
 
-fn frame_declaration(prefix: &[Stmt], locals: Live, end: usize) -> Option<PreparedDeclarations> {
+fn earlier_declaration(prefix: &[Stmt], base: usize, outside: Live) -> Option<(usize, Live)> {
+  let bindings = prefix
+    .iter()
+    .rev()
+    .filter_map(nil_bindings)
+    .find(|bindings| bindings.contains(base))?;
+  let end = base + bindings.count();
+  if bindings != range(base, end) || bindings & outside != Live::EMPTY {
+    return None;
+  }
+  declaration_start(prefix, bindings, end).map(|index| (index, bindings))
+}
+
+fn frame_declaration(prefix: &[Stmt], locals: Live, start: usize) -> Option<PreparedDeclarations> {
+  let Stmt::Set(targets, values) = &prefix[start] else {
+    return None;
+  };
+  Some(PreparedDeclarations {
+    start,
+    end: start + 1,
+    bindings: vec![locals],
+    setup: vec![Stmt::Set(targets.clone(), values.clone())],
+  })
+}
+
+fn declaration_start(prefix: &[Stmt], locals: Live, end: usize) -> Option<usize> {
   let nil = |stmt: &Stmt| nil_bindings(stmt) == Some(locals);
   let mut start = prefix
     .iter()
@@ -980,29 +1008,20 @@ fn frame_declaration(prefix: &[Stmt], locals: Live, end: usize) -> Option<Prepar
       }
     }
   }
-  let Stmt::Set(targets, values) = &prefix[start] else {
-    return None;
-  };
+  // A single LOADNIL can also set up a temporary. Accept a direct update
+  // immediately after it, or after a call starts just above the local
+  // and confirms that its slot stayed occupied.
+  let mut active = locals.count() > 1;
   prefix[start + 1..]
     .iter()
     .enumerate()
     .all(|(offset, stmt)| {
-      // Lua 5.1 can install a function directly in its forward-declared
-      // slot without allocating a temporary above the declaration.
-      offset == 0
-        && stmt
-          .closure_initializer()
-          .is_some_and(|slot| locals.contains(slot))
-        || preserves_declaration_frame(stmt, locals, end, false, true)
+      active |= matches!(stmt, Stmt::Call { base, .. } if *base == end);
+      preserves_declaration_frame(stmt, locals, end, false, true)
         || nil(stmt)
-        || locals.count() > 1 && direct_local_update(stmt, locals)
+        || (active || offset == 0) && direct_local_update(stmt, locals)
     })
-    .then(|| PreparedDeclarations {
-      start,
-      end: start + 1,
-      bindings: vec![locals],
-      setup: vec![Stmt::Set(targets.clone(), values.clone())],
-    })
+    .then_some(start)
 }
 
 fn prepare_adjacent_closures(
@@ -1241,9 +1260,22 @@ fn prepare_close_declarations(
       let (limit, mut group) = if let Some(group) = closures {
         (next_slot + group.bindings.len(), group)
       } else {
-        (next_slot + 1..=end)
-          .rev()
-          .find_map(|limit| prepare(limit).map(|group| (limit, group)))?
+        // The last assignment can look like the first of a group of
+        // adjacent locals. Prefer the earlier binding when intervening
+        // statements, including reads, preserve its slot.
+        let setup = &prefix[previous..index];
+        let prior = earlier_declaration(setup, next_slot, outside)
+          .filter(|(_, bindings)| next_slot + bindings.count() <= end);
+        if let Some((start, bindings)) = prior {
+          (
+            next_slot + bindings.count(),
+            frame_declaration(setup, bindings, start)?,
+          )
+        } else {
+          (next_slot + 1..=end)
+            .rev()
+            .find_map(|limit| prepare(limit).map(|group| (limit, group)))?
+        }
       };
       next_slot = limit;
       group.start += previous;
@@ -1898,9 +1930,16 @@ fn analyze_close_scope(
         .iter()
         .all(|stmt| preserves_declaration_frame(stmt, bindings, top, false, true))
   });
+  // A merged LOADNIL can also include later, uncaptured locals. Keep
+  // siblings together when every intervening write preserves their frame.
+  let earliest = (in_iteration || matches!(position, ClosePosition::Function))
+    .then(|| earlier_declaration(initializers, *base, outside))
+    .flatten();
+  let first = earliest.filter(|&(_, bindings)| slots & bindings == slots);
   let start = prepared
     .as_ref()
     .map(|groups| (groups[0].start, Vec::new()))
+    .or_else(|| first.map(|(index, bindings)| (index, vec![bindings])))
     .or_else(|| group.map(|(index, bindings)| (index, vec![bindings])))
     .or_else(|| slots.contains(*base).then(single).flatten());
   let start = start.or_else(|| {
@@ -1908,14 +1947,18 @@ fn analyze_close_scope(
     // the close base. A lower initializer can belong to the same block.
     (matches!(position, ClosePosition::Function)
       && slots.contains(*base)
-      && new_captures(&prefix[capture]) & slots == slots)
-      .then(|| adjacent_close_locals(initializers, slots, outside))
-      .flatten()
-      .filter(|(start, declarations)| start + declarations.len() == capture)
+      && new_captures(&prefix[capture]) & slots == slots
+      && earliest.is_none())
+    .then(|| adjacent_close_locals(initializers, slots, outside))
+    .flatten()
+    .filter(|(start, declarations)| start + declarations.len() == capture)
   });
   let start = start
     .or_else(|| {
-      if !in_iteration && settings.optimization != OptimizationLevel::Roundtrip {
+      if !in_iteration
+        && earliest.is_none()
+        && settings.optimization != OptimizationLevel::Roundtrip
+      {
         return None;
       }
       let groups =

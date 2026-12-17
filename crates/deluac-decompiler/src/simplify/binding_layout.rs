@@ -28,13 +28,16 @@ pub(super) fn keeps_nil_group(slots: &[Expr], next: &Stmt) -> bool {
   if matches!(slots.last(), Some(Reg(last)) if frame == Some(*last + 1)) {
     return true;
   }
-  // A repeat may overwrite a lower member of the group before reading
-  // its old value. Dropping just that member would renumber the others.
-  if let Stmt::Repeat(body, ..) = next {
-    if let Some((Reg(low), Reg(high) | RetainedLocal(high))) = body.first().and_then(single_store) {
-      if low < high && slots.contains(&Reg(*low)) && slots.contains(&Reg(*high)) {
-        return true;
-      }
+  // A copy down from a sibling (including at repeat entry) reads
+  // the upper local, not a spare nil operand. Trimming its declaration
+  // would replace the copy with a second clear of the lower local.
+  let update = match next {
+    Stmt::Repeat(body, ..) => body.first(),
+    _ => Some(next),
+  };
+  if let Some((Reg(low), Reg(high) | RetainedLocal(high))) = update.and_then(single_store) {
+    if low < high && slots.contains(&Reg(*low)) && slots.contains(&Reg(*high)) {
+      return true;
     }
   }
   let inputs = match next {

@@ -1171,6 +1171,16 @@ impl<'selection> Render<'selection> {
     id: &str,
     level: usize,
   ) -> Result<(Scope, &'a [Stmt])> {
+    if let Some(continuation_reads) = continuation_reads {
+      // Keep the caller's scope boundary and any reads in the until test.
+      let site = declarations::Site::Scoped {
+        slots,
+        continuation_reads,
+      };
+      if let Some(group) = self.local_group(body, n, s, id, level, site)? {
+        return Ok(group);
+      }
+    }
     let mut inner = s.clone();
     if let Some(reads) = continuation_reads {
       inner.name_unread_locals(n, slots, reads | names::AnalyzeLocalReads.analyze(body));
