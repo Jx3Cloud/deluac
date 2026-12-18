@@ -84,6 +84,25 @@ pub(super) const CASE: Case = Case {
     chosen = a and b or a
     return chosen
   end
+  function Expose(factory)
+    local output = factory:open("demo")
+    function output:get() return output.value end
+    local published = output
+    return published
+  end
+  function ExposeCall(open)
+    local output = open("demo")
+    function output:get() return output.value end
+    local published = output
+    return published
+  end
+  function CapturedCopy(factory, save)
+    local output = factory:open("demo")
+    function output:get() return output.value end
+    local published = output
+    save(function() return published end)
+    return published
+  end
   function Unchanged(value)
     local function change()
       value = 4
@@ -188,6 +207,14 @@ pub(super) const CASE: Case = Case {
     assert(expected == (...))
   end
   local row = {read = read, first = 2, last = 3}
+  local function create() return {value = 21}, false end
+  local factory = {open = create}
+  local published, extra = Expose(factory)
+  assert(published:get() == 21 and extra == nil)
+  assert(ExposeCall(create):get() == 21)
+  local getCopy
+  local product = CapturedCopy(factory, function(get) getCopy = get end)
+  assert(getCopy() == product)
   single(-1, Rank(row))
   local observations = 0
   single(-1, RankAfterRelease(row, function() return row end, function(item)
@@ -263,6 +290,12 @@ fn inspect(source: &str, stripped: bool) {
       "{code}"
     );
   }
+  for name in ["Expose", "ExposeCall"] {
+    let part = body(name);
+    assert_eq!(part.matches("local ").count(), 1, "{part}");
+  }
+  let captured = body("CapturedCopy");
+  assert_eq!(captured.matches("local ").count(), 2, "{captured}");
   for name in ["Rank", "RankAfterRelease"] {
     let rank = body(name);
     assert!(

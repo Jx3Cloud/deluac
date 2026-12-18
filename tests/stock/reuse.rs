@@ -3,6 +3,37 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A final copy can reserve the highest slot observed by a lookup.
+  // The method call reserves it independently.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function hold(n)
+  local t = {}
+  held[n] = t
+  return t
+end
+local function spill()
+  local a, b, c, d, e = hold(1), hold(2), hold(3), hold(4), hold(5)
+end
+local function publish(spill, src)
+  spill()
+  local output = src.value
+  local copy = output
+  return copy
+end
+local function open(spill, src)
+  spill()
+  local output = src:make("value")
+  local copy = output
+  return copy
+end
+local function read()
+  collectgarbage()
+  print(held[1] ~= nil, held[2] ~= nil, held[3] ~= nil)
+  return 42
+end
+local src = setmetatable({ make = read }, { __index = read })
+print(publish(spill, src), open(spill, src))"#,
   // A double negation writes a boolean before a later lookup. The
   // last return can reserve space even when opposite guards cover it.
   r#"collectgarbage("stop")

@@ -37,7 +37,17 @@ pub(in crate::ir::prototype) fn fold_call_copies(
   cells: Registers,
 ) {
   let mut bound = incoming;
+  let mut call_top = 0;
   body.dedup_by(|next, current| {
+    if let Some(value) = returned_copy(lift, current, next, bound, cells, call_top) {
+      next.absorb_write(current);
+      let Stmt::Return { values, .. } = next else {
+        unreachable!()
+      };
+      values[0] = value;
+      std::mem::swap(current, next);
+      return true;
+    }
     if can_forward(lift, current, next, bound, cells).is_some() {
       next.absorb_write(current);
       let (Stmt::Set(from, _), Stmt::Set(to, _)) = (current, next) else {
@@ -51,11 +61,101 @@ pub(in crate::ir::prototype) fn fold_call_copies(
       Stmt::Label(_) | Stmt::Close { .. } | Stmt::Goto { .. }
     ) {
       bound = incoming;
+      call_top = 0;
     } else {
+      if let Stmt::Set(_, values) = &*current {
+        let top = match values.as_slice() {
+          [Expr::Call(_, args, base)] => base + 1 + args.len(),
+          [Expr::Method(_, _, args, base)] => base + 2 + args.len(),
+          _ => 0,
+        };
+        if top > call_top && current.call_initializer().is_some() {
+          call_top = top;
+        }
+      }
       bound |= current.local_initializer().unwrap_or_default();
     }
     false
   });
+}
+
+// Both choices require a single, unmodified register copy. A
+// declaration or a checked global can have its own side effects.
+struct RegisterCopy {
+  pc: usize,
+  source: usize,
+  destination: usize,
+}
+
+impl RegisterCopy {
+  fn read(lift: &Lift<'_>, stmt: &Stmt) -> Option<Self> {
+    let Stmt::Set(to, from) = stmt else {
+      return None;
+    };
+    let ([Expr::Reg(dst)], [Expr::Reg(src) | Expr::RetainedLocal(src)]) =
+      (to.as_slice(), from.as_slice())
+    else {
+      return None;
+    };
+    let span = to.range()?;
+    if span.len() != 1
+      || !to.attributes.is_empty()
+      || to.declares_globals
+      || to.declaration.is_some()
+    {
+      return None;
+    }
+    let pc = span.start;
+    let Operation::Load {
+      destination,
+      value: RegisterValue::Copy(source),
+    } = lift.graph.at(pc)?.operation
+    else {
+      return None;
+    };
+    ((destination, source) == (*dst, *src)).then_some(Self {
+      pc,
+      source,
+      destination,
+    })
+  }
+}
+
+// The final MOVE to a fresh slot can be the only reason the function
+// needs that slot. An earlier call can reserve it independently. Stay
+// in the outer block, where the caller ruled out closing callbacks.
+fn returned_copy(
+  lift: &Lift<'_>,
+  current: &Stmt,
+  next: &Stmt,
+  bound: Registers,
+  cells: Registers,
+  call_top: usize,
+) -> Option<Expr> {
+  let Stmt::Return {
+    site: Some(site),
+    values,
+  } = next
+  else {
+    return None;
+  };
+  let [Expr::Reg(result)] = values.as_slice() else {
+    return None;
+  };
+  let RegisterCopy {
+    pc,
+    source,
+    destination,
+  } = RegisterCopy::read(lift, current)?;
+  (destination == *result
+    && destination == site.base
+    && source < destination
+    && destination < call_top
+    && bound.contains(source)
+    && !(bound | cells | lift.all_captures).contains(destination)
+    && pc + 1 == site.range().start
+    && !lift.has_external_entry(pc, site.range().end))
+  .then_some(Expr::RetainedLocal(source))
 }
 
 fn can_forward(
@@ -65,40 +165,30 @@ fn can_forward(
   bound: Registers,
   cells: Registers,
 ) -> Option<()> {
-  let (Stmt::Set(from, _), Stmt::Set(to, read)) = (stmt, next) else {
+  let Stmt::Set(from, _) = stmt else {
     return None;
   };
-  let ([Expr::Reg(dest)], [Expr::Reg(tmp) | Expr::RetainedLocal(tmp)]) =
-    (to.as_slice(), read.as_slice())
-  else {
-    return None;
-  };
-  if *dest >= *tmp
-    || !bound.contains(*dest)
-    || (bound | cells).contains(*tmp)
-    || stmt.call_initializer()? != slot(*tmp)
-    || [from, to]
-      .into_iter()
-      .any(|t| !t.attributes.is_empty() || t.declares_globals || t.declaration.is_some())
+  let RegisterCopy {
+    pc,
+    source,
+    destination,
+  } = RegisterCopy::read(lift, next)?;
+  if destination >= source
+    || !bound.contains(destination)
+    || (bound | cells).contains(source)
+    || stmt.call_initializer()? != slot(source)
+    || !from.attributes.is_empty()
+    || from.declares_globals
+    || from.declaration.is_some()
   {
     return None;
   }
-  let span = to.range()?;
-  let pc = span.start;
-  let Operation::Load {
-    destination,
-    value: RegisterValue::Copy(source),
-  } = lift.graph.at(pc)?.operation
-  else {
-    return None;
-  };
-  (span.len() == 1
-    && from.range()?.end == pc
-    && (destination, source) == (*dest, *tmp)
+  let span = from.range()?;
+  (span.end == pc
     && reused_call_result(lift, pc, source)
-    && !lift.live_at(span.end).contains(source)
+    && !lift.live_at(pc + 1).contains(source)
     && !lift.captured_at(pc).contains(source)
-    && !lift.has_external_entry(from.range()?.start, span.end))
+    && !lift.has_external_entry(span.start, pc + 1))
   .then_some(())
 }
 

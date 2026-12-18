@@ -353,6 +353,29 @@ fn mixed_tree_selects_compilers_and_exports_each_original_layout() -> Result<()>
 // Exercise both kinds of early exit, successful and exceptional cleanup,
 // and a back edge that crosses a to-be-closed declaration.
 const MODERN: &[(&str, bool)] = &[
+  // Both kinds of close can change a captured local. A copied return
+  // must still publish the value taken before the close.
+  (
+    r#"local function make(close, open)
+  local value = open(2)
+  local handle <close> = close(function() value = 33 end)
+  local copy = value
+  return copy
+end
+local function closer(fn)
+  return setmetatable({}, {__close = fn})
+end
+local function loop(close, open)
+  local value = open(3)
+  for i in function() return 1 end, nil, nil, close(function() value = 17 end) do
+    local copy = value
+    return copy
+  end
+end
+local function open(n) return n, 44 end
+print(make(closer, open), loop(closer, open))"#,
+    true,
+  ),
   // The close on each repeat edge must precede the call following
   // the loop. The early goto also closes the current outer resource.
   (
