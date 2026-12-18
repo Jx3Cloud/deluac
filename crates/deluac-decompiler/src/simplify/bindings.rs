@@ -1,6 +1,5 @@
 //! Update register assignments using an already-simplified suffix.
 use super::binding_layout::{keeps_consumed_binding, keeps_nil_group};
-use super::propagation::substitute_callee_alias;
 use super::suffix::{Consumer, SuffixEdit};
 use super::{
   is_staged_result, store_field_function, substitute, substitute_with_cells, through,
@@ -81,43 +80,6 @@ impl Transform<(&mut Stmt, SuffixEdit<'_>)> for TrimNilGroup<'_, '_> {
 
 pub(super) struct RewriteScalar<'window, 'settings> {
   pub window: &'window BindingWindow<'settings>,
-}
-
-pub(super) struct FoldCalleeAlias<'window, 'settings> {
-  pub window: &'window BindingWindow<'settings>,
-}
-
-impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldCalleeAlias<'_, '_> {
-  type Output = bool;
-
-  fn apply(&self, (statement, mut suffix): (&Stmt, SuffixEdit<'_>)) -> bool {
-    let window = self.window;
-    if window.settings.optimization != OptimizationLevel::Readable {
-      return false;
-    }
-    let Some((register, value @ (Global(_) | Field(..)))) = scalar_binding(statement) else {
-      return false;
-    };
-    if (window.pins | window.settings.parameters | window.settings.cells).contains(register) {
-      return false;
-    }
-    let Some(Consumer {
-      statement,
-      live_out,
-      ..
-    }) = suffix.consumer()
-    else {
-      return false;
-    };
-    !through(statement, live_out, window.on_break).contains(register)
-      && substitute_callee_alias(
-        statement,
-        register,
-        value,
-        window.pins,
-        window.settings.cells,
-      )
-  }
 }
 
 fn scalar_binding(statement: &Stmt) -> Option<(usize, &Expr)> {

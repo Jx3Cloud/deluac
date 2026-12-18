@@ -55,7 +55,6 @@ struct UseSite {
   earlier_effect: bool,
   ordered: bool,
   mode: Substitution,
-  found_callee_alias: bool,
   replacement: Option<Expr>,
 }
 impl UseSite {
@@ -158,18 +157,7 @@ impl UseSite {
         }
       }
       Call(f, args, _) => {
-        if self.mode == Substitution::CalleeAlias
-          && level + 1 < crate::render::MAX_EXPRESSION_HEIGHT
-          && matches!(f.as_ref(), RetainedLocal(r) if *r == self.reg)
-        {
-          // Readability mode can drop a binding used only as a callable.
-          // A direct callee still evaluates before all its arguments.
-          self.use_value(f);
-          self.found_callee_alias = true;
-          self.earlier_effect = true;
-        } else {
-          self.visit(f, level + 1);
-        }
+        self.visit(f, level + 1);
         for v in args {
           self.visit(v, level + 1)
         }
@@ -228,16 +216,6 @@ pub(crate) fn substitute_with_cells(
   substitute_in(s, reg, value, captured, cells, Substitution::Temporary)
 }
 
-pub(super) fn substitute_callee_alias(
-  s: &mut Stmt,
-  reg: usize,
-  value: &Expr,
-  captured: Live,
-  cells: Live,
-) -> bool {
-  substitute_in(s, reg, value, captured, cells, Substitution::CalleeAlias)
-}
-
 pub(super) fn substitute_single_read(
   s: &mut Stmt,
   reg: usize,
@@ -261,7 +239,6 @@ enum Substitution {
   SingleUse,
   Temporary,
   InertOperand,
-  CalleeAlias,
 }
 
 fn substitute_in(
@@ -291,17 +268,13 @@ fn substitute_in(
     earlier_effect: false,
     ordered: true,
     mode,
-    found_callee_alias: false,
     replacement: None,
   };
   site.statement(s);
   let stable = (value.inert() || mode == Substitution::InertOperand)
     && value.reads() & captured == Live::EMPTY
     && !matches!(value, Up(_));
-  if site.count != 1
-    || (mode == Substitution::CalleeAlias && !site.found_callee_alias)
-    || (!site.ordered && (!stable || mode == Substitution::SingleUse))
-  {
+  if site.count != 1 || (!site.ordered && (!stable || mode == Substitution::SingleUse)) {
     return false;
   }
   if !crate::render::fits_expression(value) {

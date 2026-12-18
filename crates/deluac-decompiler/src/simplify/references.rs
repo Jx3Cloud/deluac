@@ -104,6 +104,8 @@ pub(super) fn retains_value(expr: &Expr, slot: usize, later: bool, tail: bool) -
     Call(f, args, _) | Method(f, _, args, _) if tail => {
       // Only a real tail call releases the caller's frame. During
       // argument evaluation and method lookup the caller is still live.
+      // Even a final f() or return (f()) may need the caller's copy.
+      // A callable table can clear self and collect inside __call.
       let mut later = false;
       for arg in args.iter().rev() {
         if arg.reads().contains(slot) {

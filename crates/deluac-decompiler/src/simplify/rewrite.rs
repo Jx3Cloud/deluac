@@ -1,9 +1,7 @@
 //! Schedule local rewrites over a block with an analyzed suffix.
 
 use super::assignments::{recover_final_field_assignment, PlanStagedAssignment};
-use super::bindings::{
-  BindingWindow, FoldCalleeAlias, NilGroupChange, RewriteScalar, ScalarChange, TrimNilGroup,
-};
+use super::bindings::{BindingWindow, NilGroupChange, RewriteScalar, ScalarChange, TrimNilGroup};
 use super::choices::FoldNilFallbackGuard;
 use super::constructors::{fold_adjacent_fields, fold_list_literals, PlanStagedConstructor};
 use super::iterator_setup::FoldIteratorSetup;
@@ -150,11 +148,6 @@ impl Sweep<'_, '_> {
         return false;
       }
       window.live = self.suffix.live_in;
-    }
-    if (FoldCalleeAlias { window: &window }).apply((statement, self.suffix.edit_consumer())) {
-      self.changed = true;
-      self.suffix.refresh_entry();
-      return false;
     }
     match (RewriteScalar { window: &window }).apply((statement, self.suffix.edit_consumer())) {
       ScalarChange::Unchanged => true,

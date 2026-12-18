@@ -3,6 +3,67 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // __index can create the callable on demand, including for globals.
+  // Its local is the only strong reference during the following call.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function lookup()
+  local value = {}
+  local function run() return value end
+  weak[1] = run
+  return run
+end
+local function observe()
+  collectgarbage()
+  print(weak[1] ~= nil)
+end
+local function field(row, observe)
+  local f = row.action
+  f()
+  observe()
+end
+local function global(observe)
+  local f = DynamicAction
+  f()
+  observe()
+end
+field(setmetatable({}, { __index = lookup }), observe)
+observe()
+setmetatable(_G, { __index = lookup })
+global(observe)
+setmetatable(_G, nil)
+observe()"#,
+  // A callable table can drop its own receiver inside __call. A real
+  // tail call releases the caller's frame, a scalar return keeps it.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local row = setmetatable({}, {
+  __index = function()
+    local item = setmetatable({}, {
+      __call = function(self)
+        self = nil
+        collectgarbage()
+        print(weak[1] ~= nil)
+        return 1
+      end
+    })
+    weak[1] = item
+    return item
+  end
+})
+local function discard(row)
+  local f = row.action
+  f()
+end
+local function scalar(row)
+  local f = row.action
+  return (f())
+end
+local function tail(row)
+  local f = row.action
+  return f()
+end
+discard(row)
+scalar(row)
+tail(row)"#,
   // A copy in a lower local can keep a call result alive even if
   // __newindex discards it and the next read overwrites that local.
   r#"local weak = setmetatable({}, { __mode = "v" })
