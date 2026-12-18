@@ -333,7 +333,19 @@ pub(in crate::simplify::choices) fn preserve_frame(stmt: &mut Stmt, options: Rea
         && body.is_empty()
         && rest.is_empty()
       {
-        *test = test.clone().and(last.clone());
+        // A false or nil result already cleared this slot. When
+        // the fallback only overwrites the same slot with a scalar,
+        // keep the lookup or call and its one result on both paths.
+        let cleared = matches!(&test.expr, Unary(crate::ir::UnaryOp::Not, value)
+          if matches!(**value, Call(..) | Method(..) | Field(..)))
+          && matches!(last.tested_value(), Bool(_) | Nil | K(_))
+          && last.temporary_base().is_some()
+          && test.temporary_base() == last.temporary_base()
+          && !last.retains_frame()
+          && !test.retains_frame();
+        if !cleared {
+          *test = test.clone().and(last.clone());
+        }
         yes.clear();
       }
     }

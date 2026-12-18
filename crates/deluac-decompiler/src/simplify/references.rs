@@ -124,6 +124,17 @@ fn keeps_test_slot(
         .is_some_and(|frame| frame.observed && frame.holds_temporary);
   }
 
+  // When a discarded test still needs its literal write, retain that
+  // single initializer. A separate local plus a discarded copy would
+  // clear an extra slot, even in an unreachable branch.
+  if test.retains_write()
+    && yes.iter().chain(no).all(|s| matches!(s, Stmt::Empty))
+    && test.prepared_inputs().contains(slot)
+    && matches!(value, Bool(_) | Nil | K(_))
+    && local(test.tested_value(), slot)
+  {
+    return false;
+  }
   // A loaded literal can share its slot with the first expression
   // of either branch. Giving that temporary a name would move the
   // branch one slot higher, even if the branch is never taken.

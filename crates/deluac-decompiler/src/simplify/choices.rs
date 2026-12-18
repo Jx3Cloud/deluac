@@ -610,10 +610,21 @@ fn simplify_choice_block(
     unused::rejoin_returns(body, options);
   }
   let normalize = |test: &mut Condition| {
-    if test.retains_write()
-      || unused::keeps_skipped_arm(test)
-      || settings.is_some() && test.retains_negation()
-    {
+    if test.retains_write() {
+      // Fold the branch while keeping a scalar write in its original slot.
+      if let Some(options) = settings {
+        if !test.retains_frame()
+          && !matches!(test.expr, Nil | Bool(_))
+          && matches!(test.tested_value(), K(_) | Nil | Bool(_))
+        {
+          if let Some(truth) = super::predicates::fixed_truth(test, &options.function.constants) {
+            test.expr = Bool(truth);
+          }
+        }
+      }
+      return;
+    }
+    if unused::keeps_skipped_arm(test) || settings.is_some() && test.retains_negation() {
       return;
     }
     NormalizeTest {

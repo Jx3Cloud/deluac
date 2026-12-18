@@ -349,7 +349,17 @@ impl Lift<'_> {
         }
         right = value;
       }
-      binary("and", first, right)
+      // When the last literal jumps on truth, negating it can
+      // reverse both the LOADBOOL and TEST instructions. Preserve
+      // the disjunction that led both edges to the same return.
+      if self.retained_tests.is_none()
+        && self.constant_test_sense(last) == Some(true)
+        && self.constant_test_sense(pc) != Some(false)
+      {
+        binary("or", negate(first), right)
+      } else {
+        binary("and", first, right)
+      }
     };
     let mut test = self.condition(pc, binary("or", expr, Expr::Bool(true)));
     if self
@@ -390,6 +400,16 @@ impl Lift<'_> {
     };
     if step.is_none() {
       self.attempt.restore(saved);
+      if jump == pc + 2
+        && self.retained_tests.is_none()
+        && self.constant_test_sense(pc) == Some(true)
+      {
+        // Both outcomes fall through. Lua folds `not true` before
+        // allocating the register, while `true or true` tests it.
+        let expr = binary("or", negate(self.predicate(pc)?), Expr::Bool(true));
+        let guard = self.condition(pc, expr);
+        return Some(BranchStep::scoped(jump, Stmt::If(guard, vec![], vec![])));
+      }
     }
     step
   }

@@ -335,7 +335,22 @@ impl Lift<'_> {
   // a test whose fallthrough is the target of that first jump.
   fn lift_true_disjunction(&mut self, pc: usize, bounds: &RegionBounds) -> Option<(Stmt, usize)> {
     let body = self.plain_jump_target(pc)?;
-    if !self.f.compiler.may_jump_on_true_literal || body < pc + 3 || body >= bounds.end {
+    if !self.f.compiler.may_jump_on_true_literal || body >= bounds.end {
+      return None;
+    }
+    // A literal can leave a jump directly to the next instruction.
+    // An empty else emits that jump on both Lua 5.1 compilers.
+    if body == pc + 1 {
+      return Some((
+        Stmt::If(
+          Condition::synthetic(Expr::Bool(true)),
+          vec![],
+          vec![Stmt::Empty],
+        ),
+        body,
+      ));
+    }
+    if body < pc + 3 {
       return None;
     }
     let test = self.next_guard_test(pc + 1, body)?;

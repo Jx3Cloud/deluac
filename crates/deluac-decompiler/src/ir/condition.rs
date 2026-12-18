@@ -209,6 +209,15 @@ impl Condition {
     }
   }
 
+  // A syntactic negation only reverses the branch direction.
+  // A materialized NOT has its own result.
+  pub(crate) fn tested_value(&self) -> &Expr {
+    match &self.expr {
+      Expr::Unary(UnaryOp::Not, arg) => arg,
+      value => value,
+    }
+  }
+
   pub(crate) fn retains_write(&self) -> bool {
     self.origin.as_ref().is_some_and(|site| site.retains_write)
   }

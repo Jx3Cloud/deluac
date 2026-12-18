@@ -185,11 +185,44 @@ local function skipped(spill, src, yes, report, other, ...)
   local seen = src.x
   if seen or not seen then return yes else return false and seen end
 end
+-- The last truth test reuses a discarded temporary. Its write
+-- can be seen from a lookup, even if the test is unreachable.
+local function redundant(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (77 or true) or true then return src.z else return true or (src.z and other()) end
+end
+local function slot(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (other() or false) or (not false or true) then return src.x and yes else return yes end
+end
+local function direct(spill, src, yes, report, other, ...)
+  spill()
+  local seen = yes
+  if (yes or true) or true then return src.x and yes else return false and (src.z and other()) end
+end
+local function short(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (not false or true) and (yes or 77) then return other() else return 0 or seen end
+end
 local function other() return 1, 2 end
-for _, run in ipairs({ tested, compound, loaded, shared, always, equal, guarded, skipped }) do
+for _, run in ipairs({
+  tested, compound, loaded, shared, always, equal, guarded, skipped,
+  redundant, slot, direct, short,
+}) do
   print(run(spill, src, nil, report, other, "extra"))
   print(run(spill, src, true, report, other, "extra"))
-end"#,
+end
+-- The discarded result can already be nil or false, or keep an
+-- object alive through the following lookup.
+local function falsy() return false, hold(4) end
+local function absent() return nil, hold(4) end
+local function object() return hold(4), false end
+print(slot(spill, src, false, report, falsy))
+print(slot(spill, src, false, report, absent))
+print(slot(spill, src, true, report, object))"#,
   // A compound test, an empty branch and a comparison can all
   // borrow the same temporary. Extending its lifetime changes
   // the strong references visible to the next metamethod.

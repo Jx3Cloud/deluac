@@ -134,7 +134,10 @@ pub(super) fn combine_tests(body: &mut Vec<Stmt>) {
     let [Stmt::If(inner, arm, rest)] = yes.as_mut_slice() else {
       continue;
     };
-    if can_chain(test) && rest.is_empty() && !(arm.is_empty() && inner.observed_result()) {
+    if can_chain(test)
+      && rest.is_empty()
+      && !(arm.is_empty() && (inner.observed_result() || inner.retains_write()))
+    {
       let combined = test.clone().and(inner.clone());
       if fits_expression(&combined) {
         *test = combined;
