@@ -620,6 +620,16 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
           }
         }
       }
+      // A final direct call consumes its own operands. It cannot
+      // observe the higher slots left behind by moving this call down.
+      // Keep tracking actual references in the overwritten slot.
+      let final_call = following.effect == last
+        && graph.at(last).is_some_and(|s| {
+          matches!(
+            s.operation,
+            Operation::Call { .. } | Operation::TailCall { .. }
+          )
+        });
       if pc < last && sites[pc].track_overwrite {
         let refs = before[pc].unwrap_or(References::EMPTY);
         let risk = step.possible_writes()
@@ -653,7 +663,9 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
             }
           }
           Operation::NewTable { .. } => {
-            plan.preserve |= risk & !lift.live_at(step.end) != Registers::EMPTY;
+            let dead = step.possible_writes() & !lift.live_at(step.end);
+            plan.preserve |= dead != Registers::EMPTY
+              && (risk != Registers::EMPTY || !final_call && refs.first_temporary <= top);
           }
           _ if risk != Registers::EMPTY && last_test(lift, step.end, risk) => {
             plan.tests.writes.push(step.end);
@@ -720,9 +732,14 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         {
           incoming
         } else {
-          // A dead write can displace the next operand into the previous
-          // callee's temporary slots even when every result is still live.
-          let temporary = !Registers::below(first_temporary) & !live;
+          // Even a slot below the first temporary can reserve space
+          // for a condition. Inlining it into an initializer would shift
+          // lookups and calls down, leaving a higher reference untouched.
+          let temporary = if !final_call && first_temporary <= top {
+            !live
+          } else {
+            !Registers::below(first_temporary) & !live
+          };
           temporary | Registers::below(incoming.iter().last().map_or(0, |r| r + 1))
         };
         // A tested literal can disappear even if its only use reads it.
@@ -747,7 +764,14 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         if risk != Registers::EMPTY
           && !(sites[pc].initial && assigned_results(graph, following.effect, risk))
         {
-          if last_test(lift, step.end, risk) || risk & !live != Registers::EMPTY {
+          if risk & !live != Registers::EMPTY
+            && risk == step.possible_writes()
+            && directly_replaced(graph, step.end, risk, first_temporary, incoming)
+          {
+            // No earlier reference in this slot. Only the replacement
+            // needs to stay here, even when its lookup can run Lua.
+            plan.pending.push((step.end, risk));
+          } else if last_test(lift, step.end, risk) || risk & !live != Registers::EMPTY {
             plan.preserve = true;
           } else {
             plan.pending.push((pc, risk));
@@ -763,6 +787,30 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     plan
   }
 }
+// A lookup or arithmetic instruction can overwrite the dead literal
+// in place. Higher callee slots are unaffected if the replacement
+// remains assigned to the same local in the simplified body.
+fn directly_replaced(
+  graph: &InstructionGraph<'_>,
+  pc: usize,
+  slots: Registers,
+  first_temporary: usize,
+  incoming: Registers,
+) -> bool {
+  let Some(next) = graph.at(pc) else {
+    return false;
+  };
+  matches!(next.operation, Operation::Load {
+    destination,
+    value: RegisterValue::Field { .. } | RegisterValue::UpvalueField { .. }
+      | RegisterValue::Global(_) | RegisterValue::Arithmetic { .. }
+      | RegisterValue::Unary { .. }
+  } if slots == slot(destination)
+    && destination < first_temporary
+    && incoming & !Registers::below(destination) == Registers::EMPTY
+    && !next.flow.reads.contains(destination))
+}
+
 // Moving a call down into the cleared group writes its callee and
 // arguments first. A direct call runs with the higher slots outside
 // its active frame. Check the whole result copy before relying on it.

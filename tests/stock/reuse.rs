@@ -38,6 +38,71 @@ for _, value in ipairs({ true, false }) do
   print(check(create, probe, value), alternative(create, probe, value))
 end
 print(compare(create, probe, setmetatable({}, mt)))"#,
+  // An unused initializer below a condition determines the slots used
+  // by both operands. Moving the test down can keep an object alive.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function hold(n)
+  local t = {}
+  held[n] = t
+  return t
+end
+local function spill()
+  local a, b, c, d, e = hold(1), hold(2), hold(3), hold(4), hold(5)
+end
+local function testedField(spill, src, yes, report, other, ...)
+  local seen = src.x or {}
+  if not seen then report(yes) end
+  spill()
+  local value
+  if src.x then value = 0 else value = 1 end
+  return src.z, value
+end
+local function testedArg(spill, src, yes, report, other, ...)
+  local seen = yes
+  local f = function() return seen end
+  spill()
+  local value
+  if ... then value = false else value = true end
+  return src.z, value
+end
+local function comparedField(spill, src, yes, report, other, ...)
+  local seen = src.x or {}
+  if not seen then report(yes) end
+  spill()
+  local value
+  if src.x == src.y then value = "same" else value = "different" end
+  return src.z, value
+end
+local function initialized(spill, src, yes, report, other, ...)
+  local seen = src.x or {}
+  if not seen then report(yes) end
+  spill()
+  local value = false
+  if yes or src.x then value = 0 else value = 1 end
+  return src.z, value
+end
+local function discardedTable(spill, src, yes, report, other, ...)
+  local seen = yes
+  local f = function() return seen end
+  spill()
+  local value = {}
+  if src.x then value = 0 else value = 1 end
+  return src.z, value
+end
+local function other() return 1, 2 end
+for _, value in ipairs({ true, false }) do
+  local src = setmetatable({}, { __index = function(_, key)
+    collectgarbage()
+    print(key, held[1] ~= nil, held[2] ~= nil, held[3] ~= nil, held[4] ~= nil)
+    if key == "x" then return value end
+    if key == "z" then return true end
+  end })
+  for _, run in ipairs({ testedField, testedArg, comparedField, initialized, discardedTable }) do
+    print(run(spill, src, value, error, other, value))
+    print(run(spill, src, not value, error, other))
+  end
+end"#,
   // An unexecuted operand can still reserve space before the first
   // lookup. A second test can reuse the original slot, and a jump can
   // reach RETURN directly or a load that supplies the returned value.

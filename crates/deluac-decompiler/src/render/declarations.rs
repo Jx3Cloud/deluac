@@ -6,6 +6,7 @@ use crate::pass::{Analyze, Plan};
 use crate::registers::{range, Registers};
 use crate::source::OptimizationLevel;
 use crate::Result;
+use std::borrow::Cow;
 use Expr::*;
 
 // One LOADNIL can reset an existing binding and declare its neighbours.
@@ -44,7 +45,7 @@ const MAX_BINDINGS: usize = 4;
 struct Initializer<'a> {
   slots: Registers,
   body: &'a [Stmt],
-  value: &'a Expr,
+  value: Cow<'a, Expr>,
 }
 
 struct Declaration<'a> {
@@ -99,6 +100,21 @@ impl<'a> PlanDeclaration<'a> {
     {
       return None;
     }
+    if let ([Reg(dst)], [branch @ Stmt::If(..), rest @ ..]) = (to.as_slice(), updates) {
+      let value = crate::simplify::assigned_initializer(branch, *dst, &n.f.constants)?;
+      if *dst >= s.regs.len() || value.reads() & !s.locals != Registers::EMPTY {
+        return None;
+      }
+      return Some(Declaration {
+        slots,
+        initializers: vec![Initializer {
+          slots,
+          body,
+          value: Cow::Owned(value),
+        }],
+        rest,
+      });
+    }
     // Each update can see earlier values. A direct copy from a slot that
     // still contains its initial nil needs no reference to an outer name.
     let mut visible = s.locals;
@@ -134,7 +150,7 @@ impl<'a> PlanDeclaration<'a> {
       initializers.push(Initializer {
         slots: binding,
         body,
-        value,
+        value: Cow::Borrowed(value),
       });
       rest = tail;
     }
@@ -224,7 +240,7 @@ impl<'a> Plan<(&Node<'_>, &Scope)> for PlanDeclaration<'a> {
       initializers.push(Initializer {
         slots: fresh,
         body: block,
-        value,
+        value: Cow::Borrowed(value),
       });
       body = rest;
       slots |= fresh;
@@ -319,7 +335,7 @@ impl Render<'_> {
       for step in steps {
         inner.name_declarations(step.slots, step.body);
         slots |= step.slots;
-        values.push(step.value.clone());
+        values.push(step.value.as_ref().clone());
       }
       let names = slots
         .iter()

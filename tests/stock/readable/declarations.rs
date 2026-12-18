@@ -3,6 +3,33 @@ use super::{function, Case};
 
 pub(super) const CASE: Case = Case {
   program: r#"
+  function Theme(light, options, send)
+    local settings = options.settings or {}
+    if not settings.quiet then send("ready") end
+    local background
+    if light then background = "light" else background = "dark" end
+    send(background)
+    return background
+  end
+  function Level(enabled, report)
+    local value
+    if enabled then value = 0 else value = 10 end
+    report(value)
+    return function() return value end
+  end
+  function Snapshot(row, touch, consume)
+    touch(row)
+    local x
+    x = row.id
+    local function get() return x end
+    consume(get())
+    return get()
+  end
+  function Optional(flag, selected, fallback)
+    local result
+    if flag then result = selected else result = fallback end
+    return result
+  end
   function Frame(input, make)
     local out = make(input)
     local key, slot, saved = input.key, 4, input.seed
@@ -74,6 +101,20 @@ pub(super) const CASE: Case = Case {
     local v, w, i, j, k = Step(row, make, read)
     assert(v == "a" and w == "b" and i == 2 and j == 3 and k == 4)
   end
+  do
+    local last
+    local function send(value) last = value end
+    assert(Theme(true, {}, send) == "light" and last == "light")
+    assert(Theme(nil, {}, send) == "dark" and last == "dark")
+    assert(Level(true, send)() == 0 and last == 0)
+    assert(Level(false, send)() == 10 and last == 10)
+    local row = {}
+    local function touch(t) t.id = 42 end
+    assert(Snapshot(row, touch, send) == 42 and last == 42)
+    assert(Optional(true, false, "fallback") == false)
+    assert(Optional(true, nil, "fallback") == nil)
+    assert(Optional(false, nil, "fallback") == "fallback")
+  end
   local log = ""
   local point = setmetatable({}, {
     __index = function(_, k)
@@ -111,6 +152,23 @@ pub(super) const CASE: Case = Case {
 };
 
 fn inspect(source: &str, stripped: bool) {
+  let theme = function(source, "Theme");
+  let flag = if stripped { "arg1" } else { "light" };
+  assert!(
+    theme.contains(&format!(r#" = {flag} and "light" or "dark""#)),
+    "{theme}"
+  );
+  let level = function(source, "Level");
+  assert!(level.contains(" and 0 or 10"), "{level}");
+  let snapshot = function(source, "Snapshot");
+  let init = if stripped {
+    "local id = arg1.id"
+  } else {
+    "local x = row.id"
+  };
+  assert!(snapshot.contains(init), "{snapshot}");
+  let optional = function(source, "Optional");
+  assert!(!optional.contains(" and "), "{optional}");
   let step = function(source, "Step");
   assert!(step.contains("local x, y = "), "{step}");
   if !stripped {

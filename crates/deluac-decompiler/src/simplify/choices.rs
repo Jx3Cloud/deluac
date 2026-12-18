@@ -426,6 +426,45 @@ impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice<'_> {
   }
 }
 
+// After recovering declarations, a fresh local can still have one
+// scalar write on each path. Only consume a direct test and operands
+// which cannot allocate a temporary above the new local.
+pub(crate) fn assigned_initializer(
+  stmt: &Stmt,
+  slot: usize,
+  constants: &[Constant],
+) -> Option<Expr> {
+  let Stmt::If(test, yes, no) = stmt else {
+    return None;
+  };
+  if test.observed_result()
+    || test.retains_write()
+    || test.explicit_skip().is_some()
+    || !matches!(test.tested_value(), Reg(_) | RetainedLocal(_))
+  {
+    return None;
+  }
+  fn scalar(arm: &[Stmt], slot: usize) -> Option<&Expr> {
+    let [Stmt::Set(to, values)] = arm else {
+      return None;
+    };
+    let [value] = values.as_slice() else {
+      return None;
+    };
+    (to.as_slice() == [Reg(slot)]
+      && to.attributes.is_empty()
+      && !to.declares_globals
+      && to.declaration.is_none()
+      && value.inert())
+    .then_some(value)
+  }
+  let a = scalar(yes, slot)?;
+  let b = scalar(no, slot)?;
+  let value = retained_value(test, a, b, OptimizationLevel::Readable)
+    .or_else(|| readable_choice(test, a, b, constants, ChoiceSite::Assignment))?;
+  super::readability::compact_result(&value, constants).then_some(value)
+}
+
 // Returning a call or varargs can expose zero, one, or many values. A Lua
 // logical operator always returns one. Only fold arms with fixed arity.
 fn returned_value(arm: &[Stmt]) -> Option<&Expr> {
