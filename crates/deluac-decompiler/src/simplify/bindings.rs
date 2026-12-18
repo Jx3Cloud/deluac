@@ -54,7 +54,11 @@ impl Transform<(&mut Stmt, SuffixEdit<'_>)> for TrimNilGroup<'_, '_> {
     else {
       return NilGroupChange::Unchanged;
     };
-    if keeps_nil_group(targets, consumer) {
+    // A direct loop test reads a binding without allocating a
+    // temporary. The loop alone cannot bound its declaration.
+    let direct_loop = window.settings.optimization == OptimizationLevel::Roundtrip
+      && matches!(consumer, Stmt::While(setup, test, ..) if setup.is_empty() && test.can_use_arm_frame());
+    if direct_loop || keeps_nil_group(targets, consumer) {
       return NilGroupChange::Unchanged;
     }
     let across =

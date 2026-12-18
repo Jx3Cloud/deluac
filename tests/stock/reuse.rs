@@ -38,6 +38,69 @@ for _, value in ipairs({ true, false }) do
   print(check(create, probe, value), alternative(create, probe, value))
 end
 print(compare(create, probe, setmetatable({}, mt)))"#,
+  // An extra nil can overwrite a reference without declaring another
+  // local. Neither a temporary nor a later declaration can take its place.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function hold(n)
+  local t = {}
+  held[n] = t
+  return t
+end
+local function spill()
+  local a, b, c, d, e = hold(1), hold(2), hold(3), hold(4), hold(5)
+end
+local function compared(spill, src, yes, report, other, ...)
+  spill()
+  local value = nil, nil
+  if src.x == src.y then value = "equal" else value = "different" end
+  return src.z, value
+end
+local function scalar(spill, src, yes, report, other, ...)
+  spill()
+  local value = nil, nil
+  value = true
+  return src.z, value
+end
+local function direct(spill, src, yes, report, other, ...)
+  spill()
+  local value = nil, nil
+  while value do value = nil end
+  return src.z, value
+end
+local function staged(spill, src, yes, report, other, ...)
+  spill()
+  local value
+  value = not ...
+  return src.z, value
+end
+local function upper(spill, src, yes, report, other, ...)
+  spill()
+  local value = nil, nil, nil
+  local condition = src.x
+  if condition then value = 0 else value = 1 end
+  local function saved() return value end
+  return src.z, saved()
+end
+local function real(spill, src, yes, report, other, ...)
+  spill()
+  local value, extra
+  if src.x then value = yes else value = 0 end
+  return src.z, value, extra
+end
+local function other() return 1, 2 end
+for _, value in ipairs({ true, false }) do
+  local src = setmetatable({}, { __index = function(_, key)
+    collectgarbage()
+    print(key, held[1] ~= nil, held[2] ~= nil, held[3] ~= nil, held[4] ~= nil)
+    if key == "x" then return value end
+    if key == "z" then return true end
+  end })
+  for _, run in ipairs({ compared, scalar, direct, staged, upper, real }) do
+    print(run(spill, src, value, error, other, value))
+    print(run(spill, src, not value, error, other))
+  end
+end"#,
   // An unused initializer below a condition determines the slots used
   // by both operands. Moving the test down can keep an object alive.
   r#"collectgarbage("stop")

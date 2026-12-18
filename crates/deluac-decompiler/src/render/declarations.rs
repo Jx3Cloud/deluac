@@ -138,6 +138,9 @@ impl<'a> PlanDeclaration<'a> {
         || update.declares_globals
         || !update.attributes.is_empty()
         || !value.callback_free()
+        // Even a callback-free expression such as `not ...` can stage
+        // an operand above the local and release a callee's temporary.
+        || n.layout_recovery.is_some() && update.temporary_base(values).is_some()
         || value.reads() & !visible != Registers::EMPTY
       {
         return None;

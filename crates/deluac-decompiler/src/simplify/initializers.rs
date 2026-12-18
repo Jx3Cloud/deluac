@@ -88,6 +88,24 @@ impl ScopeReservations<'_> {
     }
   }
 
+  // Inspect only blocks with an explicit group. The suffix facts refer
+  // to the original writes, including the slots we may leave unnamed.
+  fn recover_padding(&self, mut rest: &mut [Stmt], suffix: &[SuffixFacts], mut active: Live) {
+    if !rest.iter().any(|stmt| {
+      matches!(stmt, Stmt::Set(to, from) if to.len() > 1 && matches!(from.as_slice(), [Nil]))
+    }) {
+      return;
+    }
+    for after in suffix.iter().rev() {
+      let Some((prior, tail)) = rest.split_first_mut() else {
+        break;
+      };
+      recover_nil_padding(prior, tail, active, after.live, self.fresh_closures);
+      active |= prior.free_registers();
+      rest = tail;
+    }
+  }
+
   fn trim_unread_nils(
     &self,
     stmt: &mut Stmt,
@@ -323,6 +341,65 @@ fn mark_recursive_local(statement: &mut Stmt, slot: usize) {
   }
 }
 
+// A scalar update or a direct test can use just the existing
+// registers. Look past them to the first allocation. A return
+// after a call can also show where the argument locals expired.
+fn nil_group_limit(mut rest: &[Stmt], fresh_closures: bool) -> Option<usize> {
+  while let [stmt, tail @ ..] = rest {
+    let base = super::operand_frame_base(stmt)
+      .or_else(|| stmt.closure_initializer().filter(|_| fresh_closures));
+    if let Some(base) = base {
+      if let (Stmt::Call { .. }, [ret @ Stmt::Return { .. }, ..]) = (stmt, tail) {
+        return Some(super::operand_frame_base(ret).unwrap_or(base).min(base));
+      }
+      return Some(base);
+    }
+    match stmt {
+      Stmt::Set(dst, _) if matches!(dst.as_slice(), [Reg(_)]) => {}
+      Stmt::If(test, ..) if test.can_use_arm_frame() => {}
+      Stmt::While(setup, test, ..) if setup.is_empty() && test.can_use_arm_frame() => {}
+      _ => return None,
+    }
+    rest = tail;
+  }
+  None
+}
+
+// A single LOADNIL can include discarded values beyond the last
+// binding. Keep all its writes on the right of '=' without allocating
+// extra locals in the following statement's temporary slots.
+fn recover_nil_padding(
+  prior: &mut Stmt,
+  rest: &[Stmt],
+  occupied: Live,
+  live: Live,
+  fresh_closures: bool,
+) {
+  let Stmt::Set(to, from) = prior else {
+    return;
+  };
+  if to.len() < 2
+    || !matches!(from.as_slice(), [Nil])
+    || !to.attributes.is_empty()
+    || to.declares_globals
+    || to.declaration.is_some()
+    || !to.range().is_some_and(|span| span.len() == 1)
+  {
+    return;
+  }
+  let Reg(first) = to[0] else { return };
+  if occupied.contains(first) || to.iter().enumerate().any(|(i, t)| *t != Reg(first + i)) {
+    return;
+  }
+  let Some(base) = nil_group_limit(rest, fresh_closures) else {
+    return;
+  };
+  if base > first && base - first < to.len() && live & !Live::below(base) == Live::EMPTY {
+    from.resize(to.len(), Nil);
+    to.regroup().truncate(base - first);
+  }
+}
+
 pub(crate) fn scope_initializers(
   body: &mut Vec<Stmt>,
   mut earlier: Live,
@@ -339,6 +416,9 @@ pub(crate) fn scope_initializers(
     reservations.prepare_initializers(body, bound);
   }
   let suffix = SuffixFacts::analyze(body, reservations.nil & !reservations.entry);
+  if reservations.keep_nil_declarations {
+    reservations.recover_padding(body, &suffix, bound);
+  }
   // Track fresh initializers whose slots can be reused by a later
   // guard. An assignment to an existing local cannot start such a scope.
   let mut declared = Live::EMPTY;
