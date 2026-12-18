@@ -2,9 +2,10 @@
 //! local can keep the value alive through later callbacks in the same
 //! expression, including metamethods. Weak tables expose the difference.
 use super::allocation::{
-  choice_tests_register, direct_guard_frame, first_test, guard_call_at, operand_frame_base,
+  choice_tests_register, direct_guard_frame, first_choice_operand, first_test, guard_call_at,
+  operand_frame_base,
 };
-use crate::ir::{Expr, Stmt, UnaryOp};
+use crate::ir::{Expr, ReferenceFrame, Stmt, UnaryOp};
 use crate::source::OptimizationLevel;
 use Expr::*;
 
@@ -15,7 +16,8 @@ pub(super) fn keeps_evaluation(
   stmt: &Stmt,
   slot: usize,
   consumer: &Stmt,
-  reference_tops: &[u8],
+  following: Option<&Stmt>,
+  reference_frames: &[ReferenceFrame],
 ) -> bool {
   let Stmt::Set(to, values) = stmt else {
     return false;
@@ -24,21 +26,30 @@ pub(super) fn keeps_evaluation(
     return false;
   };
   // Only the readable target computes this information.
-  let Some(&entry) = reference_tops.get(span.start) else {
+  let Some(&entry) = reference_frames.get(span.start) else {
     return false;
   };
-  let occupied = usize::from(entry) > slot;
+  let occupied = usize::from(entry.top) > slot;
   if let Stmt::Return {
     site: Some(site),
     values: result,
   } = consumer
   {
+    if entry.observed
+      && occupied
+      && (site.base == slot
+        && matches!(value, Reg(_) | RetainedLocal(_))
+        && matches!(result.as_slice(), [Reg(r) | RetainedLocal(r)] if *r == slot)
+        || site.base == slot + 1 && matches!(result.as_slice(), [Binary("and" | "or", ..)]))
+    {
+      return true;
+    }
     // A call can leave references above its result even if it starts
     // with an empty frame. The return can overwrite one before a lookup.
     let leaves_references = matches!(value, Call(..) | Method(..))
-      || reference_tops
+      || reference_frames
         .get(span.end.saturating_sub(1))
-        .is_some_and(|&height| usize::from(height) > slot);
+        .is_some_and(|frame| usize::from(frame.top) > slot);
     if site.base > slot
       && (occupied || leaves_references)
       && return_observes_frame(result)
@@ -50,6 +61,9 @@ pub(super) fn keeps_evaluation(
   if !occupied {
     return false;
   }
+  if keeps_test_slot(value, slot, consumer, following, reference_frames, span) {
+    return true;
+  }
   // A literal, register or comparison can be tested without writing
   // the destination. A lookup or call already puts its value there.
   if let Stmt::Set(dst, rhs) = consumer {
@@ -60,18 +74,82 @@ pub(super) fn keeps_evaluation(
         // An explicit NOT followed by a negated test already writes
         // this slot. Splitting the pair can grow the frame instead.
         && !(matches!(value, Unary(UnaryOp::MaterializedNot, _))
-          && matches!(super::allocation::first_choice_operand(first), Unary(UnaryOp::Not, inner) if local(inner, slot)))
-        && (value.is_boolean()
-          || matches!(
-            value,
-            Reg(_) | RetainedLocal(_) | K(_) | Nil | LegacyArgs | Binary("and" | "or", ..)
-          ))
+          && matches!(first_choice_operand(first), Unary(UnaryOp::Not, inner) if local(inner, slot)))
+        && may_skip_write(value)
       {
         return true;
       }
     }
   }
   !value.inert() && changes_order(consumer, slot)
+}
+
+// A truth test can consume a value without writing it to the stack.
+// Moving the initializer into the test can then move the return down
+// one slot. A comparison still needs both its operands.
+fn keeps_test_slot(
+  value: &Expr,
+  slot: usize,
+  consumer: &Stmt,
+  following: Option<&Stmt>,
+  frames: &[ReferenceFrame],
+  span: &std::ops::Range<usize>,
+) -> bool {
+  let Stmt::If(test, yes, no) = consumer else {
+    return false;
+  };
+  if !choice_tests_register(test, slot) {
+    return false;
+  }
+
+  // The return must consume the condition's original layout. An
+  // intervening assignment can reuse the slot for another local.
+  let returns = [yes.first(), no.first().or(following)]
+    .into_iter()
+    .flatten()
+    .filter_map(|arm| {
+      let Stmt::Return { site, .. } = arm else {
+        return None;
+      };
+      site.as_ref()
+    });
+  // In "not not x" the first NOT can share a temporary with a
+  // return. Naming that temporary would shift the return up.
+  if matches!(value, Unary(UnaryOp::MaterializedNot, _))
+    && local(first_test(test), slot)
+    && (test.observed_result() || matches!(first_choice_operand(test), Unary(UnaryOp::Not, _)))
+    && returns.clone().any(|site| site.base == slot)
+  {
+    return false;
+  }
+  // An empty test can supply the only reservation at the top. A
+  // temporary entirely above the frame cannot be lost by shrinking it.
+  if !frames[span.start].holds_temporary && !returns.clone().any(|site| site.base != slot) {
+    return false;
+  }
+  let mut above = returns.filter(|site| site.base == slot + 1);
+  if matches!(
+    value,
+    Reg(_) | RetainedLocal(_) | Field(..) | Binary("and" | "or", ..)
+  ) && above.clone().any(|site| site.after_observer(frames))
+  {
+    return true;
+  }
+  if !may_skip_write(value) {
+    return false;
+  }
+  let direct = local(first_test(test), slot) || value.is_boolean();
+  let entry = frames[span.start];
+  entry.observed && (usize::from(entry.top) == slot + 1 || direct && above.next().is_some())
+    || direct && !value.callback_free() && frames.get(span.end).is_some_and(|frame| frame.observed)
+}
+
+fn may_skip_write(value: &Expr) -> bool {
+  value.is_boolean()
+    || matches!(
+      value,
+      Reg(_) | RetainedLocal(_) | K(_) | Nil | LegacyArgs | Binary("and" | "or", ..)
+    )
 }
 
 // Ordinary call arguments set the top before entering the callee.

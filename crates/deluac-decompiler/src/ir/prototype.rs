@@ -248,7 +248,7 @@ impl<'a> Node<'a> {
     }
     let incoming = f.incoming_registers();
     let layout = PrototypeLayout {
-      reference_tops: std::mem::take(&mut release_plan.reference_tops),
+      reference_frames: std::mem::take(&mut release_plan.reference_frames),
       incoming,
       readability: *readability,
       optimization: lift.optimization,
@@ -363,7 +363,7 @@ impl<'a> Node<'a> {
         };
         let reserved = Registers::below(incoming) | cells | lift.all_captures;
         let choices = crate::simplify::ReadableChoices {
-          reference_tops: &layout.reference_tops,
+          reference_frames: &layout.reference_frames,
           choice_frame: release_plan.choice_frame,
           function: f,
           observable,
@@ -854,7 +854,7 @@ fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<Function
 }
 
 struct PrototypeLayout {
-  reference_tops: Vec<u8>,
+  reference_frames: Vec<crate::ir::ReferenceFrame>,
   readability: ReadabilityOptions,
   incoming: usize,
   optimization: OptimizationLevel,
@@ -990,7 +990,7 @@ impl PrototypeLayout {
       Registers::below(f.signature.parameters as usize) | returned_local,
       optimization,
       crate::simplify::BlockOptions {
-        reference_tops: &self.reference_tops,
+        reference_frames: &self.reference_frames,
         terminal_assignments: self.terminal_assignments,
         register_lifetimes: self.register_lifetimes,
         readability: self.readability,

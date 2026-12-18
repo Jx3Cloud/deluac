@@ -15,6 +15,7 @@ pub(super) struct RecoverFrameScopes<'a> {
   pub changes: &'a [(usize, usize)],
   pub occupied: Live,
   pub roundtrip: bool,
+  pub fresh_closures: bool,
 }
 
 pub(crate) struct RecoverCapturedFrameScopes {
@@ -27,6 +28,7 @@ struct PlanFrameScopes<'a> {
   changes: &'a [(usize, usize)],
   occupied: Live,
   roundtrip: bool,
+  fresh_closures: bool,
   captured_reuse: Option<&'a RecoverCapturedFrameScopes>,
 }
 
@@ -176,6 +178,12 @@ impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
     let mut finished: Vec<Range<usize>> = Vec::new();
     for (index, (statement, live)) in body.iter().zip(live_at.into_iter().rev()).enumerate() {
       let reuse = operand_frame_base(statement)
+        .or_else(|| {
+          self
+            .fresh_closures
+            .then(|| statement.closure_initializer())
+            .flatten()
+        })
         .or_else(|| self.branch_base(statement))
         .or_else(|| {
           // A recovered capture scope can already own the table.
@@ -586,7 +594,14 @@ impl PlanFrameScopes<'_> {
       {
         return None;
       }
-      if computed_frame && !branch && !uses.iter().any(|stmt| uses_frame_boundary(stmt, frame_top))
+      let reused_lookup = uses.is_empty()
+        && matches!(values.as_slice(), [Expr::Field(..)])
+        && (operand_frame_base(&body[end]) == Some(base)
+          || self.fresh_closures && body[end].closure_initializer() == Some(base));
+      if computed_frame
+        && !reused_lookup
+        && !branch
+        && !uses.iter().any(|stmt| uses_frame_boundary(stmt, frame_top))
       {
         return None;
       }
@@ -694,6 +709,7 @@ impl Transform<&mut Vec<Stmt>> for RecoverFrameScopes<'_> {
       changes: self.changes,
       occupied: self.occupied,
       roundtrip: self.roundtrip,
+      fresh_closures: self.fresh_closures,
       captured_reuse: None,
     }
     .plan(body.as_slice());
@@ -712,6 +728,7 @@ impl Transform<&mut Vec<Stmt>> for RecoverCapturedFrameScopes {
       changes: &[],
       occupied: self.incoming,
       roundtrip: true,
+      fresh_closures: self.fresh_closures,
       captured_reuse: Some(self),
     }
     .plan(body.as_slice());

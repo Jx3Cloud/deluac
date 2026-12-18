@@ -584,6 +584,18 @@ fn keeps_branch_slot(r: &usize, value: &Expr, next: &Stmt, settings: &Simplifica
   let cells = settings.cells;
   let direct = choice_tests_register(test, *r);
   let arms = [yes, no];
+  // A false or nil guard can be compiled as an unconditional jump.
+  // A test in its own slot above the return value is a local.
+  if matches!(value, Nil | Bool(false))
+    && matches!(&test.expr, Reg(slot) | RetainedLocal(slot) if slot == r)
+    && arms.iter().any(|arm| !arm.is_empty())
+    && arms.iter().all(|arm| {
+      arm.is_empty()
+        || matches!(arm.as_slice(), [Stmt::Return { site: Some(site), .. }] if site.base < *r)
+    })
+  {
+    return true;
+  }
   // A field read can be the last use of a local before a branch
   // overwrites lower locals. The iterator frame still starts above it.
   if matches!(value, Field(..)) && direct {
@@ -652,10 +664,15 @@ fn keeps_store_operand(
   following: &[(Stmt, Live)],
   cells: Live,
 ) -> bool {
-  if !matches!(
-    value,
-    Call(..) | Method(..) | Table { .. } | Field(..) | Closure { .. }
-  ) {
+  // Even a literal can reserve its slot while __newindex observes
+  // references at the top of the enclosing frame.
+  let scalar = matches!(value, K(_) | Bool(_) | Nil);
+  if !scalar
+    && !matches!(
+      value,
+      Call(..) | Method(..) | Table { .. } | Field(..) | Closure { .. }
+    )
+  {
     return false;
   }
   let Some((Field(table, key), Reg(source))) = single_store(next) else {
@@ -670,6 +687,7 @@ fn keeps_store_operand(
       .find(|(stmt, _)| !uses_only_lower_registers(stmt, slot, cells))
       .is_some_and(|(stmt, _)| {
         operand_frame_base(stmt).or_else(|| super::allocation::branch_frame(stmt)) == Some(slot + 1)
+          || scalar && stmt.local_initializer().is_some_and(|s| s.contains(slot + 1))
           // A single lookup can write directly to the next local
           // without reserving its own operand frame.
           || matches!(single_store(stmt), Some((Reg(r), Field(..) | Global(_))) if *r == slot + 1)

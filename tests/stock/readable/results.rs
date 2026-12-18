@@ -3,6 +3,45 @@ use super::{function, Case};
 
 pub(super) const CASE: Case = Case {
   program: r#"
+  function ResolveAt(read, src, resolve, key)
+    read()
+    local path = src.path
+    local result = resolve(key, path)
+    if result then return result end
+    return path
+  end
+  function Fallback(read, src, key)
+    read()
+    local path = src.x or src.y
+    if path == nil then return key end
+    return 1
+  end
+  function SelectAnd(read, src)
+    read()
+    local seen = src.x
+    if not seen then return seen end
+    return 1
+  end
+  function SelectOr(read, src)
+    read()
+    local seen = src.x
+    if seen then return seen end
+    return "empty"
+  end
+  function SelectTruthy(read, src)
+    read()
+    local seen = src.x
+    if not not seen then return seen end
+    return true
+  end
+  function Forward(read, src, call, key)
+    local result = call(read(key), src.value)
+    return result, key
+  end
+  function Short(read, src, key)
+    local result = src[read(key)]()
+    return result, key
+  end
   function Small(read)
     local n = read()
     return n < 5
@@ -80,6 +119,30 @@ pub(super) const CASE: Case = Case {
   end
 "#,
   exercise: r#"
+  local function read(key) return key, "unused" end
+  local function resolve(key, path)
+    assert(path == "base")
+    return key, "unused"
+  end
+  for _, key in ipairs({ false, 0, "file" }) do
+    local result, extra = ResolveAt(read, {path="base"}, resolve, key)
+    assert(result == (key or "base") and extra == nil)
+  end
+  assert(Fallback(read, {}, "absent") == "absent")
+  assert(Fallback(read, {x=false,y=false}, "absent") == 1)
+  for _, value in ipairs({ false, 0, "text" }) do
+    local src = { x = value }
+    assert(SelectAnd(read, src) == (value and 1))
+    assert(SelectOr(read, src) == (value or "empty"))
+    assert(SelectTruthy(read, src) == (value or true))
+  end
+  assert(SelectAnd(read, {}) == nil and SelectOr(read, {}) == "empty")
+  assert(SelectTruthy(read, {}) == true)
+  local src = { value = 7, f = function() return 9, "unused" end }
+  local a, b, extra = Forward(read, src, function(k, v) return k + v, 0 end, 3)
+  assert(a == 10 and b == 3 and extra == nil)
+  a, b, extra = Short(read, src, "f")
+  assert(a == 9 and b == "f" and extra == nil)
   assert(Small(function() return 3, 7 end))
   assert(Below(function(i) return i, 7 end, 3))
   assert(Sized(function() return {false} end))
@@ -137,6 +200,27 @@ fn inspect(source: &str, stripped: bool) {
     let part = body(name);
     assert!(!part.contains("local ") && !part.contains(" = "), "{part}");
   }
+  for (name, operator) in [
+    ("SelectAnd", " and "),
+    ("SelectOr", " or "),
+    ("SelectTruthy", " or "),
+  ] {
+    let code = body(name);
+    assert!(
+      code.contains("local ") && code.contains(operator) && !code.contains("if "),
+      "{code}"
+    );
+  }
+  let resolver = body("ResolveAt");
+  assert!(
+    resolver.contains(" or ") && !resolver.contains("if "),
+    "{resolver}"
+  );
+  assert!(body("Fallback").contains("local "), "{source}");
+  // Both call arguments reserve space, including the last result.
+  // Calling a computed field with no arguments can use one fewer slot.
+  assert!(!body("Forward").contains("local "), "{source}");
+  assert!(body("Short").contains("local "), "{source}");
   assert!(body("First").contains("return (...)"), "{source}");
   assert!(body("Scalar").contains("return ("), "{source}");
   assert!(body("Twice").contains("local "), "{source}");

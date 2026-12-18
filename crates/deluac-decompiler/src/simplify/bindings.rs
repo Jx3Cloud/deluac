@@ -166,7 +166,8 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
         statement,
         register,
         consumer,
-        window.settings.reference_tops,
+        later.last().map(|(stmt, _)| stmt),
+        window.settings.reference_frames,
       )
       || keeps_consumed_binding(
         &register,

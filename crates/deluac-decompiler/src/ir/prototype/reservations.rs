@@ -505,6 +505,7 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       copied_results: &copied_results,
       captured: lift.all_captures,
       keep_nil_declarations: roundtrip,
+      fresh_closures: lift.f.compiler.closure_target == crate::dialect::ClosureTarget::FreshSlot,
       unread_nils: &nil.unread,
     };
     if roundtrip {
@@ -523,7 +524,7 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
     RecoverCapturedFrameScopes {
       incoming: incoming | nil.implicit,
       captured: outer & lift.all_captures,
-      fresh_closures: lift.f.compiler.closure_target == crate::dialect::ClosureTarget::FreshSlot,
+      fresh_closures: reservations.fresh_closures,
     }
     .apply(body);
     let reused = if roundtrip {

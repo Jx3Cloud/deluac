@@ -188,6 +188,26 @@ impl AnalyzeStagedTail {
       )
       .then_some(());
     }
+    // A choice immediately above the stored value still needs that
+    // value's slot. Restoring a synthetic self-assignment would turn
+    // the binding into an operand and shift both alternatives down.
+    if count == 1
+      && indexed
+      && lift
+        .graph
+        .at(self.end)
+        .is_some_and(|step| matches!(step.operation, Operation::Test(_)))
+      && lift.plain_jump_target(self.end + 1).is_some_and(|other| {
+        [self.end + 2, other].into_iter().all(|pc| {
+          lift
+            .graph
+            .at(pc)
+            .is_some_and(|step| step.possible_writes().contains(top + 1))
+        })
+      })
+    {
+      return None;
+    }
     let direct = match producer.operation {
       Operation::Load {
         value: RegisterValue::Copy(src),

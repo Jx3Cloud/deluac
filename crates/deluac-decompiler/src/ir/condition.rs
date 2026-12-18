@@ -25,6 +25,19 @@ pub(super) struct TestObservations {
   pub last_observer: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ReferenceFrame {
+  // One past the highest slot that may still hold an object.
+  pub top: u8,
+  // An earlier callback on a path to this point could see a
+  // callee's temporaries. Later code may determine their lifetime
+  // by setting the stack size for the entire function.
+  pub observed: bool,
+  // Shrinking the frame only exposes a callee's slot when some of
+  // its temporaries already overlap the caller.
+  pub holds_temporary: bool,
+}
+
 // A condition may have to retain the function's original stack height.
 // All positions are in the normalized instruction stream.
 #[derive(Clone, Copy)]

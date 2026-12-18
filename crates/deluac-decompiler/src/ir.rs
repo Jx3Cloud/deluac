@@ -28,7 +28,7 @@ pub(crate) use write::LocalAttribute;
 
 pub(crate) use crate::bytecode::Capture;
 pub(crate) use assignments::{AssignmentWindowRecovery, UnchangedTarget};
-pub(crate) use condition::{ChoiceFrame, Condition};
+pub(crate) use condition::{ChoiceFrame, Condition, ReferenceFrame};
 use flow::{CaptureFlow, RegisterLiveness};
 pub(crate) use guards::invert_guard;
 use lowering::{LowerRegion, LoweringSchedule, RegionInput, RegionOutput, RetainDeadBlock};

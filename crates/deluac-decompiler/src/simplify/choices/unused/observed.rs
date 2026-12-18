@@ -127,17 +127,29 @@ fn reserves_top(arm: &[Stmt], top: usize) -> bool {
 // local can release a reference before the next callback. Conversely,
 // shrinking the frame can expose a temporary left by an earlier call.
 fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableChoices<'_>) -> bool {
+  let top = usize::from(options.function.signature.stack);
+  // Capturing a direct comparison in a new local can also grow
+  // the frame a preceding lookup already observed.
+  if test.can_use_arm_frame()
+    && !discardable(test)
+    && test.reads().contains(top.saturating_sub(1))
+    && test
+      .last_test()
+      .and_then(|pc| options.reference_frames.get(pc))
+      .is_some_and(|frame| frame.observed)
+  {
+    return true;
+  }
   let Some(frame) = options.choice_frame else {
     return false;
   };
-  let top = usize::from(options.function.signature.stack);
   let direct = test.can_use_arm_frame()
     && !discardable(test)
     && test.last_test().is_some_and(|pc| pc < frame.last_observer);
   let exposed = test
     .last_test()
-    .and_then(|pc| options.reference_tops.get(pc))
-    .is_none_or(|&height| usize::from(height) >= top);
+    .and_then(|pc| options.reference_frames.get(pc))
+    .is_none_or(|frame| usize::from(frame.top) >= top);
   // Bare jumps have no reachable instructions in the skipped arm.
   // For a loaded literal the graph retains both paths. A reservation
   // after the false edge still sets the stack height without this arm.

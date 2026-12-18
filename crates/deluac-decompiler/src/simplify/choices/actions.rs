@@ -35,8 +35,8 @@ impl ReadableChoices<'_> {
     self.choice_frame.is_none()
       && test
         .term_instructions(0, 1)
-        .and_then(|span| self.reference_tops.get(span.start))
-        .is_some_and(|&height| usize::from(height) <= slot)
+        .and_then(|span| self.reference_frames.get(span.start))
+        .is_some_and(|frame| usize::from(frame.top) <= slot)
       && prefix.iter().all(|v| self.stable(v))
   }
 
@@ -144,8 +144,8 @@ impl ReadableChoices<'_> {
             || self.choice_frame.is_some()
               && to
                 .range()
-                .and_then(|span| self.reference_tops.get(span.start))
-                .is_some_and(|&height| usize::from(height) > self.function.incoming_registers()))
+                .and_then(|span| self.reference_frames.get(span.start))
+                .is_some_and(|frame| usize::from(frame.top) > self.function.incoming_registers()))
         {
           return None;
         }

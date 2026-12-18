@@ -165,6 +165,14 @@ pub(crate) struct ReturnSite {
 }
 
 impl ReturnSite {
+  // A nested call, constructor or vararg can reserve slots before
+  // RETURN. Consult the frame at the end of the complete expression.
+  pub(crate) fn after_observer(&self, frames: &[super::ReferenceFrame]) -> bool {
+    frames
+      .get(self.instructions.end.saturating_sub(1))
+      .is_some_and(|frame| frame.observed)
+  }
+
   pub(super) fn at(base: usize, pc: usize) -> Self {
     Self {
       base,

@@ -521,7 +521,7 @@ pub(crate) struct ReadableChoices<'a> {
   // Captured or cell-backed writes, or the whole frame when preserving layout.
   pub observable: Live,
   pub implicit_nil: Live,
-  pub reference_tops: &'a [u8],
+  pub reference_frames: &'a [crate::ir::ReferenceFrame],
   pub choice_frame: Option<crate::ir::ChoiceFrame>,
   pub readability: &'a crate::source::ReadabilityOptions,
 }
@@ -536,6 +536,45 @@ impl ReadableChoices<'_> {
   fn reserve(mut self, bound: Live) -> Self {
     self.reserved |= bound;
     self
+  }
+
+  // If one result sets the whole frame's size, its slot can
+  // affect a callback that ran before either return.
+  fn observed_return_slots(
+    &self,
+    yes: &[Stmt],
+    no: &[Stmt],
+    prior: Option<&Stmt>,
+  ) -> Option<(usize, usize)> {
+    let [Stmt::Return { site: Some(a), .. }] = yes else {
+      return None;
+    };
+    let [Stmt::Return { site: Some(b), .. }] = no else {
+      return None;
+    };
+    if !a.after_observer(self.reference_frames) && !b.after_observer(self.reference_frames) {
+      return None;
+    }
+    let (local, result) = (a.base.min(b.base), a.base.max(b.base));
+    // A literal uses exactly one temporary. If that register is below
+    // the peak, folding a test such as "x ~= nil" into "return x"
+    // can neither lower the peak nor extend it with a new result.
+    if local < result && result + 1 < usize::from(self.function.signature.stack) {
+      let (lower, upper) = if a.base < b.base {
+        (yes, no)
+      } else {
+        (no, yes)
+      };
+      let lower = returned_value(lower)?;
+      let upper = returned_value(upper)?;
+      if matches!(lower, Reg(r) | RetainedLocal(r) if *r == local)
+        && (matches!(upper, Bool(_) | Nil | K(_))
+          || results::call_reserves_result(prior, upper, result))
+      {
+        return None;
+      }
+    }
+    Some((local, result))
   }
 
   fn allows_return(&self, value: &Expr) -> bool {
@@ -730,14 +769,16 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns<'_> {
     for _ in 0..2 {
       self.options.forward_result(body, &mut following);
       unused::merge_equal_returns(body, &mut following);
-      let Some(stmt) = body.last_mut() else { break };
+      let Some((stmt, prefix)) = body.split_last_mut() else {
+        break;
+      };
       if let Some(result) = self.options.shared_return(stmt, following.as_slice()) {
         body.pop();
         following = Some(result);
         continue;
       }
-      let Some(value) =
-        PlanTerminalReturn(&self.options.function.constants).plan((&*stmt, following.as_slice()))
+      let Some(TerminalValue { value, keep_local }) =
+        PlanTerminalReturn(self.options).plan((&*stmt, following.as_slice(), prefix.last()))
       else {
         break;
       };
@@ -757,18 +798,26 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns<'_> {
       }
       body.pop();
       following = Some(result);
+      if keep_local {
+        break;
+      }
     }
     guards::lift_exits(body, &mut following, preserve_last);
     body.extend(following);
   }
 }
 
-struct PlanTerminalReturn<'a>(&'a [Constant]);
+struct TerminalValue {
+  value: Expr,
+  keep_local: bool,
+}
 
-impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn<'_> {
-  type Output = Option<Expr>;
+struct PlanTerminalReturn<'a>(ReadableChoices<'a>);
 
-  fn plan(&self, (statement, following): (&Stmt, &[Stmt])) -> Self::Output {
+impl Plan<(&Stmt, &[Stmt], Option<&Stmt>)> for PlanTerminalReturn<'_> {
+  type Output = Option<TerminalValue>;
+
+  fn plan(&self, (statement, following, prior): (&Stmt, &[Stmt], Option<&Stmt>)) -> Self::Output {
     let (test, yes, no) = match statement {
       Stmt::If(test, yes, no) => (test, yes, no),
       Stmt::ElseIf(arms, no) => {
@@ -781,6 +830,7 @@ impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn<'_> {
     if test.explicit_skip().is_some() {
       return None;
     }
+    let observed = self.0.observed_return_slots(yes, no, prior);
     let yes = returned_value(yes)?;
     let no = returned_value(no)?;
     let site = if matches!(statement, Stmt::If(..)) {
@@ -788,7 +838,22 @@ impl Plan<(&Stmt, &[Stmt])> for PlanTerminalReturn<'_> {
     } else {
       ChoiceSite::ElseIf
     };
-    retained_value(test, yes, no, OptimizationLevel::Readable)
-      .or_else(|| readable_choice(test, yes, no, self.0, site))
+    let kept = retained_value(test, yes, no, OptimizationLevel::Readable);
+    if let Some((local, result)) = observed {
+      // A short-circuit expression can still evaluate its fallback
+      // above the local. Keep that local in place on the next pass.
+      let same_fallback = result == local + 1
+        && matches!(&kept, Some(Binary("and" | "or", left, ..))
+          if matches!(left.as_ref(), Reg(r) | RetainedLocal(r) if *r == local));
+      if local != result && !same_fallback {
+        return None;
+      }
+    }
+    let value =
+      kept.or_else(|| readable_choice(test, yes, no, &self.0.function.constants, site))?;
+    Some(TerminalValue {
+      value,
+      keep_local: observed.is_some(),
+    })
   }
 }

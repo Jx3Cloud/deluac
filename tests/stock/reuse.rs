@@ -3,6 +3,145 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A compound test, an empty branch and a comparison can all
+  // borrow the same temporary. Extending its lifetime changes
+  // the strong references visible to the next metamethod.
+  r#"collectgarbage("stop")
+local box = setmetatable({}, { __mode = "v" })
+local trace = ""
+local function read()
+  collectgarbage()
+  trace = trace .. (box.a and "L" or "E")
+  return true
+end
+local probe = setmetatable({}, { __index = read, __newindex = read })
+local function make() return {} end
+local function first(box, make, probe, yes, read)
+  box.a = make()
+  if not (not not probe.x and yes == true) then return read() end
+  return probe.x
+end
+local function second(box, make, probe, yes, read)
+  box.a = make()
+  if not (not not yes or box == probe) then return read() end
+  return probe.x
+end
+local function literal(box, make, probe)
+  box.a = make()
+  if false then return 1 end
+  return probe.x
+end
+local function compare(box, make, probe, yes)
+  box.a = make()
+  if (yes and false) == true then probe.x = 1 else probe.x = 2 end
+  return probe.y
+end
+local function branch(box, make, probe, yes)
+  box.a = make()
+  if not not yes then probe.x = 1 else probe.x = 2 end
+  return probe.y
+end
+first(box, make, probe, true, read)
+second(box, make, probe, true, read)
+literal(box, make, probe)
+compare(box, make, probe, true)
+branch(box, make, probe, false)
+print(trace)"#,
+  // The last local sets the frame size even when a callback runs
+  // earlier. A weak value in each spill slot shows which survive.
+  r#"collectgarbage("stop")
+local weak = setmetatable({}, { __mode = "v" })
+local function make(index)
+  local value = {}
+  weak[index] = value
+  return value
+end
+local function spill()
+  local a, b, c, d, e = make(1), make(2), make(3), make(4), make(5)
+end
+local trace = ""
+local function observe()
+  collectgarbage()
+  for i = 1, 5 do
+    trace = trace .. (weak[i] and "+" or "-")
+  end
+  return true
+end
+local src = setmetatable({}, { __index = observe, __newindex = observe })
+local function choose(spill, src)
+  spill()
+  local seen = src.x
+  if not seen then return seen end
+  local m = 1
+  return m
+end
+local function store(spill, src, yes, report)
+  spill()
+  local seen = true
+  src.x = seen
+  local m = yes and 1 or 2
+  return report(m)
+end
+local function copy(spill, src, yes)
+  if yes then
+    spill()
+    local seen = src.x or yes
+    local m = yes
+    return m
+  end
+  return src.x
+end
+local function capture(spill, src, yes)
+  if yes then
+    spill()
+    local t = {}
+    t.x = src.x
+    local seen = t
+    local m = function() return seen end
+    if m then return seen end
+  else
+    return src.x
+  end
+end
+local function reuse(spill, src)
+  for i = 1, 2 do
+    spill()
+    local seen = src.x
+    do local first = src.y end
+    local m = function() return seen end
+    if m then return seen end
+  end
+end
+local function negate(spill, src)
+  spill()
+  local seen = src.x
+  if not not seen then return seen end
+  return true
+end
+local function compare(spill, src, yes)
+  spill()
+  local seen = src.x
+  if seen == yes then return seen end
+  return seen
+end
+local function branch(spill, src, yes)
+  for i = 1, 1 do
+    spill()
+    local seen = yes
+    if src.y then return true end
+    return yes
+  end
+end
+local function bound(spill, src, yes)
+  spill()
+  local seen = yes
+  if seen and yes then return 1 end
+  return src.x
+end
+print(negate(spill, src), compare(spill, src, true))
+print(branch(spill, src, true), bound(spill, src, false))
+print(choose(spill, src), store(spill, src, true, tostring), copy(spill, src, true))
+print(capture(spill, src, true).x, reuse(spill, src), trace)"#,
   // A lookup cleared in one arm can take its slot there. A declaration
   // before the branch would move the spill call up by one register.
   r#"local weak = setmetatable({}, { __mode = "v" })

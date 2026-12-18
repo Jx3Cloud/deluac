@@ -21,6 +21,7 @@ pub(crate) struct ScopeReservations<'a> {
   pub copied_results: &'a [usize],
   pub captured: Live,
   pub keep_nil_declarations: bool,
+  pub fresh_closures: bool,
   pub unread_nils: &'a [(usize, Live)],
 }
 
@@ -409,6 +410,7 @@ pub(crate) fn scope_initializers(
     changes: reservations.changes,
     occupied,
     roundtrip: reservations.keep_nil_declarations,
+    fresh_closures: reservations.fresh_closures,
   }
   .apply(body);
   if reservations.keep_nil_declarations {
@@ -532,7 +534,7 @@ fn scope_statement(
       } else {
         after.used
       };
-      if reservations.keep_nil_declarations && *end == LocalScopeEnd::Inferred {
+      if *end == LocalScopeEnd::Inferred {
         scope_capture_initializers(slots, body, earlier | later, reservations.captured);
       }
       // A closure declared at the start of this block reserves its

@@ -35,7 +35,7 @@ pub(super) struct ReleasePlan {
   pub choice_frame: Option<ChoiceFrame>,
   // One past the highest slot that may hold an earlier reference at
   // each instruction. A callee can leave values up to the frame limit.
-  pub reference_tops: Vec<u8>,
+  pub reference_frames: Vec<crate::ir::ReferenceFrame>,
   // Metamethods can run above this function's entire frame. An
   // ordinary call puts its arguments at the top of the active stack.
   pub implicit_call_end: usize,
@@ -59,12 +59,14 @@ struct References {
   slots: Registers,
   // The lowest slot that may still hold an object left by a callee.
   first_temporary: usize,
+  observed: bool,
 }
 
 impl References {
   const EMPTY: Self = Self {
     slots: Registers::EMPTY,
     first_temporary: usize::MAX,
+    observed: false,
   };
 }
 
@@ -129,6 +131,10 @@ fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<References>> {
           .first_temporary
           .min(incoming.first_temporary)
           .min(base),
+        observed: prior.observed
+          || incoming.observed
+          || incoming.first_temporary <= usize::from(lift.f.signature.stack)
+            && implicit_callback(step.operation),
       };
       if *known != Some(merged) {
         *known = Some(merged);
@@ -139,6 +145,23 @@ fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<References>> {
   before
 }
 
+// A metamethod runs above the caller's entire frame, while an
+// explicit call starts at its callee slot. Equality against a
+// primitive constant cannot invoke __eq.
+fn implicit_callback(op: Operation) -> bool {
+  use crate::bytecode::{Comparison, Operand::Constant, Test};
+  match op {
+    Operation::Call { .. } | Operation::TailCall { .. } => false,
+    Operation::Test(Test::Compare {
+      operator: Comparison::Equal,
+      left,
+      right,
+      ..
+    }) if matches!(left, Constant(_)) || matches!(right, Constant(_)) => false,
+    _ => may_invoke(op),
+  }
+}
+
 // A choice can overwrite a slot via TESTSET. Tests can also use
 // temporaries that release a dead reference before a metamethod.
 // Shrinking the frame lets that metamethod reuse a callee's slots.
@@ -147,7 +170,6 @@ fn last_choice_observer(
   before: &[Option<References>],
   top: usize,
 ) -> Option<usize> {
-  use crate::bytecode::{Comparison, Operand::Constant, Test};
   let mut tested = false;
   let mut observes = false;
   let mut exposed = false;
@@ -170,20 +192,9 @@ fn last_choice_observer(
       exposed |= step.possible_writes() & refs.slots != Registers::EMPTY;
       tested |= refs.slots & !lift.live_at(pc) != Registers::EMPTY;
     }
-    match step.operation {
-      Operation::Call { .. } | Operation::TailCall { .. } => {}
-      // Equality against a primitive literal cannot invoke __eq.
-      Operation::Test(Test::Compare {
-        operator: Comparison::Equal,
-        left,
-        right,
-        ..
-      }) if matches!(left, Constant(_)) || matches!(right, Constant(_)) => {}
-      op if may_invoke(op) => {
-        exposed |= refs.first_temporary <= top;
-        observes = true;
-      }
-      _ => {}
+    if implicit_callback(step.operation) {
+      exposed |= refs.first_temporary <= top;
+      observes = true;
     }
   }
   last.filter(|_| exposed || tested && observes)
@@ -542,16 +553,20 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     let anchored = Registers::below(lift.f.incoming_registers()) & !(written | lift.all_captures);
     let before = references(lift, anchored);
     let top = usize::from(lift.f.signature.stack).saturating_sub(1);
-    plan.reference_tops = before
+    plan.reference_frames = before
       .iter()
-      .map(|state| match state {
-        Some(r) if r.first_temporary <= top => lift.f.signature.stack,
-        Some(r) => r
-          .slots
-          .iter()
-          .last()
-          .map_or(0, |r| (r as u8).saturating_add(1)),
-        None => 0,
+      .map(|state| crate::ir::ReferenceFrame {
+        observed: state.is_some_and(|r| r.observed),
+        holds_temporary: state.is_some_and(|r| r.first_temporary <= top),
+        top: match state {
+          Some(r) if r.first_temporary <= top => lift.f.signature.stack,
+          Some(r) => r
+            .slots
+            .iter()
+            .last()
+            .map_or(0, |r| (r as u8).saturating_add(1)),
+          None => 0,
+        },
       })
       .collect();
     plan.choice_frame = choice_frame(lift, &before, top);
@@ -616,6 +631,9 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
               plan.preserve |= live.contains(destination)
                 || risk != Registers::EMPTY
                 || last_use
+                // A discarded copy can move the next lookup down
+                // into the callee slot and shrink the whole frame.
+                || destination + 1 == refs.first_temporary && refs.first_temporary == top && plan.choice_frame.is_some()
                 || destination == top && temporary_at_top;
             }
           }
@@ -628,9 +646,19 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
           _ => {}
         }
       }
-      if late_peak
-        && pc > last
-        && literal(graph, pc, step)
+      if ((late_peak && pc > last && literal(graph, pc, step))
+        || before[pc].is_some_and(|r| r.observed)
+          && matches!(
+            step.operation,
+            Operation::Load {
+              value: RegisterValue::Copy(_),
+              ..
+            }
+          )
+          && plan
+            .choice_frame
+            .and_then(|f| f.last_reservation)
+            .is_some_and(|end| end >= pc))
         && step.possible_writes() & !lift.live_at(step.end) != Registers::EMPTY
       {
         plan.preserve = true;
@@ -639,6 +667,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         let References {
           slots: incoming,
           first_temporary,
+          ..
         } = before[pc].unwrap_or(References::EMPTY);
         // A literal key can take no slot at all. Even joining just the
         // suffix of a concatenation can change the top of the frame.

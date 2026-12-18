@@ -12,6 +12,26 @@ struct ScalarWrite<'a> {
   end: Option<usize>,
 }
 
+impl ScalarWrite<'_> {
+  // Forwarding a call as the first result keeps its original base.
+  // The callee, receiver and arguments may already require the
+  // highest slot of a later return, even when the last argument
+  // supplies an open list of results.
+  fn reserves_frame(&self, results: &[Expr], top: usize) -> bool {
+    let [Reg(r) | RetainedLocal(r), rest @ ..] = results else {
+      return false;
+    };
+    if *r != self.slot || !rest.iter().all(Expr::inert) {
+      return false;
+    }
+    match self.value {
+      Call(_, args, base) => *base == self.slot && base + 1 + args.len() >= top,
+      Method(_, _, args, base) => *base == self.slot && base + 2 + args.len() >= top,
+      _ => false,
+    }
+  }
+}
+
 fn scalar_write(stmt: &Stmt) -> Option<ScalarWrite<'_>> {
   let Stmt::Set(to, values) = stmt else {
     return None;
@@ -26,6 +46,15 @@ fn scalar_write(stmt: &Stmt) -> Option<ScalarWrite<'_>> {
     slot: *slot,
     value,
     end: to.range().map(|pc| pc.end),
+  })
+}
+
+// "return resolve(key) or fallback" needs a result above the
+// named local only if the call cannot be forwarded. Its argument
+// already reserved that slot in either case.
+pub(super) fn call_reserves_result(prior: Option<&Stmt>, result: &Expr, slot: usize) -> bool {
+  prior.and_then(scalar_write).is_some_and(|write| {
+    write.slot == slot && write.reserves_frame(std::slice::from_ref(result), slot + 2)
   })
 }
 
@@ -57,7 +86,7 @@ impl ReadableChoices<'_> {
       return false;
     };
     if update.slot != slot
-      || keeps_evaluation(first, slot, next, self.reference_tops)
+      || keeps_evaluation(first, slot, next, None, self.reference_frames)
       || !update.value.reads().contains(slot)
       || needs_reference(value) && !retains_value(update.value, slot, false, false)
     {
@@ -130,6 +159,27 @@ impl ReadableChoices<'_> {
     let Stmt::Return { values, site } = ret else {
       return false;
     };
+    // A final return can determine the whole frame's stack size. An
+    // earlier metamethod may observe a reference left by another call.
+    if let Some((site, pc)) = site
+      .as_ref()
+      .zip(self.choice_frame.and_then(|f| f.last_reservation))
+    {
+      let replaces_peak = site.base > slot && site.range().contains(&pc)
+        || site.base == slot
+          && matches!(value, Reg(_) | RetainedLocal(_))
+          && write.end == Some(pc + 1);
+      if replaces_peak
+        && self
+          .reference_frames
+          .get(site.range().start)
+          .is_some_and(|frame| {
+            frame.observed && !write.reserves_frame(values, usize::from(frame.top))
+          })
+      {
+        return false;
+      }
+    }
     let Some(position) = values.iter().position(|e| e.reads().contains(slot)) else {
       return false;
     };
@@ -232,7 +282,7 @@ impl ReadableChoices<'_> {
           unreachable!()
         };
         *values = std::mem::take(from);
-      } else if keeps_evaluation(last, write.slot, ret, self.reference_tops)
+      } else if keeps_evaluation(last, write.slot, ret, None, self.reference_frames)
         || !self.inline_write(write, ret)
       {
         return;
@@ -267,6 +317,14 @@ impl ReadableChoices<'_> {
       _ => (&*prefix, None),
     };
     let explicit = default.is_some();
+    // Dropping a default can move evaluation of a test down into
+    // its register, even when the copied value is itself stable.
+    if explicit
+      && matches!(following.as_ref(), Some(Stmt::Return { site: Some(site), .. })
+      if site.after_observer(self.reference_frames))
+    {
+      return;
+    }
     let default = default.or_else(|| self.implicit_nil.contains(*slot).then_some(Nil));
     if prefix.iter().any(|s| s.free_registers().contains(*slot)) {
       return;
