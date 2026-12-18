@@ -63,6 +63,25 @@ pub(super) const CASE: Case = Case {
     until item or i >= 2
     return i
   end
+  local kind = type
+  local defaults = { read = function() return "empty" end }
+  function Reader(input)
+    if input then
+      if kind(input) == "string" then
+        local data = { input, "eof" }
+        local index = 0
+        local limit = #data
+        return function()
+          index = index + 1
+          if index <= limit then return data[index] end
+        end
+      end
+      if not input.read then error("invalid input") end
+      return function() return input:read() end
+    else
+      return defaults.read
+    end
+  end
   function SelectLabel(row)
     if not row.parent then
       return row.name
@@ -106,6 +125,11 @@ pub(super) const CASE: Case = Case {
   assert(RepeatScope(false, get, act) == 2)
   assert(calls == 7 and stored() == 2)
   assert(table.concat(trace, ",") == "false,1,3,4,true,false,true,6,7")
+  local read = Reader("line")
+  assert(read() == "line" and read() == "eof" and read() == nil)
+  assert(Reader({ read = function() return "stream" end })() == "stream")
+  assert(Reader(false)() == "empty")
+  assert(not pcall(Reader, {}))
   local row = { name = "root" }
   assert(SelectLabel(row) == "root")
   assert(SelectLabel({ parent = row, alias = "x" }) == "ax/root")
@@ -124,6 +148,17 @@ pub(super) const CASE: Case = Case {
         "{body}"
       );
     }
+    let reader = function(source, "Reader");
+    let first = reader.find("return function").unwrap();
+    let fallback = reader.rfind(".read").unwrap();
+    assert!(
+      first < fallback && reader.matches("return function").count() == 2,
+      "{reader}"
+    );
+    assert!(
+      reader.lines().nth(1).unwrap().trim().starts_with("if "),
+      "{reader}"
+    );
     let label = function(source, "SelectLabel");
     assert_eq!(label.matches("local ").count(), 2, "{label}");
     let continuation = function(source, "Continue");

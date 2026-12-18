@@ -123,7 +123,12 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
       }
       return;
     }
-    if lift.optimization == OptimizationLevel::Roundtrip
+    // Even an unreachable CLOSE records the lifetime of captured
+    // bindings. Recover it in readable output without lifting dead code.
+    let return_close = next + 1 == end
+      && matches!(body.last(), Some(Stmt::Return { .. }))
+      && matches!(lift.ins(next), Some((Op::Close, ..)));
+    if (lift.optimization == OptimizationLevel::Roundtrip || return_close)
       && next < end
       && matches!(body.last(), Some(Stmt::Return { .. } | Stmt::Break))
       && !lift.has_edge((0..next).chain(end..lift.f.code.len()), next..end)

@@ -296,6 +296,19 @@ fn simple_exit(arm: &[Stmt]) -> bool {
   }
 }
 
+// Hoisting a fallback lookup before the first closure can change
+// the enclosing function's upvalue order. A returned closure of
+// its own can still serve as a short guard.
+fn moves_lookup_before_closure(body: &[Stmt], exit: &[Stmt]) -> bool {
+  matches!(exit, [Stmt::Return { values, .. }] if values.iter().any(|v| {
+    matches!(v, Expr::Field(..) | Expr::Global(_) | Expr::Up(_) | Expr::TableUpvalue(_))
+  }))
+    && Stmt::any_in(
+      body,
+      |s| matches!(s, Stmt::Return { values, .. } if values.iter().any(|v| matches!(v, Expr::Closure { .. }))),
+    )
+}
+
 fn take_continuation(stmt: &mut Stmt, at_end: bool, next: Option<&Stmt>) -> Option<Vec<Stmt>> {
   if let Stmt::ElseIf(arms, tail) = stmt {
     // Falling through even one earlier arm still skips the fallback.
@@ -326,6 +339,7 @@ fn take_continuation(stmt: &mut Stmt, at_end: bool, next: Option<&Stmt>) -> Opti
     && no.len() == 1
     && exits(no)
     && (yes.len() > 1 || !exits(yes))
+    && !moves_lookup_before_closure(yes, no)
     && (can_move(yes, at_end) || simple_exit(no) && can_lift(yes, at_end, next))
   {
     test.expr = std::mem::replace(&mut test.expr, Expr::Nil).inverted_test();

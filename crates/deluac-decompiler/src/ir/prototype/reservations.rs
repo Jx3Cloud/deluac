@@ -519,13 +519,13 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
         incoming: incoming | nil.implicit,
       }
       .apply(body);
-      RecoverCapturedFrameScopes {
-        incoming: incoming | nil.implicit,
-        captured: outer & lift.all_captures,
-        fresh_closures: lift.f.compiler.closure_target == crate::dialect::ClosureTarget::FreshSlot,
-      }
-      .apply(body);
     }
+    RecoverCapturedFrameScopes {
+      incoming: incoming | nil.implicit,
+      captured: outer & lift.all_captures,
+      fresh_closures: lift.f.compiler.closure_target == crate::dialect::ClosureTarget::FreshSlot,
+    }
+    .apply(body);
     let reused = if roundtrip {
       captures_reusing_branch_slots(body, incoming | nil.implicit, outer & lift.all_captures)
     } else {

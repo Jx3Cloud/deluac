@@ -27,6 +27,99 @@ local function lookup(spill, src, yes, report)
   return src.x
 end
 print(lookup(spill, src, true, function(_, x) return x end))"#,
+  // Keep the call and the clear in one binding before a captured table.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function make()
+  local old = {}
+  weak[1] = old
+  return old
+end
+local src = setmetatable({}, {
+  __index = function()
+    collectgarbage()
+    return weak[1] and "live" or "gone"
+  end
+})
+local function branch(flag, make, src)
+  if flag then
+    local prev = make()
+    prev = nil
+    local t = {}
+    t.left = src.a
+    return function() return t.left end
+  else
+    return src.a
+  end
+end
+local function loop(make, src)
+  for i = 1, 2 do
+    local prev = make()
+    prev = nil
+    local t = {}
+    t.left = src.a
+    return function() return t.left end
+  end
+end
+print(branch(true, make, src)())
+print(loop(make, src)())"#,
+  // A later capture can reuse a call's slot. The two field lookups
+  // observe when that call and its arguments leave the stack.
+  r#"collectgarbage("stop")
+local weak = setmetatable({}, { __mode = "v" })
+local function make()
+  local value = {}
+  weak[1] = value
+  return value
+end
+local src = setmetatable({}, {
+  __index = function()
+    collectgarbage()
+    return weak[1] and "live" or "gone"
+  end
+})
+local function build(make, src, consume)
+  do
+    local old = make()
+    consume(old)
+  end
+  consume(make())
+  local t = {}
+  t.left = src.a
+  t.right = src.b
+  return function() return t.left, t.right end
+end
+local function loop(src, make, consume)
+  for i = 1, 2 do
+    consume(make())
+    local t = {}
+    t.left = src.a and src.b
+    t.right = src.b
+    return function() return t.left, t.right end
+  end
+end
+local function update(make, src)
+  for i = 1, 2 do
+    local t = make()
+    t = {}
+    t.left = src.a and src.b
+    return function() return t.left end
+  end
+end
+local function arm(run, src, make, consume)
+  if run then
+    consume(make())
+    local t = {}
+    t.left = src.a and src.b
+    t.right = src.b
+    return function() return t.left, t.right end
+  end
+  return src.a
+end
+local function echo(...) return ... end
+print(build(make, src, echo)())
+print(loop(src, make, echo)())
+print(update(make, src)())
+print(arm(true, src, make, echo)())"#,
   // The first NOT in a double negation writes the result of the test.
   // A wider temporary can keep an earlier argument alive through __index.
   r#"local weak = setmetatable({}, { __mode = "v" })

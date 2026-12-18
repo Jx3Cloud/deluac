@@ -476,22 +476,32 @@ impl PlanFrameScopes<'_> {
     if let Some(info) = self.captured_reuse {
       // A freshly allocated closure or table can capture its own slot.
       // Release the previous frame before reserving that binding.
-      let initializes_table =
-        info.captured.contains(base) && body[end].table_destination() == Some(base);
+      let reused_frame = info.captured.contains(base)
+        && (body[end].table_destination() == Some(base)
+          || matches!(body[end], Stmt::Call { base: slot, .. } if slot == base)
+          || body[end]
+            .call_initializer()
+            .is_some_and(|regs| regs.contains(base)));
       let stores_closure = stored_closure_frame_base(&body[end]) == Some(base);
       let closure_binding = body[end].closure_initializer() == Some(base);
       let table = matches!(values.as_slice(), [Expr::Table { .. }]);
       // A loaded receiver below the closure can reuse the slot of a
       // call whose result was last consumed by a preceding guard.
       let call = matches!(values.as_slice(), [Expr::Call(..) | Expr::Method(..)]);
+      // An earlier allocation at this level already ended the call's
+      // binding. Wrapping both scopes in a second local would move it.
+      if call
+        && reused_frame
+        && uses
+          .iter()
+          .any(|stmt| operand_frame_base(stmt).is_some_and(|frame| frame <= base))
+      {
+        return None;
+      }
       // The guard needs the table's slot for its first operand.
       // A capture beyond that reuse belongs to a later binding.
       let reuses_table = table && matches!(body[end], Stmt::While(..) | Stmt::If(..));
-      if !(closure_binding
-        || reuses_table
-        || table && initializes_table
-        || (table || call) && stores_closure)
-      {
+      if !(closure_binding || reuses_table || (table || call) && (reused_frame || stores_closure)) {
         return None;
       }
     }

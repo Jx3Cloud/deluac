@@ -1233,11 +1233,12 @@ fn prepare_close_declarations(
     };
     while next_slot < captured_end {
       let pinned = open | (slots & Live::below(next_slot));
-      let prepare = |limit| {
+      let setup = &prefix[previous..index];
+      let prepare = |limit, stop| {
         prepare_adjacent_locals(
-          &prefix[previous..index],
+          &setup[..stop],
           next_slot..limit,
-          limit >= captured_end,
+          stop < setup.len() || limit >= captured_end,
           outside,
           |end| before(&prefix[previous + end..], Live::EMPTY, on_break),
           pinned,
@@ -1263,18 +1264,30 @@ fn prepare_close_declarations(
         // The last assignment can look like the first of a group of
         // adjacent locals. Prefer the earlier binding when intervening
         // statements, including reads, preserve its slot.
-        let setup = &prefix[previous..index];
         let prior = earlier_declaration(setup, next_slot, outside)
           .filter(|(_, bindings)| next_slot + bindings.count() <= end);
         if let Some((start, bindings)) = prior {
+          let limit = next_slot + bindings.count();
+          // A clear immediately after a scalar call can release its
+          // result before a higher local is captured. Starting a new
+          // binding here would leave the result in a lower slot.
+          let previous_call = start.checked_sub(1).is_some_and(|at| {
+            matches!(&setup[at], Stmt::Set(to, values)
+              if matches!((to.as_slice(), values.as_slice()),
+                ([Reg(dst)], [Call(.., base) | Method(.., base)])
+                  if *dst == next_slot && base == dst))
+          });
+          let earlier = (bindings.count() == 1 && previous_call)
+            .then(|| prepare(limit, start))
+            .flatten();
           (
-            next_slot + bindings.count(),
-            frame_declaration(setup, bindings, start)?,
+            limit,
+            earlier.or_else(|| frame_declaration(setup, bindings, start))?,
           )
         } else {
           (next_slot + 1..=end)
             .rev()
-            .find_map(|limit| prepare(limit).map(|group| (limit, group)))?
+            .find_map(|limit| prepare(limit, setup.len()).map(|group| (limit, group)))?
         }
       };
       next_slot = limit;
@@ -1746,7 +1759,19 @@ fn scope_closes(
       close = body.len() - suffix;
       next = close + 1;
     }
-    if let Some(plan) = analyze_close_scope(body, close, nil_prefix, open, position, settings) {
+    // After a return, the CLOSE marks a lexical boundary. Find the
+    // original declarations before simplifying writes to their slots.
+    let layout;
+    let declarations = if close > 0 && matches!(body[close - 1], Stmt::Return { .. }) {
+      layout = Simplification {
+        optimization: OptimizationLevel::Roundtrip,
+        ..*settings
+      };
+      &layout
+    } else {
+      settings
+    };
+    if let Some(plan) = analyze_close_scope(body, close, nil_prefix, open, position, declarations) {
       if matches!(position, ClosePosition::Function)
         && settings.optimization == OptimizationLevel::Readable
         && !plan.can_enclose(body)
