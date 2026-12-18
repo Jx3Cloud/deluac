@@ -299,7 +299,13 @@ pub(in crate::render) fn infer(
   assignments.collect(&names, body);
   let receivers = assignments.receivers(node);
   let mut bindings = assignments.bindings;
-  let uses = assignments.uses;
+  let mut uses = assignments.uses;
+  // A generic role seen only in this scope can displace a more
+  // useful name in a nested function. Count it when checking for
+  // conflicting uses, then keep only specific roles for captures.
+  uses.parameters.retain(|r, role| {
+    !node.captured.contains(*r) || !matches!(*role, Some("tbl" | "key" | "value" | "items"))
+  });
   for (binding, writes) in &mut bindings {
     if uses.called.contains(binding) {
       if writes.single_value && writes.hint.is_none() {

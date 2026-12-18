@@ -59,6 +59,27 @@ pub(super) const CASE: Case = Case {
     local result = { item = x }
     return x, result
   end
+  function Reader(x)
+    local function peek() return x end
+    return { token = x, peek = peek }
+  end
+  function Writer(x)
+    local function wrap() return function(v) x = v end end
+    local function peek() return x end
+    return string.lower(x), wrap(), peek
+  end
+  function Mixed(x, k)
+    local function read() return x end
+    if type(x) == "table" then return x[k], read end
+    return string.lower(x), read
+  end
+  function Lookup(tbl, k)
+    local value = tbl[k]
+    return function(other, inner)
+      if inner == k then return value end
+      return other[inner]
+    end
+  end
   function Observe(x)
     local function read() return x end
     return string.lower(x), read
@@ -95,6 +116,18 @@ pub(super) const CASE: Case = Case {
   assert(tail == "bc" and name == text and pos == start)
   local item, record = Record(function() return {} end)
   assert(record.item == item)
+  local row = Reader("a")
+  assert(row.token == "a" and row.peek() == "a")
+  local first, write, read = Writer("One")
+  assert(first == "one" and read() == "One")
+  write("Two")
+  assert(read() == "Two")
+  local lowered, get = Mixed("Hi", "k")
+  assert(lowered == "hi" and get() == "Hi")
+  local item, getRow = Mixed({ k = 13 }, "k")
+  assert(item == 13 and getRow().k == 13)
+  local fetch = Lookup({ label = 42 }, "label")
+  assert(fetch({}, "label") == 42 and fetch({ a = false }, "a") == false)
   local lowered, original = Observe("Case")
   assert(lowered == "case" and original() == "Case")
   assert(table.concat(Inputs({"x", "z"}, 2, "y")) == "xyz")
@@ -108,6 +141,9 @@ fn inspect(source: &str, stripped: bool) {
   if !stripped {
     check("function Split(subject, pat, pos)");
     check("local function calc(n)");
+    check("function Observe(x)");
+    check("function Reader(x)");
+    check("function Writer(x)");
     check("local function add(x, y)");
     return;
   }
@@ -126,7 +162,12 @@ fn inspect(source: &str, stripped: bool) {
     "arg1.foo, arg1.bar = value2, value2",
     "Echo(arg1, arg2)",
     "Rebind(arg1)",
-    "Observe(arg1)",
+    "Observe(text)",
+    "Reader(token)",
+    "Writer(arg1)",
+    "Mixed(arg1, key)",
+    "Lookup(tbl, arg2)",
+    "function(tbl, key)",
     "Fake(arg1, arg2, arg3, arg4)",
     "return string.sub(text_2, start_2), text, start",
   ] {

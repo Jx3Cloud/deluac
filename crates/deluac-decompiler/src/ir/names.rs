@@ -2,11 +2,11 @@ use super::{global_name, Expr, NormalizedPrototype, Stmt};
 use crate::registers::{range, slot, Registers};
 
 // A field store can identify the incoming argument only while its slot still
-// denotes that argument. Reject reassigned and captured slots conservatively.
+// denotes that argument. Reject local writes and any unstable captures.
 pub(super) fn parameter_names<'a>(
   f: &'a NormalizedPrototype<'a>,
   body: &[Stmt],
-  captured: Registers,
+  unstable: Registers,
 ) -> (Vec<Option<&'a str>>, Registers) {
   fn collect<'a>(
     f: &'a NormalizedPrototype<'a>,
@@ -74,11 +74,11 @@ pub(super) fn parameter_names<'a>(
     }
   }
   let count = usize::from(f.signature.parameters);
-  if (Registers::below(count) & !captured) == Registers::EMPTY {
+  if (Registers::below(count) & !unstable) == Registers::EMPTY {
     return (Vec::new(), Registers::EMPTY);
   }
   let mut names = vec![None; count];
-  let mut rejected = captured;
+  let mut rejected = unstable;
   collect(f, body, &mut names, &mut rejected);
   for (r, name) in names.iter_mut().enumerate() {
     if rejected.contains(r) {
