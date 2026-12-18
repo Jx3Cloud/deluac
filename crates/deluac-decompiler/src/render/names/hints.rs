@@ -78,6 +78,7 @@ struct Assignment {
   hint: Option<Hint>,
   requires_call: bool,
   single_value: bool,
+  builds_text: bool,
 }
 
 #[derive(Default)]
@@ -101,7 +102,14 @@ impl<'a> Assignments<'a> {
     Binding { owner, slot: r }
   }
 
-  fn record(&mut self, stmt: &Stmt, r: usize, hint: Option<Hint>, source: Option<&Expr>) {
+  fn record(
+    &mut self,
+    names: &Hints<'_, '_>,
+    stmt: &Stmt,
+    r: usize,
+    hint: Option<Hint>,
+    source: Option<&Expr>,
+  ) {
     let binding = self.binding(r);
     let requires_call = matches!(source, Some(Global(_)));
     self
@@ -110,15 +118,20 @@ impl<'a> Assignments<'a> {
       .and_modify(|writes| {
         writes.requires_call |= requires_call;
         writes.single_value = false;
+        writes.builds_text =
+          writes.builds_text && source.is_some_and(|value| extends_text(value, r));
         if writes.hint != hint {
           writes.hint = None;
         }
       })
-      .or_insert(Assignment {
+      .or_insert_with(|| Assignment {
         first: std::ptr::from_ref(stmt),
         hint,
         requires_call,
         single_value: source.is_some(),
+        builds_text: names.readable
+          && !names.node.written_captures.contains(r)
+          && source.is_some_and(|value| names.aliases.is_text(names.node, value)),
       });
   }
 
@@ -136,7 +149,7 @@ impl<'a> Assignments<'a> {
                 }
                 _ => None,
               });
-              self.record(stmt, *r, hint, source);
+              self.record(names, stmt, *r, hint, source);
             }
           }
         }
@@ -154,6 +167,7 @@ impl<'a> Assignments<'a> {
         // Readable loops allocate their index at the loop itself.
         Stmt::For(r, bounds, block, _) => {
           self.record(
+            names,
             stmt,
             *r,
             (!names.node.readable_syntax()).then(|| Hint::Name("index".into())),
@@ -170,7 +184,7 @@ impl<'a> Assignments<'a> {
         }
         Stmt::Each(r, count, _, block, _) => {
           for i in *r..r + count {
-            self.record(stmt, i, None, None);
+            self.record(names, stmt, i, None, None);
           }
           self.collect(names, block);
         }
@@ -189,6 +203,18 @@ impl<'a> Assignments<'a> {
       }
     }
   }
+}
+
+// Concatenating a value with itself or another operand is evidence
+// for a name only. A __concat metamethod can return any Lua value.
+fn extends_text(value: &Expr, slot: usize) -> bool {
+  let Binary("..", left, right, _) = value else {
+    return false;
+  };
+  [left, right].iter().any(|operand| {
+    matches!(operand.as_ref(), Reg(r) | RetainedLocal(r) if *r == slot)
+      || extends_text(operand, slot)
+  })
 }
 
 pub(in crate::render) fn infer(
@@ -227,6 +253,8 @@ pub(in crate::render) fn infer(
           .callee_name(binding.slot)
           .map(|name| Hint::Name(lower_initial_word(name)));
       }
+    } else if writes.builds_text && !writes.single_value {
+      writes.hint = Some(Hint::Result("text"));
     } else if writes.requires_call {
       writes.hint = aliases.library_name(binding.slot).map(Hint::Result);
     }
