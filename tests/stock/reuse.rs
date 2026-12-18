@@ -3,6 +3,73 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A skipped return can use a local or set the size of the whole frame.
+  // Force collection in the comparison operands before the chosen return.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function keep(n, value)
+  held[n] = value
+  return value
+end
+local function spill()
+  local a, b, c, d = keep(1, {}), keep(2, {}), keep(3, {}), keep(4, {})
+end
+local function compare(spill, src, yes, report, other, ...)
+  spill()
+  local seen = yes
+  if (src.x == seen and true) or true then
+    return src.x and yes
+  else
+    return true or report(yes, src.y, seen)
+  end
+end
+local function direct(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if true then return seen else return report(yes) end
+end
+local function open_tail(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if true then return seen else return ... end
+end
+local function identity(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (yes or false) and true then return else return yes end
+end
+local function skipped(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (src.x == seen and true) or false then return else return true or report(yes, src.y, seen) end
+end
+for _, answer in ipairs({ true, false }) do
+  local meta = {
+    __eq = function()
+      print("compare", answer)
+      return answer
+    end
+  }
+  local subject = setmetatable({}, meta)
+  local lookups = 0
+  local source = setmetatable({}, {
+    __index = function(_, key)
+      lookups = lookups + 1
+      collectgarbage()
+      print(key, held[1] ~= nil, held[2] ~= nil, held[3] ~= nil, held[4] ~= nil, held[5] ~= nil)
+      if lookups == 1 then return keep(5, setmetatable({}, meta)) end
+      return true
+    end,
+  })
+  assert(compare(spill, source, subject, error) == subject)
+  assert(direct(spill, source, subject, error) == true)
+  assert(lookups == 3)
+  assert(open_tail(spill, source, subject, error) == true)
+  assert(select('#', identity(spill, source, subject, error)) == 0)
+  assert(identity(spill, source, false, error) == false)
+  assert(select('#', skipped(spill, source, subject, error)) == 0)
+  assert(lookups == 8)
+end"#,
   // The self-assignment is the closure's only reference to retained.
   // Removing it drops the capture before the callback can run.
   r#"collectgarbage("stop")

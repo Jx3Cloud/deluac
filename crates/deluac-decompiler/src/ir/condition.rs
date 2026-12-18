@@ -492,28 +492,26 @@ impl Lift<'_> {
         retains_write |= retained.writes.binary_search(&at).is_ok();
       }
     }
-    // A temporary used by the first test fixes the locals below
-    // it. In particular a copy read only in a later operand cannot
-    // be moved across an earlier short-circuit branch.
     let mut expr = expr;
-    if !following.is_empty() {
-      let inputs = defined & dead_inputs;
-      let base = if matches!(&expr, Expr::Binary("and", _, value, _) if matches!(**value, Expr::Bool(false)))
-      {
-        // A loaded false can reuse a temporary from the comparison.
-        match self.ins(pc + 2) {
-          Some((Op::LoadBool, r, ..)) if inputs.contains(r) => Some(r),
-          _ => inputs.iter().next(),
-        }
-      } else {
-        match self.ins(pc) {
-          Some((Op::Test, r, ..)) if inputs.contains(r) => Some(r),
-          _ => None,
-        }
-      };
-      if let Some(slot) = base {
-        super::guards::reserve_condition_inputs(&mut expr, slot);
+    let inputs = defined & dead_inputs;
+    let frame = if !following.is_empty()
+      && matches!(&expr, Expr::Binary("and", _, value, _) if matches!(**value, Expr::Bool(false)))
+    {
+      // A loaded false can reuse a temporary from the comparison.
+      match self.ins(pc + 2) {
+        Some((Op::LoadBool, r, ..)) if inputs.contains(r) => Some(r),
+        _ => inputs.iter().next(),
       }
+    } else {
+      self
+        .literal_test_base(pc, inputs)
+        .or_else(|| match self.ins(pc) {
+          Some((Op::Test, r, ..)) if !following.is_empty() && inputs.contains(r) => Some(r),
+          _ => None,
+        })
+    };
+    if let Some(slot) = frame {
+      super::guards::reserve_condition_inputs(&mut expr, slot);
     }
     Condition {
       expr,
@@ -543,6 +541,27 @@ impl Lift<'_> {
     let head = self.unconditional_back_edge(over + 2)?;
     let skip = self.plain_jump_target(over)?;
     (head <= first && (skip == head || skip == over + 2)).then_some(())
+  }
+
+  // A short-circuit test can reuse a temporary before control
+  // reaches either arm, even if the next test folds away.
+  pub(super) fn literal_test_base(&self, pc: usize, inputs: Registers) -> Option<usize> {
+    match self.ins(pc + 2)? {
+      (Op::LoadBool, r, ..) if inputs.contains(r) => {
+        matches!(self.ins(pc + 3), Some((Op::Test, tested, ..)) if r == tested).then_some(r)
+      }
+      // Lua 5.1 can jump on a literal without loading it. A copy
+      // below the final operand is a local, as a comparison can
+      // read the source register directly.
+      (Op::Jmp, ..) if self.f.compiler.may_jump_on_true_literal => {
+        let r = self.graph.value_destination(pc.checked_sub(1)?)?;
+        let (Op::Move, dst, src, ..) = self.ins(pc.checked_sub(2)?)? else {
+          return None;
+        };
+        (dst + 1 == r && src < dst && inputs.contains(dst) && inputs.contains(r)).then_some(r)
+      }
+      _ => None,
+    }
   }
 
   fn test_inputs(&self, setup: Range<usize>) -> (Registers, Registers) {

@@ -20,6 +20,7 @@ pub(super) struct OpenValues {
 }
 
 struct OpenResult {
+  producer: usize,
   first: usize,
   expression: Expr,
 }
@@ -33,8 +34,12 @@ impl OpenValues {
     !self.is_pending() || operation.open_input().is_some()
   }
 
-  fn defer(&mut self, first: usize, expression: Expr) {
-    self.pending = Some(OpenResult { first, expression });
+  fn defer(&mut self, producer: usize, first: usize, expression: Expr) {
+    self.pending = Some(OpenResult {
+      producer,
+      first,
+      expression,
+    });
   }
 
   pub fn take(&mut self, values: Values) -> Option<Vec<Expr>> {
@@ -105,7 +110,7 @@ impl Transform<StackInput<'_, '_>> for LiftStackOperation {
       Operation::Vararg(results) => {
         let output = match results.count {
           Arity::Open => {
-            operands.defer(results.first, Expr::Varargs);
+            operands.defer(instruction.pc, results.first, Expr::Varargs);
             StackOutput::OpenResult
           }
           Arity::Fixed(0) => StackOutput::Empty,
@@ -178,7 +183,7 @@ impl<'code> Lift<'code> {
         })
       }
       Some(Arity::Open) => {
-        operands.defer(callee, call);
+        operands.defer(instruction.pc, callee, call);
         StackOutput::OpenResult
       }
       Some(Arity::Fixed(0)) => StackOutput::Statement(Stmt::Call {
@@ -248,6 +253,11 @@ impl<'code> Lift<'code> {
       single && self.optimization == OptimizationLevel::Roundtrip && pc + 2 == self.f.code.len()
     });
     let mut site = super::ReturnSite::at(base, pc);
+    // An open operand is deferred directly into RETURN. There is
+    // no preceding assignment to carry its instruction range.
+    if returned.count == Arity::Open {
+      site.instructions.start = operands.pending.as_ref()?.producer;
+    }
     // Lua 5.4 and 5.5 pass nvarstack to both explicit and implicit
     // bare returns. This is lexical evidence local to that exit.
     if self.f.compiler.final_local_count
@@ -425,7 +435,7 @@ mod tests {
   #[test]
   fn an_open_window_extends_fixed_operands_once() {
     let mut operands = OpenValues::default();
-    operands.defer(4, Expr::Varargs);
+    operands.defer(0, 4, Expr::Varargs);
     let fixed = Values {
       first: 2,
       count: Arity::Fixed(2),

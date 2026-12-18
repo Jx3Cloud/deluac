@@ -100,13 +100,18 @@ impl LiteralReturn {
   fn skipped_test(&self, lift: &mut Lift<'_>, depth: usize) -> Option<(usize, Expr)> {
     let start = self.then_start;
     let then = lift.plain_jump_target(start)?;
-    if then <= start + 2 || then > self.tail.jump - 2 {
+    if then < start + 2 || then > self.tail.jump - 2 {
       return None;
     }
     let test = then - 2;
     let dest = lift.plain_jump_target(test + 1)?;
     if dest != self.tail.return_pc && dest != lift.plain_jump_target(self.tail.jump)? {
       return None;
+    }
+    if test == start {
+      // Two bare jumps encode `true or false`. The second jump
+      // can bypass the whole else expression to materialize false.
+      return Some((then, binary("or", Expr::Bool(true), Expr::Bool(false))));
     }
     if !lift.ins(test)?.0.is_test() || *lift.next_control().get(start + 1)? != test {
       return None;
@@ -438,10 +443,12 @@ impl Lift<'_> {
       return plan.mixed_returns(self, bounds, body, peak);
     }
     let mut predicate = plan.predicate(self, &plan.guard, bounds.depth)?;
-    if !readable && self.plain_jump_target(plan.then_start).is_some() {
+    if self.plain_jump_target(plan.then_start).is_some() {
       let saved = self.attempt.checkpoint();
       if let Some((start, suffix)) = plan.skipped_test(self, bounds.depth) {
-        predicate = binary("and", predicate, suffix);
+        if !readable {
+          predicate = binary("and", predicate, suffix);
+        }
         plan.then_start = start;
       } else {
         self.attempt.restore(saved);

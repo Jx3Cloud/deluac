@@ -1184,7 +1184,12 @@ impl Lift<'_> {
     let (fall, depth) = (test.fallthrough(), depth + 1);
     let local_target = |target| bounds.target(target);
     if test.is_single() {
+      // A folded literal can pin locals below the next test's
+      // temporary even when both statement arms release them.
       test.predicate.expr = self.branch_predicate(test.last)?;
+      if let Some(base) = self.literal_test_base(test.last, test.predicate.prepared_inputs()) {
+        super::guards::reserve_condition_inputs(&mut test.predicate.expr, base);
+      }
       // An explicit guard can jump directly to a loop header or past
       // the enclosing else. A short-circuit assignment would join at
       // the closing jump itself.

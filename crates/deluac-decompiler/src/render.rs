@@ -1749,20 +1749,23 @@ impl<'selection> Render<'selection> {
   ) -> Result<()> {
     // A short circuit can release a value only when its prefix
     // succeeds. An unconditional local would write on both paths.
-    let (guard, write) = match &test.expr {
+    let (guard, action) = match &test.expr {
       Expr::Binary("and", first, last, _)
-        if matches!(**last, Expr::Bool(false))
-          && test.retains_write()
-          && !test.jump_literal()
-          && n.f.signature.stack < 200 =>
+        if test.retains_write() && !test.jump_literal() && n.f.signature.stack < 200 =>
       {
-        (first.as_ref(), true)
+        match last.as_ref() {
+          Expr::Bool(false) => (first.as_ref(), Some("local _ = false")),
+          // Inverting a test need not invert the preceding load.
+          Expr::Unary(UnaryOp::Not, value) if matches!(**value, Expr::Bool(true)) => {
+            (first.as_ref(), Some("local _ = true"))
+          }
+          _ => (&test.expr, None),
+        }
       }
-      expr => (expr, false),
+      expr => (expr, None),
     };
     let predicate = self.condition(guard, n, s, id, level)?;
-    let action = "local _ = false";
-    let line = if write {
+    let line = if let Some(action) = action {
       format!("if {predicate} then {action} end")
     } else {
       format!("if {predicate} then end")
@@ -1774,7 +1777,7 @@ impl<'selection> Render<'selection> {
       self.line(level, &line);
     } else {
       self.line(level, &format!("if {predicate} then"));
-      if write {
+      if let Some(action) = action {
         self.line(level + 1, action);
       }
       self.line(level, "end");

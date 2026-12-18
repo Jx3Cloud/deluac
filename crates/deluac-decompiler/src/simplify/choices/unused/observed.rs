@@ -244,7 +244,16 @@ fn keep_arms(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableChoic
     return false;
   }
   let at_top = test.temporary_base() == top.checked_sub(1);
-  if at_top && outcome(test).is_some() {
+  // Even a redundant trailing literal can have used the only slot
+  // above the condition's first operand.
+  let literal = matches!(&test.expr, Binary("and" | "or", _, last, _)
+    if matches!(last.as_ref(), Bool(_) | Nil | K(_)))
+    && test.last_test().is_some_and(|pc| {
+      options
+        .choice_frame
+        .is_some_and(|frame| frame.last_reservation == pc.checked_sub(1))
+    });
+  if at_top && (outcome(test).is_some() || literal) {
     return true;
   }
   if !discardable(test) {

@@ -197,7 +197,7 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
         depth,
         loop_exit,
       }) {
-        attach_suffix(body, suffix);
+        attach_suffix(body, suffix, lift.attempt.hidden_slots);
       } else {
         lift.attempt.restore(saved);
       }
@@ -296,7 +296,7 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
       depth: 0,
       loop_exit: None,
     }) {
-      attach_suffix(&mut body, suffix);
+      attach_suffix(&mut body, suffix, lift.attempt.hidden_slots);
       return Some(FunctionOutput {
         statements: body,
         end: FunctionEnd::Retained,
@@ -312,7 +312,7 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
 // A constant-true arm may end with a direct return followed by an
 // unreachable jump over the else arm. A second return assembled one
 // slot higher tells us the first binding was still in scope.
-fn attach_suffix(body: &mut Vec<Stmt>, mut suffix: Vec<Stmt>) {
+fn attach_suffix(body: &mut Vec<Stmt>, mut suffix: Vec<Stmt>, hidden: Registers) {
   if let (
     Some(Stmt::Return {
       site: Some(first),
@@ -321,14 +321,36 @@ fn attach_suffix(body: &mut Vec<Stmt>, mut suffix: Vec<Stmt>) {
     Some(Stmt::If(test, yes, no)),
   ) = (body.last_mut(), suffix.first_mut())
   {
-    if matches!(test.expr, Expr::Bool(true))
-      && yes.is_empty()
-      && matches!(no.as_slice(), [Stmt::Return { site: Some(other), .. }]
-        if other.base == first.base + 1 && other.instructions.start == first.instructions.end + 1)
-      && matches!(values.as_slice(), [Expr::Reg(r)] if *r == first.base)
-    {
-      values[0] = Expr::RetainedLocal(first.base);
-      yes.extend(body.pop());
+    if matches!(test.expr, Expr::Bool(true)) && yes.is_empty() {
+      // An unreachable expression can read an earlier local. Its
+      // binding has to survive the first return for recompilation.
+      let mut live = crate::simplify::before(no, Registers::EMPTY, Registers::EMPTY);
+      let start = first.instructions.end + 1;
+      let prepared = match no.as_slice() {
+        [Stmt::Return {
+          site: Some(other), ..
+        }] if other.instructions.start == start => Some(other.base),
+        [Stmt::Set(to, _), .., Stmt::Return {
+          site: Some(other), ..
+        }] if to.range().is_some_and(|range| range.start == start)
+          && matches!(to.as_slice(), [Expr::Reg(r)] if *r == other.base) =>
+        {
+          Some(other.base)
+        }
+        _ => None,
+      };
+      if let Some(base) = prepared {
+        live |= Registers::below(base.min(first.base));
+      }
+      // The VM's loop controls occupy registers, but they are not
+      // source locals that need a declaration before the loop.
+      first.reserved |= live & !hidden;
+      if prepared == Some(first.base + 1)
+        && matches!(values.as_slice(), [Expr::Reg(r)] if *r == first.base)
+      {
+        values[0] = Expr::RetainedLocal(first.base);
+        yes.extend(body.pop());
+      }
     }
   }
   body.extend(suffix);
@@ -382,7 +404,7 @@ impl Transform<RegionInput<'_, '_>> for LowerRetainedRange {
       if next <= start {
         return None;
       }
-      attach_suffix(&mut body, statements);
+      attach_suffix(&mut body, statements, lift.attempt.hidden_slots);
       start = next;
     }
     Some(body)
