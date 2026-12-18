@@ -61,6 +61,11 @@ pub(super) fn keeps_evaluation(
   if !occupied {
     return false;
   }
+  // Even a literal or a copy below the new table fixes the slots
+  // overwritten by its fields and the next observable operation.
+  if entry.holds_temporary && super::allocation::constructor_reads_local(consumer, slot) {
+    return true;
+  }
   if keeps_test_slot(value, slot, consumer, following, reference_frames, span) {
     return true;
   }

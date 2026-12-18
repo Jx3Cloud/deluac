@@ -3,6 +3,51 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A local below a constructor fixes the frame used by lookups in
+  // its fields and by the first callback after the constructor.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function hold(n)
+  local t = {}
+  held[n] = t
+  return t
+end
+local function spill()
+  local a, b, c, d, e = hold(1), hold(2), hold(3), hold(4), hold(5)
+end
+local function nested(spill, src, yes, report, other, ...)
+  spill()
+  local seen = yes
+  local t = { flag = { value = seen and src.x } }
+  return src.z, t.flag.value
+end
+local function staged(spill, src, yes, report, other, ...)
+  spill()
+  local seen = yes
+  local t = {}
+  t.x = seen and src.x
+  t.y = src.y
+  return src.z, t.x, t.y
+end
+local function list(spill, src, yes, report, other, ...)
+  spill()
+  local seen = 1
+  local t = { {seen}, src.y }
+  return src.z, t[1][1], t[2]
+end
+local function other() return 1, 2 end
+for _, value in ipairs({ true, false }) do
+  local src = setmetatable({}, { __index = function(_, key)
+    collectgarbage()
+    print(key, held[1] ~= nil, held[2] ~= nil, held[3] ~= nil, held[4] ~= nil)
+    if key == "x" then return value end
+    if key == "z" then return true end
+  end })
+  for _, run in ipairs({ nested, staged, list }) do
+    print(run(spill, src, value, error, other, value))
+    print(run(spill, src, not value, error, other))
+  end
+end"#,
   // An unused slot can set the base of the first call without
   // extending the live result's scope into the next branch.
   r#"collectgarbage("stop")

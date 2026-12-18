@@ -506,9 +506,7 @@ fn keeps_expression_setup(
   // the consumer before the producer.
   let before_constructor = keep_unused_initializers
     && (value.frame_base() == Some(*r) || matches!(value, RetainedLocal(source) if *source < *r))
-    && matches!(next, Stmt::Set(_, values) | Stmt::Return { values, .. }
-      if matches!(values.as_slice(), [table @ Table { base, .. }]
-        if *base == *r + 1 && table.reads().contains(*r)));
+    && super::allocation::constructor_reads_local(next, *r);
   // The choice is written one slot above its controlling operand.
   // Keep that operand reserved while the choice is evaluated.
   let before_choice = keep_unused_initializers

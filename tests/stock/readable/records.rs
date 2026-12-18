@@ -52,6 +52,31 @@ pub(super) const CASE: Case = Case {
     record.value = src.value
     return record
   end
+  function Defaults(src, fallback)
+    local out = {}
+    out.name = src.name or fallback
+    out.enabled = not src.hidden
+    out.tag = src.tag or ""
+    return out
+  end
+  function Meta(src)
+    local out = {}
+    out.more = { name = src.name or "guest", ok = src.ok }
+    out.ready = src.ready
+    return out
+  end
+  function Gate(src, fallback)
+    local out = {}
+    out.val = src.allowed and src.value or fallback
+    out.extra = src.extra
+    return out
+  end
+  function SelfDefault(src)
+    local out = {}
+    out.ok = src.ok or out
+    out.other = src.other
+    return out
+  end
   function VisibleFields(publish, src)
     local output
     publish(function() return output end)
@@ -113,6 +138,26 @@ pub(super) const CASE: Case = Case {
   assert(opts.enabled == false and opts.visible and opts.name == "changed")
   assert(opts.kind == "kind" and opts.count == "count" and opts.label == "label" and opts.value == "value")
   assert(table.concat(seen, ",") == "enabled,visible,kind,count,label,value")
+  local order = {}
+  local props = setmetatable({}, { __index = function(t, key)
+    order[#order + 1] = key
+    if key == "name" then t.hidden = true return false end
+    if key == "value" then t.extra = 0 return 0 end
+    if key == "tag" then return false end
+    return key ~= "allowed"
+  end })
+  local defaults = Defaults(props, "unknown")
+  assert(defaults.name == "unknown" and not defaults.enabled and defaults.tag == "")
+  local meta = Meta(props)
+  assert(meta.more.name == "guest" and meta.more.ok and meta.ready)
+  local blocked = Gate(props, "none")
+  assert(blocked.val == "none" and blocked.extra == true)
+  props.allowed = true
+  local open = Gate(props, "none")
+  assert(open.val == 0 and open.extra == 0)
+  assert(table.concat(order, ",") == "name,tag,name,ok,ready,allowed,extra,value")
+  local recursive = SelfDefault({ ok = false, other = 5 })
+  assert(recursive.ok == recursive and recursive.other == 5)
   local visible = VisibleFields(function(f) get = f end, setmetatable({}, {
     __index = function(_, key)
       local current = get()
@@ -133,7 +178,16 @@ pub(super) const CASE: Case = Case {
 };
 
 fn inspect(source: &str, stripped: bool) {
-  for name in ["Info", "Options", "Two", "CopyFields", "ReadOptions"] {
+  for name in [
+    "Info",
+    "Options",
+    "Two",
+    "CopyFields",
+    "ReadOptions",
+    "Defaults",
+    "Meta",
+    "Gate",
+  ] {
     let body = function(source, name);
     assert!(
       body.contains("return {") && !body.contains("local "),
@@ -151,6 +205,7 @@ fn inspect(source: &str, stripped: bool) {
     ("VisibleFields", ".first = "),
     ("RepeatedField", ".name = "),
     ("Published", ".child = {"),
+    ("SelfDefault", ".ok = "),
   ] {
     let body = function(source, name);
     assert!(body.contains(write), "{body}");

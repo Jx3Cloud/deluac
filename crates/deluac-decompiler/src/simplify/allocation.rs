@@ -256,6 +256,14 @@ fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usi
   arms.next().filter(|&base| arms.all(|r| r == base))
 }
 
+// NEWTABLE always allocates before evaluating the fields. A value
+// in the preceding slot was already a local when its constructor ran.
+pub(super) fn constructor_reads_local(stmt: &Stmt, slot: usize) -> bool {
+  matches!(stmt, Stmt::Set(_, values) | Stmt::Return { values, .. }
+    if matches!(values.as_slice(), [table @ Table { base, .. }]
+      if *base == slot + 1 && table.reads().contains(slot)))
+}
+
 pub(super) fn lower_rk(operand: &Expr, limit: usize, cells: Live) -> bool {
   match operand.as_rk() {
     Some(Operand::Register(r)) => r < limit && !cells.contains(r),

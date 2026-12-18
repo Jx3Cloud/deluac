@@ -237,32 +237,9 @@ fn record_key<'a>(key: &Expr, constants: &'a [Constant]) -> Option<&'a [u8]> {
   constants.get(*index)?.as_string()
 }
 
-// These values cannot invoke a callback. A child constructor may
-// still refer to the record under construction, so check it too.
-fn private_field_value(value: &Expr, owner: usize, constants: &[Constant]) -> bool {
-  let simple = |v| private_field_value(v, owner, constants);
-  match value {
-    Reg(r) | RetainedLocal(r) => *r < owner,
-    Bool(_) | Up(_) => true,
-    K(i) => constants
-      .get(*i)
-      .is_some_and(|v| !matches!(v, Constant::Nil)),
-    Binary("and" | "or", left, right, _) => simple(left) && simple(right),
-    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, arg) => simple(arg),
-    Table { fields, .. } => fields.iter().all(|(key, value)| {
-      key
-        .as_ref()
-        .is_none_or(|k| record_key(k, constants).is_some())
-        && simple(value)
-    }),
-    _ => false,
-  }
-}
-
-// The lookup runs after the new table is allocated, before the next
-// field. Its receiver must already exist and the private table must
-// be inaccessible to its __index callback. A comparison with a
-// boolean or nil cannot invoke __eq on the returned value.
+// The receiver already exists and a lookup cannot reach the private
+// table. Keep each lookup in its original position, including on the
+// short-circuit path of a field default.
 fn field_copy(value: &Expr, owner: usize, constants: &[Constant]) -> bool {
   matches!(value, Field(src, key)
     if matches!(src.as_ref(), Reg(r) | RetainedLocal(r) if *r < owner)
@@ -270,15 +247,33 @@ fn field_copy(value: &Expr, owner: usize, constants: &[Constant]) -> bool {
 }
 
 fn record_value(value: &Expr, owner: usize, constants: &[Constant]) -> bool {
-  if let Binary("==" | "~=", left, right, _) = value {
-    let simple = |operand: &Expr| {
-      matches!(operand, Bool(_) | Nil)
-        || matches!(operand, K(i) if matches!(constants.get(*i), Some(Constant::Bool(_) | Constant::Nil)))
-    };
-    return simple(right) && field_copy(left, owner, constants)
-      || simple(left) && field_copy(right, owner, constants);
+  let valid = |v| record_value(v, owner, constants);
+  match value {
+    Reg(r) | RetainedLocal(r) => *r < owner,
+    Bool(_) | Up(_) => true,
+    K(i) => constants
+      .get(*i)
+      .is_some_and(|v| !matches!(v, Constant::Nil)),
+    Field(..) => field_copy(value, owner, constants),
+    Binary("and" | "or", left, right, _) => valid(left) && valid(right),
+    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, arg) => valid(arg),
+    // Comparing with a boolean or nil cannot invoke __eq.
+    Binary("==" | "~=", left, right, _) => {
+      let simple = |operand: &Expr| {
+        matches!(operand, Bool(_) | Nil)
+          || matches!(operand, K(i) if matches!(constants.get(*i), Some(Constant::Bool(_) | Constant::Nil)))
+      };
+      simple(right) && field_copy(left, owner, constants)
+        || simple(left) && field_copy(right, owner, constants)
+    }
+    Table { fields, .. } => fields.iter().all(|(key, value)| {
+      key
+        .as_ref()
+        .is_none_or(|k| record_key(k, constants).is_some())
+        && valid(value)
+    }),
+    _ => false,
   }
-  private_field_value(value, owner, constants)
 }
 
 // Require a unique name for every store. Extending an existing record
