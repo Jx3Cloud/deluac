@@ -67,6 +67,21 @@ pub(super) fn keeps_evaluation(
   // A literal, register or comparison can be tested without writing
   // the destination. A lookup or call already puts its value there.
   if let Stmt::Set(dst, rhs) = consumer {
+    // A downward copy can be the last read of a local. When the
+    // following operation still allocates above it, substituting its
+    // initializer would move that operation into a callee's frame.
+    if entry.holds_temporary
+      && matches!((dst.as_slice(), rhs.as_slice()), ([Reg(target)], [source])
+        if *target < slot && local(source, slot))
+      && following.is_some_and(|stmt| {
+        operand_frame_base(stmt).is_some_and(|base| base > slot)
+          || stmt
+            .local_initializer()
+            .is_some_and(|slots| slots.iter().next() == Some(slot + 1))
+      })
+    {
+      return true;
+    }
     if let ([Reg(r)], [Binary("and" | "or", first, second, _)]) = (dst.as_slice(), rhs.as_slice()) {
       if *r == slot
         && choice_tests_register(first, slot)

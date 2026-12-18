@@ -952,6 +952,17 @@ fn retained_across_update(r: usize, value: &Expr, next: &Stmt, following: &[(Stm
   }
   let adjacent = operand_frame_base(later) == Some(r + 1) || following_call_at(following, r + 1);
   match expr {
+    // The next operation still allocates above the source of this
+    // MOVE. A literal or a choice could otherwise initialize the
+    // destination directly and leave the source slot unoccupied.
+    Reg(source) | RetainedLocal(source)
+      if *source == r && matches!(value, K(_) | Bool(_) | Nil | Binary("and" | "or", ..)) =>
+    {
+      adjacent
+        || later
+          .local_initializer()
+          .is_some_and(|slots| slots.iter().next() == Some(r + 1))
+    }
     // Taking a length can be the last read of a call result whose
     // slot is still occupied when the next call starts.
     Unary(UnaryOp::Length, input) => {

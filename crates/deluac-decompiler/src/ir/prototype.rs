@@ -1048,6 +1048,7 @@ impl PrototypeLayout {
     let outer = incoming_slots | (unscoped_captures & !branch_captures);
     let reserved = reservations::AnalyzeNilReservations {
       lift,
+      reference_frames: &self.reference_frames,
       incoming,
       entry_after_prefix,
     }

@@ -52,6 +52,8 @@ struct Site {
   initial: bool,
   join: bool,
   track_overwrite: bool,
+  call_base: usize,
+  reaches_callback: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -412,6 +414,32 @@ fn may_drop_write(lift: &Lift<'_>, step: &GraphInstruction<'_>) -> bool {
     })
 }
 
+// Find the next call on each forward path through its setup and
+// any tests. Dropping an unread local below that call moves the
+// callee's temporaries, even if no references existed beforehand.
+fn reserved_before_call(step: &GraphInstruction<'_>, sites: &[Site], observer_end: usize) -> usize {
+  if step.end >= observer_end {
+    return 0;
+  }
+  match step.operation {
+    Operation::Call { callee, .. } if sites[step.end].reaches_callback => callee,
+    Operation::Load { .. }
+    | Operation::Clear { .. }
+    | Operation::Method { .. }
+    | Operation::NewTable { .. }
+    | Operation::Test(_)
+    | Operation::Jump => step
+      .flow
+      .successors
+      .iter()
+      .flatten()
+      .filter_map(|&(pc, _)| sites.get(pc).map(|site| site.call_base))
+      .max()
+      .unwrap_or(0),
+    _ => 0,
+  }
+}
+
 // A pair of complementary LOADBOOL instructions is a materialized
 // comparison. Neither arm introduces an independent local.
 fn literal(graph: &InstructionGraph<'_>, pc: usize, step: &GraphInstruction<'_>) -> bool {
@@ -558,6 +586,22 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         }
       }
     }
+    // Moving an initial call down also moves any references its
+    // callee leaves behind, visible to a subsequent metamethod.
+    // An observer on the other arm cannot see a callee's temporaries.
+    // Keep a back edge conservative until its target has been visited.
+    if plan.implicit_call_end != 0 {
+      for (pc, step) in graph.iter().rev() {
+        if pc < plan.implicit_call_end {
+          sites[pc].reaches_callback = implicit_callback(step.operation)
+            || step.flow.successors.iter().flatten().any(|&(next, _)| {
+              next <= pc || sites.get(next).is_some_and(|site| site.reaches_callback)
+            });
+        }
+      }
+      plan.preserve |=
+        super::reservations::entry_call(lift).is_some_and(|(_, end)| sites[end].reaches_callback);
+    }
     plan.tests.last_observer = last;
     if last == 0 {
       return plan;
@@ -570,6 +614,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       .map(|state| crate::ir::ReferenceFrame {
         observed: state.is_some_and(|r| r.observed),
         holds_temporary: state.is_some_and(|r| r.first_temporary <= top),
+        reserves_call: false,
         top: match state {
           Some(r) if r.first_temporary <= top => lift.f.signature.stack,
           Some(r) => r
@@ -607,6 +652,20 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     };
     let mut following = Following::default();
     for (pc, step) in graph.iter().rev() {
+      let base = reserved_before_call(step, &sites, plan.implicit_call_end);
+      if base > lift.f.argument_slots() {
+        let writes = step.possible_writes();
+        if (sites[pc].track_overwrite || literal(graph, pc, step))
+          && writes.contains(base - 1)
+          && !lift.live_at(step.end).contains(base - 1)
+        {
+          plan.reference_frames[pc].reserves_call = true;
+          plan.pending.push((pc, slot(base - 1)));
+        }
+        // A replacement can take over the declaration. Only a
+        // preceding slot can still affect the size of this frame.
+        sites[pc].call_base = writes.iter().next().map_or(base, |first| first.min(base));
+      }
       if !observed.is_empty() && !may_invoke(step.operation) {
         observed[pc] = observed_after(step, &observed);
       }

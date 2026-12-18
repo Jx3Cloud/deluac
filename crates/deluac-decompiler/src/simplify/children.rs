@@ -79,6 +79,9 @@ pub(super) fn simplify_children(
     } else {
       Live::EMPTY
     };
+    if let Stmt::If(test, ..) = s {
+      preserve_tested_copy(preceding.last_mut(), test, rest.first(), settings);
+    }
     let preceding = match s {
       Stmt::If(..) => preceding.last(),
       _ => None,
@@ -444,6 +447,48 @@ fn retain_matching_arm_literals(yes: &mut [Stmt], no: &mut [Stmt], needed: Live)
   // writes so the compiler reconstructs those jumps and local slots.
   for value in [left, right] {
     *value = RetainedInitializer(Box::new(std::mem::replace(value, Nil)));
+  }
+}
+
+// A downward MOVE followed by TEST reads two separate locals when
+// the next frame starts above the source. Keep both reads before
+// reducing the guard to an assignment, where they would look like
+// an ordinary short-circuit expression.
+fn preserve_tested_copy(
+  previous: Option<&mut Stmt>,
+  test: &mut Condition,
+  following: Option<&Stmt>,
+  settings: &Simplification<'_>,
+) {
+  let (Some(Stmt::Set(to, from)), Some(next)) = (previous, following) else {
+    return;
+  };
+  let ([Reg(dst)], [Reg(src) | RetainedLocal(src)]) = (to.as_slice(), from.as_slice()) else {
+    return;
+  };
+  if dst >= src
+    || !(super::operand_frame_base(next) == Some(src + 1)
+      || next
+        .local_initializer()
+        .is_some_and(|slots| slots.iter().next() == Some(src + 1)))
+  {
+    return;
+  }
+  if settings.optimization != OptimizationLevel::Roundtrip
+    && !to
+      .range()
+      .and_then(|span| settings.reference_frames.get(span.start))
+      .is_some_and(|frame| frame.holds_temporary)
+  {
+    return;
+  }
+  let input = match &mut test.expr {
+    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, input) => input.as_mut(),
+    input => input,
+  };
+  if matches!(input, Reg(r) | RetainedLocal(r) if r == dst) {
+    *input = RetainedLocal(*dst);
+    from[0] = RetainedLocal(*src);
   }
 }
 

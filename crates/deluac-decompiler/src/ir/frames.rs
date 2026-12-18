@@ -278,6 +278,17 @@ fn discarded_call_end(
   base: usize,
   receiver_slots: usize,
 ) -> Option<usize> {
+  let (end, results) = call_with_fixed_arguments(lift, start, end, base, receiver_slots)?;
+  (results == Arity::Fixed(0)).then_some(end)
+}
+
+pub(super) fn call_with_fixed_arguments(
+  lift: &Lift<'_>,
+  start: usize,
+  end: usize,
+  base: usize,
+  receiver_slots: usize,
+) -> Option<(usize, Arity)> {
   let mut top = base + 1 + receiver_slots;
   let mut pc = start;
   while pc < end.min(start + 32) {
@@ -291,11 +302,11 @@ fn discarded_call_end(
         Operation::Call {
           callee,
           arguments,
-          results: Arity::Fixed(0),
+          results,
         },
         Exit::Next,
       ) if callee == base && arguments.count == Arity::Fixed(top - base - 1) => {
-        return Some(instruction.end);
+        return Some((instruction.end, results));
       }
       _ => return None,
     }

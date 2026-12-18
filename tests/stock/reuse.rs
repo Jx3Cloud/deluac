@@ -3,6 +3,116 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // An unused slot can set the base of the first call without
+  // extending the live result's scope into the next branch.
+  r#"collectgarbage("stop")
+local weak = setmetatable({}, {__mode = "v"})
+local function watch(v) weak[1] = v end
+local function make() return {} end
+local log = ""
+local function read()
+  collectgarbage()
+  log = log .. (weak[1] == nil and "-" or "+")
+  return log
+end
+local proxy = setmetatable({}, {__index = read})
+local function run(make, watch, flag, read, proxy)
+  do
+    local padding, value = 1, make()
+    watch(value)
+  end
+  if flag then read() end
+  return proxy.x
+end
+return run(make, watch, true, read, proxy), run(make, watch, false, read, proxy)
+"#,
+  // A local below a call can keep its slot through a later update.
+  // The first lookup observes the call's frame. The next lookup also
+  // observes whether the copy and the tested local had separate slots.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function hold(n)
+  local t = {}
+  held[n] = t
+  return t
+end
+local function spill()
+  local a, b, c, d, e = hold(1), hold(2), hold(3), hold(4), hold(5)
+end
+local function guarded(spill, src, yes, report, other, ...)
+  local value
+  if yes then spill() end
+  value = src.x
+  return src.z, value
+end
+local function pair(spill, src, yes, report, other, ...)
+  local x, y
+  if yes then spill(yes) end
+  x = src.x
+  y = src.y
+  return src.z, x, y
+end
+local function direct(spill, src, yes, report, other, ...)
+  local value
+  spill()
+  value = src.x
+  return src.z, value
+end
+local function assigned(spill, src, yes, report, other, ...)
+  local value
+  local unused = spill()
+  value = src.x
+  return src.z, value
+end
+local function overwritten(spill, src, yes)
+  local value = 0
+  spill()
+  value = src.x
+  return src.z, value
+end
+local function copied(spill, src, yes)
+  local value = src.y
+  spill()
+  local nextValue = src.x
+  value = nextValue
+  return src.z, value
+end
+local function tested(spill, src, yes)
+  local value = 0
+  spill()
+  local copy = src.x
+  value = copy
+  if value then value = 1 end
+  return src.z, value
+end
+local function fallback(spill, src, yes)
+  local value = 0
+  spill()
+  local copy = src.x or yes
+  value = copy
+  return src.z, value
+end
+local function branch(spill, src, yes)
+  local value = 0
+  spill()
+  local copy = yes
+  value = copy
+  if value then value = src.y else value = src.x end
+  return src.z, value
+end
+local function other() return 1, 2 end
+for _, value in ipairs({ true, false }) do
+  local src = setmetatable({}, { __index = function(_, key)
+    collectgarbage()
+    print(key, held[1] ~= nil, held[2] ~= nil, held[3] ~= nil, held[4] ~= nil)
+    if key == "x" then return value end
+    if key == "z" then return true end
+  end })
+  for _, run in ipairs({ guarded, pair, direct, assigned, overwritten, copied, tested, fallback, branch }) do
+    print(run(spill, src, value, error, other, value))
+    print(run(spill, src, not value, error, other))
+  end
+end"#,
   // A guard can reuse the result of a call on just one path. Its
   // temporary must replace that result before the final lookup.
   r#"collectgarbage("stop")

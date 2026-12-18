@@ -94,6 +94,41 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
   }
 }
 
+// Lua 5.1 can skip the initial LOADNIL, even in a vararg function.
+// Tests of incoming values allocate nothing. If the first call leaves
+// a gap above the arguments, those slots were reserved before the test.
+pub(super) fn entry_call(lift: &Lift<'_>) -> Option<(usize, usize)> {
+  if lift.f.compiler.entry_nils != EntryNils::Implicit {
+    return None;
+  }
+  let start = comparison_prefix(lift);
+  let incoming = lift.f.argument_slots();
+  for pc in (0..start).step_by(2) {
+    if lift.graph.at(pc)?.flow.reads & !Registers::below(incoming) != Registers::EMPTY
+      || lift.plain_jump_target(pc + 1)? <= pc + 1
+    {
+      return None;
+    }
+  }
+  let load = lift.graph.lift(start).ok()?;
+  let (base, receiver) = match load.operation {
+    Operation::Load { destination, .. } => (destination, 0),
+    Operation::Method { destination, .. } => (destination, 1),
+    _ => return None,
+  };
+  if base <= incoming {
+    return None;
+  }
+  let (end, _) = super::super::frames::call_with_fixed_arguments(
+    lift,
+    load.end,
+    lift.f.code.len(),
+    base,
+    receiver,
+  )?;
+  Some((base, end))
+}
+
 fn implicit_entry_frame(lift: &Lift<'_>, parameters: usize) -> Option<usize> {
   use crate::bytecode::Op;
 
@@ -101,6 +136,13 @@ fn implicit_entry_frame(lift: &Lift<'_>, parameters: usize) -> Option<usize> {
     return None;
   }
   let (op, destination, ..) = lift.ins(0)?;
+  // With no preceding guard a gap may be an operand, as in
+  // `return nil, f()`. Leave it to normal entry propagation.
+  if matches!(op, Op::Test | Op::Eq | Op::Lt | Op::Le) {
+    if let Some((base, _)) = entry_call(lift) {
+      return Some(base);
+    }
+  }
   if op == Op::LoadNil && destination >= parameters {
     // Lua 5.1 omits an entry clear above the active locals. An emitted
     // clear therefore writes an existing local. With no other allocations
@@ -347,6 +389,7 @@ fn leading_operand_frame(statement: &Stmt) -> Option<usize> {
 
 pub(super) struct AnalyzeNilReservations<'lift, 'code> {
   pub lift: &'lift Lift<'code>,
+  pub reference_frames: &'lift [crate::ir::ReferenceFrame],
   pub incoming: usize,
   pub entry_after_prefix: Option<usize>,
 }
@@ -358,6 +401,7 @@ impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
     let Self {
       lift,
       incoming,
+      reference_frames,
       entry_after_prefix,
     } = *self;
     let prefix = comparison_prefix(lift);
@@ -404,7 +448,11 @@ impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
             // on any incoming edge, including earlier iterations.
             let dead =
               range(first, last + 1) & !(lift.captured_at(pc) | lift.live_at(instruction.end));
-            if dead != Registers::EMPTY {
+            if dead != Registers::EMPTY
+              && !reference_frames
+                .get(pc)
+                .is_some_and(|frame| frame.reserves_call)
+            {
               result.unread.push((pc, dead));
             }
           }
@@ -753,6 +801,7 @@ mod tests {
     let lift = Lift::new(&main, OptimizationLevel::Roundtrip);
     let nil = AnalyzeNilReservations {
       lift: &lift,
+      reference_frames: &[],
       incoming: 0,
       entry_after_prefix: None,
     }

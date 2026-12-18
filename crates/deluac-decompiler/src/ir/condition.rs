@@ -37,6 +37,8 @@ pub(crate) struct ReferenceFrame {
   // Shrinking the frame only exposes a callee's slot when some of
   // its temporaries already overlap the caller.
   pub holds_temporary: bool,
+  // Even a dead initializer can determine the next call's base.
+  pub reserves_call: bool,
 }
 
 // A condition may have to retain the function's original stack height.
