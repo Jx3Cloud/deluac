@@ -51,7 +51,7 @@ pub(super) fn signature(hints: &Hints, callee: &Expr, args: &[Expr]) -> Signatur
     ("table", "concat") => roles(&["parts", "separator", "start", "finish"], &["joined"]),
     ("table", "sort") => roles(&["items", "compare"], &[]),
     ("" | "table", "unpack") => roles(&["items", "start", "finish"], &[]),
-    ("string", name) => string_signature(name),
+    ("string", name) => string_signature(node, name, args.split_first()),
     ("coroutine", "create") => roles(&[], &["thread"]),
     ("coroutine", "resume") => roles(&[], &["ok", "result"]),
     ("coroutine", "status") => roles(&[], &["status"]),
@@ -62,11 +62,11 @@ pub(super) fn signature(hints: &Hints, callee: &Expr, args: &[Expr]) -> Signatur
   }
 }
 
-pub(super) fn method(hints: &Hints, receiver: &Expr, name: &str) -> Signature {
+pub(super) fn method(hints: &Hints, receiver: &Expr, name: &str, args: &[Expr]) -> Signature {
   if !hints.aliases.is_text(hints.node, receiver) {
     return Signature::default();
   }
-  string_signature(name)
+  string_signature(hints.node, name, Some((receiver, args)))
 }
 
 pub(super) fn returns_string(name: &str) -> bool {
@@ -76,7 +76,7 @@ pub(super) fn returns_string(name: &str) -> bool {
   )
 }
 
-fn string_signature(name: &str) -> Signature {
+fn string_signature(node: &Node, name: &str, arguments: Option<(&Expr, &[Expr])>) -> Signature {
   match name {
     "find" => roles(&["text", "pattern", "init", "plain"], &["start", "finish"]),
     "match" => roles(&["text", "pattern", "init"], &["match"]),
@@ -92,15 +92,33 @@ fn string_signature(name: &str) -> Signature {
     "lower" => roles(&["text"], &["lowercase"]),
     "upper" => roles(&["text"], &["uppercase"]),
     "reverse" => roles(&["text"], &["reversed"]),
-    "rep" => roles(&["text", "count", "separator"], &["repeated"]),
+    "rep" => roles(&["text", "count", "separator"], repetition(node, arguments)),
     "format" => roles(&["format"], &["formatted"]),
     _ => Signature::default(),
   }
 }
 
+fn repetition(node: &Node, arguments: Option<(&Expr, &[Expr])>) -> Roles {
+  // A final call or vararg can also supply a separator.
+  let unit = match arguments {
+    Some((text, [count])) if !matches!(count, Spread(_)) => literal(node, text),
+    _ => None,
+  };
+  match unit.filter(|s| !s.is_empty()) {
+    Some(s) if s.trim_matches(' ').is_empty() => &["spaces"],
+    Some(s) if s.trim_matches('\t').is_empty() => &["tabs"],
+    Some(s) if s.trim_matches('\n').is_empty() => &["newlines"],
+    _ => &["repeated"],
+  }
+}
+
 fn counts_arguments(node: &Node, args: &[Expr]) -> bool {
-  let Some(K(k)) = args.first() else {
-    return false;
+  args.first().and_then(|arg| literal(node, arg)) == Some("#")
+}
+
+fn literal<'a>(node: &'a Node, arg: &Expr) -> Option<&'a str> {
+  let K(k) = arg else {
+    return None;
   };
   node
     .f
@@ -108,5 +126,4 @@ fn counts_arguments(node: &Node, args: &[Expr]) -> bool {
     .get(*k)
     .and_then(|c| c.as_string())
     .and_then(constant_text)
-    == Some("#")
 }

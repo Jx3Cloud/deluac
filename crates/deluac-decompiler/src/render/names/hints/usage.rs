@@ -142,7 +142,7 @@ impl<'a> Assignments<'a> {
       Method(receiver, name, args, _) => {
         if hints.readable {
           self.method_call(receiver, name);
-          let roles = library::method(hints, receiver, name).inputs;
+          let roles = library::method(hints, receiver, name, args).inputs;
           self.arguments(
             hints.node,
             std::iter::once(receiver.as_ref()).chain(args),

@@ -393,8 +393,11 @@ impl Hints<'_, '_> {
           return Some(name);
         }
       }
-      if let Method(receiver, name, _, _) = source {
-        if let Some(&role) = library::method(self, receiver, name).results.get(result) {
+      if let Method(receiver, name, args, _) = source {
+        if let Some(&role) = library::method(self, receiver, name, args)
+          .results
+          .get(result)
+        {
           return Some(Hint::Result(role));
         }
       }

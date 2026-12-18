@@ -8,6 +8,20 @@ pub(super) const CASE: Case = Case {
     local t = ("abc"):rep(b)
     return x,y,t
   end
+  function Padding(n)
+    local a = string.rep("    ", n)
+    local b = ("\t"):rep(n)
+    local rep = string.rep
+    local c = rep("\n", n)
+    return a,b,c
+  end
+  function Separators(n, sep, ...)
+    local a = string.rep(" ", n, sep)
+    local b = ("\t"):rep(...)
+    local c = string.rep(" \n", n)
+    local d = (""):rep(n)
+    return a,b,c,d
+  end
   function ViaText(v, from, to)
     local s = tostring(v)
     local lower = s:lower()
@@ -55,6 +69,10 @@ pub(super) const CASE: Case = Case {
   exercise: r#"
   local a,b,c=Literal("bc",1,2)
   assert(a==2 and b==3 and c=="abcabc")
+  a,b,c=Padding(2)
+  assert(a=="        " and b=="\t\t" and c=="\n\n")
+  local x,y,z,w=Separators(2,"",2)
+  assert(x=="  " and y=="\t\t" and z==" \n \n" and w=="")
   a,b=ViaText("XYX", 2,3)
   assert(a=="y!" and b==1)
   a,b=ViaAlias("abcd","CD")()()
@@ -85,6 +103,9 @@ pub(super) const CASE: Case = Case {
       "function Literal(pattern, init, count)",
       "local start, finish = (\"abcdef\"):find(pattern, init, true)",
       "local repeated = (\"abc\"):rep(count)",
+      "local spaces = string.rep(",
+      "local tabs = (",
+      "local newlines = ",
       "function ViaText(arg1, start, finish)",
       "local lowercase = text:lower()",
       "local substring = lowercase:sub(start, finish)",
@@ -98,6 +119,9 @@ pub(super) const CASE: Case = Case {
         "{}",
         body(name)
       );
+    }
+    for role in ["spaces", "tabs", "newlines"] {
+      assert!(!body("Separators").contains(role), "{}", body("Separators"));
     }
     assert!(body("One").contains("local start ="));
     for name in ["One", "Mutate", "Count", "Object"] {
