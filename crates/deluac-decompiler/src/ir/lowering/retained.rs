@@ -1,6 +1,6 @@
 //! Recover source blocks preserved by the compiler after a terminal statement.
 
-use super::super::{CloseKind, Lift, Stmt};
+use super::super::{CloseKind, Expr, Lift, Stmt};
 use super::{LowerRegion, RegionInput, RegionOutput};
 use crate::bytecode::Op;
 use crate::pass::Transform;
@@ -197,7 +197,7 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
         depth,
         loop_exit,
       }) {
-        body.extend(suffix);
+        attach_suffix(body, suffix);
       } else {
         lift.attempt.restore(saved);
       }
@@ -296,7 +296,7 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
       depth: 0,
       loop_exit: None,
     }) {
-      body.extend(suffix);
+      attach_suffix(&mut body, suffix);
       return Some(FunctionOutput {
         statements: body,
         end: FunctionEnd::Retained,
@@ -307,6 +307,31 @@ impl Transform<&mut Lift<'_>> for LowerFunction {
       end: FunctionEnd::Implicit,
     })
   }
+}
+
+// A constant-true arm may end with a direct return followed by an
+// unreachable jump over the else arm. A second return assembled one
+// slot higher tells us the first binding was still in scope.
+fn attach_suffix(body: &mut Vec<Stmt>, mut suffix: Vec<Stmt>) {
+  if let (
+    Some(Stmt::Return {
+      site: Some(first),
+      values,
+    }),
+    Some(Stmt::If(test, yes, no)),
+  ) = (body.last_mut(), suffix.first_mut())
+  {
+    if matches!(test.expr, Expr::Bool(true))
+      && yes.is_empty()
+      && matches!(no.as_slice(), [Stmt::Return { site: Some(other), .. }]
+        if other.base == first.base + 1 && other.instructions.start == first.instructions.end + 1)
+      && matches!(values.as_slice(), [Expr::Reg(r)] if *r == first.base)
+    {
+      values[0] = Expr::RetainedLocal(first.base);
+      yes.extend(body.pop());
+    }
+  }
+  body.extend(suffix);
 }
 
 /// Resume after terminal statements to recover retained source in bytecode order.
@@ -357,7 +382,7 @@ impl Transform<RegionInput<'_, '_>> for LowerRetainedRange {
       if next <= start {
         return None;
       }
-      body.extend(statements);
+      attach_suffix(&mut body, statements);
       start = next;
     }
     Some(body)

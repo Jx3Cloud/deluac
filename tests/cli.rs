@@ -1346,6 +1346,117 @@ fn contradictory_modes_and_unsupported_dialects_are_rejected() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires luac5.1.2 and luac5.1 on PATH"]
+fn short_circuit_returns_follow_the_compiled_jump() -> Result<()> {
+  // The early compiler can wire the failed test straight to RETURN.
+  // The later compiler loads the literal on that edge instead.
+  let program = br#"
+    local function identity(x)
+      if x then return x else return true or x end
+    end
+    local function conjunction(x, y)
+      if x then return y else return false and y end
+    end
+    local function field_guard(t, y)
+      if t.x then return y else return true or y end
+    end
+    local function report_if_set(src, yes, report)
+      if not not src.x or yes then report(yes) return yes else return true or report(yes) end
+    end
+    local function literal(src, yes, report)
+      local seen = src.x
+      if yes or false then return seen else return true or report(yes) end
+    end
+    local count = 0
+    local src = setmetatable({}, {__index = function() count = count + 1 return "field" end})
+    local function report() count = count + 10 end
+    assert(report_if_set(src, false, report) == false and count == 11)
+    assert(literal(src, nil, report) == true and count == 12)
+    local function mixed(t, x, report)
+      if (t.x or x) and false then return 0 else return false and report(x) end
+    end
+    local function always(t, yes, report)
+      if (yes and t.x) or true then return yes else return true or report(yes) end
+    end
+    local function nil_test(x)
+      if nil and true then return x else return true or x end
+    end
+    local function explicit_nil(x)
+      x = x + 1
+      if nil and true then return x else return true or x end
+    end
+    assert(nil_test(0) == explicit_nil(0))
+    local selected = mixed(src, nil, report)
+    assert(always(src, true, report) == true and count == 14)
+    local function check(x)
+      return tostring(identity(x)) .. "," .. tostring(conjunction(x, 19)) .. "," .. tostring(field_guard({ x = x }, 19))
+    end
+    return check(nil), check(false), check(37), tostring(selected) .. "," .. tostring(nil_test(0))
+  "#;
+  for (version, compiler, nil, falsy, selected) in [
+    (
+      "5.1.2",
+      "luac5.1.2",
+      "nil,nil,nil",
+      "false,false,false",
+      "field,nil",
+    ),
+    (
+      "5.1.5",
+      "luac5.1",
+      "true,false,true",
+      "true,false,true",
+      "false,true",
+    ),
+  ] {
+    for strip in ["true", "false"] {
+      let mut flags = vec![
+        "--lua-version",
+        version,
+        "--luac",
+        compiler,
+        "-s",
+        "-",
+        "--strip",
+        strip,
+      ];
+      let mut verify = flags.clone();
+      verify.extend(["--roundtrip", "--require-identical"]);
+      let report: Value = serde_json::from_str(&text(pipe(&verify, program)?)?)?;
+      assert_eq!(report["status"], "identical");
+      flags.extend(["-O3", "--comment", "none"]);
+      let code = text(pipe(&flags, program)?)?;
+      if strip == "false" {
+        let expected = if version == "5.1.2" {
+          "return x and y"
+        } else {
+          "return x or true"
+        };
+        assert!(code.contains(expected), "{version}\n{code}");
+        let result = if version == "5.1.2" { "nil" } else { "true" };
+        assert!(
+          code
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(&format!("function nil_test(x) return {result} end")),
+          "{version}\n{code}"
+        );
+      }
+      let output = Lua::new()
+        .load(&code)
+        .eval::<(String, String, String, String)>()?;
+      assert_eq!(
+        output,
+        (nil.into(), falsy.into(), "37,19,19".into(), selected.into()),
+        "{version}\n{code}"
+      );
+    }
+  }
+  Ok(())
+}
+
+#[test]
 #[ignore = "requires luac5.1.2 on PATH"]
 fn threaded_true_jump_cannot_return_the_tested_nil() -> Result<()> {
   // A NOT around the complete expression would compile to TESTSET here.

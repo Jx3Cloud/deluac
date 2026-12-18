@@ -143,6 +143,24 @@ fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableCho
   let Some(frame) = options.choice_frame else {
     return false;
   };
+  // A constant test can be the only instruction that reserves
+  // the top slot. A callback can observe that slot even earlier.
+  if outcome(test).is_some()
+    && test.temporary_base() == top.checked_sub(1)
+    && test
+      .last_test()
+      .is_some_and(|end| frame.last_reservation == end.checked_sub(1))
+  {
+    return true;
+  }
+  if test.jump_literal()
+    && test
+      .last_test()
+      .is_some_and(|test| frame.last_reservation.is_none_or(|last| last <= test))
+    && reserves_top(skipped_arm(test, yes, no), top)
+  {
+    return true;
+  }
   let direct = test.can_use_arm_frame()
     && !discardable(test)
     && test.last_test().is_some_and(|pc| pc < frame.last_observer);

@@ -84,6 +84,19 @@ pub(super) fn keeps_evaluation(
   !value.inert() && changes_order(consumer, slot)
 }
 
+// Calling the copied function in its own slot already stages the
+// value there. A named alias would push the call one slot higher.
+fn staged_callee(test: &Expr, slot: usize) -> bool {
+  match test {
+    Call(f, _, base) => *base == slot && local(f, slot),
+    Field(left, right) | Binary(_, left, right, _) => {
+      staged_callee(left, slot) || staged_callee(right, slot)
+    }
+    Unary(_, value) | SingleResult(value) => staged_callee(value, slot),
+    _ => false,
+  }
+}
+
 // A truth test can consume a value without writing it to the stack.
 // Moving the initializer into the test can then move the return down
 // one slot. A comparison still needs both its operands.
@@ -99,7 +112,16 @@ fn keeps_test_slot(
     return false;
   };
   if !choice_tests_register(test, slot) {
-    return false;
+    // A later term can read the alias after a lookup in the first.
+    // Removing it would move that lookup down into the callee slot.
+    return matches!(value, Reg(_) | RetainedLocal(_))
+      && test.reads().contains(slot)
+      && !staged_callee(test, slot)
+      && test.temporary_base() == Some(slot + 1)
+      && test
+        .last_test()
+        .and_then(|pc| frames.get(pc))
+        .is_some_and(|frame| frame.observed && frame.holds_temporary);
   }
 
   // The return must consume the condition's original layout. An

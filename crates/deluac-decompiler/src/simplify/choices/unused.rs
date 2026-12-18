@@ -106,9 +106,9 @@ pub(super) fn outcome(test: &Expr) -> Option<bool> {
     Bool(value) => Some(*value),
     Nil => Some(false),
     Unary(UnaryOp::Not, value) => Some(!outcome(value)?),
-    Binary(op @ ("and" | "or"), _, right, _) => {
+    Binary(op @ ("and" | "or"), left, right, _) => {
       let stop = *op == "or";
-      (outcome(right)? == stop).then_some(stop)
+      (outcome(right) == Some(stop) || outcome(left) == Some(stop)).then_some(stop)
     }
     _ => None,
   }
@@ -300,7 +300,7 @@ fn same_return(yes: &[Stmt], no: &[Stmt]) -> bool {
 pub(super) fn merge_equal_returns(body: &mut Vec<Stmt>, following: &mut Option<Stmt>) {
   while let Some(stmt) = body.last_mut() {
     match stmt {
-      Stmt::If(test, yes, no) if test.explicit_skip().is_none() => {
+      Stmt::If(test, yes, no) if test.explicit_skip().is_none() && !keeps_skipped_arm(test) => {
         let other = if no.is_empty() {
           following.as_slice()
         } else {
@@ -328,7 +328,10 @@ pub(super) fn merge_equal_returns(body: &mut Vec<Stmt>, following: &mut Option<S
         };
         while arms.len() > 1
           && arms.last().is_some_and(|(test, yes)| {
-            test.explicit_skip().is_none() && same_return(yes, other) && discardable(test)
+            test.explicit_skip().is_none()
+              && !keeps_skipped_arm(test)
+              && same_return(yes, other)
+              && discardable(test)
           })
         {
           arms.pop();

@@ -118,7 +118,7 @@ impl Lift<'_> {
     None
   }
 
-  fn next_control(&self) -> &[usize] {
+  pub(super) fn next_control(&self) -> &[usize] {
     self.next_control.get_or_init(|| {
       let end = self.f.code.len();
       let mut next = vec![end; end + 1];

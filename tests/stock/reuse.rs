@@ -3,6 +3,53 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // An unconditional jump can bypass a literal or load it. Even the
+  // skipped call's frame is visible to an earlier __index callback.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function hold(i)
+  local t = {}
+  held[i] = t
+  return t
+end
+local function spill()
+  local a, b, c, d = hold(1), hold(2), hold(3), hold(4)
+end
+local function report(x) print("report", x) return x end
+local src = setmetatable({}, {
+  __index = function(_, key)
+    collectgarbage()
+    print(key, held[1] ~= nil, held[2] ~= nil, held[3] ~= nil, held[4] ~= nil)
+    return "field"
+  end,
+})
+local function guard(spill, src, yes, report)
+  spill()
+  local seen = src.x
+  if not not src.x or yes then
+    report(yes)
+    return seen
+  else
+    return true or report(yes)
+  end
+end
+local function literal(spill, src, yes, report)
+  spill()
+  local seen = src.x
+  if yes or false then return seen else return true or report(yes) end
+end
+print(guard(spill, src, false, report))
+print(literal(spill, src, nil, report))
+local function local_choice(x)
+  local value = (x or true) and 1 or 2
+  return value
+end
+local function comparison(spill, src, yes)
+  spill()
+  local seen = yes
+  if (src.x == seen and false) or true then return seen else return true or src.z end
+end
+print(local_choice(false), comparison(spill, src, true))"#,
   // A compound test, an empty branch and a comparison can all
   // borrow the same temporary. Extending its lifetime changes
   // the strong references visible to the next metamethod.

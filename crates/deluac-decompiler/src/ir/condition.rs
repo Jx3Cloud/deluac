@@ -21,6 +21,7 @@ pub(crate) struct Condition {
 // Keep the final possible observer, including back edges through calls.
 #[derive(Default)]
 pub(super) struct TestObservations {
+  pub frame: Option<ChoiceFrame>,
   pub writes: Vec<usize>,
   pub last_observer: usize,
 }
@@ -442,6 +443,24 @@ impl Lift<'_> {
       for at in std::iter::once(pc).chain(following.iter().map(|term| term.setup.end)) {
         storage = storage.max(self.test_storage(at, last));
         retains_write |= retained.writes.binary_search(&at).is_ok();
+      }
+    }
+    // A literal test can reuse a temporary from the first comparison.
+    // Lower registers were already bound when the lookup ran, even if
+    // neither returning arm needs to allocate a new slot.
+    let mut expr = expr;
+    let inputs = defined & dead_inputs;
+    let ends_in_false = !following.is_empty()
+      && matches!(&expr, Expr::Binary("and", _, value, _) if matches!(**value, Expr::Bool(false)));
+    let immediate = self
+      .ins(pc + 2)
+      .filter(|(op, slot, ..)| *op == Op::LoadBool && inputs.contains(*slot));
+    if ends_in_false {
+      if let Some(slot) = immediate
+        .map(|(_, r, ..)| r)
+        .or_else(|| inputs.iter().next())
+      {
+        super::guards::reserve_condition_inputs(&mut expr, slot);
       }
     }
     Condition {

@@ -176,6 +176,7 @@ impl<'a> Node<'a> {
     let mut written_upvalues = Registers::EMPTY;
     let mut has_explicit_close = false;
     let mut has_tests = false;
+    let mut has_test_copy = false;
     let mut has_closing_local = false;
     let mut has_checked_globals = false;
     let environments = environments::inherited(&children);
@@ -220,6 +221,7 @@ impl<'a> Node<'a> {
           possible_cells |= lift.all_captures & !Registers::below(base);
         }
         Operation::Test(_) => has_tests = true,
+        Operation::TestSet(_) => has_test_copy = true,
         Operation::ToClose(_) => has_closing_local = true,
         _ => {}
       }
@@ -232,7 +234,8 @@ impl<'a> Node<'a> {
     } else {
       releases::ReleasePlan::default()
     };
-    if target == OptimizationLevel::Readable && has_tests {
+    if target == OptimizationLevel::Readable && (has_tests || has_test_copy) {
+      release_plan.tests.frame = release_plan.choice_frame;
       lift.retained_tests = Some(std::mem::take(&mut release_plan.tests));
     }
     if release_plan.preserve

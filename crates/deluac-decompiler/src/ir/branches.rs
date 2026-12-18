@@ -1,5 +1,6 @@
 //! Lift verified branch boundaries while preserving lexical arm scopes.
 mod jump_guard;
+mod literal_return;
 mod rejoined;
 
 use super::guards::loop_break::PlanLoopBreakGuard;
@@ -611,6 +612,9 @@ impl Lift<'_> {
     let local_target = |target| bounds.target(target);
     if first + 1 >= end || self.ins(first + 1)?.0 != Op::Jmp {
       return None;
+    }
+    if let Some(branch) = self.literal_return(first, bounds, body) {
+      return Some(branch);
     }
     if let Some((join, value)) = self.literal_boolean_value(first, first, end, None) {
       return Some(BranchStep::value(join, value));

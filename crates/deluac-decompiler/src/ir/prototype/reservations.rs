@@ -34,6 +34,9 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
     if lift.optimization != OptimizationLevel::Roundtrip {
       return None;
     }
+    if let Some(free) = lift.nil_return_slot(0) {
+      return Some(free);
+    }
     if lift.f.compiler.entry_nils == EntryNils::Implicit {
       if let Some(end) = implicit_entry_frame(lift, lift.f.argument_slots()) {
         return Some(end);

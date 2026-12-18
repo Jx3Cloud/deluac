@@ -633,7 +633,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
                 || last_use
                 // A discarded copy can move the next lookup down
                 // into the callee slot and shrink the whole frame.
-                || destination + 1 == refs.first_temporary && refs.first_temporary == top && plan.choice_frame.is_some()
+                || destination + 1 == refs.first_temporary && refs.first_temporary <= top && plan.choice_frame.is_some()
                 || destination == top && temporary_at_top;
             }
           }

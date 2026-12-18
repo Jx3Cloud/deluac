@@ -520,6 +520,15 @@ impl Lift<'_> {
       let jump = self.target(test + 1)?;
       // An empty arm leaves the next expression as evidence of the free slots.
       if jump == start && self.optimization == OptimizationLevel::Roundtrip {
+        // Both edges can reuse the comparison's temporary for a literal.
+        // A copied operand below that slot was already a local.
+        if let (Some((Op::LoadBool, slot, ..)), Some((left, right))) =
+          (self.ins(start), self.comparison_operands(test))
+        {
+          if left == slot || right == slot {
+            return Some(slot);
+          }
+        }
         return self
           .prepared_value_base(start, self.f.code.len())
           .or_else(|| self.continuing_base_after_stores(test, start));
@@ -1671,6 +1680,16 @@ impl Lift<'_> {
       }) => {
         if !instruction.has_structured_operands(self.f.signature, self.f.constants.len()) {
           return None;
+        }
+        if self.nil_return_slot(pc) == Some(source) {
+          let value = if pc == 0 { Expr::Nil } else { register(source) };
+          // A bare nil can compile to JMP or a false literal. Keep the
+          // TEST in exact output even though the result is known.
+          return Some(if self.retained_tests.is_none() {
+            binary("and", value, Expr::Bool(true))
+          } else {
+            value
+          });
         }
         let value = if self.retains_truth_operand(pc, source, jump_on_truthy)
           || self.fallback_copies_into_stored_choice(pc, source)
