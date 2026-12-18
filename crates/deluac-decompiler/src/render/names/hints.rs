@@ -1,6 +1,7 @@
 //! Use a name only when all surviving assignments to a binding agree.
 
 mod aliases;
+mod functions;
 mod library;
 mod receivers;
 mod usage;
@@ -21,6 +22,7 @@ use Expr::*;
 enum Hint {
   Name(String),
   Import(String),
+  Function(usize),
   Result(&'static str),
 }
 
@@ -29,7 +31,7 @@ impl Hint {
     match self {
       Self::Name(name) => Some(name),
       Self::Import(path) => path.rsplit(['.', '/']).next(),
-      Self::Result(_) => None,
+      Self::Function(_) | Self::Result(_) => None,
     }
   }
 }
@@ -375,11 +377,19 @@ pub(in crate::render) fn infer(
         Some("text" | "items") => result.or(input),
         _ => input.or(result),
       };
-      let Some(role) = role else { continue };
-      if seen.contains(role) {
+      let wrapper = match writes.hint {
+        Some(Hint::Function(i)) if writes.single_value => {
+          node.children.get(i).and_then(functions::name)
+        }
+        _ => None,
+      };
+      let Some(name) = wrapper.or_else(|| role.map(str::to_owned)) else {
+        continue;
+      };
+      if seen.contains(name.as_str()) {
         names.priority.roles.insert(Binding { owner, slot: r });
       }
-      role.to_owned()
+      name
     };
     if let Some(Hint::Import(path)) = &writes.hint {
       let base = name.as_str();
@@ -468,6 +478,9 @@ impl Hints<'_, '_> {
       Method(_, name, _, _) => getter(name),
       Field(_, k) => key(node, k).map(str::to_owned),
       Global(k) => global_name(node.f, *k).map(lower_initial_word),
+      Closure { prototype, .. } if self.readable && !node.written_captures.contains(r) => {
+        return Some(Hint::Function(*prototype));
+      }
       Table { .. } if self.exports == Some(r) => Some("exports".into()),
       Unary(UnaryOp::Length, _) if self.readable => Some("length".into()),
       Binary("and", ..) if self.readable => optional_field(node, source).map(str::to_owned),
@@ -493,9 +506,9 @@ impl Hints<'_, '_> {
     // A module path is more informative than the generic pcall result.
     let symbol = |f| self.aliases.symbol(self.node, f);
     match (symbol(f)?, result, args) {
-      (("", "require"), 0, [path]) => return self.module(path),
+      (("", "require"), 0, [path]) => return module(self.node, path),
       (("", "pcall"), 1, [load, path]) if symbol(load) == Some(("", "require")) => {
-        return self.module(path);
+        return module(self.node, path);
       }
       _ => {}
     }
@@ -505,26 +518,26 @@ impl Hints<'_, '_> {
       .copied()
       .map(Hint::Result)
   }
+}
 
-  fn module(&self, expr: &Expr) -> Option<Hint> {
-    let index = match expr {
-      K(index) => *index,
-      Reg(_) | RetainedLocal(_) | Global(_) | Up(_) | Field(..) | Binary("..", ..) => {
-        return Some(Hint::Result("module"))
-      }
-      _ => return None,
-    };
-    let path = constant_text(self.node.f.constants.get(index)?.as_string()?)?;
-    if !path
-      .bytes()
-      .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'/' | b'-'))
-    {
-      return None;
+fn module(node: &Node, expr: &Expr) -> Option<Hint> {
+  let index = match expr {
+    K(index) => *index,
+    Reg(_) | RetainedLocal(_) | Global(_) | Up(_) | Field(..) | Binary("..", ..) => {
+      return Some(Hint::Result("module"))
     }
-    let hint = Hint::Import(path.replace('-', "_"));
-    let name = hint.explicit()?;
-    (name != "_" && self.node.f.language.can_bind(name)).then_some(hint)
+    _ => return None,
+  };
+  let path = constant_text(node.f.constants.get(index)?.as_string()?)?;
+  if !path
+    .bytes()
+    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'/' | b'-'))
+  {
+    return None;
   }
+  let hint = Hint::Import(path.replace('-', "_"));
+  let name = hint.explicit()?;
+  (name != "_" && node.f.language.can_bind(name)).then_some(hint)
 }
 
 // A top-level return alone is weak evidence. Also require that this

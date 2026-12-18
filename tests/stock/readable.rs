@@ -89,6 +89,8 @@ mod temporaries;
 mod text_assembly;
 #[path = "readable/updates.rs"]
 mod updates;
+#[path = "readable/wrappers.rs"]
+mod wrappers;
 
 pub struct Case {
   pub program: &'static str,
@@ -147,6 +149,7 @@ pub const CASES: &[Case] = &[
   tails::CASE,
   temporaries::CASE,
   updates::CASE,
+  wrappers::CASE,
 ];
 
 const PROGRAM: &str = r#"
