@@ -40,6 +40,13 @@ pub(super) fn keeps_nil_group(slots: &[Expr], next: &Stmt) -> bool {
       return true;
     }
   }
+  // Updating a newly cleared local in place still needs the other
+  // clears, including one that releases the previous local below it.
+  if let Some((Reg(dst), value)) = update.and_then(single_store) {
+    if slots.contains(&Reg(*dst)) && value.reads().contains(*dst) {
+      return true;
+    }
+  }
   let inputs = match next {
     Stmt::If(test, ..) => test.reads(),
     Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => test.reads(),
@@ -663,6 +670,9 @@ fn keeps_store_operand(
       .find(|(stmt, _)| !uses_only_lower_registers(stmt, slot, cells))
       .is_some_and(|(stmt, _)| {
         operand_frame_base(stmt).or_else(|| super::allocation::branch_frame(stmt)) == Some(slot + 1)
+          // A single lookup can write directly to the next local
+          // without reserving its own operand frame.
+          || matches!(single_store(stmt), Some((Reg(r), Field(..) | Global(_))) if *r == slot + 1)
       })
 }
 

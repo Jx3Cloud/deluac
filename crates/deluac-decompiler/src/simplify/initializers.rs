@@ -843,6 +843,16 @@ fn can_reuse_reserved_slots(
         ScopeKind::Iterator => false,
       }
     }
+    // A private lookup can occupy the slot that an adjacent nil
+    // clears. Declaring it outside the arm would shift earlier calls.
+    [Field(..) | Global(_)] if kind == ScopeKind::Arm && !reservations.keep_nil_declarations => {
+      let ([Reg(r)], Some(Stmt::Set(next, values))) = (targets.as_slice(), following) else {
+        return false;
+      };
+      !(reservations.entry | reservations.captured).contains(*r)
+        && matches!(values.as_slice(), [Nil])
+        && next.contains(&Reg(*r))
+    }
     // Direct results can declare locals at the call's temporary slots.
     [Call(_, _, base) | Method(_, _, _, base)] => targets
       .iter()

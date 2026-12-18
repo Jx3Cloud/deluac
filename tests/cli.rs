@@ -1079,39 +1079,71 @@ fn inline_limits_keep_temporaries_without_duplicating_side_effects() -> Result<(
 
 #[test]
 fn readable_returns_respect_limits_on_nested_operands() -> Result<()> {
-  for (operand, flag, combined) in [
+  for (initializer, operand, flag, combined) in [
     (
+      "read()",
       "use(x)",
       "--args-inline-max-complexity",
       "return use((read()))",
     ),
-    ("t[x]", "--index-inline-max-complexity", "return t[read()]"),
     (
-      "x.key",
-      "--access-base-inline-max-complexity",
-      "return read().key",
+      "t.read",
+      "t[x]",
+      "--index-inline-max-complexity",
+      "return t[t.read]",
     ),
     (
+      "read(t)",
+      "x.key",
+      "--access-base-inline-max-complexity",
+      "return read(t).key",
+    ),
+    (
+      "t.read",
       "x:run()",
       "--access-base-inline-max-complexity",
-      "return read():run()",
+      "return t.read:run()",
     ),
     (
+      "read(t)",
       "x.key",
       "--return-inline-max-complexity",
-      "return read().key",
+      "return read(t).key",
     ),
   ] {
+    let declaration = format!("local x = {initializer}");
     let bytes = compile(&format!(
-      "function Lookup(t, read, use) local x = read() return {operand} end"
+      "function Lookup(t, read, use) {declaration} return {operand} end"
     ))?;
     let render = |n| text(pipe(&["-O3", "--comment", "none", flag, n, "-"], &bytes)?);
     let compact = render("8")?;
     let separate = render("0")?;
     assert!(compact.contains(combined), "{flag}\n{compact}");
     assert!(
-      separate.contains("local x = read()") && separate.contains(operand),
+      separate.contains(&declaration) && separate.contains(operand),
       "{flag}\n{separate}"
+    );
+  }
+  Ok(())
+}
+
+#[test]
+fn larger_inline_limits_preserve_observable_call_frames() -> Result<()> {
+  // A zero-argument call can leave a temporary in the slot a lookup
+  // would reuse. A metamethod can observe it through a weak table.
+  for (operand, flag) in [
+    ("t[x]", "--index-inline-max-complexity"),
+    ("x.key", "--access-base-inline-max-complexity"),
+    ("x:run()", "--access-base-inline-max-complexity"),
+    ("x.key", "--return-inline-max-complexity"),
+  ] {
+    let bytes = compile(&format!(
+      "function Lookup(t, read) local x = read() return {operand} end"
+    ))?;
+    let source = text(pipe(&["-O3", "--comment", "none", flag, "8", "-"], &bytes)?)?;
+    assert!(
+      source.contains("local x = read()") && source.contains(&format!("return {operand}")),
+      "{flag}\n{source}"
     );
   }
   Ok(())

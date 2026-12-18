@@ -1,7 +1,7 @@
 //! Rejoin short local declarations that the lifter split into separate writes.
 
 use super::{names::AnalyzeLocalReads, Render, Scope};
-use crate::ir::{Capture, Expr, LocalScopeEnd, Node, Stmt, UnaryOp};
+use crate::ir::{Capture, Expr, LocalScopeEnd, Node, Stmt};
 use crate::pass::{Analyze, Plan};
 use crate::registers::{range, Registers};
 use crate::source::OptimizationLevel;
@@ -64,22 +64,6 @@ fn simple(value: &Expr) -> bool {
   }
 }
 
-// No callback can inspect the cleared slot during these expressions.
-// Equality against a literal cannot dispatch __eq, even if its other
-// operand is a table or userdata. Ordering and arithmetic can run Lua.
-fn scalar_initializer(value: &Expr) -> bool {
-  match value {
-    Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Nil | Up(_) | TableUpvalue(_) | Varargs => true,
-    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) => scalar_initializer(inner),
-    Binary("and" | "or", a, b, None) => scalar_initializer(a) && scalar_initializer(b),
-    Binary("==" | "~=", a, b, None) => match (a.as_ref(), b.as_ref()) {
-      (K(_) | Bool(_) | Nil, value) | (value, K(_) | Bool(_) | Nil) => scalar_initializer(value),
-      _ => false,
-    },
-    _ => false,
-  }
-}
-
 struct PlanDeclaration<'a> {
   body: &'a [Stmt],
   site: Site,
@@ -137,7 +121,7 @@ impl<'a> PlanDeclaration<'a> {
         || update.as_slice() != [Reg(slot)]
         || update.declares_globals
         || !update.attributes.is_empty()
-        || !scalar_initializer(value)
+        || !value.callback_free()
         || value.reads() & !visible != Registers::EMPTY
       {
         return None;

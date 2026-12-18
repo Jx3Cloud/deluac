@@ -7,6 +7,10 @@ pub(super) const CASE: Case = Case {
     local n = read()
     return n < 5
   end
+  function Below(read, index)
+    local n = read(index)
+    return n < 5
+  end
   function Sized(read)
     local list = read()
     return #list >= 1
@@ -77,6 +81,7 @@ pub(super) const CASE: Case = Case {
 "#,
   exercise: r#"
   assert(Small(function() return 3, 7 end))
+  assert(Below(function(i) return i, 7 end, 3))
   assert(Sized(function() return {false} end))
   local function pair(...)
     assert(select('#', ...) == 3)
@@ -127,7 +132,7 @@ pub(super) const CASE: Case = Case {
 fn inspect(source: &str, stripped: bool) {
   let body = |name| function(source, name);
   for name in [
-    "Apply", "Read", "Scalar", "First", "Branch", "Default", "Small", "Pair",
+    "Apply", "Read", "Scalar", "First", "Branch", "Default", "Below", "Pair",
   ] {
     let part = body(name);
     assert!(!part.contains("local ") && !part.contains(" = "), "{part}");
@@ -135,11 +140,15 @@ fn inspect(source: &str, stripped: bool) {
   assert!(body("First").contains("return (...)"), "{source}");
   assert!(body("Scalar").contains("return ("), "{source}");
   assert!(body("Twice").contains("local "), "{source}");
+  // The argument of read(index) already reserves the slot needed
+  // for a boolean result. A zero-argument call need not reserve it.
+  assert!(body("Small").contains("local "), "{source}");
   // __len can produce an object with its own __le metamethod.
   assert!(body("Sized").contains("local "), "{source}");
   if !stripped {
     for code in [
-      "return read() < 5",
+      "return read(index) < 5",
+      "local n = read()\n  return n < 5",
       "return #list >= 1",
       "return read(), ...",
       "return x, x.key",

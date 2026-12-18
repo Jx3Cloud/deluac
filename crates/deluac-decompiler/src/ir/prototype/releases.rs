@@ -16,7 +16,9 @@ mod layout;
 mod updates;
 pub(super) use updates::{discard_scalar_updates, fold_call_copies};
 
-pub(super) struct AnalyzeReleases;
+pub(super) struct AnalyzeReleases {
+  pub has_closing_local: bool,
+}
 
 #[derive(Default)]
 pub(super) struct ReleasePlan {
@@ -34,6 +36,9 @@ pub(super) struct ReleasePlan {
   // One past the highest slot that may hold an earlier reference at
   // each instruction. A callee can leave values up to the frame limit.
   pub reference_tops: Vec<u8>,
+  // Metamethods can run above this function's entire frame. An
+  // ordinary call puts its arguments at the top of the active stack.
+  pub implicit_call_end: usize,
 }
 
 impl ReleasePlan {
@@ -509,6 +514,13 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       track_overwrites |= sites[pc].track_overwrite;
       if may_invoke(step.operation) {
         last = pc;
+        // Closing an ordinary captured local only detaches its upvalue.
+        // A to-be-closed local can also invoke a metamethod.
+        match step.operation {
+          Operation::Call { .. } | Operation::TailCall { .. } => {}
+          Operation::Close(_) if !self.has_closing_local => {}
+          _ => plan.implicit_call_end = pc + 1,
+        }
       }
       for &(next, _) in step.flow.successors.iter().flatten() {
         if next > step.end {
@@ -517,6 +529,9 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
           }
         } else if next <= last && next < pc {
           last = pc;
+          if next < plan.implicit_call_end {
+            plan.implicit_call_end = pc + 1;
+          }
         }
       }
     }

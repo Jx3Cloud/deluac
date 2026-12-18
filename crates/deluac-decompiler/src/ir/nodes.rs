@@ -440,6 +440,8 @@ pub(crate) struct Node<'a> {
   // A literal operand can also overwrite the last reference to an object.
   // The simplified expression retains the constant index but not its pc.
   pub retained_strings: Vec<usize>,
+  // End of the range in which an implicit call could still observe a release.
+  pub(super) implicit_call_end: usize,
   pub body: Option<Vec<Stmt>>,
   pub children: Vec<Node<'a>>,
   pub cells: Registers,
@@ -486,6 +488,17 @@ impl Node<'_> {
     let Stmt::Set(lhs, rhs) = stmt else {
       return false;
     };
+    // A single result copied down from the next slot updated an
+    // existing local. Moving the call down can expose a discarded
+    // result to a later callback through a weak table.
+    if matches!((lhs.as_slice(), rhs.as_slice()),
+      ([Expr::Reg(dst)], [Expr::Call(.., base) | Expr::Method(.., base)]) if *base == dst + 1)
+      && lhs
+        .range()
+        .is_some_and(|span| span.end < self.implicit_call_end)
+    {
+      return false;
+    }
     slots != Registers::EMPTY
       && lhs.len() == slots.count()
       && lhs
@@ -499,6 +512,23 @@ impl Node<'_> {
 }
 
 impl Expr {
+  // Moving a write past these expressions cannot delay a release
+  // across a Lua callback. Equality with a primitive cannot dispatch
+  // __eq. Ordering and arithmetic can still invoke a metamethod.
+  pub(crate) fn callback_free(&self) -> bool {
+    use Expr::*;
+    match self {
+      Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Nil | Up(_) | TableUpvalue(_) | Varargs => true,
+      Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) => inner.callback_free(),
+      Binary("and" | "or", a, b, None) => a.callback_free() && b.callback_free(),
+      Binary("==" | "~=", a, b, None) => match (a.as_ref(), b.as_ref()) {
+        (K(_) | Bool(_) | Nil, value) | (value, K(_) | Bool(_) | Nil) => value.callback_free(),
+        _ => false,
+      },
+      _ => false,
+    }
+  }
+
   pub(crate) fn arithmetic_operands(&self) -> Option<(&Expr, &Expr)> {
     match self {
       Expr::Binary(op, left, right, _) if crate::bytecode::Arithmetic::opcode(op).is_some() => {

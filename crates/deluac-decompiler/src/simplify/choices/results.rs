@@ -57,6 +57,7 @@ impl ReadableChoices<'_> {
       return false;
     };
     if update.slot != slot
+      || keeps_evaluation(first, slot, next, self.reference_tops)
       || !update.value.reads().contains(slot)
       || needs_reference(value) && !retains_value(update.value, slot, false, false)
     {

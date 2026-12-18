@@ -228,7 +228,7 @@ impl<'a> Node<'a> {
     // skipped close can expose a previous iteration, TBC runs a finalizer,
     // and a checked global must resolve through the active _ENV.
     let mut release_plan = if target == OptimizationLevel::Readable {
-      releases::AnalyzeReleases.analyze(&lift)
+      releases::AnalyzeReleases { has_closing_local }.analyze(&lift)
     } else {
       releases::ReleasePlan::default()
     };
@@ -279,6 +279,7 @@ impl<'a> Node<'a> {
       f,
       optimization,
       retained_strings: std::mem::take(&mut release_plan.strings),
+      implicit_call_end: release_plan.implicit_call_end,
       layout_recovery: if retry {
         Some(LayoutRecovery::Retry)
       } else if target != optimization {

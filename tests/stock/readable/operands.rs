@@ -212,13 +212,13 @@ pub(super) const CASE: Case = Case {
 };
 
 fn inspect(source: &str, stripped: bool) {
-  for name in [
-    "Invoke", "Member", "Unlock", "Scalar", "Select", "Pair", "Access", "Alias",
-  ] {
+  for name in ["Invoke", "Member", "Scalar", "Pair", "Access", "Alias"] {
     let body = function(source, name);
     assert!(!body.contains("local "), "{body}");
   }
   for name in [
+    "Unlock",
+    "Select",
     "Several",
     "Preserve",
     "Lookup",
@@ -248,9 +248,9 @@ fn inspect(source: &str, stripped: bool) {
     for part in [
       "return build(spec)(key)",
       "return load(id).name",
-      "return open():read(...)",
+      "local reader = open()\n  return reader:read(...)",
       "return use((produce()))",
-      "return t[key()]",
+      "local k = key()\n  return t[k]",
       "return flag, (read())",
       "return prev[replace()], x.id",
       "return use((...))",

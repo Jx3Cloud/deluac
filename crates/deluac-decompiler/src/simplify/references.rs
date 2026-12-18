@@ -20,12 +20,98 @@ pub(super) fn keeps_evaluation(
   let Stmt::Set(to, values) = stmt else {
     return false;
   };
-  !values.iter().all(Expr::inert)
-    && to
-      .range()
-      .and_then(|span| reference_tops.get(span.start))
-      .is_some_and(|&height| usize::from(height) > slot)
-    && changes_order(consumer, slot)
+  let ([value], Some(span)) = (values.as_slice(), to.range()) else {
+    return false;
+  };
+  // Only the readable target computes this information.
+  let Some(&entry) = reference_tops.get(span.start) else {
+    return false;
+  };
+  let occupied = usize::from(entry) > slot;
+  if let Stmt::Return {
+    site: Some(site),
+    values: result,
+  } = consumer
+  {
+    // A call can leave references above its result even if it starts
+    // with an empty frame. The return can overwrite one before a lookup.
+    let leaves_references = matches!(value, Call(..) | Method(..))
+      || reference_tops
+        .get(span.end.saturating_sub(1))
+        .is_some_and(|&height| usize::from(height) > slot);
+    if site.base > slot
+      && (occupied || leaves_references)
+      && return_observes_frame(result)
+      && !(site.base == slot + 1 && fits_call_frame(value, result, slot))
+    {
+      return true;
+    }
+  }
+  if !occupied {
+    return false;
+  }
+  // A literal, register or comparison can be tested without writing
+  // the destination. A lookup or call already puts its value there.
+  if let Stmt::Set(dst, rhs) = consumer {
+    if let ([Reg(r)], [Binary("and" | "or", first, second, _)]) = (dst.as_slice(), rhs.as_slice()) {
+      if *r == slot
+        && choice_tests_register(first, slot)
+        && !second.callback_free()
+        // An explicit NOT followed by a negated test already writes
+        // this slot. Splitting the pair can grow the frame instead.
+        && !(matches!(value, Unary(UnaryOp::MaterializedNot, _))
+          && matches!(super::allocation::first_choice_operand(first), Unary(UnaryOp::Not, inner) if local(inner, slot)))
+        && (value.is_boolean()
+          || matches!(
+            value,
+            Reg(_) | RetainedLocal(_) | K(_) | Nil | LegacyArgs | Binary("and" | "or", ..)
+          ))
+      {
+        return true;
+      }
+    }
+  }
+  !value.inert() && changes_order(consumer, slot)
+}
+
+// Ordinary call arguments set the top before entering the callee.
+// Operand setup may itself invoke user code, as in a method lookup.
+fn return_observes_frame(result: &[Expr]) -> bool {
+  if let [Spread(call)] = result {
+    if let Call(callee, args, _) = call.as_ref() {
+      return !callee.callback_free() || !args.iter().all(Expr::callback_free);
+    }
+  }
+  result.iter().any(|v| match v {
+    Spread(inner) => !inner.callback_free(),
+    _ => !v.callback_free(),
+  })
+}
+
+// A method or a call with an argument already reserves the next
+// register. Reading its result directly in one operation keeps the
+// same stack height during the lookup or operator metamethod.
+fn fits_call_frame(producer: &Expr, result: &[Expr], slot: usize) -> bool {
+  // In f()[key()] the key call already starts one register above
+  // the receiver. The destination changes only after the lookup.
+  if let (Call(.., base), [Field(owner, key)]) = (producer, result) {
+    if *base == slot && local(owner, slot) && key.frame_base() == Some(slot + 1) {
+      return true;
+    }
+  }
+  match producer {
+    Call(_, args, base) if *base == slot && !args.is_empty() => {}
+    Method(.., base) if *base == slot => {}
+    _ => return false,
+  }
+  match result {
+    [Unary(_, arg)] => local(arg, slot),
+    [Field(a, b) | Binary(_, a, b, _)] => {
+      local(a, slot) && matches!(b.as_ref(), Reg(_) | K(_))
+        || matches!(a.as_ref(), Reg(_)) && local(b, slot)
+    }
+    _ => false,
+  }
 }
 
 fn changes_order(stmt: &Stmt, slot: usize) -> bool {

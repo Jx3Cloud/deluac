@@ -3,6 +3,240 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A lookup cleared in one arm can take its slot there. A declaration
+  // before the branch would move the spill call up by one register.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function spill(a, b, c)
+  local value = {}
+  weak[1] = value
+end
+local src = setmetatable({}, {
+  __index = function()
+    collectgarbage()
+    return weak[1] and "live" or "gone"
+  end
+})
+local function lookup(spill, src, yes, report)
+  if yes then
+    spill()
+    local seen = src.x
+    do local first = src.y end
+    local m = nil
+    return (report(m, seen))
+  end
+  return src.x
+end
+print(lookup(spill, src, true, function(_, x) return x end))"#,
+  // The first NOT in a double negation writes the result of the test.
+  // A wider temporary can keep an earlier argument alive through __index.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function watch(v) weak[1] = v end
+local function make()
+  local value = {}
+  watch(value)
+  return value
+end
+local src = setmetatable({}, {
+  __index = function()
+    collectgarbage()
+    print(weak[1] and "live" or "gone")
+    return true
+  end
+})
+local function check(make, src, warm, yes)
+  warm(make(), 3, 4)
+  local a = src.x
+  local b, c = 1, 2
+  return not not yes and src ~= nil and not not src.x
+end
+local function copy(make, src, warm, other)
+  warm(make(), 3, 4)
+  local s = not not src.x and (src.y or other)
+  return src.x, s
+end
+local function ignore() end
+print(check(make, src, ignore, true))
+print(copy(make, src, ignore, false))"#,
+  // A write can clear the last strong reference before another result
+  // is evaluated. A boolean update can reuse a slot cleared by LOADNIL.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function make()
+  local item = {}
+  weak[1] = item
+  return item
+end
+local probe = setmetatable({}, {
+  __index = function()
+    collectgarbage()
+    return weak[1] and "live" or "gone"
+  end
+})
+local function replace(make, probe)
+  local item = make()
+  item = probe.first
+  return item, probe.second
+end
+local function clear(make, probe)
+  local old = make()
+  old = nil
+  local flag = nil
+  flag = not flag
+  return { flag, probe.after }
+end
+local function conditional(make, probe)
+  local item = make()
+  item = not item
+  return item or probe.after
+end
+print(replace(make, probe))
+print(clear(make, probe)[2])
+print(conditional(make, probe))"#,
+  // Test both a skipped write and a derived return operand. Inlining
+  // can bypass the write or clear the result of make() too early.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function make()
+  local item = {}
+  weak[1] = item
+  return item
+end
+local probe = setmetatable({}, {
+  __index = function()
+    collectgarbage()
+    return weak[1] and "live" or "gone"
+  end
+})
+local row = setmetatable({}, { __index = make })
+local function decide(weak, row, probe, ready)
+  weak[1] = row.fresh
+  local next = ready
+  next = next and probe.first
+  return next, probe.second
+end
+print(decide(weak, row, probe, true))
+print(decide(weak, row, probe, false))
+local function result(make, probe)
+  local item = make()
+  item = not item
+  return probe[item]
+end
+print(result(make, probe))"#,
+  // A store into a weak table does not keep the value alive for
+  // the next lookup. The original local does.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function make() return {} end
+local probe = setmetatable({}, {
+  __index = function()
+    collectgarbage()
+    print(weak[1] and "live" or "gone")
+  end
+})
+local function store(weak, make, probe, skip)
+  if skip then
+    return false
+  else
+    local item = make()
+    weak[1] = item
+    local unused = probe.first
+  end
+  return probe.second
+end
+store(weak, make, probe, false)"#,
+  // A later allocation inside the loop bounds the preceding local's
+  // scope. The final lookup sees different lifetimes across Lua versions.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function make()
+  local item = {}
+  weak[1] = item
+  return item
+end
+local function save() end
+local function state()
+  collectgarbage()
+  return weak[1] and "live" or "gone"
+end
+local probe = setmetatable({}, {
+  __index = function(_, key)
+    local status = state()
+    print(status)
+    return status
+  end
+})
+local function run(make, save, probe, skip)
+  do
+    local old = make()
+    save(old)
+  end
+  repeat
+    if skip then
+      return
+    else
+      local item = make()
+      save(item)
+    end
+  until probe.stop
+  return probe.done
+end
+run(make, save, probe, false)"#,
+  // The next lookup can see a discarded result in a spare slot.
+  // Initializing a local and updating it call factory at distinct bases.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local probe = setmetatable({}, {
+  __index = function()
+    collectgarbage()
+    return weak[1] and "live" or "gone"
+  end
+})
+local function factory()
+  local item = {}
+  weak[1] = item
+  return probe, item
+end
+local function initialize(factory)
+  local row = factory()
+  return row.key
+end
+local function update(factory)
+  local row
+  row = factory()
+  return row.key
+end
+print(initialize(factory), update(factory))"#,
+  // A zero-argument call needs no argument slot. Removing the local
+  // can shrink the frame or overwrite a discarded result before
+  // a comparison, indexed read or method lookup.
+  r#"local weak = setmetatable({}, { __mode = "v" })
+local function observed()
+  collectgarbage()
+  return weak[1] ~= nil
+end
+local probe = setmetatable({}, {
+  __lt = observed,
+  __index = function(_, key)
+    local kept = observed()
+    if key == "read" then return function() return kept end end
+    return kept
+  end
+})
+local function factory()
+  local item = {}
+  weak[1] = item
+  return probe, item
+end
+local function compare(read, limit)
+  local n = read()
+  return n < limit
+end
+local function select_key(t, key)
+  local k = key()
+  return t[k]
+end
+local function invoke(open, ...)
+  local reader = open()
+  return reader:read(...)
+end
+print(compare(factory, probe))
+print(select_key(probe, factory))
+print(invoke(factory))"#,
   // __index can create the callable on demand, including for globals.
   // Its local is the only strong reference during the following call.
   r#"local weak = setmetatable({}, { __mode = "v" })

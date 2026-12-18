@@ -193,9 +193,17 @@ impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
             .flatten()
         })
         .or_else(|| {
+          // Reusing a local in a loop can leave the previous occupant
+          // alive during a callback in the body or the until condition.
+          self
+            .captured_reuse
+            .is_none()
+            .then(|| loop_local_limit(statement))
+            .flatten()
+        })
+        .or_else(|| {
           if self.roundtrip && self.captured_reuse.is_none() {
-            loop_local_limit(statement)
-              .or_else(|| concat_frame(statement))
+            concat_frame(statement)
               .or_else(|| guarded_operand_frame(statement))
               .or_else(|| guarded_return_base(statement))
               .or_else(|| field_update_frame(statement))
