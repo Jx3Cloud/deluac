@@ -111,16 +111,30 @@ fn short_action(stmt: &Stmt) -> bool {
   }
 }
 
-// The earlier actions already have their own scope and indentation.
-fn simple_exit(arm: &[Stmt]) -> bool {
-  matches!(arm, [Stmt::Call { .. } | Stmt::Set(..), Stmt::Return { values, .. }] if values.is_empty())
+// These actions retain their original scope and indentation. Only
+// the final fallback moves one level deeper into the chain.
+fn action_exit(arm: &[Stmt]) -> bool {
+  let [actions @ .., end] = arm else {
+    return false;
+  };
+  if !actions
+    .iter()
+    .all(|stmt| matches!(stmt, Stmt::Call { .. } | Stmt::Set(..)))
+  {
+    return false;
+  }
+  match end {
+    Stmt::Return { values, .. } => !actions.is_empty() && values.is_empty(),
+    Stmt::Locals(_, inner, end) => !matches!(end, LocalScopeEnd::Label(_)) && action_exit(inner),
+    _ => false,
+  }
 }
 
 fn actions(stmt: &Stmt) -> bool {
   match stmt {
-    Stmt::If(_, yes, no) => no.is_empty() && simple_exit(yes),
+    Stmt::If(_, yes, no) => no.is_empty() && action_exit(yes),
     Stmt::ElseIf(arms, no) => {
-      no.is_empty() && !arms.is_empty() && arms.iter().all(|(_, arm)| simple_exit(arm))
+      no.is_empty() && !arms.is_empty() && arms.iter().all(|(_, arm)| action_exit(arm))
     }
     _ => false,
   }
@@ -149,15 +163,23 @@ fn combine_actions(body: &mut Vec<Stmt>) -> bool {
     stmt if short_action(stmt) => {}
     _ => return false,
   }
+  // Two short fallback actions fit a chain of alternatives. For
+  // a single guard they would only add indentation.
+  let (prefix, pair) = match prefix.split_last() {
+    Some((previous, rest)) if short_action(last) && short_action(previous) => (rest, true),
+    _ => (prefix, false),
+  };
   let count = if guarded {
     1
   } else {
     prefix.iter().rev().take_while(|s| actions(s)).count()
   };
-  if count == 0 {
+  let multiple =
+    count > 1 || matches!(prefix.last(), Some(Stmt::ElseIf(arms, _)) if arms.len() > 1);
+  if count == 0 || pair && !multiple {
     return false;
   }
-  let last = body.pop().unwrap();
+  let tail = body.split_off(prefix.len());
   let mut arms = Vec::new();
   for guard in body.drain(body.len() - count..) {
     match guard {
@@ -167,9 +189,9 @@ fn combine_actions(body: &mut Vec<Stmt>) -> bool {
     }
   }
   for (_, arm) in &mut arms {
-    arm.pop();
+    trim_final_returns(arm);
   }
-  let mut stmt = Stmt::ElseIf(arms, vec![last]);
+  let mut stmt = Stmt::ElseIf(arms, tail);
   if !guarded {
     guards::collect_alternatives(&mut stmt);
   }

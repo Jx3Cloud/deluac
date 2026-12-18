@@ -3,6 +3,27 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // The self-assignment is the closure's only reference to retained.
+  // Removing it drops the capture before the callback can run.
+  r#"collectgarbage("stop")
+local observed = setmetatable({}, { __mode = "v" })
+local function check()
+  collectgarbage()
+  print(observed[1] ~= nil)
+end
+local function keep()
+  local retained = {}
+  observed[1] = retained
+  return function()
+    retained = retained
+    check()
+  end
+end
+local read = keep()
+collectgarbage()
+read()
+read = nil
+check()"#,
   // A captured table can reuse a call's slot or be copied into a
   // binding that already owns it. Watch both sides of the next lookup.
   r#"collectgarbage("stop")

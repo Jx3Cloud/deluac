@@ -17,6 +17,36 @@ pub(super) const CASE: Case = Case {
     if b then log(2) return end
     log(3)
   end
+  function Dispatch(check, log, out)
+    if check(1) then log(4) out.x = 1 return end
+    if check(2) then log(5) log(6) return end
+    log(7)
+  end
+  function Finish(check, log)
+    if check(1) then log(4) log(5) return end
+    if check(2) then log(6) return end
+    log(7)
+    log(8)
+  end
+  function Capture(test, sink)
+    if test then
+      local value = test()
+      sink(function() return value end)
+      return
+    end
+    sink(false)
+  end
+  function Reject(ok, log)
+    if not ok then log(4) return end
+    log(5)
+    log(6)
+  end
+  function Busy(check, log)
+    if check(1) then log(4) return end
+    log(5)
+    log(6)
+    log(7)
+  end
   function Repeated(a, b, log)
     if a then log(1) return end
     if b then log(1) end
@@ -95,6 +125,32 @@ pub(super) const CASE: Case = Case {
   Short(true, true, false, log)
   Short(1, 0, true, log)
   assert(output == "121231102347572891234589", output)
+  local events = ""
+  local function mark(i) events = events .. i end
+  local function expect(expected)
+    assert(events == expected, events)
+    events = ""
+  end
+  local dispatch = { "14", "1256", "127" }
+  local finish = { "145", "126", "1278" }
+  for first = 1, 3 do
+    local function check(i) mark(i) return i == first end
+    local out = {}
+    Dispatch(check, mark, out)
+    assert(out.x == (first == 1 and 1 or nil))
+    expect(dispatch[first])
+    Finish(check, mark)
+    expect(finish[first])
+  end
+  local function sink(fn) mark(fn and fn() or 8) end
+  Capture(function() return 9 end, sink)
+  Capture(false, sink)
+  expect("98")
+  Busy(function() return false end, mark)
+  expect("567")
+  Reject(false, mark)
+  Reject(true, mark)
+  expect("456")
   return output
 "#,
   inspect,
@@ -108,9 +164,27 @@ fn inspect(source: &str, stripped: bool) {
     let part = body(name);
     assert!(!part.contains("return"), "{part}");
   }
-  for name in ["Skip", "UntilFound", "Deferred", "Calls", "Long"] {
+  for name in [
+    "Skip",
+    "UntilFound",
+    "Deferred",
+    "Calls",
+    "Reject",
+    "Busy",
+    "Long",
+  ] {
     let part = body(name);
     assert!(part.contains("return\n"), "{part}");
+  }
+  for name in ["Dispatch", "Finish", "Capture"] {
+    let part = body(name);
+    assert!(
+      part.contains("else\n") && !part.contains("return\n"),
+      "{part}"
+    );
+    if name != "Capture" {
+      assert!(part.contains("elseif "), "{part}");
+    }
   }
   assert_eq!(body("Short").matches(" and ").count(), 2, "{source}");
   let both = body("Both");
