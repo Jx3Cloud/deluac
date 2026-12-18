@@ -841,7 +841,10 @@ impl Plan<(&Stmt, &[Stmt], Option<&Stmt>)> for PlanTerminalReturn<'_> {
       _ => return None,
     };
     let no = if no.is_empty() { following } else { no };
-    if test.explicit_skip().is_some() || unused::keeps_skipped_arm(test) {
+    if test.explicit_skip().is_some()
+      || unused::keeps_skipped_arm(test)
+      || test.retains_negation() && test.retains_write()
+    {
       return None;
     }
     let observed = self.0.observed_return_slots(yes, no, prior);

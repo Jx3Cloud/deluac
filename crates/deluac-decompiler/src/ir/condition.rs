@@ -286,6 +286,14 @@ impl Condition {
     self.storage == TestStorage::Arms
   }
 
+  // A short-circuit jump can skip the final term entirely. Observations
+  // at earlier tests still apply when simplifying the whole condition.
+  pub(crate) fn test_positions(&self) -> impl Iterator<Item = usize> + '_ {
+    self.origin.iter().flat_map(|site| {
+      std::iter::once(site.setup.end).chain(site.following.iter().map(|term| term.setup.end))
+    })
+  }
+
   pub(crate) fn last_test(&self) -> Option<usize> {
     let site = self.origin.as_ref()?;
     Some(

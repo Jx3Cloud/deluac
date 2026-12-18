@@ -164,10 +164,13 @@ fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableCho
   let direct = test.can_use_arm_frame()
     && !discardable(test)
     && test.last_test().is_some_and(|pc| pc < frame.last_observer);
-  let exposed = test
-    .last_test()
-    .and_then(|pc| options.reference_frames.get(pc))
-    .is_none_or(|frame| usize::from(frame.top) >= top);
+  let exposed = test.setup().is_none()
+    || test.test_positions().any(|pc| {
+      options
+        .reference_frames
+        .get(pc)
+        .is_none_or(|frame| usize::from(frame.top) >= top)
+    });
   // Bare jumps have no reachable instructions in the skipped arm.
   // For a loaded literal the graph retains both paths. A reservation
   // after the false edge still sets the stack height without this arm.
@@ -237,9 +240,9 @@ fn keep_arms(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableChoic
   };
   if test.retains_write()
     || !test
-      .last_test()
-      .and_then(|pc| options.reference_frames.get(pc))
-      .is_some_and(|f| f.observed && f.holds_temporary)
+      .test_positions()
+      .filter_map(|pc| options.reference_frames.get(pc))
+      .any(|f| f.observed && f.holds_temporary)
   {
     return false;
   }

@@ -178,6 +178,14 @@ impl Needed {
     super::expressions::simplify_boolean(expr, constants);
     let truth_only = !self.truthy && !self.falsy;
     if truth_only {
+      // The inner NOT wrote a temporary before the right operand ran.
+      // The outer NOT only reversed the branch.
+      if self.frame.is_some()
+        && matches!(expr, Unary(UnaryOp::Not, inner)
+        if matches!(**inner, Unary(UnaryOp::MaterializedNot, _)))
+      {
+        return;
+      }
       if let Unary(op @ UnaryOp::MaterializedNot, _) = expr {
         *op = UnaryOp::Not;
       }

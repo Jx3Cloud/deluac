@@ -3,6 +3,46 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A double negation writes a boolean before a later lookup. The
+  // last return can reserve space even when opposite guards cover it.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function hold(n)
+  local t = {}
+  held[n] = t
+  return t
+end
+local function spill()
+  local a, b, c, d, e = hold(1), hold(2), hold(3), hold(4), hold(5)
+end
+local function negated(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if not not seen then return src.z else return true or ... end
+end
+local function ordered(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if not seen and seen then return yes, src.y else return true or (src.z and other()) end
+end
+local function nested(spill, src, yes, report, other, ...)
+  spill()
+  local seen = yes
+  if (not not seen and true) or src.y then return yes else return true or yes end
+end
+local function other() return 1, 2 end
+for _, value in ipairs({ true, false }) do
+  local src = setmetatable({}, { __index = function(_, key)
+    collectgarbage()
+    print(key, held[1] ~= nil, held[2] ~= nil, held[3] ~= nil, held[4] ~= nil)
+    if key == "x" then return value end
+    if key == "z" then return true end
+  end })
+  for _, run in ipairs({ negated, ordered, nested }) do
+    print(run(spill, src, value, error, other, value))
+    print(run(spill, src, not value, error, other))
+  end
+end"#,
   // A known branch can still conditionally release a reference.
   // A skipped argument list can set the size of the caller's frame.
   r#"collectgarbage("stop")

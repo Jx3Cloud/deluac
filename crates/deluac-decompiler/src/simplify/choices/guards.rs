@@ -22,7 +22,19 @@ fn refine_path(mut guard: Guard<'_>, mut body: &mut [Stmt], options: super::Read
         body = inner;
         continue;
       }
-      Stmt::If(next, ..) => {
+      Stmt::If(next, yes, _) => {
+        // When a known outcome makes this exit unconditional, its
+        // continuation can disappear. Even an unreachable return
+        // can reserve slots observed by an earlier lookup.
+        if !body.is_empty()
+          && options
+            .choice_frame
+            .and_then(|f| f.last_reservation)
+            .is_some_and(|last| next.last_test().is_none_or(|pc| pc < last))
+          && exits(yes)
+        {
+          return;
+        }
         guard.apply(&mut next.expr, true, frame);
         return;
       }
