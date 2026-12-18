@@ -266,13 +266,43 @@ fn supplies_next(action: &[Stmt], next: Option<&Stmt>) -> bool {
     && super::super::live_in(next, Registers::EMPTY, Registers::EMPTY).contains(*slot)
 }
 
+// An arm's last inferred scope can share the enclosing block's close.
+// Keep labels inside their original branch, and don't lengthen a local's
+// lifetime if a live continuation could follow it.
+fn can_lift(arm: &[Stmt], at_end: bool, next: Option<&Stmt>) -> bool {
+  if let [prefix @ .., Stmt::Locals(_, inner, LocalScopeEnd::Inferred | LocalScopeEnd::Shared)] =
+    arm
+  {
+    return at_end
+      && (exits(inner) || matches!(next, Some(Stmt::Return { values, .. }) if values.is_empty()))
+      && !super::unused::has_label(arm)
+      && can_move(prefix, false);
+  }
+  can_move(arm, at_end)
+}
+
+// Keep the order of function definitions and global lookups when
+// extracting a scoped alternative. A simple exit can lead either arm.
+fn simple_exit(arm: &[Stmt]) -> bool {
+  match arm {
+    [Stmt::Break] => true,
+    [Stmt::Return { values, .. }] => values.iter().all(|v| {
+      matches!(
+        v,
+        Expr::Nil | Expr::K(_) | Expr::Bool(_) | Expr::Reg(_) | Expr::RetainedLocal(_)
+      )
+    }),
+    _ => false,
+  }
+}
+
 fn take_continuation(stmt: &mut Stmt, at_end: bool, next: Option<&Stmt>) -> Option<Vec<Stmt>> {
   if let Stmt::ElseIf(arms, tail) = stmt {
     // Falling through even one earlier arm still skips the fallback.
     return (!tail.is_empty()
       && !matches!(tail.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)])
       && arms.iter().all(|(_, arm)| exits(arm))
-      && can_move(tail, at_end))
+      && can_lift(tail, at_end, next))
     .then(|| std::mem::take(tail));
   }
   let Stmt::If(test, yes, no) = stmt else {
@@ -296,11 +326,11 @@ fn take_continuation(stmt: &mut Stmt, at_end: bool, next: Option<&Stmt>) -> Opti
     && no.len() == 1
     && exits(no)
     && (yes.len() > 1 || !exits(yes))
-    && can_move(yes, at_end)
+    && (can_move(yes, at_end) || simple_exit(no) && can_lift(yes, at_end, next))
   {
     test.expr = std::mem::replace(&mut test.expr, Expr::Nil).inverted_test();
     std::mem::swap(yes, no);
-  } else if !exits(yes) || !can_move(no, at_end) {
+  } else if !exits(yes) || !can_lift(no, at_end, next) {
     return None;
   }
   Some(std::mem::take(no))

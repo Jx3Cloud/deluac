@@ -1074,6 +1074,22 @@ impl<'selection> Render<'selection> {
           .extend(plan.initializers);
         &statement_scope
       };
+      // A final inferred scope ends with the function. Flatten it only
+      // after declaring any outer slots the block needs.
+      if n.readable_syntax()
+        && index + 1 == body.len()
+        && matches!(
+          stmt,
+          Stmt::Locals(
+            _,
+            _,
+            crate::ir::LocalScopeEnd::Inferred | crate::ir::LocalScopeEnd::Shared
+          )
+        )
+      {
+        self.block(std::slice::from_ref(stmt), n, binding_scope, id, level)?;
+        break;
+      }
       self.statement_in_block(
         stmt,
         n,

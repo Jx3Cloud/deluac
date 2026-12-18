@@ -67,6 +67,8 @@ mod results;
 mod retention;
 #[path = "readable/roles.rs"]
 mod roles;
+#[path = "readable/scoped_exits.rs"]
+mod scoped_exits;
 #[path = "readable/scopes.rs"]
 mod scopes;
 #[path = "readable/sequences.rs"]
@@ -128,6 +130,7 @@ pub const CASES: &[Case] = &[
   results::CASE,
   retention::CASE,
   roles::CASE,
+  scoped_exits::CASE,
   scopes::CASE,
   sequences::CASE,
   table_names::CASE,
