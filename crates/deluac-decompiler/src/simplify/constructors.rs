@@ -237,9 +237,8 @@ fn record_key<'a>(key: &Expr, constants: &'a [Constant]) -> Option<&'a [u8]> {
   constants.get(*index)?.as_string()
 }
 
-// A private record can absorb adjacent writes that do not invoke a
-// lookup, call or metamethod. A child constructor may also refer to the
-// record under construction, so check its entire contents.
+// These values cannot invoke a callback. A child constructor may
+// still refer to the record under construction, so check it too.
 fn private_field_value(value: &Expr, owner: usize, constants: &[Constant]) -> bool {
   let simple = |v| private_field_value(v, owner, constants);
   match value {
@@ -258,6 +257,28 @@ fn private_field_value(value: &Expr, owner: usize, constants: &[Constant]) -> bo
     }),
     _ => false,
   }
+}
+
+// The lookup runs after the new table is allocated, before the next
+// field. Its receiver must already exist and the private table must
+// be inaccessible to its __index callback. A comparison with a
+// boolean or nil cannot invoke __eq on the returned value.
+fn field_copy(value: &Expr, owner: usize, constants: &[Constant]) -> bool {
+  matches!(value, Field(src, key)
+    if matches!(src.as_ref(), Reg(r) | RetainedLocal(r) if *r < owner)
+      && record_key(key, constants).is_some())
+}
+
+fn record_value(value: &Expr, owner: usize, constants: &[Constant]) -> bool {
+  if let Binary("==" | "~=", left, right, _) = value {
+    let simple = |operand: &Expr| {
+      matches!(operand, Bool(_) | Nil)
+        || matches!(operand, K(i) if matches!(constants.get(*i), Some(Constant::Bool(_) | Constant::Nil)))
+    };
+    return simple(right) && field_copy(left, owner, constants)
+      || simple(left) && field_copy(right, owner, constants);
+  }
+  private_field_value(value, owner, constants)
 }
 
 // Require a unique name for every store. Extending an existing record
@@ -282,13 +303,19 @@ fn private_fields(
     return 0;
   }
   let mut names = std::collections::HashSet::new();
-  // Keep large schemas flat. Count operations inside the values so a
-  // list of named constants can still share one record.
+  // Keep large schemas flat. A series of direct field copies can
+  // share one record just like a series of named constants.
   const MAX_FIELD_OPERATIONS: usize = 6;
   let mut budget = MAX_FIELD_OPERATIONS;
   let mut accept = |name, value: &Expr| {
+    if !names.insert(name) {
+      return false;
+    }
+    if field_copy(value, owner, constants) {
+      return true;
+    }
     let cost = super::readability::complexity(value);
-    if cost > budget || !private_field_value(value, owner, constants) || !names.insert(name) {
+    if cost > budget || !record_value(value, owner, constants) {
       return false;
     }
     budget -= cost;
