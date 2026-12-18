@@ -18,6 +18,29 @@ fn readable_source_preserves_effects_and_result_counts() -> Result<()> {
 }
 
 #[test]
+fn a_reassigned_loop_index_does_not_identify_a_sequence() -> Result<()> {
+  // Lua 5.5 makes this variable constant. Exercise the writable
+  // version here with the embedded 5.1 interpreter.
+  check_functions(
+    r#"
+    function Find(seq)
+      for i = 1, #seq do
+        i = i + 1
+        local x = seq[i]
+        if x then return x end
+      end
+    end
+    "#,
+    r#"return Find({"skip", "found"})"#,
+    |source, stripped| {
+      if stripped {
+        assert!(!source.contains("item"), "{source}");
+      }
+    },
+  )
+}
+
+#[test]
 fn reusing_a_captured_register_respects_luas_local_limit() -> Result<()> {
   // Only the middle slot is captured. Declaring all three names afresh
   // at every close can exceed the function's 200-local limit.

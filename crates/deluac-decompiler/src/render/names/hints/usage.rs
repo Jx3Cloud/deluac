@@ -2,6 +2,7 @@
 use super::{library, Assignments, Binding, Hints};
 use crate::func::Constant;
 use crate::ir::{Expr, Node, Stmt, UnaryOp};
+use crate::registers::{slot, Registers};
 use crate::render::key;
 use std::collections::{HashMap, HashSet};
 use Expr::*;
@@ -39,6 +40,51 @@ fn suggest<K: Eq + std::hash::Hash, V: Eq>(roles: &mut HashMap<K, Option<V>>, k:
 }
 
 impl<'a> Assignments<'a> {
+  // The loop bound alone could be the length of a string or a
+  // different sequence. Require a use of this very index on that
+  // binding, and reject updates that can change either operand.
+  pub(super) fn traversal(
+    &self,
+    node: &Node,
+    index: usize,
+    bounds: &[Expr],
+    body: &[Stmt],
+  ) -> Option<(Binding, Binding)> {
+    let owner = match bounds {
+      [Unary(UnaryOp::Length, _), Unary(UnaryOp::Length, _), ..] => return None,
+      [_, Unary(UnaryOp::Length, owner), ..] | [Unary(UnaryOp::Length, owner), _, ..] => owner,
+      _ => return None,
+    };
+    let (Reg(list) | RetainedLocal(list)) = **owner else {
+      return None;
+    };
+    let pair = slot(list) | slot(index);
+    let reassigned = |stmt: &Stmt| match stmt {
+      Stmt::Set(to, _) => to
+        .iter()
+        .any(|dst| matches!(dst, Reg(r) | RetainedLocal(r) if pair.contains(*r))),
+      _ => false,
+    };
+    if (node.written_captures | node.cells) & pair != Registers::EMPTY
+      || Stmt::any_in(body, reassigned)
+    {
+      return None;
+    }
+    Some((self.binding(list), self.binding(index)))
+  }
+
+  pub(super) fn indexed_item(&self, owner: &Expr, key: &Expr) -> bool {
+    if self.traversals.is_empty() {
+      return false;
+    }
+    let (Reg(list) | RetainedLocal(list), Reg(index) | RetainedLocal(index)) = (owner, key) else {
+      return false;
+    };
+    self
+      .traversals
+      .contains(&(self.binding(*list), self.binding(*index)))
+  }
+
   pub(super) fn inspect_reads(&mut self, hints: &Hints<'a, '_>, stmt: &Stmt) {
     match stmt {
       Stmt::Set(dst, values) => {
@@ -107,6 +153,12 @@ impl<'a> Assignments<'a> {
         self.expressions(hints, args);
       }
       Field(owner, field) => {
+        if self.indexed_item(owner, field) {
+          if !hints.receiver || !matches!(**owner, Reg(0) | RetainedLocal(0)) {
+            self.argument(hints.node, owner, "items");
+          }
+          self.input_role(owner, "items");
+        }
         if hints.readable
           && matches!(**field, Reg(r) | RetainedLocal(r) if hints.node.stable_parameters.contains(r))
         {

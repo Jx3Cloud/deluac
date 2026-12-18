@@ -87,6 +87,8 @@ struct Assignments<'a> {
   bindings: HashMap<Binding, Assignment>,
   uses: Uses,
   owners: receivers::Owners<'a>,
+  // The measured sequence and the numeric index of each active loop.
+  traversals: Vec<(Binding, Binding)>,
 }
 
 impl<'a> Assignments<'a> {
@@ -127,7 +129,14 @@ impl<'a> Assignments<'a> {
         Stmt::Set(to, values) => {
           for (i, lhs) in to.iter().enumerate() {
             if let Reg(r) | RetainedLocal(r) = lhs {
-              self.record(stmt, *r, names.result(*r, values, i), values.get(i));
+              let source = values.get(i);
+              let hint = names.result(*r, values, i).or_else(|| match source {
+                Some(Field(owner, key)) if self.indexed_item(owner, key) => {
+                  Some(Hint::Result("item"))
+                }
+                _ => None,
+              });
+              self.record(stmt, *r, hint, source);
             }
           }
         }
@@ -143,14 +152,21 @@ impl<'a> Assignments<'a> {
           }
         }
         // Readable loops allocate their index at the loop itself.
-        Stmt::For(r, _, block, _) => {
+        Stmt::For(r, bounds, block, _) => {
           self.record(
             stmt,
             *r,
             (!names.node.readable_syntax()).then(|| Hint::Name("index".into())),
             None,
           );
+          let depth = self.traversals.len();
+          if names.readable {
+            self
+              .traversals
+              .extend(self.traversal(names.node, *r, bounds, block));
+          }
           self.collect(names, block);
+          self.traversals.truncate(depth);
         }
         Stmt::Each(r, count, _, block, _) => {
           for i in *r..r + count {
@@ -192,6 +208,7 @@ pub(in crate::render) fn infer(
   let names = Hints {
     node,
     readable,
+    receiver,
     aliases: &aliases,
     exports: if readable && node.f.id == 0 {
       exported_table(node, body)
@@ -318,6 +335,7 @@ pub(in crate::render) fn infer(
 struct Hints<'a, 'f> {
   node: &'a Node<'f>,
   readable: bool,
+  receiver: bool,
   exports: Option<usize>,
   aliases: &'a Aliases,
 }

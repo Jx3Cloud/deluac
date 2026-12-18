@@ -45,6 +45,8 @@ mod loops;
 mod names;
 #[path = "readable/negative_guards.rs"]
 mod negative_guards;
+#[path = "readable/numeric_loops.rs"]
+mod numeric_loops;
 #[path = "readable/operands.rs"]
 mod operands;
 #[path = "readable/padding.rs"]
@@ -121,6 +123,7 @@ pub const CASES: &[Case] = &[
   loops::CASE,
   names::CASE,
   negative_guards::CASE,
+  numeric_loops::CASE,
   operands::CASE,
   padding::CASE,
   paths::CASE,
