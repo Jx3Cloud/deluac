@@ -85,8 +85,17 @@ pub(super) fn fixed_truth(value: &Expr, constants: &[Constant]) -> Option<bool> 
       if head.truth(constants) == Some(!pass) {
         return Some(!pass);
       }
-      let truth =
-        fixed_truth(last, constants).or_else(|| Guard::new(head, pass, constants).known(last))?;
+      let truth = fixed_truth(last, constants).or_else(|| {
+        let mut operand = last.as_ref();
+        while let Binary(op @ ("and" | "or"), first, lit, _) = operand {
+          if lit.inert() && lit.truth(constants) == Some(*op == "and") {
+            operand = first;
+          } else {
+            break;
+          }
+        }
+        Guard::new(head, pass, constants).known(operand, GuardUse::Outcome)
+      })?;
       (truth != pass).then_some(!pass)
     }
     _ => value.truth(constants),
@@ -148,11 +157,17 @@ impl Needed {
   }
 
   fn reserves(self, expr: &Expr) -> bool {
-    self.frame.is_some_and(|top| reaches_top(expr, top))
+    self
+      .frame
+      .is_some_and(|top| matches!(expr, Varargs) || reaches_top(expr, top))
   }
 
   fn skips(self, and: bool, left: &Expr, right: &Expr, constants: &[Constant]) -> bool {
-    fixed_truth(left, constants) == Some(!and) && !self.reserves(right)
+    fixed_truth(left, constants) == Some(!and)
+      && !self.reserves(right)
+      // In (literal or skipped) and lookup, the test can overwrite a
+      // reference before the lookup. Lua omits it in literal and lookup.
+      && !(self.frame.is_some() && !self.observes(!and) && matches!(left, K(_) | Nil))
   }
 
   fn left_use(self, and: bool) -> Self {
@@ -180,10 +195,7 @@ impl Needed {
     if truth_only {
       // The inner NOT wrote a temporary before the right operand ran.
       // The outer NOT only reversed the branch.
-      if self.frame.is_some()
-        && matches!(expr, Unary(UnaryOp::Not, inner)
-        if matches!(**inner, Unary(UnaryOp::MaterializedNot, _)))
-      {
+      if self.retains_negation(expr) {
         return;
       }
       if let Unary(op @ UnaryOp::MaterializedNot, _) = expr {
@@ -283,7 +295,16 @@ impl Needed {
     }
   }
 
+  fn retains_negation(self, expr: &Expr) -> bool {
+    self.frame.is_some()
+      && matches!(expr, Unary(UnaryOp::Not, inner)
+      if matches!(**inner, Unary(UnaryOp::MaterializedNot, _)))
+  }
+
   fn combine(self, and: bool, left: &Expr, right: &Expr, constants: &[Constant]) -> Option<Expr> {
+    if self.retains_negation(left) || self.retains_negation(right) {
+      return None;
+    }
     let mut inputs = Inputs::new(constants);
     let (a, first) = inputs.outcomes(left)?;
     let (b, next) = inputs.outcomes(right)?;
@@ -463,14 +484,33 @@ impl<'a> Inputs<'a> {
   }
 }
 
+#[derive(Clone, Copy)]
+enum GuardUse {
+  Outcome,
+  Rewrite,
+}
+
 // Work backwards from the last evaluated term. For an AND that passed,
 // both inputs passed. For an OR that failed, both failed. Stop when a
 // call or a metamethod could have changed the binding in question.
-fn visit_tests(test: &Expr, taken: bool, visit: &mut impl FnMut(&Expr, bool) -> bool) -> bool {
+fn visit_tests(
+  test: &Expr,
+  taken: bool,
+  purpose: GuardUse,
+  visit: &mut impl FnMut(&Expr, bool) -> bool,
+) -> bool {
   match test {
-    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, arg) => visit_tests(arg, !taken, visit),
+    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, arg) => visit_tests(arg, !taken, purpose, visit),
     Binary(op @ ("and" | "or"), left, right, _) if (*op == "and") == taken => {
-      visit_tests(right, taken, visit) && visit_tests(left, taken, visit)
+      visit_tests(right, taken, purpose, visit) && visit_tests(left, taken, purpose, visit)
+    }
+    // A neutral operand cannot select this edge. Use that fact to
+    // prove a fixed outcome, but keep the test that dispatches to a
+    // value. A jump over the operand can share its result register.
+    Binary("and" | "or", left, right, _)
+      if matches!(purpose, GuardUse::Outcome) && super::choices::outcome(right) == Some(!taken) =>
+    {
+      visit_tests(left, taken, purpose, visit)
     }
     _ => visit(test, taken),
   }
@@ -509,7 +549,7 @@ impl<'a> Guard<'a> {
     })
   }
 
-  fn known(self, term: &Expr) -> Option<bool> {
+  fn known(self, term: &Expr, purpose: GuardUse) -> Option<bool> {
     let mut inputs = Inputs::new(self.constants);
     let (source, values) = inputs.outcomes(term)?;
     let stable = matches!(source, Reg(r) | RetainedLocal(r) if self.stable.contains(*r));
@@ -518,7 +558,7 @@ impl<'a> Guard<'a> {
     }
     let mut possible = [true; INPUTS.len()];
     let mut seen = false;
-    visit_tests(self.test, self.taken, &mut |guard, outcome| {
+    visit_tests(self.test, self.taken, purpose, &mut |guard, outcome| {
       let mut guard_inputs = inputs;
       let Some((binding, results)) = guard_inputs.outcomes(guard) else {
         return stable || guard.inert();
@@ -572,7 +612,7 @@ impl<'a> Guard<'a> {
       }
       *expr = std::mem::replace(right, Nil);
     }
-    let v = self.known(expr)?;
+    let v = self.known(expr, GuardUse::Rewrite)?;
     if !needed.observes(v) || expr.is_boolean() {
       *expr = Bool(v);
     }

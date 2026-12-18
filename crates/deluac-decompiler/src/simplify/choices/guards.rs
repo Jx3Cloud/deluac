@@ -82,6 +82,11 @@ pub(super) fn refine_tests(
   let constants = &options.function.constants;
   let frame = options.stack_limit();
   let refine = |test: &Condition, taken: bool, body: &mut [Stmt]| {
+    // An unreachable arm may be retained for its original stack use.
+    // Rewriting it with facts from an impossible edge can shrink that frame.
+    if test.retains_frame() && super::outcome(test) == Some(!taken) {
+      return;
+    }
     refine_path(Guard::new(test, taken, constants), body, options)
   };
   let (last, tail, exits_all) = match stmt {
@@ -111,6 +116,12 @@ pub(super) fn refine_tests(
   };
   // A failure guard leaves just one way to reach the next statement.
   if tail.is_empty() && exits_all {
+    if frame.is_some_and(|top| {
+      matches!(following, [Stmt::If(_, yes, _), rest @ ..]
+        if exits(yes) && super::unused::reserves_top(rest, top))
+    }) {
+      return;
+    }
     refine(last, false, following);
   } else {
     refine(last, false, tail);

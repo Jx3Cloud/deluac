@@ -3,6 +3,145 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A guard can reuse the result of a call on just one path. Its
+  // temporary must replace that result before the final lookup.
+  r#"collectgarbage("stop")
+local function check(mk, probe, yes)
+  do local first = mk() end
+  if yes and false then end
+  return probe.x
+end
+local function alternative(mk, probe, yes)
+  do local first = mk() end
+  if yes or false then end
+  return probe.x
+end
+local function compare(mk, probe, other)
+  do local first = mk() end
+  if other < probe and false then end
+  return probe.x
+end
+local held = setmetatable({}, { __mode = "v" })
+local function create()
+  local value = {}
+  held[1] = value
+  return value
+end
+local function observed()
+  collectgarbage()
+  print(held[1] ~= nil)
+  return true
+end
+local mt = { __index = observed, __lt = observed }
+local probe = setmetatable({}, mt)
+for _, value in ipairs({ true, false }) do
+  print(check(create, probe, value), alternative(create, probe, value))
+end
+print(compare(create, probe, setmetatable({}, mt)))"#,
+  // An unexecuted operand can still reserve space before the first
+  // lookup. A second test can reuse the original slot, and a jump can
+  // reach RETURN directly or a load that supplies the returned value.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function hold(n)
+  local t = {}
+  held[n] = t
+  return t
+end
+local function spill()
+  local a, b, c, d, e = hold(1), hold(2), hold(3), hold(4), hold(5)
+end
+local function paired(spill, src, yes, report, other, ...)
+  spill()
+  local seen = yes
+  if src.y ~= nil or true or false then return seen else return false and report(yes, src.y, seen) end
+end
+local function skipped(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if true or true or not report(yes) then return seen else return true or report(yes) end
+end
+local function more(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (true or ...) and ... then return yes, src.y else return false and other() end
+end
+local function returnLocal(spill, src, yes, report, other, ...)
+  spill()
+  local seen = yes
+  if (yes and true) and (seen or false) then return src.z else return other(yes) end
+end
+local function empty(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if true then return else return nil and (false and seen) end
+end
+local function off(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if false and src.y then return yes, src.y else return true or ... end
+end
+local function forced(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (seen and false) and seen then return else return src.z end
+end
+local function flag(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (seen or not yes) or true or true then return not not seen else return nil and src.z end
+end
+local function never(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (seen or not seen) or true or true then return yes else return true or ... end
+end
+local function negate(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if not not seen or true or true then return src.z else return nil and src.z end
+end
+local function compare(spill, src, yes, report, other, ...)
+  spill()
+  local seen = yes
+  if (src.x == seen or true) and src.y then return yes, src.y else return true or yes end
+end
+local function overwrite(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if 77 or report(yes) then return src.x and yes else return true or report(yes, src.y, seen) end
+end
+local function reuse(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (77 or true) or true then return yes else return false and seen end
+end
+local function joined(spill, src, yes, report, other, ...)
+  spill()
+  local seen = yes
+  if (src.x == seen or true) and not yes then return yes, src.y else return false and src.z end
+end
+local function nested(spill, src, yes, report, other, ...)
+  spill()
+  local seen = yes
+  if (src.x == seen or true) or (src.x == seen or false) then return seen else return 0 or report(yes, src.y, seen) end
+end
+local function other() return 1, 2 end
+for _, value in ipairs({ true, false }) do
+  local src = setmetatable({}, { __index = function(_, key)
+    collectgarbage()
+    print(key, held[1] ~= nil, held[2] ~= nil, held[3] ~= nil, held[4] ~= nil)
+    if key == "x" then return value end
+    if key == "z" then return true end
+  end })
+  for _, run in ipairs({
+    paired, skipped, more, returnLocal, empty, off, forced,
+    flag, never, negate, compare, overwrite, reuse, joined, nested,
+  }) do
+    print(run(spill, src, value, error, other, value))
+    print(run(spill, src, not value, error, other))
+  end
+end"#,
   // A final copy can reserve the highest slot observed by a lookup.
   // The method call reserves it independently.
   r#"collectgarbage("stop")
@@ -1967,6 +2106,33 @@ assert(amount == 0 and status == "E")"#,
 ];
 
 pub const CASES: &[&str] = &[
+  // In Lua 5.1.2, exposing "true or value" at the start of the arm
+  // can turn the earlier test into a copy of value instead of true.
+  r#"local function nested(value, probe, emit, row, ...)
+  local result
+  if value or probe(1, value) and false then
+    result = not value or (true or value)
+  else
+    result = row.y and false
+  end
+  emit(result)
+  return value, row.y, 1, ...
+end
+local function argument(value, probe, emit, row, ...)
+  local result
+  if value or probe(1, value) and nil then
+    result = value and (true or ...)
+  else
+    result = row.y and false
+  end
+  emit(result)
+  return value, row.y, 1, ...
+end
+for _, run in ipairs({ nested, argument }) do
+  for _, value in ipairs({ false, true, 0, "ok" }) do
+    print(run(value, print, print, { y = value }, "arg"))
+  end
+end"#,
   // A shared comparison reads the same binding whether the other
   // path reaches it after a call or skips that call entirely.
   r#"local function check(item, accept, out, obj)

@@ -1,8 +1,8 @@
 //! An unpaired jump can close an empty branch. Lua 5.1.2 can also
 //! use one for a literal operand within a short-circuit condition.
 use super::{
-  BranchElse, BranchInput, BranchRegion, BranchStep, Expr, Lift, LiftBranchRegion, Op,
-  OptimizationLevel, RegionBounds,
+  BranchElse, BranchInput, BranchRegion, Expr, Lift, LiftBranchRegion, Op, OptimizationLevel,
+  RegionBounds,
 };
 use crate::ir::condition::InlinedTest;
 use crate::ir::guards::raise_guard;
@@ -113,6 +113,19 @@ impl JumpGuard {
   }
 }
 
+// A literal jump before a further test can belong to the guard
+// itself. Check the two arms so a loop exit is never taken for an else.
+fn shares_fallback(lift: &Lift<'_>, start: usize, exit: usize, end: usize) -> bool {
+  start < exit
+    && exit <= end
+    && lift
+      .plain_jump_target(exit - 1)
+      .is_some_and(|join| join > exit && join <= end)
+    && lift
+      .next_guard_test(start, exit)
+      .is_some_and(|test| lift.plain_jump_target(test + 1) == Some(exit))
+}
+
 impl Plan<&Lift<'_>> for PlanJumpGuard {
   type Output = Option<JumpGuard>;
 
@@ -125,6 +138,7 @@ impl Plan<&Lift<'_>> for PlanJumpGuard {
 
     let mut terms = GuardReducer::new();
     let mut jumps = 0;
+    let mut needs_else = false;
     let mut loaded = false;
     let mut next = first;
     for _ in 0..MAX_GUARD_TERMS {
@@ -132,7 +146,7 @@ impl Plan<&Lift<'_>> for PlanJumpGuard {
       // JMP never takes that edge, so it contributes false. In an OR
       // the reducer will invert the left operand as usual.
       let start = next;
-      let bare = start != first && lift.ins(start)?.0 == Op::Jmp;
+      let bare = lift.ins(start)?.0 == Op::Jmp;
       let test = if start == first || bare {
         start
       } else {
@@ -142,6 +156,24 @@ impl Plan<&Lift<'_>> for PlanJumpGuard {
       let target = lift.plain_jump_target(next - 1)?;
       if !(next..=end).contains(&target) {
         return None;
+      }
+      if bare && start == first {
+        if !lift.f.compiler.may_jump_on_true_literal || target <= next {
+          return None;
+        }
+        let right = lift.next_guard_test(next, end)?;
+        if lift.plain_jump_target(right + 1) != Some(target) {
+          return None;
+        }
+        terms.push(
+          next,
+          target,
+          GuardExpr::Test { start, test },
+          GuardExpr::join,
+        );
+        needs_else = true;
+        jumps += 1;
+        continue;
       }
       if bare {
         jumps += 1;
@@ -203,6 +235,24 @@ impl Plan<&Lift<'_>> for PlanJumpGuard {
         continue;
       };
       let reaches_body = !bare || lift.has_edge(first..test, next..next + 1);
+      // In (a or true or false) and b, the literal after the
+      // reduced pair still shares b's failure destination.
+      if bare
+        && (target == next + 1
+          && lift
+            .plain_jump_target(next)
+            .is_some_and(|exit| shares_fallback(lift, target, exit, end))
+          || !reaches_body && !readable && shares_fallback(lift, next, target, end))
+      {
+        continue;
+      }
+      if (!bare || !reaches_body)
+        && target > next + 1
+        && lift.plain_jump_target(next) == Some(target)
+      {
+        needs_else |= !readable && !reaches_body;
+        continue;
+      }
       // In `(x or false) and y` the next operand can still share the
       // same failure target after the first two terms reduce.
       if reaches_body
@@ -211,6 +261,12 @@ impl Plan<&Lift<'_>> for PlanJumpGuard {
           .is_some_and(|at| lift.plain_jump_target(at + 1) == Some(target))
       {
         continue;
+      }
+      if lift
+        .plain_jump_target(first)
+        .is_some_and(|dest| dest != target)
+      {
+        return None;
       }
       let mut region = BranchRegion {
         then_arm: next..target,
@@ -221,9 +277,7 @@ impl Plan<&Lift<'_>> for PlanJumpGuard {
       if let Some(exit) = lift.plain_jump_target(target - 1).filter(|_| target > next) {
         // A paired jump belongs to another test, not an else.
         if lift.ins(target - 2)?.0.is_test() {
-          if jumps == 1 && !reaches_body {
-            return None;
-          }
+          needs_else |= !readable && !reaches_body && jumps == 1;
           continue;
         }
         if exit <= target || exit > end {
@@ -233,11 +287,16 @@ impl Plan<&Lift<'_>> for PlanJumpGuard {
         region.else_arm = Some(BranchElse::Lexical(target..exit));
         region.continuation = exit;
       }
+      // A closing jump followed by another test with the same
+      // destination can be an elseif on either Lua 5.1 compiler.
+      if needs_else && region.else_arm.is_none() {
+        return None;
+      }
       // A lone closing jump already has a portable branch spelling.
       // Unreachable locals can also fix the frame of a later call.
       if bare
         && (jumps == 1 && region.else_arm.is_none()
-          || readable && (target == next || !reaches_body))
+          || readable && (target == next || !reaches_body && jumps == 1))
       {
         return None;
       }
@@ -257,7 +316,7 @@ impl Lift<'_> {
     &mut self,
     first: usize,
     bounds: &RegionBounds,
-  ) -> Option<BranchStep> {
+  ) -> Option<(super::Stmt, usize)> {
     let plan = PlanJumpGuard {
       first,
       end: bounds.end,
@@ -266,17 +325,32 @@ impl Lift<'_> {
     self.try_lower(|lift| {
       let mut following = Vec::new();
       let expr = raise_guard(&plan.guard, &mut |start, test| {
-        if test == first {
-          return lift.branch_predicate(first);
-        }
         if lift.ins(test)?.0 == Op::Jmp {
           return Some(Expr::Bool(false));
+        }
+        if test == first {
+          return lift.branch_predicate(first);
         }
         let (expr, written) = lift.inline_guard_operand(start, test, bounds.depth)?;
         following.push(InlinedTest::new(start..test, written));
         Some(expr)
       })?;
       let mut condition = lift.condition_with_terms(first, expr, following);
+      // A skipped operand can still locate the first temporary.
+      // Inputs below it must stay in their original local slots.
+      let other_base = || {
+        let BranchElse::Lexical(other) = plan.region.else_arm.as_ref()? else {
+          return None;
+        };
+        let first = plan.region.then_arm.start;
+        let base = lift.graph.value_destination(other.start)?;
+        (matches!(lift.ins(first)?, (Op::Return, ..))
+          || lift.graph.value_destination(first) == Some(base))
+        .then_some(base)
+      };
+      if let Some(base) = condition.temporary_base().or_else(other_base) {
+        crate::ir::guards::reserve_condition_inputs(&mut condition.expr, base);
+      }
       if plan.ends_in_jump {
         condition.mark_jump_literal(lift);
       }
@@ -288,7 +362,7 @@ impl Lift<'_> {
         loop_exit: bounds.loop_exit,
         retain_copy_source: false,
       })?;
-      Some(BranchStep::scoped(end, stmt))
+      Some((stmt, end))
     })
   }
 }

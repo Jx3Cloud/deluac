@@ -17,6 +17,13 @@ pub(super) fn discard(test: &Condition) -> Stmt {
     return Stmt::If(Condition::synthetic(expr.clone()), vec![], vec![]);
   }
   if let Binary(op, first, last, _) = &test.expr {
+    if test.retains_write()
+      && matches!(**last, Reg(_) | RetainedLocal(_))
+      && matches!(**first, Binary("and" | "or", ..))
+      && outcome(first) == Some(*op == "or")
+    {
+      return discard(&test.clone().map_expr(|_| first.as_ref().clone()));
+    }
     if matches!(**last, Bool(false)) {
       // The Lua 5.1 jump spelling of "and false" does not write a
       // boolean. Only the prefix can have left a result for the next arm.
@@ -108,15 +115,22 @@ fn skipped_arm<'a>(test: &Condition, yes: &'a [Stmt], no: &'a [Stmt]) -> &'a [St
   }
 }
 
-fn reserves_top(arm: &[Stmt], top: usize) -> bool {
+pub(in crate::simplify::choices) fn reserves_top(arm: &[Stmt], top: usize) -> bool {
   let reaches = |expr: &Expr| reaches_top(expr, top);
+  let test_reaches =
+    |test: &Condition| reaches(test) || test.temporary_base() == top.checked_sub(1);
   Stmt::any_in(arm, |s| match s {
     Stmt::Call { expression, .. } => reaches(expression),
+    Stmt::Locals(slots, _, crate::ir::LocalScopeEnd::BeforeReuse) => {
+      slots.contains(top.saturating_sub(1))
+    }
+    Stmt::If(test, ..) => test_reaches(test),
+    Stmt::ElseIf(arms, _) => arms.iter().any(|(test, _)| test_reaches(test)),
     Stmt::Return { site, values } => {
-      site
-        .as_ref()
-        .is_some_and(|site| !values.is_empty() && site.base + values.len() >= top)
-        || values.iter().any(reaches)
+      site.as_ref().is_some_and(|site| {
+        site.reserved.contains(top.saturating_sub(1))
+          || !values.is_empty() && site.base + values.len() >= top
+      }) || values.iter().any(reaches)
     }
     Stmt::Set(_, values) => values.iter().any(reaches),
     _ => false,
@@ -175,7 +189,7 @@ fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableCho
   // For a loaded literal the graph retains both paths. A reservation
   // after the false edge still sets the stack height without this arm.
   let reserves = if test.setup().is_none() || test.jump_literal() || outcome(test).is_none() {
-    frame.skipped_reservation().is_some()
+    false
   } else if outcome(test) == Some(false) {
     test
       .jump_target(&options.function.code)
@@ -185,8 +199,7 @@ fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableCho
     true
   };
   direct
-    || reserves
-      && exposed
+    || (frame.skipped_reservation().is_some() || reserves && exposed)
       && !test.prepared_inputs().contains(top.saturating_sub(1))
       && !reaches_top(test, top)
       && reserves_top(skipped_arm(test, yes, no), top)
@@ -204,6 +217,26 @@ pub(in crate::simplify::choices) fn rejoin_returns(
   };
   for i in 1..body.len() {
     let (before, next) = body.split_at_mut(i);
+    // The taken arm may be a skipped test. Once the alternative
+    // returns, only the skipped path can reach the other return.
+    if let (
+      Stmt::If(test, yes, no),
+      Stmt::Return {
+        site: Some(other), ..
+      },
+    ) = (&mut before[i - 1], &next[0])
+    {
+      if other.range().contains(&peak)
+        && outcome(test) == Some(false)
+        && matches!(no.last(), Some(Stmt::Return { .. }))
+        && !has_label(yes)
+      {
+        test.retain_arms();
+        yes.push(std::mem::replace(&mut next[0], Stmt::Empty));
+        body.remove(i);
+        return;
+      }
+    }
     let (
       Stmt::Return {
         site: Some(first), ..
@@ -216,13 +249,13 @@ pub(in crate::simplify::choices) fn rejoin_returns(
     if !matches!(test.expr, Bool(true)) || test.setup().is_some() || !yes.is_empty() {
       continue;
     }
-    let [Stmt::Return {
+    let Some(Stmt::Return {
       site: Some(other), ..
-    }] = no.as_slice()
+    }) = no.last()
     else {
       continue;
     };
-    if first.range().end < peak && other.range().contains(&peak) {
+    if first.range().end < peak && peak < other.range().end && !has_label(no) {
       test.retain_frame();
       yes.push(std::mem::replace(&mut before[i - 1], Stmt::Empty));
       body.remove(i - 1);
@@ -239,10 +272,15 @@ fn keep_arms(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableChoic
     return false;
   };
   if test.retains_write()
-    || !test
-      .test_positions()
-      .filter_map(|pc| options.reference_frames.get(pc))
-      .any(|f| f.observed && f.holds_temporary)
+    || !test.test_positions().any(|pc| {
+      options.reference_frames.get(pc).is_some_and(|f| {
+        f.holds_temporary
+          && (f.observed
+            || options
+              .choice_frame
+              .is_some_and(|frame| frame.last_observer > pc))
+      })
+    })
   {
     return false;
   }

@@ -287,6 +287,22 @@ impl Lift<'_> {
         continuation,
       });
     }
+    if self.f.compiler.may_jump_on_true_literal {
+      if self.optimization != OptimizationLevel::Roundtrip && self.retained_tests.is_some() {
+        if let Some((statement, continuation)) = self.disjunction_returns(pc, target, bounds) {
+          return Some(JumpStep::Arm {
+            statement,
+            continuation,
+          });
+        }
+      }
+      if let Some((statement, continuation)) = self.lift_jump_guard(pc, bounds) {
+        return Some(JumpStep::Arm {
+          statement,
+          continuation,
+        });
+      }
+    }
     if self.optimization == OptimizationLevel::Roundtrip {
       if let Some((statement, continuation)) = self
         .literal_jump_value(pc, bounds.end)
@@ -637,6 +653,9 @@ impl Lift<'_> {
     if first + 1 >= end || self.ins(first + 1)?.0 != Op::Jmp {
       return None;
     }
+    if let Some(step) = self.discarded_boolean(first, end, body) {
+      return Some(step);
+    }
     if let Some(branch) = self.literal_return(first, bounds, body) {
       return Some(branch);
     }
@@ -697,8 +716,8 @@ impl Lift<'_> {
       return Some(BranchStep::scoped(continuation, statement));
     }
 
-    if let Some(branch) = self.lift_jump_guard(first, bounds) {
-      return Some(branch);
+    if let Some((statement, end)) = self.lift_jump_guard(first, bounds) {
+      return Some(BranchStep::scoped(end, statement));
     }
     if let Some((after, statement)) = (PlanLoopBreakGuard {
       first,

@@ -6,7 +6,7 @@ use crate::registers::Registers;
 use Expr::*;
 
 mod observed;
-pub(super) use observed::{preserve_frame, rejoin_returns, remove_call_clears};
+pub(super) use observed::{preserve_frame, rejoin_returns, remove_call_clears, reserves_top};
 
 // Lua can call __eq for two tables or userdata. Comparing against a
 // scalar constant cannot do that. When the result is ignored, only the
@@ -101,7 +101,7 @@ fn guard(test: Condition, rest: Vec<Stmt>) -> Stmt {
 
 // A known result does not imply a pure test. In `f() and false` the
 // call still runs. Retain its effects before entering the selected arm.
-pub(super) fn outcome(test: &Expr) -> Option<bool> {
+pub(in crate::simplify) fn outcome(test: &Expr) -> Option<bool> {
   match test {
     Bool(value) => Some(*value),
     Nil => Some(false),

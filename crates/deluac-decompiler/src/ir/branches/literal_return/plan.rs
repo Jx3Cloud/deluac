@@ -36,6 +36,10 @@ impl LiteralReturn {
   fn exit(lift: &Lift<'_>, mut pc: usize, end: usize) -> Option<usize> {
     for _ in 0..MAX_GUARD_TERMS {
       let mut jump = lift.plain_jump_target(pc + 1)?;
+      if jump == pc + 2 && lift.ins(pc)?.0.is_test() {
+        pc = *lift.next_control().get(jump)?;
+        continue;
+      }
       if jump == pc + 3 {
         jump = lift.plain_jump_target(pc + 2)?;
       }
@@ -43,11 +47,23 @@ impl LiteralReturn {
         return None;
       }
       if lift.ins(jump - 3)?.0.is_test()
-        && lift.plain_jump_target(jump - 2) == Some(jump)
+        && lift
+          .plain_jump_target(jump - 2)
+          .is_some_and(|to| to >= jump)
         && lift.plain_jump_target(jump - 1).is_some()
       {
         pc = jump - 3;
         continue;
+      }
+      // The final operand of (x or false) and (true or false)
+      // can be a pair of bare jumps into the two arms.
+      if lift.plain_jump_target(jump - 2) == Some(jump) {
+        if let Some(dest) = lift
+          .plain_jump_target(jump - 1)
+          .filter(|to| *to > jump && *to < end)
+        {
+          jump = dest;
+        }
       }
       match lift.ins(jump)? {
         _ if lift.ins(jump - 2)?.0.is_test() && lift.plain_jump_target(jump - 1).is_some() => {
@@ -109,7 +125,7 @@ impl LiteralReturn {
     Self::guard(lift, pc, tail)
   }
 
-  fn guard(lift: &Lift<'_>, pc: usize, tail: LiteralTail) -> Option<Self> {
+  pub(super) fn guard(lift: &Lift<'_>, pc: usize, tail: LiteralTail) -> Option<Self> {
     let first_return = tail.jump - 2;
     let result = tail.result;
     let last_return = tail.return_pc;
@@ -121,13 +137,24 @@ impl LiteralReturn {
     let mut accepted = None;
     for _ in 0..MAX_GUARD_TERMS {
       let test = *lift.next_control().get(start)?;
-      let bare = test == start && test > pc && lift.ins(test)?.0 == Op::Jmp;
+      let bare = test == start && lift.ins(test)?.0 == Op::Jmp;
       let fall = test + if bare { 1 } else { 2 };
       if fall > first_return || !bare && !lift.ins(test)?.0.is_test() {
         break;
       }
       let jump = lift.plain_jump_target(fall - 1)?;
-      if jump <= fall {
+      if jump == fall && bare && lift.retained_tests.is_some() {
+        start = fall;
+        continue;
+      }
+      if jump < fall
+        || jump == fall
+          && !bare
+          && !matches!(
+            lift.graph.at(test)?.operation,
+            Operation::Test(Test::Compare { .. })
+          )
+      {
         break;
       }
       // In "(a or b) and false" a truthy value can jump directly
@@ -160,7 +187,12 @@ impl LiteralReturn {
         Operation::Jump
           if bare
             && (jump == literal || jump <= first_return)
-            && (lift.plain_jump_target(test - 1) == Some(fall) || jump == literal) =>
+            && (jump == literal
+              || jump == fall
+              || test > pc && lift.plain_jump_target(test - 1) == Some(fall)
+              || lift.plain_jump_target(fall) == Some(literal)
+              || jump == fall + 1 && lift.plain_jump_target(fall).is_some()
+              || terms.reduced().is_some_and(|(target, _)| target == jump)) =>
         {
           None
         }
@@ -181,7 +213,7 @@ impl LiteralReturn {
       let destination = if positive && lift.retained_tests.is_none() && jump_when_true != Some(fall)
       {
         jump_when_true?
-      } else if jump == literal {
+      } else if jump == literal || jump == fall {
         last_return
       } else {
         jump
@@ -193,7 +225,8 @@ impl LiteralReturn {
         GuardExpr::join,
       );
       if let Some((exit, guard)) = terms.reduced() {
-        if exit == last_return && jump_when_true.is_none_or(|at| test >= at) {
+        if exit == last_return && exit_value.is_some() && jump_when_true.is_none_or(|at| test >= at)
+        {
           accepted = Some(Self {
             tail,
             then_start: fall,

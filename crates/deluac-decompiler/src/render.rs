@@ -211,7 +211,12 @@ impl Scope {
   // A single unread binding occupies only this arm. A discard
   // cannot shadow an enclosing _ in a later statement here.
   fn discarded_literal(&self, arm: &[Stmt], n: &Node) -> Option<&'static str> {
-    let [Stmt::Locals(slots, body, crate::ir::LocalScopeEnd::Inferred)] = arm else {
+    let [Stmt::Locals(
+      slots,
+      body,
+      crate::ir::LocalScopeEnd::Inferred | crate::ir::LocalScopeEnd::BeforeReuse,
+    )] = arm
+    else {
       return None;
     };
     let [Stmt::Set(to, values)] = body.as_slice() else {

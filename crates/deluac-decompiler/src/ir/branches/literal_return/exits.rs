@@ -1,7 +1,7 @@
 //! Split a condition only when its exits supply different values.
 //! A comparison can select a literal while a neighboring operand
 //! supplies its own truthy value, false or nil directly to RETURN.
-use super::{BranchStep, LiteralReturn, RegionBounds};
+use super::{LiteralReturn, RegionBounds};
 use crate::bytecode::Op;
 use crate::ir::{negate, Expr, Lift, Stmt};
 use crate::registers::Registers;
@@ -14,7 +14,7 @@ impl LiteralReturn {
     bounds: &RegionBounds,
     body: &mut Vec<Stmt>,
     peak: Option<usize>,
-  ) -> Option<BranchStep> {
+  ) -> Option<Stmt> {
     let mut seq = Vec::new();
     let mut exits = GuardExits {
       plan: self,
@@ -30,10 +30,7 @@ impl LiteralReturn {
       seq.extend(yes);
     }
     body.truncate(kept);
-    Some(BranchStep::plain(
-      self.tail.return_pc + 1,
-      Stmt::locals(Registers::EMPTY, seq),
-    ))
+    Some(Stmt::locals(Registers::EMPTY, seq))
   }
 }
 

@@ -199,14 +199,17 @@ fn arm_initializer_frame(
 fn common_arm_frame(yes: &[Stmt], no: &[Stmt], infer_locals: bool) -> Option<usize> {
   let mut arms = [yes, no].into_iter().filter_map(|mut arm| {
     let mut scoped = Live::EMPTY;
-    while let [Stmt::Locals(bindings, body, _), rest @ ..] = arm {
+    while let [Stmt::Locals(bindings, body, end), rest @ ..] = arm {
       scoped |= *bindings;
       // Scope recovery can have already removed the final allocation
       // from the arm's inner block. It still fixes the lifetime of the
-      // binding introduced at the start of that block.
+      // binding introduced at the start of that block. A known slot
+      // reuse already supplies this evidence, even if the next
+      // allocation is in the continuation outside the arm.
       if let Some(base) = bindings.iter().next() {
         if body.first().and_then(Stmt::local_initializer) == Some(*bindings)
-          && rest.first().and_then(operand_frame_base) == Some(base)
+          && (*end == crate::ir::LocalScopeEnd::BeforeReuse
+            || rest.first().and_then(operand_frame_base) == Some(base))
         {
           return Some(base);
         }

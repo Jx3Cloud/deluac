@@ -1,12 +1,14 @@
 //! Reconstruct short-circuit returns. Roundtrip keeps the syntax that
 //! caused jump threading. Readable output follows the actual target,
 //! even when it bypasses the source-level literal.
+mod always;
 mod exits;
 mod plan;
+mod skipped;
 mod tail;
 
 use super::{BranchStep, RegionBounds};
-use crate::bytecode::{Op, Operation, Test};
+use crate::bytecode::Op;
 use crate::ir::{binary, negate, Expr, Lift, LocalScopeEnd, ReturnSite, Stmt};
 use crate::registers::{range, Registers};
 use crate::structure::short_circuit::GuardExpr;
@@ -75,11 +77,19 @@ impl LiteralTail {
     truthy: bool,
     peak: Option<usize>,
   ) -> Stmt {
-    let slots = range(self.result, peak.unwrap_or(self.result) + 1);
-    let init = Stmt::assign(slots.iter().map(Expr::Reg).collect(), vec![value]).at_operands(span);
+    let slots = crate::registers::slot(self.result);
+    let init = Stmt::assign(vec![Expr::Reg(self.result)], vec![value]).at_operands(span);
     let value = Expr::Reg(self.result);
     let condition = lift.condition(pc, if truthy { value } else { negate(value) });
-    let guard = Stmt::If(condition, vec![self.alias(slots)], vec![]);
+    // Reserve extra slots only on the returning path. Initializing
+    // them with the test could clear a reference before the other arm.
+    let ret = if let Some(top) = peak {
+      let extra = range(self.result + 1, top + 1);
+      Stmt::locals(extra, vec![self.alias(slots | extra)])
+    } else {
+      self.alias(slots)
+    };
+    let guard = Stmt::If(condition, vec![ret], vec![]);
     Stmt::Locals(slots, vec![init, guard], LocalScopeEnd::BeforeReuse)
   }
 }
@@ -134,10 +144,15 @@ impl LiteralReturn {
     depth: usize,
   ) -> Option<Expr> {
     if lift.ins(test)?.0 == Op::Jmp {
+      if lift.plain_jump_target(test) == Some(test + 1) {
+        return Some(binary("or", Expr::Bool(true), Expr::Bool(true)));
+      }
       return Some(Expr::Bool(false));
     }
     let mut value = lift.predicate_with_base(test, self.tail.result)?;
-    if lift.retained_tests.is_none() {
+    if lift.plain_jump_target(test + 1) == Some(test + 2) {
+      value = binary("or", negate(value), Expr::Bool(true));
+    } else if lift.retained_tests.is_none() {
       let jump = lift.plain_jump_target(test + 1)?;
       let literal = lift.plain_jump_target(self.tail.jump)?;
       if self.tail.disjunction_edge(lift, test, jump, literal)
@@ -254,155 +269,6 @@ impl LiteralReturn {
 }
 
 impl Lift<'_> {
-  fn constant_test_sense(&self, pc: usize) -> Option<bool> {
-    let (Op::Test, src, _, sense, _) = self.ins(pc)? else {
-      return None;
-    };
-    let (Op::LoadNil | Op::LoadBool | Op::LoadK, dst, ..) = self.ins(pc.checked_sub(1)?)? else {
-      return None;
-    };
-    (src == dst).then_some(sense != 0)
-  }
-
-  // Lua drops an untested final true. An earlier true in the same
-  // disjunction can still clear a slot on the false path. Once that
-  // slot accounts for the whole frame the skipped arm can disappear.
-  fn conditional_clear(&self, pc: usize, then_pc: usize) -> Option<Stmt> {
-    self.retained_tests.as_ref()?.frame?;
-    if then_pc != pc + 5 || self.constant_test_sense(pc + 3) != Some(true) {
-      return None;
-    }
-    let r = self.graph.lift(pc + 2).ok()?.boolean_load(true, false)?;
-    if r + 1 != usize::from(self.f.signature.stack)
-      || r < self.f.incoming_registers()
-      || self.captured_at(pc).contains(r)
-    {
-      return None;
-    }
-    let gate = self.condition(pc, self.predicate_with_base(pc, r)?);
-    let value = Expr::RetainedInitializer(Box::new(Expr::Bool(true)));
-    let init = Stmt::assign(vec![Expr::Reg(r)], vec![value]).at_operands(pc + 2..pc + 3);
-    let write = Stmt::locals(crate::registers::slot(r), vec![init]);
-    Some(Stmt::If(gate, vec![write], Vec::new()))
-  }
-
-  // In "condition or true" both outcomes reach the same arm. Preserve
-  // every evaluation in the condition, even when the else arm can go.
-  fn return_after_test(&mut self, pc: usize, bounds: &RegionBounds) -> Option<BranchStep> {
-    let Operation::Test(_) = self.graph.at(pc)?.operation else {
-      return None;
-    };
-    let then_pc = self.plain_jump_target(pc + 1)?;
-    // Negating a loaded nil or false can fold it before the compiler
-    // has allocated its slot. Leave that test to ordinary branch lifting.
-    if self
-      .retained_tests
-      .as_ref()
-      .is_some_and(|t| t.frame.is_some())
-    {
-      if self.constant_test_sense(pc).is_some() {
-        return None;
-      }
-    } else if self.retained_tests.is_none() && self.constant_test_sense(then_pc - 2) == Some(false)
-    {
-      return None;
-    }
-    let mut ret = *self.next_control().get(then_pc)?;
-    if self.ins(ret)?.0 == Op::TailCall {
-      ret += 1;
-    }
-    if self.ins(ret)?.0 != Op::Return {
-      return None;
-    }
-    let other = ret + 2;
-    let join = bounds.arm_target(self.plain_jump_target(ret + 1)?);
-    if join <= other
-      || join > bounds.end
-      || self.has_external_entry(pc, join)
-      || self.cuts_loop(pc, join)
-    {
-      return None;
-    }
-    let end = join - 1;
-    let (Op::Return, result, ..) = self.ins(end)? else {
-      return None;
-    };
-    if self.captured_at(pc).contains(result) || result >= usize::from(self.f.signature.stack) {
-      return None;
-    }
-    let no = if self.plain_jump_target(other).is_some() {
-      let tail = LiteralTail::identify(self, other, end)?;
-      let value = tail.spelling(self, bounds.depth)?;
-      vec![tail.return_value(other, None, value)]
-    } else {
-      self.region(other, join, bounds.depth + 1, bounds.loop_exit)?
-    };
-    let yes = self.region(then_pc, ret + 1, bounds.depth + 1, bounds.loop_exit)?;
-    let mut base = result;
-    // Returning a parameter does not locate the first free register.
-    // Use the other arm or the temporary holding a comparison input.
-    if other == end {
-      if let Some(b) = self.branch_value_base(pc) {
-        base = base.max(b);
-      }
-      if matches!(
-        self.graph.at(pc)?.operation,
-        Operation::Test(Test::Compare { .. })
-      ) {
-        if let Some((Op::GetTable, r, ..)) = pc.checked_sub(1).and_then(|i| self.ins(i)) {
-          base = base.max(r);
-        }
-      }
-    }
-    if let Some(write) = self.conditional_clear(pc, then_pc) {
-      return Some(BranchStep::pair(
-        join,
-        [write, Stmt::locals(Registers::EMPTY, yes)],
-      ));
-    }
-    let first = self.predicate_with_base(pc, base)?;
-    let expr = if then_pc == pc + 2 {
-      negate(first)
-    } else if then_pc == pc + 3 && self.plain_jump_target(pc + 2) == Some(then_pc) {
-      // Both edges jump to the then arm. The extra jump belongs
-      // to the constant on the right of the conjunction.
-      binary("and", first, Expr::Bool(true))
-    } else {
-      let last = then_pc - 2;
-      if *self.next_control().get(pc + 2)? != last
-        || !matches!(self.graph.at(last)?.operation, Operation::Test(_))
-      {
-        return None;
-      }
-      let mut right = negate(self.predicate_with_base(last, result)?);
-      if last > pc + 2 {
-        let (value, writes) = self.inline_operand(pc + 2, last, right, bounds.depth)?;
-        if writes & Registers::below(result) != Registers::EMPTY {
-          return None;
-        }
-        right = value;
-      }
-      // When the last literal jumps on truth, negating it can
-      // reverse both the LOADBOOL and TEST instructions. Preserve
-      // the disjunction that led both edges to the same return.
-      if self.constant_test_sense(last) == Some(true) && self.constant_test_sense(pc) != Some(false)
-      {
-        binary("or", negate(first), right)
-      } else {
-        binary("and", first, right)
-      }
-    };
-    let mut test = self.condition(pc, binary("or", expr, Expr::Bool(true)));
-    if self
-      .retained_tests
-      .as_ref()
-      .is_some_and(|t| t.frame.is_some())
-    {
-      test.retain_frame();
-    }
-    Some(BranchStep::scoped(join, Stmt::If(test, yes, no)))
-  }
-
   pub(super) fn literal_return(
     &mut self,
     pc: usize,
@@ -413,16 +279,14 @@ impl Lift<'_> {
       return Some(step);
     }
     let jump = self.plain_jump_target(pc + 1)?;
-    let always = jump == pc + 2
-      || jump == pc + 3 && self.plain_jump_target(pc + 2) == Some(jump)
-      || jump >= pc + 4
-        && jump < bounds.end
-        && self.plain_jump_target(jump - 1) == Some(jump)
-        && self.ins(jump - 2)?.0.is_test();
-    let plan = if always {
+    let plan = if self.both_paths_rejoin(pc, jump, bounds.end)? {
+      None
+    } else if let Some(plan) = LiteralReturn::identify(self, pc, bounds) {
+      Some(plan)
+    } else if self.bypasses_guard_tail(pc, jump) {
       None
     } else {
-      Some(LiteralReturn::identify(self, pc, bounds)?)
+      return None;
     };
     let saved = self.attempt.checkpoint();
     let step = match plan {
@@ -460,13 +324,14 @@ impl Lift<'_> {
       .and_then(|f| f.skipped_reservation())
       .filter(|at| {
         (tail.jump + 1..tail.return_pc - 3).contains(at)
-          || matches!(plan.exit, ExitValue::Mixed) && (plan.then_start..tail.jump - 2).contains(at)
+          || matches!(plan.exit, ExitValue::Mixed) && (pc..tail.jump - 2).contains(at)
       })
       .map(|_| usize::from(self.f.signature.stack) - 1)
       .filter(|&top| top > tail.result);
     let readable = self.retained_tests.is_some();
     if readable && matches!(plan.exit, ExitValue::Mixed) {
-      return plan.mixed_returns(self, bounds, body, peak);
+      let block = plan.mixed_returns(self, bounds, body, peak)?;
+      return Some(BranchStep::plain(next, block));
     }
     let mut predicate = plan.predicate(self, &plan.guard, bounds.depth)?;
     if self.plain_jump_target(plan.then_start).is_some() {

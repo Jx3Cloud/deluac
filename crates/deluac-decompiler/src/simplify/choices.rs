@@ -18,7 +18,7 @@ mod transfers;
 mod unused;
 mod values;
 
-pub(super) use unused::discardable;
+pub(super) use unused::{discardable, outcome};
 
 use values::{readable_choice, retained_value, ChoiceSite};
 

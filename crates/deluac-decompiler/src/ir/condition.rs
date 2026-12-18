@@ -1,7 +1,7 @@
 //! Keep the test that consumed a value attached to its branch as operands fold.
 use super::write::WriteOrigin;
 use super::{binary, Expr, Lift, Stmt, UnaryOp};
-use crate::bytecode::{jump_target, Op, Word};
+use crate::bytecode::{jump_target, Op, Operation, Test, Word};
 use crate::registers::{slot, Registers};
 use std::ops::Range;
 
@@ -244,8 +244,9 @@ impl Condition {
   // A syntactic negation can be absorbed by the test. A second
   // negation or an actual NOT opcode writes a boolean to the slot.
   pub(crate) fn retains_negation(&self) -> bool {
-    self.observed_result()
-      && match &self.expr {
+    fn tested(expr: &Expr) -> bool {
+      match expr {
+        Expr::Binary("and" | "or", left, right, _) => tested(left) || tested(right),
         Expr::Unary(UnaryOp::MaterializedNot, _) => true,
         Expr::Unary(UnaryOp::Not, inner) => matches!(
           **inner,
@@ -253,6 +254,8 @@ impl Condition {
         ),
         _ => false,
       }
+    }
+    (self.observed_result() || self.retains_write()) && tested(&self.expr)
   }
 
   pub(super) fn mark_jump_literal(&mut self, lift: &Lift<'_>) {
@@ -500,7 +503,6 @@ impl Lift<'_> {
         retains_write |= retained.writes.binary_search(&at).is_ok();
       }
     }
-    let mut expr = expr;
     let inputs = defined & dead_inputs;
     let frame = if !following.is_empty()
       && matches!(&expr, Expr::Binary("and", _, value, _) if matches!(**value, Expr::Bool(false)))
@@ -518,10 +520,12 @@ impl Lift<'_> {
           _ => None,
         })
     };
-    if let Some(slot) = frame {
-      super::guards::reserve_condition_inputs(&mut expr, slot);
-    }
-    Condition {
+    let observed = self
+      .retained_tests
+      .as_ref()
+      .is_some_and(|tests| tests.frame.is_some());
+    let shared = observed && !following.is_empty();
+    let mut condition = Condition {
       expr,
       storage,
       origin: Some(Box::new(TestOrigin {
@@ -535,7 +539,29 @@ impl Lift<'_> {
         defined,
         following,
       })),
+    };
+    // A tested boolean at the join identifies the first temporary.
+    // Otherwise a later operand can establish it even if the first
+    // test only reads locals. Preserve the bindings below that slot.
+    let conditional = observed.then(|| self.joined_boolean_slot(last)).flatten();
+    let common = || shared.then(|| condition.temporary_base()).flatten();
+    if let Some(slot) = conditional.or(frame).or_else(common) {
+      super::guards::reserve_condition_inputs(&mut condition.expr, slot);
     }
+    condition
+  }
+
+  fn joined_boolean_slot(&self, pc: usize) -> Option<usize> {
+    let (Op::LoadBool, dst, ..) = self.ins(pc + 2)? else {
+      return None;
+    };
+    let (Op::Test, src, ..) = self.ins(pc + 3)? else {
+      return None;
+    };
+    (src == dst
+      && self.plain_jump_target(pc + 1)? == pc + 5
+      && self.plain_jump_target(pc + 4)? == pc + 5)
+      .then_some(dst)
   }
 
   // A final else break between a jump over its arm and the while
@@ -554,6 +580,30 @@ impl Lift<'_> {
   // A short-circuit test can reuse a temporary before control
   // reaches either arm, even if the next test folds away.
   pub(super) fn literal_test_base(&self, pc: usize, inputs: Registers) -> Option<usize> {
+    if self.plain_jump_target(pc + 1) == Some(pc + 2) {
+      let after = if self.ins(pc + 2)?.0.is_test() {
+        if matches!(self.ins(pc + 4), Some((Op::Return, ..))) {
+          self.plain_jump_target(pc + 3)?
+        } else {
+          pc + 4
+        }
+      } else {
+        pc + 2
+      };
+      if let Some(next) = self.graph.value_destination(after) {
+        match self.graph.at(pc)?.operation {
+          Operation::Test(Test::Compare { .. }) if inputs.contains(next) => return Some(next),
+          Operation::Test(Test::Truth { register, .. })
+            if self.retained_tests.is_some()
+              && inputs.contains(register)
+              && register + 1 == next =>
+          {
+            return Some(next)
+          }
+          _ => {}
+        }
+      }
+    }
     match self.ins(pc + 2)? {
       (Op::LoadBool, r, ..) if inputs.contains(r) => {
         matches!(self.ins(pc + 3), Some((Op::Test, tested, ..)) if r == tested).then_some(r)
@@ -561,7 +611,10 @@ impl Lift<'_> {
       // Lua 5.1 can jump on a literal without loading it. A copy
       // below the final operand is a local, as a comparison can
       // read the source register directly.
-      (Op::Jmp, ..) if self.f.compiler.may_jump_on_true_literal => {
+      (op, ..)
+        if self.f.compiler.may_jump_on_true_literal
+          && (op == Op::Jmp || self.plain_jump_target(pc + 1) == Some(pc + 2)) =>
+      {
         let r = self.graph.value_destination(pc.checked_sub(1)?)?;
         let (Op::Move, dst, src, ..) = self.ins(pc.checked_sub(2)?)? else {
           return None;
