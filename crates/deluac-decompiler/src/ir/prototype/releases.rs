@@ -393,7 +393,11 @@ fn may_drop_write(lift: &Lift<'_>, step: &GraphInstruction<'_>) -> bool {
     value: RegisterValue::Copy(source),
   } = step.operation
   else {
-    return inverting(step) || matches!(step.operation, Operation::NewTable { .. });
+    // A discarded truth test of ... can still overwrite a temporary
+    // exposed to the next lookup.
+    return inverting(step)
+      || matches!(step.operation, Operation::NewTable { .. })
+      || matches!(step.operation, Operation::Vararg(values) if values.count == Arity::Fixed(1));
   };
   if !lift.live_at(step.end).contains(destination) {
     return true;

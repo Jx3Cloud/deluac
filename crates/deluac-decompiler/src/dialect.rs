@@ -71,6 +71,8 @@ pub(crate) struct CompilerProfile {
   /// Both operands of arithmetic and comparisons can use RK constants.
   pub dual_rk: bool,
   pub may_jump_on_true_literal: bool,
+  /// A final nil condition is compiled as false, unlike a tested operand.
+  pub final_nil_is_false: bool,
   pub merges_signed_zero: bool,
   pub loops: LoopLayout,
   pub tables: TableLayout,
@@ -90,6 +92,7 @@ impl CompilerProfile {
       rk: RkPolicy::ReuseNumbers,
       dual_rk: true,
       may_jump_on_true_literal: false,
+      final_nil_is_false: false,
       merges_signed_zero: false,
       loops: version.loop_layout(),
       tables: version.table_layout(),
@@ -108,6 +111,7 @@ impl CompilerProfile {
         dual_rk: true,
         // The older 5.1 compiler can jump over the rest of a disjunction.
         may_jump_on_true_literal: true,
+        final_nil_is_false: true,
         merges_signed_zero: true,
         loops: lua52.loops,
         tables: lua52.tables,
@@ -122,6 +126,7 @@ impl CompilerProfile {
         ..lua52
       },
       LuaVersion::Lua54 | LuaVersion::Lua55 => Self {
+        final_nil_is_false: matches!(version, LuaVersion::Lua55),
         closes: CloseMode::Instruction,
         normalized_repeat_close: matches!(version, LuaVersion::Lua55),
         rk: RkPolicy::KeepLiteralLoads,
@@ -279,6 +284,14 @@ mod tests {
       let profile = CompilerProfile::for_version(version);
       assert_eq!(profile.gotos, gotos);
       assert_eq!(profile.breaks, breaks);
+    }
+  }
+
+  #[test]
+  fn a_final_nil_is_not_always_emitted_as_a_nil_load() {
+    for version in [Lua51, Lua52, Lua53, Lua54, Lua55] {
+      let profile = CompilerProfile::for_version(version);
+      assert_eq!(profile.final_nil_is_false, matches!(version, Lua51 | Lua55));
     }
   }
 

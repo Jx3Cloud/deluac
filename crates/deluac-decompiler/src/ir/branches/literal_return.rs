@@ -264,6 +264,28 @@ impl Lift<'_> {
     (src == dst).then_some(sense != 0)
   }
 
+  // Lua drops an untested final true. An earlier true in the same
+  // disjunction can still clear a slot on the false path. Once that
+  // slot accounts for the whole frame the skipped arm can disappear.
+  fn conditional_clear(&self, pc: usize, then_pc: usize) -> Option<Stmt> {
+    self.retained_tests.as_ref()?.frame?;
+    if then_pc != pc + 5 || self.constant_test_sense(pc + 3) != Some(true) {
+      return None;
+    }
+    let r = self.graph.lift(pc + 2).ok()?.boolean_load(true, false)?;
+    if r + 1 != usize::from(self.f.signature.stack)
+      || r < self.f.incoming_registers()
+      || self.captured_at(pc).contains(r)
+    {
+      return None;
+    }
+    let gate = self.condition(pc, self.predicate_with_base(pc, r)?);
+    let value = Expr::RetainedInitializer(Box::new(Expr::Bool(true)));
+    let init = Stmt::assign(vec![Expr::Reg(r)], vec![value]).at_operands(pc + 2..pc + 3);
+    let write = Stmt::locals(crate::registers::slot(r), vec![init]);
+    Some(Stmt::If(gate, vec![write], Vec::new()))
+  }
+
   // In "condition or true" both outcomes reach the same arm. Preserve
   // every evaluation in the condition, even when the else arm can go.
   fn return_after_test(&mut self, pc: usize, bounds: &RegionBounds) -> Option<BranchStep> {
@@ -332,6 +354,12 @@ impl Lift<'_> {
         }
       }
     }
+    if let Some(write) = self.conditional_clear(pc, then_pc) {
+      return Some(BranchStep::pair(
+        join,
+        [write, Stmt::locals(Registers::EMPTY, yes)],
+      ));
+    }
     let first = self.predicate_with_base(pc, base)?;
     let expr = if then_pc == pc + 2 {
       negate(first)
@@ -357,9 +385,7 @@ impl Lift<'_> {
       // When the last literal jumps on truth, negating it can
       // reverse both the LOADBOOL and TEST instructions. Preserve
       // the disjunction that led both edges to the same return.
-      if self.retained_tests.is_none()
-        && self.constant_test_sense(last) == Some(true)
-        && self.constant_test_sense(pc) != Some(false)
+      if self.constant_test_sense(last) == Some(true) && self.constant_test_sense(pc) != Some(false)
       {
         binary("or", negate(first), right)
       } else {

@@ -256,6 +256,19 @@ fn keep_arms(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableChoic
   if at_top && (outcome(test).is_some() || literal) {
     return true;
   }
+  // A redundant literal can hide a tautology such as x or not x.
+  // If that makes a return unreachable, its argument slots must
+  // still be reserved for lookups earlier in the condition.
+  if let Binary(op @ ("and" | "or"), prefix, last, _) = &test.expr {
+    let pass = *op == "and";
+    if outcome(last) == Some(pass)
+      && reserves_top(if pass { yes } else { no }, top)
+      && crate::simplify::predicates::fixed_truth(prefix, &options.function.constants)
+        == Some(!pass)
+    {
+      return true;
+    }
+  }
   if !discardable(test) {
     return false;
   }
@@ -266,6 +279,37 @@ fn keep_arms(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableChoic
     && crate::simplify::predicates::fixed_truth(test, &options.function.constants).is_some()
 }
 
+// A final literal can reuse the first test's temporary. Declaring
+// it before the condition would grow the frame. Limit its binding
+// to the arm where the write occurs, after its last possible read.
+fn localize_test_write(test: &mut Condition, arm: &mut Vec<Stmt>) {
+  let [Stmt::Set(to, values), Stmt::If(last, body, rest)] = arm.as_slice() else {
+    return;
+  };
+  let ([Reg(dst)], [Bool(_) | Nil | K(_)]) = (to.as_slice(), values.as_slice()) else {
+    return;
+  };
+  if !body.is_empty()
+    || !rest.is_empty()
+    || last.explicit_skip().is_some()
+    || !matches!(last.tested_value(), Reg(r) if r == dst)
+    || !last.prepared_inputs().contains(*dst)
+    || test.temporary_base() != Some(*dst)
+  {
+    return;
+  }
+  let slot = crate::registers::slot(*dst);
+  let init = arm.remove(0);
+  *arm = vec![Stmt::locals(slot, vec![init])];
+  // The first vararg already overwrote the same slot on the
+  // false path. No reference survives in a false or nil value.
+  if matches!(&test.expr, Binary("or", first, last, _) if matches!(**first, Varargs)
+    && matches!(**last, Nil | Bool(false)))
+  {
+    test.expr = Varargs;
+  }
+}
+
 // Collapse consecutive skips without moving a possible callback
 // into a slot left by the tested call.
 pub(in crate::simplify::choices) fn preserve_frame(stmt: &mut Stmt, options: ReadableChoices<'_>) {
@@ -273,6 +317,8 @@ pub(in crate::simplify::choices) fn preserve_frame(stmt: &mut Stmt, options: Rea
   if let Stmt::If(test, yes, no) = stmt {
     if keep_arms(test, yes, no, options) {
       test.retain_arms();
+      localize_test_write(test, yes);
+      localize_test_write(test, no);
     } else if keep_layout(test, yes, no, options) {
       test.retain_frame();
     }

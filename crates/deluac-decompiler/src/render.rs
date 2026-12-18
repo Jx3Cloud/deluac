@@ -208,6 +208,30 @@ impl Scope {
     }
   }
 
+  // A single unread binding occupies only this arm. A discard
+  // cannot shadow an enclosing _ in a later statement here.
+  fn discarded_literal(&self, arm: &[Stmt], n: &Node) -> Option<&'static str> {
+    let [Stmt::Locals(slots, body, crate::ir::LocalScopeEnd::Inferred)] = arm else {
+      return None;
+    };
+    let [Stmt::Set(to, values)] = body.as_slice() else {
+      return None;
+    };
+    let [Expr::Reg(dst)] = to.as_slice() else {
+      return None;
+    };
+    self.unread_names.get(*dst)?.as_ref()?;
+    if *slots != slot(*dst) || n.cells.contains(*dst) || self.locals.contains(*dst) {
+      return None;
+    }
+    match values.as_slice() {
+      [Expr::Bool(true)] => Some("local _ = true"),
+      [Expr::Bool(false)] => Some("local _ = false"),
+      [Expr::Nil] => Some("local _ = nil"),
+      _ => None,
+    }
+  }
+
   fn register_frame(&self) -> RegisterFrame {
     RegisterFrame {
       locals: self.locals,
@@ -1641,6 +1665,18 @@ impl<'selection> Render<'selection> {
     }
   }
   fn condition(&mut self, e: &Expr, n: &Node, s: &Scope, id: &str, d: usize) -> Result<String> {
+    if n.optimization == OptimizationLevel::Roundtrip && n.f.compiler.final_nil_is_false {
+      // Lua 5.1 turns a final nil into a jump or a false load. A
+      // neutral operand keeps the original LOADNIL and TEST.
+      let mut last = e;
+      while let Expr::Binary("and" | "or", _, right, _) = last {
+        last = right;
+      }
+      if matches!(last, Expr::Nil) {
+        let guard = crate::ir::binary("and", e.clone(), Expr::Bool(true));
+        return self.condition_with_jump(&guard, n, s, id, d, false);
+      }
+    }
     self.condition_with_jump(e, n, s, id, d, false)
   }
   fn condition_with_jump(
@@ -1742,6 +1778,7 @@ impl<'selection> Render<'selection> {
   fn write_discarded_guard(
     &mut self,
     test: &Condition,
+    discard: Option<&str>,
     n: &Node,
     s: &Scope,
     id: &str,
@@ -1750,11 +1787,16 @@ impl<'selection> Render<'selection> {
     // A short circuit can release a value only when its prefix
     // succeeds. An unconditional local would write on both paths.
     let (guard, action) = match &test.expr {
+      guard if discard.is_some() => (guard, discard),
       Expr::Binary("and", first, last, _)
         if test.retains_write() && !test.jump_literal() && n.f.signature.stack < 200 =>
       {
         match last.as_ref() {
           Expr::Bool(false) => (first.as_ref(), Some("local _ = false")),
+          Expr::Varargs => (first.as_ref(), Some("local _ = ...")),
+          Expr::Unary(UnaryOp::Not, value) if matches!(**value, Expr::Varargs) => {
+            (first.as_ref(), Some("local _ = ..."))
+          }
           // Inverting a test need not invert the preceding load.
           Expr::Unary(UnaryOp::Not, value) if matches!(**value, Expr::Bool(true)) => {
             (first.as_ref(), Some("local _ = true"))
@@ -1795,13 +1837,12 @@ impl<'selection> Render<'selection> {
   ) -> Result<()> {
     use conditional::Plan;
     let (arms, tail) = branch_arms(stmt);
-    if let [(test, [])] = arms.as_slice() {
-      if tail.is_empty()
-        && n.readable_syntax()
-        && test.explicit_skip().is_none()
-        && !discard_as_value(test, n)
-      {
-        return self.write_discarded_guard(test, n, s, id, level);
+    if let [(test, body)] = arms.as_slice() {
+      if tail.is_empty() && n.readable_syntax() && test.explicit_skip().is_none() {
+        let action = s.discarded_literal(body, n);
+        if action.is_some() || body.is_empty() && !discard_as_value(test, n) {
+          return self.write_discarded_guard(test, action, n, s, id, level);
+        }
       }
     }
     // This test can still call a metamethod or raise. A scoped discard
