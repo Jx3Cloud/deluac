@@ -454,22 +454,25 @@ fn last_test(lift: &Lift<'_>, pc: usize, slots: Registers) -> bool {
       .all(|&(next, _)| lift.live_at(next) & slots == Registers::EMPTY)
 }
 
-// LOADBOOL followed by TEST has just one reachable successor. The
-// previous occupant of the tested slot is unobservable if that path
-// ends or writes the slot before it can call user code.
-fn observed_test(lift: &Lift<'_>, literal: &GraphInstruction<'_>) -> bool {
+// A literal followed by a test of that register has one reachable edge.
+// Lua can thread the edge through a second jump.
+fn literal_successor<'a, 'f>(
+  lift: &'a Lift<'f>,
+  literal: &GraphInstruction<'_>,
+) -> Option<(usize, &'a GraphInstruction<'f>)> {
   use crate::bytecode::Test;
   use crate::func::Constant;
-  let Some(test) = lift.graph.at(literal.end) else {
-    return true;
-  };
+  let test = lift.graph.at(literal.end)?;
   let Operation::Test(Test::Truth {
     register,
     jump_on_truthy,
   }) = test.operation
   else {
-    return true;
+    return None;
   };
+  if !literal.possible_writes().contains(register) {
+    return None;
+  }
   let truth = match literal.operation {
     Operation::Clear { .. } => false,
     Operation::Load {
@@ -480,26 +483,27 @@ fn observed_test(lift: &Lift<'_>, literal: &GraphInstruction<'_>) -> bool {
       value: RegisterValue::Constant(i),
       ..
     } => !matches!(
-      lift.f.constants.get(i),
-      Some(Constant::Nil | Constant::Bool(false))
+      lift.f.constants.get(i)?,
+      Constant::Nil | Constant::Bool(false)
     ),
-    _ => return true,
+    _ => return None,
   };
-  let Some((jump, skip)) = test.exit.branch() else {
-    return true;
-  };
-  let Some(mut next) = lift
+  let (jump, skip) = test.exit.branch()?;
+  let mut next = lift
     .graph
-    .at(if truth == jump_on_truthy { jump } else { skip })
-  else {
+    .at(if truth == jump_on_truthy { jump } else { skip })?;
+  if let Operation::Jump = next.operation {
+    next = lift.graph.at(next.exit.jump()?)?;
+  }
+  Some((register, next))
+}
+
+// A previous occupant is unobservable if the selected edge returns
+// or writes the same slot before it can call user code.
+fn observed_test(lift: &Lift<'_>, literal: &GraphInstruction<'_>) -> bool {
+  let Some((register, next)) = literal_successor(lift, literal) else {
     return true;
   };
-  if let Operation::Jump = next.operation {
-    let Some(target) = next.exit.jump().and_then(|pc| lift.graph.at(pc)) else {
-      return true;
-    };
-    next = target;
-  }
   !matches!(next.operation, Operation::Return(..))
     && (may_invoke(next.operation) || !next.possible_writes().contains(register))
 }

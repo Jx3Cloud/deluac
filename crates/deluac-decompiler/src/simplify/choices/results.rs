@@ -226,8 +226,10 @@ impl ReadableChoices<'_> {
 
   // Even a layout-preserving function can return the initializer of
   // its last local directly. Both forms put the sole result in the first
-  // free slot. A new frame or the level at the implicit return identifies
-  // that slot independently of debug names.
+  // free slot. A call or constructor records its base and the implicit
+  // return can identify the final local. A short circuit already selects
+  // one result in the return slot unless lowering identified a write
+  // to an existing local and marked the read as RetainedLocal.
   fn in_place(&self, prefix: &[Stmt], write: ScalarWrite<'_>, ret: &Stmt) -> bool {
     let ScalarWrite { slot, value, end } = write;
     let Stmt::Return {
@@ -248,7 +250,9 @@ impl ReadableChoices<'_> {
     adjacent
       && matches!(values.as_slice(), [Reg(r) | RetainedLocal(r)] if *r == slot)
       && site.base == slot
-      && (value.frame_base() == Some(slot) || frame == Live::below(slot + 1))
+      && (value.frame_base() == Some(slot)
+        || frame == Live::below(slot + 1)
+        || matches!(values.as_slice(), [Reg(_)]) && matches!(value, Binary("and" | "or", ..)))
       && !self.reserved.contains(slot)
       && !value.reads().contains(slot)
       && !matches!(

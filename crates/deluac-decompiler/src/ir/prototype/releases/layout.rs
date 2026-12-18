@@ -1,7 +1,19 @@
 //! Check whether the simplified body still releases each reference in time.
-use crate::bytecode::{Operand, Operation, RegisterValue};
+use crate::bytecode::{Arity, Operand, Operation, RegisterValue};
 use crate::ir::{Expr, Lift, Stmt};
 use crate::registers::{slot, Registers};
+
+// Pending writes are sorted by instruction. Only inspect the ones
+// covered by the final statement, including its inlined operands.
+fn within(
+  writes: &mut [(usize, Registers)],
+  span: std::ops::Range<usize>,
+) -> &mut [(usize, Registers)] {
+  let first = writes.partition_point(|&(pc, _)| pc < span.start);
+  let rest = &mut writes[first..];
+  let n = rest.partition_point(|&(pc, _)| pc < span.end);
+  &mut rest[..n]
+}
 
 // A live initializer can survive simplification. Only retry if a write
 // actually vanished or an earlier result can occupy a different slot.
@@ -14,14 +26,46 @@ pub(super) fn lost(lift: &Lift<'_>, body: &[Stmt], mut pending: Vec<(usize, Regi
     return false;
   }
   Stmt::visit(body, |stmt| {
+    // A literal inside a short-circuit return can jump straight to
+    // RETURN. A comparison on the other edge cannot observe the write.
+    if let Stmt::Return {
+      site: Some(site),
+      values,
+    } = stmt
+    {
+      // A slot reused for a captured binding needs its original
+      // lifetime boundary even when this return exits before the capture.
+      if lift.all_captures.contains(site.base)
+        || !matches!(values.as_slice(), [Expr::Binary("and" | "or", ..)])
+      {
+        return;
+      }
+      for (pc, slots) in within(&mut pending, site.range()) {
+        let Some((register, target)) = lift
+          .graph
+          .at(*pc)
+          .and_then(|step| super::literal_successor(lift, step))
+        else {
+          continue;
+        };
+        if register == site.base
+          && target.end == site.range().end
+          && matches!(target.operation, Operation::Return(v)
+            if v.first == register && v.count == Arity::Fixed(1))
+        {
+          *slots &= !slot(register);
+        }
+      }
+      return;
+    }
     let Stmt::Set(to, values) = stmt else {
       return;
     };
     let Some(span) = to.range() else {
       return;
     };
-    let at = pending.partition_point(|&(pc, _)| pc < span.start);
-    if pending.get(at).is_none_or(|(pc, _)| *pc >= span.end) {
+    let writes = within(&mut pending, span.clone());
+    if writes.is_empty() {
       return;
     }
     let kept = to
@@ -33,10 +77,7 @@ pub(super) fn lost(lift: &Lift<'_>, body: &[Stmt], mut pending: Vec<(usize, Regi
     // A literal in the middle of a parallel assignment remains in
     // its temporary slot until all expressions have been evaluated.
     let base = to.temporary_base(values);
-    for (pc, slots) in pending[at..]
-      .iter_mut()
-      .take_while(|(pc, _)| *pc < span.end)
-    {
+    for (pc, slots) in writes {
       *slots &= !kept;
       if let Some((base, step)) = base.zip(lift.graph.at(*pc)) {
         for r in (*slots & !Registers::below(base)).iter() {

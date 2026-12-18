@@ -62,6 +62,28 @@ pub(super) const CASE: Case = Case {
     local x = read()
     return x, x.key
   end
+  function Rank(row)
+    local a = row.read(row.first)
+    local b = row.read(row.last)
+    return a < b and -1 or a > b and 1 or 0
+  end
+  function RankAfterRelease(row, create, observe)
+    local item = create()
+    observe(item)
+    item = nil
+    observe()
+    local a = row.read(row.first)
+    local b = row.read(row.last)
+    return a < b and -1 or a > b and 1 or 0
+  end
+  function Pick(row, save)
+    local a = row.read(row.first)
+    local b = row.read(row.last)
+    local chosen
+    save(function() return chosen end)
+    chosen = a and b or a
+    return chosen
+  end
   function Unchanged(value)
     local function change()
       value = 4
@@ -165,6 +187,36 @@ pub(super) const CASE: Case = Case {
     assert(select('#', ...) == 1)
     assert(expected == (...))
   end
+  local row = {read = read, first = 2, last = 3}
+  single(-1, Rank(row))
+  local observations = 0
+  single(-1, RankAfterRelease(row, function() return row end, function(item)
+    observations = observations + 1
+    if observations == 1 then assert(item == row) else assert(item == nil) end
+  end))
+  assert(observations == 2)
+  local comparisons = ""
+  local mt = {__lt = function(x, y)
+    comparisons = comparisons .. x[1] .. y[1]
+    return x[1] < y[1]
+  end}
+  local left, right = setmetatable({1}, mt), setmetatable({2}, mt)
+  single(-1, Rank({first = left, last = right, read = read}))
+  assert(comparisons == "12")
+  comparisons = ""
+  single(1, Rank({first = right, last = left, read = read}))
+  assert(comparisons == "2112")
+  row.last = 2
+  single(0, Rank(row))
+  row.last = 1
+  single(1, Rank(row))
+  local saved
+  local function keep(get) saved = get end
+  single(1, Pick(row, keep))
+  assert(saved() == 1)
+  row.first = false
+  single(false, Pick(row, keep))
+  assert(saved() == false)
   single(nil, Apply(nil, effect))
   single(false, Apply(false, effect))
   single(0, Apply(0, effect))
@@ -209,6 +261,16 @@ fn inspect(source: &str, stripped: bool) {
     assert!(
       code.contains("local ") && code.contains(operator) && !code.contains("if "),
       "{code}"
+    );
+  }
+  for name in ["Rank", "RankAfterRelease"] {
+    let rank = body(name);
+    assert!(
+      rank.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("return ") && line.contains(" and -1 or ")
+      }),
+      "{rank}"
     );
   }
   let resolver = body("ResolveAt");

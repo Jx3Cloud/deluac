@@ -41,6 +41,67 @@ fn a_reassigned_loop_index_does_not_identify_a_sequence() -> Result<()> {
 }
 
 #[test]
+fn a_return_slot_and_a_later_capture_have_separate_bindings() -> Result<()> {
+  let lua = Lua::new();
+  let program = r#"
+    local function choose(flag, box, visit)
+      if box.available == false then
+        box.refresh()
+        return flag and -1 or {}
+      end
+      if flag then
+        local a, b = box.read()
+        return a[1] + b[1]
+      end
+      local chosen = false
+      visit(function(value) chosen = value end)
+      return chosen
+    end
+    return choose
+  "#;
+  let mut chunk = Chunk::decode(&lua.load(program).into_function()?.dump(false))?;
+  for stripped in [false, true] {
+    if stripped {
+      chunk.strip_debug();
+    }
+    let options = SourceOptions {
+      optimization: OptimizationLevel::Readable,
+      ..Default::default()
+    };
+    let mut source = Vec::new();
+    Normalized::new(&chunk, 0, &options)?
+      .lift()
+      .render(&mut source)?;
+    let text = String::from_utf8(source)?;
+    // The branch owns both results of read. The closure needs a
+    // fresh binding after the branch, even without debug names.
+    for suffix in [".read()", " = false"] {
+      assert!(
+        text
+          .lines()
+          .any(|line| line.trim_start().starts_with("local ") && line.ends_with(suffix)),
+        "{text}"
+      );
+    }
+    let choose: deluac_vm::mlua::Function = lua.load(text).eval()?;
+    lua
+      .load(
+        r#"
+      local choose = ...
+      local box = {read = function() return {3}, {4} end}
+      assert(choose(true, box) == 7)
+      assert(choose(false, box, function(set) set(13) end) == 13)
+      box.available, box.refresh = false, function() end
+      assert(choose(true, box) == -1)
+      assert(type(choose(false, box)) == "table")
+    "#,
+      )
+      .call::<_, ()>(choose)?;
+  }
+  Ok(())
+}
+
+#[test]
 fn reusing_a_captured_register_respects_luas_local_limit() -> Result<()> {
   // Only the middle slot is captured. Declaring all three names afresh
   // at every close can exceed the function's 200-local limit.
