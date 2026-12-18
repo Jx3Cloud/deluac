@@ -281,6 +281,12 @@ impl Lift<'_> {
     if Some(target) == bounds.loop_exit {
       return Some(JumpStep::Break);
     }
+    if let Some((statement, continuation)) = self.skipped_literal_return(pc, bounds) {
+      return Some(JumpStep::Arm {
+        statement,
+        continuation,
+      });
+    }
     if self.optimization == OptimizationLevel::Roundtrip {
       if let Some((statement, continuation)) = self
         .literal_jump_value(pc, bounds.end)

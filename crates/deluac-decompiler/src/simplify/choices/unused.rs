@@ -6,7 +6,7 @@ use crate::registers::Registers;
 use Expr::*;
 
 mod observed;
-pub(super) use observed::{preserve_frame, remove_call_clears};
+pub(super) use observed::{preserve_frame, rejoin_returns, remove_call_clears};
 
 // Lua can call __eq for two tables or userdata. Comparing against a
 // scalar constant cannot do that. When the result is ignored, only the
@@ -115,7 +115,7 @@ pub(super) fn outcome(test: &Expr) -> Option<bool> {
 }
 
 pub(super) fn keeps_skipped_arm(test: &Condition) -> bool {
-  test.retains_frame() && outcome(test).is_some()
+  test.retains_frame() && outcome(test).is_some() || test.retains_arms()
 }
 
 pub(super) fn has_label(body: &[Stmt]) -> bool {

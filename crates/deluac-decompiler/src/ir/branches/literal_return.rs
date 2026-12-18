@@ -95,6 +95,26 @@ impl LiteralReturn {
     matches!(yes.last(), Some(Stmt::Return { .. })).then_some(yes)
   }
 
+  // A literal on the left of OR can skip a complete extra test.
+  // Its false edge can still be threaded into the final return.
+  fn skipped_test(&self, lift: &mut Lift<'_>, depth: usize) -> Option<(usize, Expr)> {
+    let start = self.then_start;
+    let then = lift.plain_jump_target(start)?;
+    if then <= start + 2 || then > self.tail.jump - 2 {
+      return None;
+    }
+    let test = then - 2;
+    let dest = lift.plain_jump_target(test + 1)?;
+    if dest != self.tail.return_pc && dest != lift.plain_jump_target(self.tail.jump)? {
+      return None;
+    }
+    if !lift.ins(test)?.0.is_test() || *lift.next_control().get(start + 1)? != test {
+      return None;
+    }
+    let last = self.test_operand(lift, start + 1, test, depth)?;
+    Some((then, binary("or", Expr::Bool(true), last)))
+  }
+
   fn predicate(&self, lift: &mut Lift<'_>, guard: &GuardExpr, depth: usize) -> Option<Expr> {
     crate::ir::guards::raise_guard(guard, &mut |start, test| {
       self.test_operand(lift, start, test, depth)
@@ -142,7 +162,11 @@ impl LiteralReturn {
     // A NOT or lookup can overwrite its own input. Hoist the whole
     // computation into the new scope or its own declaration could
     // shadow an input that is still needed.
-    while value.reads().contains(self.tail.result) {
+    // A call may also have arguments staged above the function.
+    // Substitute them in reverse bytecode order as part of the same
+    // expression, stopping at the first register owned by the caller.
+    let temporaries = !Registers::below(self.tail.result);
+    while value.reads() & temporaries != Registers::EMPTY {
       if pc - start >= crate::ir::guards::MAX_GUARD_SETUP {
         return None;
       }
@@ -151,7 +175,11 @@ impl LiteralReturn {
         return None;
       };
       let span = to.range()?;
-      if !matches!(to.as_slice(), [Expr::Reg(r)] if *r == self.tail.result)
+      let [Expr::Reg(r)] = to.as_slice() else {
+        return None;
+      };
+      if !temporaries.contains(*r)
+        || !value.reads().contains(*r)
         || from.len() != 1
         || span.end != start
         || span.start >= start
@@ -175,7 +203,7 @@ impl LiteralReturn {
       let mut use_site = Stmt::synthetic_return(vec![value]);
       if !crate::simplify::substitute_with_cells(
         &mut use_site,
-        self.tail.result,
+        *r,
         source,
         lift.captured_at(start),
         lift.attempt.possible_cells,
@@ -302,6 +330,10 @@ impl Lift<'_> {
     let first = self.predicate_with_base(pc, base)?;
     let expr = if then_pc == pc + 2 {
       negate(first)
+    } else if then_pc == pc + 3 && self.plain_jump_target(pc + 2) == Some(then_pc) {
+      // Both edges jump to the then arm. The extra jump belongs
+      // to the constant on the right of the conjunction.
+      binary("and", first, Expr::Bool(true))
     } else {
       let last = then_pc - 2;
       if *self.next_control().get(pc + 2)? != last
@@ -341,6 +373,7 @@ impl Lift<'_> {
     }
     let jump = self.plain_jump_target(pc + 1)?;
     let always = jump == pc + 2
+      || jump == pc + 3 && self.plain_jump_target(pc + 2) == Some(jump)
       || jump >= pc + 4
         && jump < bounds.end
         && self.plain_jump_target(jump - 1) == Some(jump)
@@ -365,7 +398,7 @@ impl Lift<'_> {
     &mut self,
     pc: usize,
     bounds: &RegionBounds,
-    plan: LiteralReturn,
+    mut plan: LiteralReturn,
     body: &mut Vec<Stmt>,
   ) -> Option<BranchStep> {
     let tail = plan.tail;
@@ -373,8 +406,7 @@ impl Lift<'_> {
     let spelling = tail.spelling(self, bounds.depth)?;
     let frame = self.retained_tests.as_ref().and_then(|tests| tests.frame);
     let peak = frame
-      .filter(|f| f.skipped)
-      .and_then(|f| f.last_reservation)
+      .and_then(|f| f.skipped_reservation())
       .filter(|at| {
         (tail.jump + 1..tail.return_pc - 3).contains(at)
           || matches!(plan.exit, ExitValue::Mixed) && (plan.then_start..tail.jump - 2).contains(at)
@@ -385,7 +417,16 @@ impl Lift<'_> {
     if readable && matches!(plan.exit, ExitValue::Mixed) {
       return plan.mixed_returns(self, bounds, body, peak);
     }
-    let predicate = plan.predicate(self, &plan.guard, bounds.depth)?;
+    let mut predicate = plan.predicate(self, &plan.guard, bounds.depth)?;
+    if !readable && self.plain_jump_target(plan.then_start).is_some() {
+      let saved = self.attempt.checkpoint();
+      if let Some((start, suffix)) = plan.skipped_test(self, bounds.depth) {
+        predicate = binary("and", predicate, suffix);
+        plan.then_start = start;
+      } else {
+        self.attempt.restore(saved);
+      }
+    }
 
     let operand = match plan.exit {
       ExitValue::Operand(slot) if readable => Some(slot),
@@ -416,6 +457,19 @@ impl Lift<'_> {
     } else {
       predicate
     };
+    // A jump into a skipped literal can return the tested operand
+    // instead. A single guard can place the literal on fallthrough
+    // and jump to the original arm, preserving the skipped call's
+    // frame without allocating locals for its arguments.
+    if peak.is_some()
+      && operand.is_none()
+      && matches!(plan.guard, GuardExpr::Test { .. })
+      && !matches!(self.ins(plan.then_start), Some((Op::Jmp, ..)))
+    {
+      let test = self.condition(pc, predicate.inverted_test());
+      let chosen = tail.return_value(tail.jump, None, spelling);
+      return Some(BranchStep::scoped(next, Stmt::If(test, vec![chosen], yes)));
+    }
     let fallback = if let Some(tested) = operand {
       if tested == tail.result {
         let (value, start, kept) = plan.inline_prefix(self, pc, body, predicate)?;

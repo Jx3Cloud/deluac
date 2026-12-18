@@ -606,6 +606,9 @@ fn simplify_choice_block(
   if settings.is_some() && matches!(end, BlockEnd::Ordinary | BlockEnd::Alternative) {
     transfers::simplify_labels(body, &[]);
   }
+  if let Some(options) = settings {
+    unused::rejoin_returns(body, options);
+  }
   let normalize = |test: &mut Condition| {
     if test.retains_write()
       || unused::keeps_skipped_arm(test)

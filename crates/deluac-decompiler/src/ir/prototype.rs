@@ -234,7 +234,11 @@ impl<'a> Node<'a> {
     } else {
       releases::ReleasePlan::default()
     };
-    if target == OptimizationLevel::Readable && (has_tests || has_test_copy) {
+    // A constant guard can leave only unconditional jumps, with no
+    // TEST instruction. Its skipped arm still determines the frame.
+    if target == OptimizationLevel::Readable
+      && (has_tests || has_test_copy || release_plan.choice_frame.is_some())
+    {
       release_plan.tests.frame = release_plan.choice_frame;
       lift.retained_tests = Some(std::mem::take(&mut release_plan.tests));
     }

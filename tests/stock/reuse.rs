@@ -49,7 +49,58 @@ local function comparison(spill, src, yes)
   local seen = yes
   if (src.x == seen and false) or true then return seen else return true or src.z end
 end
-print(local_choice(false), comparison(spill, src, true))"#,
+print(local_choice(false), comparison(spill, src, true))
+-- A false result and a nil operand can take the same edge.
+local function tested(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if not not yes then return seen else return false and report(yes, src.y, seen) end
+end
+local function compound(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (not not yes and (true or ...)) then
+    return (other())
+  else
+    return false and report(yes)
+  end
+end
+local function loaded(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if false then return src.z else return true or (src.x or yes) end
+end
+local function shared(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (nil and nil) or (true or true) then return seen else return true or other() end
+end
+local function always(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if true then return (other()) else return true or report(yes, src.y, seen) end
+end
+-- Even two equal exits can use temporary space in the test.
+local function equal(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if not (...) then return src.z else return src.z end
+end
+local function guarded(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if not seen and false then return seen else return src.z end
+end
+local function skipped(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if seen or not seen then return yes else return false and seen end
+end
+local function other() return 1, 2 end
+for _, run in ipairs({ tested, compound, loaded, shared, always, equal, guarded, skipped }) do
+  print(run(spill, src, nil, report, other, "extra"))
+  print(run(spill, src, true, report, other, "extra"))
+end"#,
   // A compound test, an empty branch and a comparison can all
   // borrow the same temporary. Extending its lifetime changes
   // the strong references visible to the next metamethod.

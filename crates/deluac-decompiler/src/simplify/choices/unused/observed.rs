@@ -2,7 +2,7 @@
 //! the branch itself has no work left.
 use super::super::ReadableChoices;
 use super::{comparison_operand, discardable, effects, guarded, has_label, operand, outcome};
-use crate::ir::{Condition, Expr, Stmt, UnaryOp};
+use crate::ir::{Condition, Expr, Stmt};
 use crate::registers::Registers;
 use crate::simplify::predicates::reaches_top;
 use Expr::*;
@@ -32,7 +32,7 @@ pub(super) fn discard(test: &Condition) -> Stmt {
       if *op == "or" && test.retains_write() {
         return Stmt::If(test.clone(), vec![], vec![]);
       }
-      if *op == "and" && !matches!(**first, Unary(UnaryOp::Not, _)) {
+      if *op == "and" {
         // Every truthy result is overwritten. A direct statement
         // call already discards its result.
         if matches!(&**first, Call(callee,..) if callee.inert()) {
@@ -172,7 +172,7 @@ fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableCho
   // For a loaded literal the graph retains both paths. A reservation
   // after the false edge still sets the stack height without this arm.
   let reserves = if test.setup().is_none() || test.jump_literal() || outcome(test).is_none() {
-    frame.skipped
+    frame.skipped_reservation().is_some()
   } else if outcome(test) == Some(false) {
     test
       .jump_target(&options.function.code)
@@ -189,12 +189,82 @@ fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableCho
       && reserves_top(skipped_arm(test, yes, no), top)
 }
 
+// In a constant branch the compiler can omit the whole test. The
+// resulting return followed by a jump still has an alternative arm.
+// Keep that arm if it alone reserves space visible to a callback.
+pub(in crate::simplify::choices) fn rejoin_returns(
+  body: &mut Vec<Stmt>,
+  options: ReadableChoices<'_>,
+) {
+  let Some(peak) = options.choice_frame.and_then(|f| f.skipped_reservation()) else {
+    return;
+  };
+  for i in 1..body.len() {
+    let (before, next) = body.split_at_mut(i);
+    let (
+      Stmt::Return {
+        site: Some(first), ..
+      },
+      Stmt::If(test, yes, no),
+    ) = (&before[i - 1], &mut next[0])
+    else {
+      continue;
+    };
+    if !matches!(test.expr, Bool(true)) || test.setup().is_some() || !yes.is_empty() {
+      continue;
+    }
+    let [Stmt::Return {
+      site: Some(other), ..
+    }] = no.as_slice()
+    else {
+      continue;
+    };
+    if first.range().end < peak && other.range().contains(&peak) {
+      test.retain_frame();
+      yes.push(std::mem::replace(&mut before[i - 1], Stmt::Empty));
+      body.remove(i - 1);
+      return;
+    }
+  }
+}
+
+// A pure test can still be the only writer of the highest slot. If
+// both arms return the same value or a predicate is known, dropping
+// the choice can also remove workspace from a skipped return.
+fn keep_arms(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableChoices<'_>) -> bool {
+  let Some(top) = options.stack_limit() else {
+    return false;
+  };
+  if test.retains_write()
+    || !test
+      .last_test()
+      .and_then(|pc| options.reference_frames.get(pc))
+      .is_some_and(|f| f.observed && f.holds_temporary)
+  {
+    return false;
+  }
+  let at_top = test.temporary_base() == top.checked_sub(1);
+  if at_top && outcome(test).is_some() {
+    return true;
+  }
+  if !discardable(test) {
+    return false;
+  }
+  if at_top && (super::same_return(yes, no) || matches!(operand(test), Varargs)) {
+    return true;
+  }
+  (at_top || reserves_top(yes, top) || reserves_top(no, top))
+    && crate::simplify::predicates::fixed_truth(test, &options.function.constants).is_some()
+}
+
 // Collapse consecutive skips without moving a possible callback
 // into a slot left by the tested call.
 pub(in crate::simplify::choices) fn preserve_frame(stmt: &mut Stmt, options: ReadableChoices<'_>) {
   use crate::ir::{binary, negate};
   if let Stmt::If(test, yes, no) = stmt {
-    if keep_layout(test, yes, no, options) {
+    if keep_arms(test, yes, no, options) {
+      test.retain_arms();
+    } else if keep_layout(test, yes, no, options) {
       test.retain_frame();
     }
     // Restore the skipped operand in `x and false and f()` without

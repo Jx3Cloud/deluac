@@ -223,6 +223,18 @@ pub(super) fn trim_unreachable(body: &mut Vec<Stmt>) {
       body.truncate(index + 1);
     }
   }
+  // A discarded guard can leave its effects and the selected exit
+  // in a synthetic scope. Only expose the exit once it is last in
+  // the enclosing block and the preceding statements need no locals.
+  if let Some(Stmt::Locals(Registers::EMPTY, arm, LocalScopeEnd::Explicit)) = body.last_mut() {
+    if let [prefix @ .., Stmt::Return { .. } | Stmt::Break] = arm.as_slice() {
+      if can_move(prefix, false) && !super::unused::has_label(prefix) {
+        let inner = std::mem::take(arm);
+        body.pop();
+        body.extend(inner);
+      }
+    }
+  }
 }
 
 // No new declarations may reach a continuation. A terminal return can

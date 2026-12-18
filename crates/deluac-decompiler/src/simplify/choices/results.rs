@@ -161,10 +161,11 @@ impl ReadableChoices<'_> {
     };
     // A final return can determine the whole frame's stack size. An
     // earlier metamethod may observe a reference left by another call.
-    if let Some((site, pc)) = site
-      .as_ref()
-      .zip(self.choice_frame.and_then(|f| f.last_reservation))
-    {
+    if let Some((site, pc)) = site.as_ref().zip(
+      self
+        .choice_frame
+        .and_then(|f| f.last_reachable_reservation.or(f.last_reservation)),
+    ) {
       let replaces_peak = site.base > slot && site.range().contains(&pc)
         || site.base == slot
           && matches!(value, Reg(_) | RetainedLocal(_))

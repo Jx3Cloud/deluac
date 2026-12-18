@@ -45,7 +45,17 @@ pub(crate) struct ReferenceFrame {
 pub(crate) struct ChoiceFrame {
   pub last_observer: usize,
   pub last_reservation: Option<usize>,
-  pub skipped: bool,
+  pub last_reachable_reservation: Option<usize>,
+}
+
+impl ChoiceFrame {
+  // Even an instruction in an unreachable arm can determine a function's
+  // stack size. Keep it when no reachable instruction needs the space.
+  pub(crate) fn skipped_reservation(self) -> Option<usize> {
+    self
+      .last_reservation
+      .filter(|_| self.last_reachable_reservation.is_none())
+  }
 }
 
 // A lookup can run user code before overwriting its destination.
@@ -56,6 +66,9 @@ pub(super) enum TestStorage {
   Discard,
   Result,
   Frame,
+  // The space can belong to a test or to a statically skipped arm.
+  // Retain the choice itself, even if its result can be predicted.
+  Arms,
 }
 
 // Absence of a temporary and failure to prove its position allow
@@ -232,11 +245,19 @@ impl Condition {
   }
 
   pub(crate) fn retain_frame(&mut self) {
-    self.storage = TestStorage::Frame;
+    self.storage = self.storage.max(TestStorage::Frame);
   }
 
   pub(crate) fn retains_frame(&self) -> bool {
-    self.storage == TestStorage::Frame
+    self.storage >= TestStorage::Frame
+  }
+
+  pub(crate) fn retain_arms(&mut self) {
+    self.storage = TestStorage::Arms;
+  }
+
+  pub(crate) fn retains_arms(&self) -> bool {
+    self.storage == TestStorage::Arms
   }
 
   pub(crate) fn last_test(&self) -> Option<usize> {

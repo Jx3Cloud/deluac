@@ -124,6 +124,22 @@ fn keeps_test_slot(
         .is_some_and(|frame| frame.observed && frame.holds_temporary);
   }
 
+  // A loaded literal can share its slot with the first expression
+  // of either branch. Giving that temporary a name would move the
+  // branch one slot higher, even if the branch is never taken.
+  if matches!(
+    value,
+    Bool(_) | Nil | K(_) | Unary(UnaryOp::Not | UnaryOp::MaterializedNot, _)
+  ) && local(first_test(test), slot)
+    && test.prepared_inputs().contains(slot)
+    && [yes.first(), no.first().or(following)]
+      .into_iter()
+      .flatten()
+      .any(|arm| operand_frame_base(arm) == Some(slot))
+  {
+    return false;
+  }
+
   // The return must consume the condition's original layout. An
   // intervening assignment can reuse the slot for another local.
   let returns = [yes.first(), no.first().or(following)]

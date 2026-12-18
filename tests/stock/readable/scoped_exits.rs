@@ -3,6 +3,13 @@ use super::{function, Case};
 
 pub(super) const CASE: Case = Case {
   program: r#"
+  function KnownCall(run, x)
+    if run() or true then
+      return x
+    else
+      return true or x
+    end
+  end
   function Choose(skip, get, use)
     if skip then
       return use(false)
@@ -102,6 +109,14 @@ pub(super) const CASE: Case = Case {
   exercise: r#"
   local seen = {}
   for key in pairs(_G) do seen[key] = true end
+  local checks = 0
+  local function check()
+    checks = checks + 1
+    return checks == 1
+  end
+  assert(KnownCall(check, "yes") == "yes")
+  assert(KnownCall(check, false) == false)
+  assert(checks == 2)
   local calls = 0
   local function get() calls = calls + 1 return calls, true end
   local trace = {}
@@ -139,7 +154,12 @@ pub(super) const CASE: Case = Case {
   return stored()
 "#,
   inspect: |source, _| {
-    for name in ["Choose", "Captured", "Dispatch", "EndLoop"] {
+    let known = function(source, "KnownCall");
+    assert!(
+      known.contains("()\n  return ") && !known.contains("if "),
+      "{known}"
+    );
+    for name in ["KnownCall", "Choose", "Captured", "Dispatch", "EndLoop"] {
       let body = function(source, name);
       assert!(
         !body

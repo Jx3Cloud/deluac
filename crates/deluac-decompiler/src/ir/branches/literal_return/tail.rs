@@ -110,10 +110,7 @@ impl Lift<'_> {
   // A nil tested in the result slot is a temporary even when Lua 5.1
   // omits its initial LOADNIL. Both the declaration pass and the guard
   // must agree on the first free register.
-  pub(in crate::ir) fn nil_return_slot(&self, pc: usize) -> Option<usize> {
-    if self.f.compiler.entry_nils != crate::dialect::EntryNils::Implicit {
-      return None;
-    }
+  pub(in crate::ir) fn tested_nil_slot(&self, pc: usize) -> Option<usize> {
     let (Op::Test, r, _, 0, _) = self.ins(pc)? else {
       return None;
     };
@@ -121,7 +118,10 @@ impl Lift<'_> {
       return None;
     }
     if pc == 0 {
-      if self.loop_headers().contains_key(&0) || self.has_edge(1..self.f.code.len(), 0..1) {
+      if self.f.compiler.entry_nils != crate::dialect::EntryNils::Implicit
+        || self.loop_headers().contains_key(&0)
+        || self.has_edge(1..self.f.code.len(), 0..1)
+      {
         return None;
       }
     } else if !matches!(self.ins(pc - 1), Some((Op::LoadNil, dst, end, ..)) if dst == r && end == r)
@@ -129,7 +129,12 @@ impl Lift<'_> {
       return None;
     }
     let jump = self.plain_jump_target(pc + 1)?;
-    if jump <= pc + 2 {
+    // A zero-length arm reuses the tested slot immediately. A
+    // plain nil condition can emit LOADFALSE instead of LOADNIL.
+    if jump == pc + 2 {
+      return matches!(self.ins(jump)?, (Op::LoadBool, dst, ..) if dst == r).then_some(r);
+    }
+    if jump < pc + 2 || self.f.compiler.entry_nils != crate::dialect::EntryNils::Implicit {
       return None;
     }
     let ret = match self.ins(jump)? {
@@ -149,6 +154,75 @@ impl Lift<'_> {
       _ => return None,
     };
     matches!(self.ins(ret)?, (Op::Return, slot, 2, ..) if slot == r).then_some(r)
+  }
+
+  // A bare jump can also start the return after an unconditional
+  // exit. Keep its skipped expression when it reserves the frame.
+  pub(in crate::ir::branches) fn skipped_literal_return(
+    &mut self,
+    pc: usize,
+    bounds: &RegionBounds,
+  ) -> Option<(Stmt, usize)> {
+    if !self.f.compiler.may_jump_on_true_literal {
+      return None;
+    }
+    let target = self.plain_jump_target(pc)?;
+    let (Op::LoadBool, _, b @ 0..=1, ..) = self.ins(target)? else {
+      return None;
+    };
+    let ret = target + 2 - b;
+    if ret >= bounds.end || ret <= pc + 4 {
+      return None;
+    }
+    let exact = self.optimization == crate::source::OptimizationLevel::Roundtrip
+      && self.retained_tests.is_none();
+    let keep = self
+      .retained_tests
+      .as_ref()
+      .and_then(|tests| tests.frame)
+      .and_then(|f| f.skipped_reservation())
+      .is_some_and(|peak| (pc + 1..target).contains(&peak));
+    if !exact && !keep {
+      return None;
+    }
+    let mut start = pc;
+    if let Some(first) = super::LiteralReturn::first_return(self, pc + 1, ret.saturating_sub(6)) {
+      if bounds.arm_target(self.plain_jump_target(first + 1)?) != ret + 1 {
+        return None;
+      }
+      start = first + 2;
+    }
+    let tail = LiteralTail::identify(self, start, ret)?;
+    if self.plain_jump_target(start)? != target
+      || self.has_external_entry(pc, ret + 1)
+      || self.cuts_loop(pc, ret + 1)
+    {
+      return None;
+    }
+    let saved = self.attempt.checkpoint();
+    let result = (|| {
+      let expr = tail.spelling(self, bounds.depth)?;
+      let fallback = tail.return_value(start, None, expr);
+      if start == pc || !exact {
+        return Some((fallback, ret + 1));
+      }
+      let then = self.region(pc + 1, start - 1, bounds.depth + 1, bounds.loop_exit)?;
+      if !matches!(then.last(), Some(Stmt::Return { .. })) {
+        return None;
+      }
+      Some((
+        Stmt::If(
+          crate::ir::Condition::synthetic(Expr::Bool(false)),
+          then,
+          vec![fallback],
+        ),
+        ret + 1,
+      ))
+    })();
+    if result.is_none() {
+      self.attempt.restore(saved);
+    }
+    result
   }
 
   // On compilers which load the literal, the TEST and the skipped

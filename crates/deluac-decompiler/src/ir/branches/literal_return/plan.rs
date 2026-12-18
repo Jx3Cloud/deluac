@@ -71,7 +71,7 @@ impl LiteralReturn {
 
   // Skip complete setup runs, including any payload words. Bound
   // the scan even when a distant exit is shared by many branches.
-  fn first_return(lift: &Lift<'_>, mut at: usize, end: usize) -> Option<usize> {
+  pub(super) fn first_return(lift: &Lift<'_>, mut at: usize, end: usize) -> Option<usize> {
     for _ in 0..=2 * MAX_GUARD_TERMS {
       let pc = *lift.next_control().get(at)?;
       if pc >= end {

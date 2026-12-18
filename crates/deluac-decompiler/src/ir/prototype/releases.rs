@@ -205,7 +205,7 @@ fn last_choice_observer(
 fn choice_frame(lift: &Lift<'_>, before: &[Option<References>], top: usize) -> Option<ChoiceFrame> {
   let last_observer = last_choice_observer(lift, before, top)?;
   let mut last_reservation = None;
-  let mut reachable = false;
+  let mut last_reachable_reservation = None;
   for (pc, step) in lift.graph.iter() {
     let call = match step.operation {
       Operation::Call { arguments, .. } | Operation::TailCall { arguments, .. } => {
@@ -214,14 +214,16 @@ fn choice_frame(lift: &Lift<'_>, before: &[Option<References>], top: usize) -> O
       _ => false,
     };
     if call || step.possible_writes().contains(top) {
-      reachable |= before[pc].is_some();
+      if before[pc].is_some() {
+        last_reachable_reservation = Some(pc);
+      }
       last_reservation = Some(pc);
     }
   }
   Some(ChoiceFrame {
     last_observer,
     last_reservation,
-    skipped: last_reservation.is_some() && !reachable,
+    last_reachable_reservation,
   })
 }
 
@@ -570,7 +572,10 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       })
       .collect();
     plan.choice_frame = choice_frame(lift, &before, top);
-    plan.preserve |= plan.choice_frame.is_some_and(|frame| frame.skipped);
+    plan.preserve |= plan
+      .choice_frame
+      .and_then(|frame| frame.skipped_reservation())
+      .is_some();
 
     // Dead locals after a lookup can still determine its frame size.
     // Shrinking the frame early can overwrite a temporary left by a

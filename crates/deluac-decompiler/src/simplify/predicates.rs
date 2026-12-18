@@ -77,11 +77,14 @@ fn uncast(expr: &mut Expr) -> Option<&mut Expr> {
 // The last operand can determine the truth of a short circuit without
 // determining its value. For instance, `x and false` may return nil.
 // If the next term cannot run, keep the entire expression that produced it.
-fn fixed_truth(value: &Expr, constants: &[Constant]) -> Option<bool> {
+pub(super) fn fixed_truth(value: &Expr, constants: &[Constant]) -> Option<bool> {
   match value {
     Unary(UnaryOp::Not | UnaryOp::MaterializedNot, v) => Some(!fixed_truth(v, constants)?),
     Binary(op @ ("and" | "or"), head, last, _) => {
       let pass = *op == "and";
+      if head.truth(constants) == Some(!pass) {
+        return Some(!pass);
+      }
       let truth =
         fixed_truth(last, constants).or_else(|| known_truth(head, pass, last, constants))?;
       (truth != pass).then_some(!pass)
