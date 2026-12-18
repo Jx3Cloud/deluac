@@ -180,7 +180,7 @@ pub(super) fn simplify_children(
         simplify_arm(tail, None);
       }
       Stmt::Locals(_, _, LocalScopeEnd::BeforeReuse) => {}
-      Stmt::Locals(slots, b, ..) => {
+      Stmt::Locals(slots, b, end) => {
         // Leaving a recovered local scope also closes its own bindings.
         // Retain any outer captures closed at the same instruction.
         if let Some(Stmt::Close {
@@ -195,9 +195,10 @@ pub(super) fn simplify_children(
           }
         }
         let captured = captures(b);
-        // A call already identified as a declaration must keep its slot
-        // when a following choice is inlined into a larger expression.
-        let declared = if keep_unused_initializers {
+        // A shared close also covers lower, uncaptured locals. Inlining
+        // the call into a store would leave an empty declaration and
+        // move the call up a slot, changing a later lookup's frame.
+        let declared = if keep_unused_initializers || *end == LocalScopeEnd::Shared {
           b.first()
             .and_then(Stmt::call_initializer)
             .unwrap_or(Live::EMPTY)

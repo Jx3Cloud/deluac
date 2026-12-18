@@ -3,6 +3,95 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A captured table can reuse a call's slot or be copied into a
+  // binding that already owns it. Watch both sides of the next lookup.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local count = 0
+local function make()
+  count = count + 1
+  local value = {}
+  held[count] = value
+  return value
+end
+local function touch(t) assert(t == held[2]) end
+local src = setmetatable({}, {
+  __index = function(_, key)
+    collectgarbage()
+    print(key, held[1] ~= nil, held[2] ~= nil)
+    return true
+  end,
+})
+local function build(src, make, touch, active)
+  if active then
+    local t = make()
+    do
+      local inner = make()
+      touch(inner)
+    end
+    t = {}
+    t.present = src.value == nil
+    t.active = src.active
+    return t, function() return t end
+  else
+    return src.value
+  end
+end
+local t, read = build(src, make, touch, true)
+assert(read() == t and not t.present and t.active)
+count = 0
+local function fresh(src, make, touch, active)
+  if active then
+    do
+      local old = make()
+      local inner = make()
+      touch(inner)
+    end
+    local t = {}
+    t.present = src.value == nil
+    t.active = src.active
+    return t, function() return t end
+  else
+    return src.value
+  end
+end
+local t, read = fresh(src, make, touch, true)
+assert(read() == t and not t.present and t.active)
+local function pair(src, make, touch, save)
+  for i = 1, 2 do
+    local old = make()
+    save(function() return old end)
+    do
+      local x = make()
+      touch(x)
+      local y = make()
+      touch(y)
+    end
+    local t = {}
+    t.present = src.value == nil
+    t.active = src.active
+    return t, function() return t end
+  end
+end
+count = 0
+local saved
+local function save(f) saved = f end
+local function use(x) assert(x == held[count]) end
+local t, read = pair(src, make, use, save)
+assert(read() == t and saved() == held[1] and not t.present and t.active)
+local function published(src, make, store)
+  for i = 1, 2 do
+    local item = make()
+    store[1] = item
+    local t = {}
+    t.present = src.value == nil
+    t.active = src.active
+    return t, function() return t end
+  end
+end
+count = 0
+local t, read = published(src, make, setmetatable({}, { __mode = "v" }))
+assert(read() == t and not t.present and t.active)"#,
   // An unconditional jump can bypass a literal or load it. Even the
   // skipped call's frame is visible to an earlier __index callback.
   r#"collectgarbage("stop")

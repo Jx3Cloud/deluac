@@ -192,7 +192,7 @@ impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
             return None;
           };
           let base = inner.first()?.table_destination()?;
-          (self.roundtrip && bindings.contains(base)).then_some(base)
+          bindings.contains(base).then_some(base)
         })
         .or_else(|| {
           self

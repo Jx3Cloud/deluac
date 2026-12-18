@@ -1728,6 +1728,23 @@ fn scope_closes(
   settings: &Simplification<'_>,
 ) {
   let branch_end = matches!(position, ClosePosition::BranchEnd);
+  // A closure passed to a call may capture the lower binding.
+  // Fold the operands before locating a higher binding in the same
+  // frame. A loop can hold the captures on its own lexical exit.
+  if settings.optimization == OptimizationLevel::Readable
+    && (branch_end || matches!(position, ClosePosition::Iteration(_)))
+    && matches!(
+      body.as_slice(),
+      [.., Stmt::Return { .. }, Stmt::Close { .. }]
+    )
+    && (captures(body) & !open).count() > 1
+  {
+    let settings = Simplification {
+      cells: settings.cells | open,
+      ..*settings
+    };
+    fold_captured_calls(body, Live::EMPTY, Live::ALL, &settings);
+  }
   let mut next = if branch_end {
     body.len().saturating_sub(1)
   } else {
@@ -1782,6 +1799,62 @@ fn scope_closes(
       plan.apply(body, settings.optimization);
     }
   }
+}
+
+fn copy_source(statement: &Stmt) -> Option<usize> {
+  let Stmt::Set(_, values) = statement else {
+    return None;
+  };
+  match values.as_slice() {
+    [Reg(r) | RetainedLocal(r)] => Some(*r),
+    _ => None,
+  }
+}
+
+// An assignment to an existing local can copy the result of NEWTABLE
+// down from a higher temporary. Its field values can use yet higher
+// registers before the copy. Stop at another producer or a branch.
+fn copied_table(prefix: &[Stmt], update: &Stmt, end: usize) -> bool {
+  let Some(src) = copy_source(update).filter(|r| *r >= end) else {
+    return false;
+  };
+  for stmt in prefix.iter().rev() {
+    match stmt {
+      Stmt::Set(to, _) => {
+        if to
+          .iter()
+          .any(|t| matches!(t, Reg(r) | RetainedLocal(r) if *r == src))
+        {
+          return stmt.table_destination() == Some(src);
+        }
+      }
+      Stmt::List(..) => {}
+      _ => break,
+    }
+  }
+  false
+}
+
+// A call can reserve a captured binding even when its result is
+// overwritten without a read. The callee and arguments need not have
+// been folded into the call yet.
+fn captured_call_start(prefix: &[Stmt], last: usize, slot: usize) -> Option<usize> {
+  if prefix[last].call_initializer() == Some(bit(slot)) {
+    return Some(last);
+  }
+  let Stmt::Set(to, values) = &prefix[last] else {
+    return None;
+  };
+  let ([Reg(dst)], [Call(callee, _, base)]) = (to.as_slice(), values.as_slice()) else {
+    return None;
+  };
+  if *dst != slot || *base != slot || !matches!(callee.as_ref(), Reg(r) if *r == slot) {
+    return None;
+  }
+  let start = prefix[..last]
+    .iter()
+    .rposition(|s| !matches!(s, Stmt::Set(..)) || s.free_registers().contains(slot))?;
+  (prefix[start].local_initializer() == Some(bit(slot))).then_some(start)
 }
 
 struct CloseScopePlan {
@@ -1876,6 +1949,21 @@ fn analyze_close_scope(
     let preserves = |stmt: &Stmt| {
       preserves_declaration_frame(stmt, slots, slots_end, false, settings.try_capture_scopes)
     };
+    if slots.count() == 1 && copied_table(&initializers[..latest], &prefix[latest], slots_end) {
+      if let Some(start) = initializers[..latest]
+        .iter()
+        .rposition(|stmt| {
+          // An intervening copy from a lower local can replace the
+          // value without changing where the binding was declared.
+          let update = stmt.local_initializer() == Some(slots)
+            && copy_source(stmt).is_some_and(|src| src < slots_end - 1);
+          !(preserves(stmt) || update)
+        })
+        .and_then(|last| captured_call_start(initializers, last, slots_end - 1))
+      {
+        return Some((start, vec![slots]));
+      }
+    }
     if settings.optimization == OptimizationLevel::Roundtrip
       && slots.count() == 1
       && (preserves(&prefix[latest]) || direct_local_update(&prefix[latest], slots))

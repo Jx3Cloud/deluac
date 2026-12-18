@@ -530,11 +530,8 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
       fresh_closures: reservations.fresh_closures,
     }
     .apply(body);
-    let reused = if roundtrip {
-      captures_reusing_branch_slots(body, incoming | nil.implicit, outer & lift.all_captures)
-    } else {
-      Registers::EMPTY
-    };
+    let reused =
+      captures_reusing_branch_slots(body, incoming | nil.implicit, outer & lift.all_captures);
     let outer = outer & !reused;
     // Lua 5.1 can leave the initial nils implicit. Only the first store
     // can use this proof, before control flow or a call can expose a slot.
