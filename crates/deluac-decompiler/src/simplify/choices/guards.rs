@@ -2,58 +2,94 @@
 use crate::ir::{Condition, Expr, LocalScopeEnd, Stmt};
 use crate::registers::Registers;
 use crate::render::fits_expression;
+use crate::simplify::predicates::Guard;
 
-// Conditional facts end at the first statement of an arm. A test
-// at the entrance to a loop can also run on a later iteration.
+// Follow only a straight-line path. A new binding hides the old
+// local and assignment invalidates the fact before the next statement.
+fn refine_path(mut guard: Guard<'_>, mut body: &mut [Stmt], options: super::ReadableChoices<'_>) {
+  let frame = options.stack_limit();
+  let reads = guard.reads();
+  if frame.is_none() {
+    guard.stable = reads & !options.observable;
+  }
+  while let Some((stmt, rest)) = body.split_first_mut() {
+    body = rest;
+    match stmt {
+      Stmt::Locals(slots, inner, _) => {
+        if reads & *slots != Registers::EMPTY {
+          return;
+        }
+        body = inner;
+        continue;
+      }
+      Stmt::If(next, ..) => {
+        guard.apply(&mut next.expr, true, frame);
+        return;
+      }
+      Stmt::ElseIf(arms, _) => {
+        if let Some((next, _)) = arms.first_mut() {
+          guard.apply(&mut next.expr, true, frame);
+        }
+        return;
+      }
+      Stmt::Return { values, .. } => {
+        for value in values {
+          guard.apply(value, false, frame);
+          let Some(next) = guard.after_effect() else {
+            break;
+          };
+          guard = next;
+        }
+        return;
+      }
+      Stmt::Set(to, values) => {
+        if matches!(to.as_slice(), [Expr::Reg(_) | Expr::Up(_)]) && values.len() == 1 {
+          guard.apply(&mut values[0], false, frame);
+        }
+        for target in to.iter() {
+          if let Expr::Reg(r) | Expr::RetainedLocal(r) = target {
+            guard.stable &= !crate::registers::slot(*r);
+          }
+        }
+      }
+      Stmt::Call { .. } | Stmt::List(..) => {}
+      _ => return,
+    }
+    let Some(next) = guard.after_effect() else {
+      return;
+    };
+    guard = next;
+  }
+}
+
 pub(super) fn refine_tests(
   stmt: &mut Stmt,
   following: &mut [Stmt],
-  constants: &[crate::func::Constant],
-  frame: Option<usize>,
+  options: super::ReadableChoices<'_>,
 ) {
-  use crate::simplify::predicates::refine;
-  let leading = |test: &Condition, taken: bool, body: &mut [Stmt]| {
-    let mut first = body.first_mut();
-    while let Some(Stmt::Locals(slots, inner, _)) = first {
-      if test.expr.reads() & *slots != Registers::EMPTY {
-        return;
-      }
-      first = inner.first_mut();
-    }
-    let Some(stmt) = first else {
-      return;
-    };
-    let (expr, truth_only) = match stmt {
-      Stmt::If(test, ..) => (&mut test.expr, true),
-      Stmt::ElseIf(arms, _) if !arms.is_empty() => (&mut arms[0].0.expr, true),
-      Stmt::Return { values, .. } if !values.is_empty() => (&mut values[0], false),
-      Stmt::Set(to, values)
-        if matches!(to.as_slice(), [Expr::Reg(_) | Expr::Up(_)]) && values.len() == 1 =>
-      {
-        (&mut values[0], false)
-      }
-      _ => return,
-    };
-    refine(test, taken, expr, truth_only, constants, frame);
+  let constants = &options.function.constants;
+  let frame = options.stack_limit();
+  let refine = |test: &Condition, taken: bool, body: &mut [Stmt]| {
+    refine_path(Guard::new(test, taken, constants), body, options)
   };
   let (last, tail, exits_all) = match stmt {
     Stmt::If(test, yes, no) => {
-      leading(test, true, yes);
+      refine(test, true, yes);
       (test, no, exits(yes))
     }
     Stmt::ElseIf(arms, tail) => {
       let Some(((first, yes), rest)) = arms.split_first_mut() else {
         return;
       };
-      leading(first, true, yes);
+      refine(first, true, yes);
       let mut all = exits(yes);
       let mut previous = first;
       for (test, body) in rest {
-        refine(previous, false, &mut test.expr, true, constants, frame);
+        Guard::new(previous, false, constants).apply(&mut test.expr, true, frame);
         if matches!(test.expr, Expr::Bool(false) | Expr::Nil) {
           continue;
         }
-        leading(test, true, body);
+        refine(test, true, body);
         all &= exits(body);
         previous = test;
       }
@@ -63,9 +99,9 @@ pub(super) fn refine_tests(
   };
   // A failure guard leaves just one way to reach the next statement.
   if tail.is_empty() && exits_all {
-    leading(last, false, following);
+    refine(last, false, following);
   } else {
-    leading(last, false, tail);
+    refine(last, false, tail);
   }
 }
 

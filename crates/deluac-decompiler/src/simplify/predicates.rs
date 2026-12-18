@@ -86,7 +86,7 @@ pub(super) fn fixed_truth(value: &Expr, constants: &[Constant]) -> Option<bool> 
         return Some(!pass);
       }
       let truth =
-        fixed_truth(last, constants).or_else(|| known_truth(head, pass, last, constants))?;
+        fixed_truth(last, constants).or_else(|| Guard::new(head, pass, constants).known(last))?;
       (truth != pass).then_some(!pass)
     }
     _ => value.truth(constants),
@@ -189,7 +189,7 @@ impl Needed {
         if matches!(**right, Binary("and" | "or", ..))
           || !self.observes(and) && matches!(**right, Reg(_) | RetainedLocal(_) | Up(_))
         {
-          refine_leading(right, self, &|term| known_truth(left, and, term, constants));
+          Guard::new(left, and, constants).refine(right, self);
         }
         self.fold(right, constants);
         if self.skips(and, left, right, constants) {
@@ -457,7 +457,7 @@ impl<'a> Inputs<'a> {
 
 // Work backwards from the last evaluated term. For an AND that passed,
 // both inputs passed. For an OR that failed, both failed. Stop when a
-// call or a metamethod could have changed an earlier binding.
+// call or a metamethod could have changed the binding in question.
 fn visit_tests(test: &Expr, taken: bool, visit: &mut impl FnMut(&Expr, bool) -> bool) -> bool {
   match test {
     Unary(UnaryOp::Not | UnaryOp::MaterializedNot, arg) => visit_tests(arg, !taken, visit),
@@ -468,76 +468,106 @@ fn visit_tests(test: &Expr, taken: bool, visit: &mut impl FnMut(&Expr, bool) -> 
   }
 }
 
-fn known_truth(test: &Expr, taken: bool, term: &Expr, constants: &[Constant]) -> Option<bool> {
-  let mut inputs = Inputs::new(constants);
-  let (source, values) = inputs.outcomes(term)?;
-  let mut possible = [true; INPUTS.len()];
-  let mut seen = false;
-  visit_tests(test, taken, &mut |guard, outcome| {
-    let mut guard_inputs = inputs;
-    let Some((binding, results)) = guard_inputs.outcomes(guard) else {
-      return guard.inert();
-    };
-    if source.common_binding(binding).is_some() {
-      inputs = guard_inputs;
-      seen = true;
-      for (active, result) in possible.iter_mut().zip(results) {
-        *active &= result.truth() == outcome;
-      }
-    }
-    true
-  });
-  if !seen {
-    return None;
-  }
-  let mut remaining = possible
-    .into_iter()
-    .zip(values)
-    .filter_map(|(active, v)| active.then_some(v.truth()));
-  let first = remaining.next()?;
-  remaining.all(|value| value == first).then_some(first)
-}
-
-// Use only the leading operand. An earlier call, table read, or
-// even another result in a return list can change a captured binding.
-pub(super) fn refine(
-  test: &Expr,
+// Immediate tests may also use the last value read from an upvalue.
+// Across a callback only unchanged, uncaptured locals are stable.
+#[derive(Clone, Copy)]
+pub(super) struct Guard<'a> {
+  test: &'a Expr,
   taken: bool,
-  expr: &mut Expr,
-  truth_only: bool,
-  constants: &[Constant],
-  frame: Option<usize>,
-) {
-  let needed = Needed {
-    frame,
-    ..if truth_only { TEST } else { VALUE }
-  };
-  refine_leading(expr, needed, &|term| {
-    known_truth(test, taken, term, constants)
-  });
+  constants: &'a [Constant],
+  pub stable: Registers,
+  immediate: bool,
 }
 
-// A known skipped edge can still return its original nil or false.
-fn refine_leading(
-  expr: &mut Expr,
-  needed: Needed,
-  known: &impl Fn(&Expr) -> Option<bool>,
-) -> Option<bool> {
-  while let Binary(op @ ("and" | "or"), left, right, _) = expr {
-    let pass = *op == "and";
-    if needed.reserves(right) {
+impl<'a> Guard<'a> {
+  pub fn new(test: &'a Expr, taken: bool, constants: &'a [Constant]) -> Self {
+    Self {
+      test,
+      taken,
+      constants,
+      stable: Registers::EMPTY,
+      immediate: true,
+    }
+  }
+
+  pub fn reads(self) -> Registers {
+    self.test.reads()
+  }
+
+  pub fn after_effect(self) -> Option<Self> {
+    (self.stable != Registers::EMPTY).then_some(Self {
+      immediate: false,
+      ..self
+    })
+  }
+
+  fn known(self, term: &Expr) -> Option<bool> {
+    let mut inputs = Inputs::new(self.constants);
+    let (source, values) = inputs.outcomes(term)?;
+    let stable = matches!(source, Reg(r) | RetainedLocal(r) if self.stable.contains(*r));
+    if !self.immediate && !stable {
       return None;
     }
-    let truth = refine_leading(left, needed.left_use(pass), known)?;
-    if truth != pass {
-      *expr = std::mem::replace(left, Nil);
-      return Some(truth);
+    let mut possible = [true; INPUTS.len()];
+    let mut seen = false;
+    visit_tests(self.test, self.taken, &mut |guard, outcome| {
+      let mut guard_inputs = inputs;
+      let Some((binding, results)) = guard_inputs.outcomes(guard) else {
+        return stable || guard.inert();
+      };
+      if source.common_binding(binding).is_some() {
+        inputs = guard_inputs;
+        seen = true;
+        for (active, result) in possible.iter_mut().zip(results) {
+          *active &= result.truth() == outcome;
+        }
+      }
+      true
+    });
+    if !seen {
+      return None;
     }
-    *expr = std::mem::replace(right, Nil);
+    let mut remaining = possible
+      .into_iter()
+      .zip(values)
+      .filter_map(|(active, v)| active.then_some(v.truth()));
+    let first = remaining.next()?;
+    remaining.all(|value| value == first).then_some(first)
   }
-  let v = known(expr)?;
-  if !needed.observes(v) || expr.is_boolean() {
-    *expr = Bool(v);
+
+  pub fn apply(self, expr: &mut Expr, truth_only: bool, frame: Option<usize>) {
+    self.refine(
+      expr,
+      Needed {
+        frame,
+        ..if truth_only { TEST } else { VALUE }
+      },
+    );
   }
-  Some(v)
+
+  // A known skipped edge can still return its original nil or false.
+  fn refine(self, expr: &mut Expr, needed: Needed) -> Option<bool> {
+    while let Binary(op @ ("and" | "or"), left, right, _) = expr {
+      let pass = *op == "and";
+      if needed.reserves(right) {
+        return None;
+      }
+      let Some(truth) = self.refine(left, needed.left_use(pass)) else {
+        if let Some(guard) = self.after_effect() {
+          guard.refine(right, needed);
+        }
+        return None;
+      };
+      if truth != pass {
+        *expr = std::mem::replace(left, Nil);
+        return Some(truth);
+      }
+      *expr = std::mem::replace(right, Nil);
+    }
+    let v = self.known(expr)?;
+    if !needed.observes(v) || expr.is_boolean() {
+      *expr = Bool(v);
+    }
+    Some(v)
+  }
 }

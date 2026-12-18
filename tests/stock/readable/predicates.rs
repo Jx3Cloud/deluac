@@ -21,6 +21,34 @@ pub(super) const CASE: Case = Case {
   function Ready(a, b, fail)
     return a and b and (b or fail()), a or b or (b and fail())
   end
+  function FirstTruthy(a, b, fail)
+    return a and b and (a or fail())
+  end
+  function AfterLookup(row, key, field)
+    if not row then return end
+    local item = row[key]
+    if not row then return end
+    return item[field]
+  end
+  function AfterCall(active, probe, emit)
+    if not active then return end
+    probe(1)
+    if active then emit(2) end
+  end
+  function AfterCapture(active, run)
+    if not active then return end
+    run(function() active = false end)
+    if active then error("stale truth") end
+  end
+  function Reassigned(active, read)
+    if not active then return end
+    active = read()
+    if active then error("stale assignment") end
+  end
+  function CheckAgain(a, b, probe)
+    if not a then return end
+    return probe(), a or probe(), b and a
+  end
   function Use(active, item, fallback)
     return active and item ~= nil and (item == nil or fallback)
   end
@@ -96,6 +124,7 @@ pub(super) const CASE: Case = Case {
   check("", "ta")
   check({}, "ta")
   local function check_both(a, b)
+    assert(FirstTruthy(a, b, error) == (a and b and a))
     local left, right = Ready(a, b, error)
     assert(left == (a and b) and right == (a or b))
     left, right = Both(a, b)
@@ -118,6 +147,20 @@ pub(super) const CASE: Case = Case {
   check_both(0, false)
   check_both("", 0)
   check_both(true, {})
+  check_both("first", "second")
+  local t = { child = { value = 42 } }
+  assert(AfterLookup(t, "child", "value") == 42)
+  assert(AfterLookup(nil, "child", "value") == nil)
+  local order = ""
+  local function add(x) order = order .. x end
+  AfterCall(true, add, add)
+  AfterCall(false, error, error)
+  assert(order == "12")
+  AfterCapture(true, function(f) f() end)
+  Reassigned(true, function() return nil end)
+  local calls = 0
+  local x, y, z = CheckAgain("first", false, function() calls = calls + 1 return nil end)
+  assert(x == nil and y == "first" and z == false and calls == 1)
   local function change(f) f() return true end
   assert(Maybe(true, change, function() return 4 end) == 4)
   assert(Available(true, nil) == false)
@@ -194,6 +237,21 @@ fn inspect(source: &str, stripped: bool) {
     ("a", "b", "c")
   };
   assert!(body("Ready").contains(&format!("return {a} and {b}, {a} or {b}")));
+  assert!(body("FirstTruthy").contains(&format!("return {a} and {b} and {a}")));
+  for name in ["AfterLookup", "AfterCall"] {
+    let code = body(name);
+    assert_eq!(code.matches("if ").count(), 1, "{code}");
+  }
+  for name in ["AfterCapture", "Reassigned"] {
+    let code = body(name);
+    assert_eq!(code.matches("if ").count(), 2, "{code}");
+  }
+  let probe = if stripped { c } else { "probe" };
+  let again = body("CheckAgain");
+  assert!(
+    again.contains(&format!("return {probe}(), {a}, {b} and {a}")),
+    "{again}"
+  );
   assert!(body("Both").contains(&format!(
     "return not not ({a} and {b}), not not ({a} or {b})"
   )));

@@ -659,7 +659,7 @@ fn simplify_choice_block(
       normalize(test);
     }
     if let Some(opts) = settings {
-      guards::refine_tests(stmt, rest, &opts.function.constants, opts.stack_limit());
+      guards::refine_tests(stmt, rest, opts);
     }
     match stmt {
       Stmt::If(_, yes, no) => {
