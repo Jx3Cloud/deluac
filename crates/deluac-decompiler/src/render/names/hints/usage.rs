@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 use Expr::*;
 
 #[derive(Default)]
-pub(super) struct Uses {
+pub(super) struct Uses<'a> {
+  field_inputs: HashMap<usize, Option<&'a str>>,
   inputs: HashMap<Binding, Option<&'static str>>,
   joined: HashSet<Binding>,
   pub called: HashSet<Binding>,
@@ -17,11 +18,27 @@ pub(super) struct Uses {
   pub parameters: HashMap<usize, Option<&'static str>>,
 }
 
-impl Uses {
+impl Uses<'_> {
   // Name a single callback only when there are no competing roles.
   pub(super) fn callback(&self) -> Option<usize> {
     let r = self.callbacks.iter().next()?;
     (self.callbacks.count() == 1 && !self.parameters.contains_key(&r)).then_some(r)
+  }
+
+  // Check all fields for conflicts before filtering unhelpful names.
+  // Two arguments compared with the same field need distinct roles.
+  pub(super) fn field_roles(&self) -> impl Iterator<Item = (usize, &str)> {
+    self.field_inputs.iter().filter_map(|(&r, &field)| {
+      let name = field?;
+      (name != "value"
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && !self.parameters.contains_key(&r)
+        && !self
+          .field_inputs
+          .iter()
+          .any(|(&other, &k)| other != r && k == field))
+      .then_some((r, name))
+    })
   }
 
   pub(super) fn local_role(&self, binding: &Binding) -> Option<&'static str> {
@@ -136,13 +153,13 @@ impl<'a> Assignments<'a> {
     }
   }
 
-  fn expressions(&mut self, hints: &Hints, values: &[Expr]) {
+  fn expressions(&mut self, hints: &Hints<'a, '_>, values: &[Expr]) {
     for value in values {
       self.expression(hints, value);
     }
   }
 
-  fn expression(&mut self, hints: &Hints, e: &Expr) {
+  fn expression(&mut self, hints: &Hints<'a, '_>, e: &Expr) {
     match e {
       Call(f, args, _) => {
         if let Reg(slot) | RetainedLocal(slot) = **f {
@@ -184,7 +201,11 @@ impl<'a> Assignments<'a> {
         self.expression(hints, owner);
         self.expression(hints, field);
       }
-      Binary(_, left, right, _) => {
+      Binary(op, left, right, _) => {
+        if hints.readable && matches!(*op, "==" | "~=") {
+          self.comparison(hints.node, left, right);
+          self.comparison(hints.node, right, left);
+        }
         self.expression(hints, left);
         self.expression(hints, right);
       }
@@ -204,9 +225,30 @@ impl<'a> Assignments<'a> {
     }
   }
 
-  fn store(&mut self, hints: &Hints, field: &Expr, value: &Expr) {
+  // In row.id == id the field can describe the input on the other
+  // side of the comparison. A bound such as row.id < limit cannot.
+  fn comparison(&mut self, node: &'a Node, field: &Expr, input: &Expr) {
+    let (Field(owner, k), Some(r)) = (field, parameter(node, input)) else {
+      return;
+    };
+    if !matches!(**owner, Reg(base) | RetainedLocal(base) if base != r) {
+      return;
+    }
+    self.field_input(node, k, r);
+  }
+
+  fn field_input(&mut self, node: &'a Node, field: &Expr, r: usize) {
+    if let Some(name) = key(node, field) {
+      suggest(&mut self.uses.field_inputs, r, name);
+    }
+  }
+
+  fn store(&mut self, hints: &Hints<'a, '_>, field: &Expr, value: &Expr) {
     if !hints.readable {
       return;
+    }
+    if let Some(r) = defaulted_input(hints.node, field, value) {
+      self.field_input(hints.node, field, r);
     }
     if let Reg(r) | RetainedLocal(r) = value {
       if let Some(name) = key(hints.node, field).filter(|name| *name != "_") {
@@ -265,6 +307,20 @@ impl<'a> Assignments<'a> {
       suggest(&mut self.uses.parameters, r, role);
     }
   }
+}
+
+// A direct field store and a constructor can both use a default such
+// as timeout = input or 30. Two alternative inputs may differ in role.
+fn defaulted_input(node: &Node, field: &Expr, value: &Expr) -> Option<usize> {
+  let Binary("or", first, fallback, _) = value else {
+    return None;
+  };
+  match fallback.as_ref() {
+    K(_) | Bool(_) | Nil | Table { .. } => {}
+    Field(_, k) if k.as_ref() == field => {}
+    _ => return None,
+  }
+  parameter(node, first)
 }
 
 fn parameter(node: &Node, arg: &Expr) -> Option<usize> {

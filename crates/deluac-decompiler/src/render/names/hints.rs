@@ -89,7 +89,7 @@ struct Assignments<'a> {
   scopes: Vec<(Registers, *const Stmt)>,
   scoped: Registers,
   bindings: HashMap<Binding, Assignment>,
-  uses: Uses,
+  uses: Uses<'a>,
   owners: receivers::Owners<'a>,
   // The measured sequence and the numeric index of each active loop.
   traversals: Vec<(Binding, Binding)>,
@@ -360,12 +360,16 @@ pub(in crate::render) fn infer(
       names.defaults.insert(r, name.to_owned());
     }
   }
-  if let Some(r) = uses.callback() {
-    if !reserved.contains("callback")
-      && !seen.contains("callback")
-      && !node.parameter_names.contains(&Some("callback"))
+  // These hints must not displace a stronger name, even when its
+  // parameter or the local that claims it occurs later in the source.
+  let callback = uses.callback().map(|r| (r, "callback"));
+  for (r, name) in callback.into_iter().chain(uses.field_roles()) {
+    if !reserved.contains(name)
+      && !seen.contains(name)
+      && !node.parameter_names.contains(&Some(name))
+      && !names.defaults.values().any(|other| other == name)
     {
-      names.defaults.entry(r).or_insert_with(|| "callback".into());
+      names.defaults.entry(r).or_insert_with(|| name.to_owned());
     }
   }
   for (binding @ &Binding { owner, slot: r }, writes) in &bindings {

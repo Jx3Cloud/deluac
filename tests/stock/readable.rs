@@ -23,6 +23,8 @@ mod declarations;
 mod defaults;
 #[path = "readable/exits.rs"]
 mod exits;
+#[path = "readable/field_inputs.rs"]
+mod field_inputs;
 #[path = "readable/imports.rs"]
 mod imports;
 #[path = "readable/in_place.rs"]
@@ -118,6 +120,7 @@ pub const CASES: &[Case] = &[
   declarations::CASE,
   defaults::CASE,
   exits::CASE,
+  field_inputs::CASE,
   imports::CASE,
   in_place::CASE,
   initializers::CASE,
