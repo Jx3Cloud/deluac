@@ -73,6 +73,8 @@ mod scoped_exits;
 mod scopes;
 #[path = "readable/sequences.rs"]
 mod sequences;
+#[path = "readable/string_methods.rs"]
+mod string_methods;
 #[path = "readable/strings.rs"]
 mod strings;
 #[path = "readable/table_names.rs"]
@@ -133,6 +135,7 @@ pub const CASES: &[Case] = &[
   scoped_exits::CASE,
   scopes::CASE,
   sequences::CASE,
+  string_methods::CASE,
   table_names::CASE,
   strings::CASE,
   tails::CASE,

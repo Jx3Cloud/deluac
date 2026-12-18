@@ -88,14 +88,7 @@ impl<'a> Assignments<'a> {
         }
         if hints.readable {
           let roles = library::signature(hints, f, args).inputs;
-          for (arg, role) in args.iter().zip(roles) {
-            self.argument(
-              hints.node,
-              arg,
-              if *role == "parts" { "items" } else { role },
-            );
-            self.input_role(arg, role);
-          }
+          self.arguments(hints.node, args.iter(), roles);
         }
         self.expression(hints, f);
         self.expressions(hints, args);
@@ -103,6 +96,12 @@ impl<'a> Assignments<'a> {
       Method(receiver, name, args, _) => {
         if hints.readable {
           self.method_call(receiver, name);
+          let roles = library::method(hints, receiver, name).inputs;
+          self.arguments(
+            hints.node,
+            std::iter::once(receiver.as_ref()).chain(args),
+            roles,
+          );
         }
         self.expression(hints, receiver);
         self.expressions(hints, args);
@@ -162,6 +161,18 @@ impl<'a> Assignments<'a> {
   // A direct call can describe a private local, even when it was
   // initialized with an empty table. An append and a concatenation
   // agree on the sequence role, with the latter suggesting "parts".
+  fn arguments<'e>(
+    &mut self,
+    node: &Node,
+    args: impl Iterator<Item = &'e Expr>,
+    roles: &[&'static str],
+  ) {
+    for (arg, &role) in args.zip(roles) {
+      self.argument(node, arg, if role == "parts" { "items" } else { role });
+      self.input_role(arg, role);
+    }
+  }
+
   fn input_role(&mut self, arg: &Expr, role: &'static str) {
     let (Reg(slot) | RetainedLocal(slot)) = *arg else {
       return;

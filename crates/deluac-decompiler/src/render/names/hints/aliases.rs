@@ -1,4 +1,4 @@
-//! Recover stable references to globals and their fields across closure boundaries.
+//! Follow stable library symbols and string receivers across closure boundaries.
 use crate::ir::{global_name, Capture, Expr, Node, Stmt};
 use crate::registers::{slot, Registers};
 use crate::render::key;
@@ -31,6 +31,8 @@ type Symbol = (Rc<str>, Rc<str>);
 pub(in crate::render) struct Aliases {
   locals: HashMap<usize, Symbol>,
   upvalues: HashMap<usize, Symbol>,
+  strings: Registers,
+  captured_strings: Registers,
 }
 
 impl Aliases {
@@ -42,6 +44,13 @@ impl Aliases {
           Capture::Local(r) => outer.locals.get(r),
           Capture::Up(r) => outer.upvalues.get(r),
         };
+        let text = match capture {
+          Capture::Local(r) => outer.strings.contains(*r),
+          Capture::Up(r) => outer.captured_strings.contains(*r),
+        };
+        if text {
+          aliases.captured_strings |= slot(i);
+        }
         if let Some(name) = source {
           aliases.upvalues.insert(i, name.clone());
         }
@@ -65,6 +74,8 @@ impl Aliases {
       if let Some((table, name)) = source.and_then(|e| aliases.symbol(node, e)) {
         let symbol = (Rc::from(table), Rc::from(name));
         aliases.locals.insert(r, symbol);
+      } else if source.is_some_and(|e| aliases.is_text(node, e)) {
+        aliases.strings |= slot(r);
       }
     });
     aliases
@@ -75,7 +86,40 @@ impl Aliases {
       return None;
     }
     self.locals.retain(|r, _| node.captured.contains(*r));
-    (!self.locals.is_empty() || !self.upvalues.is_empty()).then(|| Rc::new(self))
+    self.strings &= node.captured;
+    (!self.locals.is_empty()
+      || !self.upvalues.is_empty()
+      || self.strings != Registers::EMPTY
+      || self.captured_strings != Registers::EMPTY)
+      .then(|| Rc::new(self))
+  }
+
+  // Only the first result of a call can reach this check. A capture
+  // from match can be a number, and concatenation can call __concat.
+  pub(super) fn is_text(&self, node: &Node, e: &Expr) -> bool {
+    match e {
+      K(k) => node
+        .f
+        .constants
+        .get(*k)
+        .and_then(|c| c.as_string())
+        .is_some(),
+      Reg(r) | RetainedLocal(r) => self.strings.contains(*r),
+      Up(i) | TableUpvalue(i) => self.captured_strings.contains(*i),
+      Spread(v) | SingleResult(v) | RetainedInitializer(v) => self.is_text(node, v),
+      Call(f, args, _) => match self.symbol(node, f) {
+        Some(("", "assert")) => args.first().is_some_and(|v| self.is_text(node, v)),
+        Some(
+          ("", "tostring" | "type") | ("table", "concat") | ("string", "char" | "dump" | "pack"),
+        ) => true,
+        Some(("string", name)) => super::library::returns_string(name),
+        _ => false,
+      },
+      Method(owner, name, _, _) => {
+        super::library::returns_string(name) && self.is_text(node, owner)
+      }
+      _ => false,
+    }
   }
 
   pub(super) fn callee_name(&self, slot: usize) -> Option<&str> {

@@ -51,27 +51,49 @@ pub(super) fn signature(hints: &Hints, callee: &Expr, args: &[Expr]) -> Signatur
     ("table", "concat") => roles(&["parts", "separator", "start", "finish"], &["joined"]),
     ("table", "sort") => roles(&["items", "compare"], &[]),
     ("" | "table", "unpack") => roles(&["items", "start", "finish"], &[]),
-    ("string", "find") => roles(&["text", "pattern", "init", "plain"], &["start", "finish"]),
-    ("string", "match") => roles(&["text", "pattern", "init"], &["match"]),
-    ("string", "gmatch") => roles(&["text", "pattern"], &["iterator"]),
-    ("string", "gsub") => roles(
-      &["text", "pattern", "replacement", "limit"],
-      &["result", "replacements"],
-    ),
-    ("string", "sub") => roles(&["text", "start", "finish"], &["substring"]),
-    ("string", "byte") => roles(&["text", "start", "finish"], &["byte"]),
-    ("string", "char") => roles(&[], &["text"]),
-    ("string", "len") => roles(&["text"], &["length"]),
-    ("string", "lower") => roles(&["text"], &["lowercase"]),
-    ("string", "upper") => roles(&["text"], &["uppercase"]),
-    ("string", "reverse") => roles(&["text"], &["reversed"]),
-    ("string", "format") => roles(&["format"], &["formatted"]),
+    ("string", name) => string_signature(name),
     ("coroutine", "create") => roles(&[], &["thread"]),
     ("coroutine", "resume") => roles(&[], &["ok", "result"]),
     ("coroutine", "status") => roles(&[], &["status"]),
     ("package", "searchpath") => roles(&[], &["path", "err"]),
     ("math", "modf") => roles(&[], &["integer", "fraction"]),
     ("math", "frexp") => roles(&[], &["mantissa", "exponent"]),
+    _ => Signature::default(),
+  }
+}
+
+pub(super) fn method(hints: &Hints, receiver: &Expr, name: &str) -> Signature {
+  if !hints.aliases.is_text(hints.node, receiver) {
+    return Signature::default();
+  }
+  string_signature(name)
+}
+
+pub(super) fn returns_string(name: &str) -> bool {
+  matches!(
+    name,
+    "format" | "gsub" | "sub" | "upper" | "lower" | "reverse" | "rep"
+  )
+}
+
+fn string_signature(name: &str) -> Signature {
+  match name {
+    "find" => roles(&["text", "pattern", "init", "plain"], &["start", "finish"]),
+    "match" => roles(&["text", "pattern", "init"], &["match"]),
+    "gmatch" => roles(&["text", "pattern"], &["iterator"]),
+    "gsub" => roles(
+      &["text", "pattern", "replacement", "limit"],
+      &["result", "replacements"],
+    ),
+    "sub" => roles(&["text", "start", "finish"], &["substring"]),
+    "byte" => roles(&["text", "start", "finish"], &["byte"]),
+    "char" => roles(&[], &["text"]),
+    "len" => roles(&["text"], &["length"]),
+    "lower" => roles(&["text"], &["lowercase"]),
+    "upper" => roles(&["text"], &["uppercase"]),
+    "reverse" => roles(&["text"], &["reversed"]),
+    "rep" => roles(&["text", "count", "separator"], &["repeated"]),
+    "format" => roles(&["format"], &["formatted"]),
     _ => Signature::default(),
   }
 }
