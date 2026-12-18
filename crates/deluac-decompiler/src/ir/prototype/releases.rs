@@ -201,19 +201,21 @@ fn last_choice_observer(
 }
 
 // A literal jump may skip the only operand reserving the top slot.
-// Open results read to the end of the frame without reserving it.
+// An open result list can extend past the frame. VARARG still needs
+// its first destination, even when the caller supplied no arguments.
 fn choice_frame(lift: &Lift<'_>, before: &[Option<References>], top: usize) -> Option<ChoiceFrame> {
   let last_observer = last_choice_observer(lift, before, top)?;
   let mut last_reservation = None;
   let mut last_reachable_reservation = None;
   for (pc, step) in lift.graph.iter() {
-    let call = match step.operation {
+    let reserves = match step.operation {
+      Operation::Vararg(values) => values.first == top,
       Operation::Call { arguments, .. } | Operation::TailCall { arguments, .. } => {
         matches!(arguments.count, Arity::Fixed(n) if arguments.first + n > top)
       }
       _ => false,
     };
-    if call || step.possible_writes().contains(top) {
+    if reserves || step.possible_writes().contains(top) {
       if before[pc].is_some() {
         last_reachable_reservation = Some(pc);
       }

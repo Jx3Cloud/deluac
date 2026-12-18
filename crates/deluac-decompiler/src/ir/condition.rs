@@ -160,6 +160,21 @@ impl Condition {
     }
   }
 
+  pub(crate) fn later_term_reuses(&self, slot: usize) -> bool {
+    // Removing a trailing literal leaves no operand to take its place.
+    if matches!(&self.expr, Expr::Binary("and" | "or", _, right, _)
+      if matches!(right.as_ref(), Expr::Nil | Expr::Bool(_) | Expr::K(_)))
+    {
+      return false;
+    }
+    self.origin.as_ref().is_some_and(|origin| {
+      origin
+        .following
+        .iter()
+        .any(|term| matches!(term.frame, TestFrame::Temporary(r) if r == slot))
+    })
+  }
+
   pub fn prepared_inputs(&self) -> Registers {
     self
       .origin
@@ -241,8 +256,10 @@ impl Condition {
   }
 
   pub(super) fn mark_jump_literal(&mut self, lift: &Lift<'_>) {
-    if let (Some(origin), Some(tests)) = (&mut self.origin, &lift.retained_tests) {
+    if let Some(origin) = &mut self.origin {
       origin.jump_literal = true;
+    }
+    if let Some(tests) = &lift.retained_tests {
       if self.last_test().is_some_and(|pc| pc < tests.last_observer) {
         self.storage = self.storage.max(TestStorage::Result);
       }
@@ -475,21 +492,26 @@ impl Lift<'_> {
         retains_write |= retained.writes.binary_search(&at).is_ok();
       }
     }
-    // A literal test can reuse a temporary from the first comparison.
-    // Lower registers were already bound when the lookup ran, even if
-    // neither returning arm needs to allocate a new slot.
+    // A temporary used by the first test fixes the locals below
+    // it. In particular a copy read only in a later operand cannot
+    // be moved across an earlier short-circuit branch.
     let mut expr = expr;
-    let inputs = defined & dead_inputs;
-    let ends_in_false = !following.is_empty()
-      && matches!(&expr, Expr::Binary("and", _, value, _) if matches!(**value, Expr::Bool(false)));
-    let immediate = self
-      .ins(pc + 2)
-      .filter(|(op, slot, ..)| *op == Op::LoadBool && inputs.contains(*slot));
-    if ends_in_false {
-      if let Some(slot) = immediate
-        .map(|(_, r, ..)| r)
-        .or_else(|| inputs.iter().next())
+    if !following.is_empty() {
+      let inputs = defined & dead_inputs;
+      let base = if matches!(&expr, Expr::Binary("and", _, value, _) if matches!(**value, Expr::Bool(false)))
       {
+        // A loaded false can reuse a temporary from the comparison.
+        match self.ins(pc + 2) {
+          Some((Op::LoadBool, r, ..)) if inputs.contains(r) => Some(r),
+          _ => inputs.iter().next(),
+        }
+      } else {
+        match self.ins(pc) {
+          Some((Op::Test, r, ..)) if inputs.contains(r) => Some(r),
+          _ => None,
+        }
+      };
+      if let Some(slot) = base {
         super::guards::reserve_condition_inputs(&mut expr, slot);
       }
     }

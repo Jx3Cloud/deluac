@@ -135,18 +135,19 @@ fn keeps_test_slot(
   {
     return false;
   }
-  // A loaded literal can share its slot with the first expression
-  // of either branch. Giving that temporary a name would move the
-  // branch one slot higher, even if the branch is never taken.
+  // A later condition term or the first expression in a branch
+  // can reuse a literal's slot. Giving that temporary a name moves
+  // the next operand one slot higher, even when Lua skips it.
   if matches!(
     value,
     Bool(_) | Nil | K(_) | Unary(UnaryOp::Not | UnaryOp::MaterializedNot, _)
   ) && local(first_test(test), slot)
     && test.prepared_inputs().contains(slot)
-    && [yes.first(), no.first().or(following)]
-      .into_iter()
-      .flatten()
-      .any(|arm| operand_frame_base(arm) == Some(slot))
+    && (test.later_term_reuses(slot)
+      || [yes.first(), no.first().or(following)]
+        .into_iter()
+        .flatten()
+        .any(|arm| operand_frame_base(arm) == Some(slot)))
   {
     return false;
   }

@@ -45,6 +45,38 @@ fn prefix_before_shared_not(extended: &Expr, shared: &Expr) -> Option<Expr> {
   })
 }
 
+// The two lifts can disagree about whether a register must stay
+// bound. Keep the stronger constraint wherever the same operand is
+// used, including inside a comparison. Other differences still reject
+// the merge, even when the printed expressions would look alike.
+fn merge_operand(left: &Expr, right: &mut Expr) -> bool {
+  use Expr::*;
+  if let Some(binding) = left.common_binding(right) {
+    *right = binding;
+    return true;
+  }
+  match (left, right) {
+    (Binary(op, a, b, base), Binary(other, x, y, slot)) => {
+      op == other && base == slot && merge_operand(a, x) && merge_operand(b, y)
+    }
+    (Unary(op, a), Unary(other, b)) => op == other && merge_operand(a, b),
+    (Field(a, b), Field(x, y)) => merge_operand(a, x) && merge_operand(b, y),
+    (a, b) => a == b,
+  }
+}
+
+// Walk the fallback backwards so grouping of repeated operators
+// need not match the longer path. The remaining terms form the prefix.
+fn strip_shared_terms(whole: &mut Vec<&Expr>, operator: &str, fallback: &mut Expr) -> Option<()> {
+  if let Expr::Binary(op, a, b, _) = fallback {
+    if *op == operator {
+      strip_shared_terms(whole, operator, b)?;
+      return strip_shared_terms(whole, operator, a);
+    }
+  }
+  merge_operand(whole.pop()?, fallback).then_some(())
+}
+
 // Both branches reach the same fallback. Split only a chain of the
 // same operator, so the prefix keeps its evaluation order and laziness.
 pub(crate) fn shared_choice(
@@ -56,24 +88,14 @@ pub(crate) fn shared_choice(
   let Expr::Binary(operator @ ("or" | "and"), ..) = extended else {
     return None;
   };
+  let mut fallback = shared.clone();
   let prefix = if let Some(prefix) = prefix_before_shared_not(extended, shared) {
     prefix
   } else {
     let mut whole = Vec::new();
-    let mut suffix = Vec::new();
     logical_terms(extended, operator, &mut whole);
-    logical_terms(shared, operator, &mut suffix);
-    let (prefix, tail) = whole.split_at_checked(whole.len().checked_sub(suffix.len())?)?;
-    // The independently lifted fallback can prove an existing binding
-    // where the longer path only recorded a register read. Use that
-    // stronger constraint when both paths read the same slot.
-    if !tail.iter().zip(suffix).all(|(&value, fallback)| {
-      value == fallback
-        || matches!((value, fallback), (Expr::Reg(a), Expr::RetainedLocal(b)) if a == b)
-    }) {
-      return None;
-    }
-    let (head, rest) = prefix.split_first()?;
+    strip_shared_terms(&mut whole, operator, &mut fallback)?;
+    let (head, rest) = whole.split_first()?;
     rest.iter().fold((*head).clone(), |left, right| {
       binary(operator, left, (*right).clone())
     })
@@ -84,7 +106,7 @@ pub(crate) fn shared_choice(
     invert_guard(test.clone())
   };
   let op = if *operator == "or" { "and" } else { "or" };
-  Some(binary(operator, binary(op, gate, prefix), shared.clone()))
+  Some(binary(operator, binary(op, gate, prefix), fallback))
 }
 
 // A false fallback can normalize nil or false. Every truthy result must
@@ -817,5 +839,36 @@ impl Lift<'_> {
         Stmt::If(self.condition(test_pc, use_default), fallback, Vec::new()),
       ],
     ))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{binary, shared_choice, Expr::*};
+
+  #[test]
+  fn shared_comparisons_keep_the_binding_required_by_either_path() {
+    let compare = |slot| binary("==", slot, Bool(false));
+    let prefix = binary("and", Reg(0), Reg(1));
+    let result = binary("or", prefix, compare(RetainedLocal(2)));
+    for (long, short) in [(RetainedLocal(2), Reg(2)), (Reg(2), RetainedLocal(2))] {
+      let extended = binary("or", Reg(1), compare(long));
+      assert_eq!(
+        shared_choice(&Reg(0), &extended, &compare(short), true).as_ref(),
+        Some(&result)
+      );
+    }
+  }
+
+  #[test]
+  fn changed_comparisons_do_not_share_a_fallback() {
+    let extended = binary("or", Reg(1), binary("==", RetainedLocal(2), Bool(false)));
+    for other in [
+      binary("==", Reg(3), Bool(false)),
+      binary("~=", Reg(2), Bool(false)),
+      binary("==", Reg(2), Bool(true)),
+    ] {
+      assert!(shared_choice(&Reg(0), &extended, &other, true).is_none());
+    }
   }
 }

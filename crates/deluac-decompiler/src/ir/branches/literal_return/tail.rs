@@ -1,9 +1,10 @@
 //! Decode the two ways Lua can skip the right operand of a literal.
 //! A loaded literal is tested in place. An unconditional jump instead
 //! selects one of two boolean loads immediately before RETURN.
-use super::{scalar_return, BranchStep, LiteralTail, RegionBounds};
+use super::{scalar_return, BranchStep, LiteralReturn, LiteralTail, RegionBounds};
 use crate::bytecode::{Op, Operation, Test};
-use crate::ir::{binary, Expr, Lift, Stmt};
+use crate::ir::guards::reserve_condition_inputs;
+use crate::ir::{binary, Condition, Expr, Lift, Stmt};
 use crate::registers::Registers;
 use crate::structure::short_circuit::MAX_GUARD_TERMS;
 
@@ -156,6 +157,98 @@ impl Lift<'_> {
     matches!(self.ins(ret)?, (Op::Return, slot, 2, ..) if slot == r).then_some(r)
   }
 
+  // The first jump in "true or x" skips the test of x. A constant
+  // second operand leaves either no instructions or a single jump.
+  fn skipped_disjunction(
+    &mut self,
+    pc: usize,
+    start: usize,
+    depth: usize,
+    readable: bool,
+  ) -> Option<Expr> {
+    let right = match start - pc {
+      1 | 2 if readable => return Some(Expr::Bool(true)),
+      1 => Expr::Bool(true),
+      2 => Expr::Bool(false),
+      _ => {
+        let test = start - 2;
+        let copy = test == pc + 1 && self.ins(test)?.0 == Op::TestSet;
+        if !copy && self.next_guard_test(pc + 1, start)? != test {
+          return None;
+        }
+        // This operand never runs. A temporary can be live on its
+        // outgoing edge, but nothing before the jump can move past it.
+        let predicate = self.branch_predicate(test)?;
+        let (mut operand, _) = self.inline_operand(pc + 1, test, predicate, depth)?;
+        reserve_condition_inputs(&mut operand, usize::from(self.f.signature.stack));
+        operand
+      }
+    };
+    Some(binary("or", Expr::Bool(true), right))
+  }
+
+  // The skipped predicate can jump through the first instruction of
+  // the fallback. The first return's exit still bounds both arms.
+  pub(in crate::ir::branches) fn disjunction_returns(
+    &mut self,
+    pc: usize,
+    start: usize,
+    bounds: &RegionBounds,
+  ) -> Option<(Stmt, usize)> {
+    if start <= pc {
+      return None;
+    }
+    let direct = start == pc + 1;
+    let join = if direct {
+      bounds.end
+    } else {
+      self.plain_jump_target(start - 1)?
+    };
+    if join <= start || join > bounds.end {
+      return None;
+    }
+    let first = LiteralReturn::first_return(self, start, join)?;
+    let fallback = first + 2;
+    let end = bounds.arm_target(self.plain_jump_target(first + 1)?);
+    if end <= fallback
+      || end > bounds.end
+      || !matches!(self.ins(end - 1)?, (Op::Return, ..))
+      || !direct && !(fallback..end).contains(&join)
+      || direct && *self.next_control().get(start)? != first
+      || self.has_external_entry(pc, end)
+      || self.cuts_loop(pc, end)
+    {
+      return None;
+    }
+    let readable = self.retained_tests.is_some();
+    let peak = self
+      .retained_tests
+      .as_ref()
+      .and_then(|tests| tests.frame)
+      .and_then(|frame| frame.skipped_reservation());
+    if readable
+      && !peak.is_some_and(|at| (pc + 1..start).contains(&at) || (fallback..end).contains(&at))
+    {
+      return None;
+    }
+
+    self.try_lower(|lift| {
+      let expr = lift.skipped_disjunction(pc, start, bounds.depth, readable)?;
+      let mut guard = Condition::synthetic(expr);
+      if readable {
+        guard.retain_frame();
+      }
+      let arm = lift.region(start, first + 1, bounds.depth + 1, bounds.loop_exit)?;
+      let other = if let Some(tail) = LiteralTail::identify(lift, fallback, end - 1) {
+        let value = tail.spelling(lift, bounds.depth)?;
+        vec![tail.return_value(fallback, None, value)]
+      } else {
+        lift.region(fallback, end, bounds.depth + 1, bounds.loop_exit)?
+      };
+      Some((Stmt::If(guard, arm, other), end))
+    })
+  }
+
   // A bare jump can also start the return after an unconditional
   // exit. Keep its skipped expression when it reserves the frame.
   pub(in crate::ir::branches) fn skipped_literal_return(
@@ -176,17 +269,17 @@ impl Lift<'_> {
     }
     let exact = self.optimization == crate::source::OptimizationLevel::Roundtrip
       && self.retained_tests.is_none();
-    let keep = self
+    let peak = self
       .retained_tests
       .as_ref()
       .and_then(|tests| tests.frame)
       .and_then(|f| f.skipped_reservation())
-      .is_some_and(|peak| (pc + 1..target).contains(&peak));
-    if !exact && !keep {
+      .filter(|peak| (pc + 1..ret).contains(peak));
+    if !exact && peak.is_none() {
       return None;
     }
     let mut start = pc;
-    if let Some(first) = super::LiteralReturn::first_return(self, pc + 1, ret.saturating_sub(6)) {
+    if let Some(first) = LiteralReturn::first_return(self, pc + 1, ret.saturating_sub(6)) {
       if bounds.arm_target(self.plain_jump_target(first + 1)?) != ret + 1 {
         return None;
       }
@@ -203,7 +296,7 @@ impl Lift<'_> {
     let result = (|| {
       let expr = tail.spelling(self, bounds.depth)?;
       let fallback = tail.return_value(start, None, expr);
-      if start == pc || !exact {
+      if start == pc || !exact && peak.is_none_or(|at| at >= start) {
         return Some((fallback, ret + 1));
       }
       let then = self.region(pc + 1, start - 1, bounds.depth + 1, bounds.loop_exit)?;
@@ -212,7 +305,7 @@ impl Lift<'_> {
       }
       Some((
         Stmt::If(
-          crate::ir::Condition::synthetic(Expr::Bool(false)),
+          Condition::synthetic(Expr::Bool(false)),
           then,
           vec![fallback],
         ),

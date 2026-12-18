@@ -32,7 +32,7 @@ impl Expr {
 
   // Both operands must refer to one binding. If either needs an existing
   // local, substituting its earlier definition is still unsafe.
-  pub(super) fn common_binding(&self, other: &Expr) -> Option<Expr> {
+  pub(crate) fn common_binding(&self, other: &Expr) -> Option<Expr> {
     match (self, other) {
       (Reg(x), Reg(y)) | (Up(x), Up(y)) if x == y => Some(self.clone()),
       (Reg(x) | RetainedLocal(x), Reg(y) | RetainedLocal(y)) if x == y => Some(RetainedLocal(*x)),
@@ -229,13 +229,21 @@ fn can_invert_terms(expr: &Expr, optimization: OptimizationLevel) -> bool {
   if rest.negations_needed() != 0 {
     return false;
   }
-  match &**first {
-    Unary(UnaryOp::MaterializedNot, _) => true,
-    Unary(UnaryOp::Not, operand) if optimization == OptimizationLevel::Roundtrip => {
-      !matches!(**operand, Unary(UnaryOp::MaterializedNot, _))
+  fn tested(value: &Expr, optimization: OptimizationLevel) -> bool {
+    match value {
+      Unary(UnaryOp::MaterializedNot, _) => true,
+      Unary(UnaryOp::Not, operand) if optimization == OptimizationLevel::Roundtrip => {
+        !matches!(**operand, Unary(UnaryOp::MaterializedNot, _))
+      }
+      // Every operand of the prefix feeds a test. A nested NOT can
+      // therefore need the same extra negation as a direct operand.
+      Binary("and" | "or", a, b, _) if optimization == OptimizationLevel::Roundtrip => {
+        tested(a, optimization) && tested(b, optimization)
+      }
+      _ => value.negations_needed() == 0,
     }
-    _ => first.negations_needed() == 0,
   }
+  tested(first, optimization)
 }
 
 // TEST consumes a syntactic NOT. A double conversion around a short

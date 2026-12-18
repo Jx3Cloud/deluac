@@ -228,10 +228,48 @@ local function short(spill, src, yes, report, other, ...)
   local seen = src.x
   if (not false or true) and (yes or 77) then return other() else return 0 or seen end
 end
+-- A jump over a condition can point through the first jump in a
+-- return expression. Either skipped region can set the stack size.
+local function through(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if true or src.x == seen then return else return false and report(yes) end
+end
+local function same_slot(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if true or src.x then return seen else return yes end
+end
+local function open_tail(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if true or false then return yes else return ... end
+end
+local function many(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if false then return yes, src.y else return true or ... end
+end
+local function before_jump(spill, src, yes, report, other, ...)
+  spill()
+  local seen = yes
+  if true or src.z ~= seen then return else return yes end
+end
+local function folded(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if true or false then return seen else return yes end
+end
+local function open_arm(spill, src, yes, report, other, ...)
+  spill()
+  local seen = src.x
+  if (seen or not yes) and false then return ... else return yes end
+end
 local function other() return 1, 2 end
 for _, run in ipairs({
   tested, compound, loaded, shared, always, equal, guarded, skipped,
   redundant, slot, direct, short,
+  through, same_slot, open_tail, many, before_jump, folded, open_arm,
 }) do
   print(run(spill, src, nil, report, other, "extra"))
   print(run(spill, src, true, report, other, "extra"))
@@ -1738,6 +1776,21 @@ assert(amount == 0 and status == "E")"#,
 ];
 
 pub const CASES: &[&str] = &[
+  // A shared comparison reads the same binding whether the other
+  // path reaches it after a call or skips that call entirely.
+  r#"local function check(item, accept, out, obj)
+  local flag = (obj.x and true or false) and not not accept(item) or item == false
+  out(flag)
+end
+local function accept(value)
+  print("test", value)
+  return value
+end
+for _, enabled in ipairs({false, true}) do
+  local obj = { x = enabled }
+  check(false, accept, print, obj)
+  check("ok", accept, print, obj)
+end"#,
   // A statement call discards its result. A conditional call must also
   // leave the earlier reference untouched when the call is skipped.
   r#"local seen = setmetatable({}, { __mode = "v" })

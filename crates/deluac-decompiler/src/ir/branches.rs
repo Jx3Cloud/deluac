@@ -338,6 +338,9 @@ impl Lift<'_> {
     if !self.f.compiler.may_jump_on_true_literal || body >= bounds.end {
       return None;
     }
+    if let Some(arms) = self.disjunction_returns(pc, body, bounds) {
+      return Some(arms);
+    }
     // A literal can leave a jump directly to the next instruction.
     // An empty else emits that jump on both Lua 5.1 compilers.
     if body == pc + 1 {
@@ -1565,6 +1568,15 @@ impl Transform<BranchInput<'_, '_>> for LiftBranchRegion {
       condition.mark_explicit_skip(then_end);
     }
     let then_arm = lift.region(region.then_arm.start, then_end, depth, loop_exit)?;
+    // A bare jump supplies no operand slot. A skipped return that
+    // builds its own result still identifies the active locals.
+    if condition.jump_literal() {
+      if let [ret @ Stmt::Return { .. }] = then_arm.as_slice() {
+        if let Some(base) = crate::simplify::operand_frame_base(ret) {
+          super::guards::reserve_condition_inputs(&mut condition.expr, base);
+        }
+      }
+    }
     // Only a shared edge proves that the fallback is one expression.
     // A lexical else can contain a separately compiled copy of it.
     let shared =
