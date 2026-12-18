@@ -85,7 +85,7 @@ pub(super) const CASE: Case = Case {
 fn inspect(source: &str, stripped: bool) {
   let body = |name| function(source, name);
   let (first, second, third) = if stripped {
-    ("arg1", "arg2", "arg3")
+    ("arg1", "arg2", "callback")
   } else {
     ("active", "item", "check")
   };
@@ -108,7 +108,15 @@ fn inspect(source: &str, stripped: bool) {
     assert_eq!(part.matches(&call).count(), 1, "{part}");
     assert!(part.lines().any(|line| line.trim() == call), "{part}");
   }
-  assert!(!body("Skipped").contains(&format!("{third}(")), "{source}");
+  let skipped = body("Skipped");
+  assert!(!skipped.contains(&format!("{third}(")), "{skipped}");
+  if stripped {
+    assert!(
+      skipped.starts_with("Skipped(arg1, arg2, arg3)"),
+      "{skipped}"
+    );
+    assert!(!skipped.contains("arg3("), "{skipped}");
+  }
   for name in ["Exclude", "Dispatch"] {
     let part = body(name);
     assert_eq!(part.matches("if ").count(), 1, "{part}");

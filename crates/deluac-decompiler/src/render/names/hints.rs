@@ -360,6 +360,14 @@ pub(in crate::render) fn infer(
       names.defaults.insert(r, name.to_owned());
     }
   }
+  if let Some(r) = uses.callback() {
+    if !reserved.contains("callback")
+      && !seen.contains("callback")
+      && !node.parameter_names.contains(&Some("callback"))
+    {
+      names.defaults.entry(r).or_insert_with(|| "callback".into());
+    }
+  }
   for (binding @ &Binding { owner, slot: r }, writes) in &bindings {
     // The function header names incoming values. A later assignment to
     // the same register cannot describe the original parameter.

@@ -12,11 +12,18 @@ pub(super) struct Uses {
   inputs: HashMap<Binding, Option<&'static str>>,
   joined: HashSet<Binding>,
   pub called: HashSet<Binding>,
+  callbacks: Registers,
   pub fields: HashMap<Binding, Option<String>>,
   pub parameters: HashMap<usize, Option<&'static str>>,
 }
 
 impl Uses {
+  // Name a single callback only when there are no competing roles.
+  pub(super) fn callback(&self) -> Option<usize> {
+    let r = self.callbacks.iter().next()?;
+    (self.callbacks.count() == 1 && !self.parameters.contains_key(&r)).then_some(r)
+  }
+
   pub(super) fn local_role(&self, binding: &Binding) -> Option<&'static str> {
     match self.inputs.get(binding).copied().flatten()? {
       // Names like "value" say little more than a numbered placeholder.
@@ -105,7 +112,16 @@ impl<'a> Assignments<'a> {
         }
         self.expressions(hints, values);
       }
-      Stmt::Call { expression, .. } => self.expression(hints, expression),
+      Stmt::Call { expression, .. } => {
+        // A statement discards the result. A call inside an expression
+        // could instead be a factory, a predicate or an iterator.
+        if let (true, Call(callee, ..)) = (hints.readable, expression) {
+          if let Some(r) = parameter(hints.node, callee) {
+            self.uses.callbacks |= slot(r);
+          }
+        }
+        self.expression(hints, expression);
+      }
       Stmt::Return { values, .. }
       | Stmt::List(_, _, values)
       | Stmt::For(_, values, ..)
@@ -245,11 +261,16 @@ impl<'a> Assignments<'a> {
   }
 
   fn argument(&mut self, node: &Node, arg: &Expr, role: &'static str) {
-    if let Reg(r) | RetainedLocal(r) = arg {
-      if node.stable_parameters.contains(*r) {
-        suggest(&mut self.uses.parameters, *r, role);
-      }
+    if let Some(r) = parameter(node, arg) {
+      suggest(&mut self.uses.parameters, r, role);
     }
+  }
+}
+
+fn parameter(node: &Node, arg: &Expr) -> Option<usize> {
+  match *arg {
+    Reg(r) | RetainedLocal(r) if node.stable_parameters.contains(r) => Some(r),
+    _ => None,
   }
 }
 
