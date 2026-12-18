@@ -79,6 +79,7 @@ pub(super) fn simplify_children(
     } else {
       Live::EMPTY
     };
+    preserve_updated_local(preceding, s, settings);
     if let Stmt::If(test, ..) = s {
       preserve_tested_copy(preceding.last_mut(), test, rest.first(), settings);
     }
@@ -448,6 +449,72 @@ fn retain_matching_arm_literals(yes: &mut [Stmt], no: &mut [Stmt], needed: Live)
   for value in [left, right] {
     *value = RetainedInitializer(Box::new(std::mem::replace(value, Nil)));
   }
+}
+
+// A final operation can read one or more temporaries above the
+// local receiving its result. Keep the read of that local before
+// inlining the operands loses their original frame.
+fn preserve_updated_local(preceding: &[Stmt], consumer: &mut Stmt, settings: &Simplification<'_>) {
+  use super::assignments::single_store;
+  let input = match consumer {
+    Stmt::Return { values, .. } if values.len() == 1 => &mut values[0],
+    Stmt::If(test, ..) => match &mut test.expr {
+      Unary(UnaryOp::Not, input) => input.as_mut(),
+      value => value,
+    },
+    _ => return,
+  };
+  let Reg(dst) = *input else { return };
+  let Some((update, setup)) = preceding.split_last() else {
+    return;
+  };
+  let Some((Reg(target), value)) = single_store(update) else {
+    return;
+  };
+  if *target != dst {
+    return;
+  }
+  let reads = value.reads();
+  // A computation using both slots, such as a.x + b.y, can itself
+  // have allocated the lower slot for its first operand.
+  if reads.contains(dst) || !reads.contains(dst + 1) {
+    return;
+  }
+  let Some(Stmt::Set(to, _)) = update_start(setup, dst) else {
+    return;
+  };
+  if settings.optimization == OptimizationLevel::Roundtrip
+    || to
+      .range()
+      .and_then(|span| settings.reference_frames.get(span.start))
+      .is_some_and(|frame| usize::from(frame.top) > dst)
+  {
+    *input = RetainedLocal(dst);
+  }
+}
+
+// Find the first temporary above an earlier write to dst. A conditional
+// operand can allocate more slots, for example for arguments of a call
+// in the key of t[a and f(b)]. It must leave dst alone on both paths.
+fn update_start(setup: &[Stmt], dst: usize) -> Option<&Stmt> {
+  use super::assignments::single_store;
+  let temporary = |step: &Stmt| match single_store(step) {
+    Some((Reg(r), operand)) if *r > dst && !operand.reads().contains(dst) => Some(*r),
+    _ => None,
+  };
+  let mut first = None;
+  for step in setup.iter().rev() {
+    if let Some(r) = temporary(step) {
+      first = (r == dst + 1).then_some(step);
+    } else if let Stmt::If(test, yes, no) = step {
+      if test.reads() != bit(dst + 1) || !yes.iter().chain(no).all(|s| temporary(s).is_some()) {
+        return None;
+      }
+    } else {
+      return first.filter(|_| matches!(single_store(step), Some((Reg(r), _)) if *r == dst));
+    }
+  }
+  None
 }
 
 // A downward MOVE followed by TEST reads two separate locals when

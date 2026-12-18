@@ -3,6 +3,51 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // The previous value stays in its slot until the assignment has
+  // finished evaluating both the comparison and the computed key.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function hold(n)
+  local t = {}
+  held[n] = t
+  return t
+end
+local function spill()
+  local a, b, c, d = hold(1), hold(2), hold(3), hold(4)
+end
+local function compare(spill, src, yes, report, other, ...)
+  spill()
+  local value
+  value = src.x == 1
+  return value
+end
+local function early(spill, src, yes, report, other, ...)
+  spill()
+  local value = src.y
+  value = src[src.x and other(src.z)]
+  return value
+end
+local function staged(spill, src, yes, report, other, ...)
+  spill()
+  local value = src.y
+  value = src[other()]
+  if not value then value = 1 end
+  return src.z, value
+end
+local function other() return 1, 2 end
+for _, value in ipairs({ true, false }) do
+  local src = setmetatable({}, { __index = function(_, key)
+    collectgarbage()
+    print(key, held[1] ~= nil, held[2] ~= nil, held[3] ~= nil, held[4] ~= nil, held[5] ~= nil)
+    if key == "x" then return value end
+    if key == "y" then return hold(5) end
+    if key == "z" then return true end
+  end })
+  for _, run in ipairs({ compare, early, staged }) do
+    print(run(spill, src, value, error, other, value))
+    print(run(spill, src, not value, error, other))
+  end
+end"#,
   // A local below a constructor fixes the frame used by lookups in
   // its fields and by the first callback after the constructor.
   r#"collectgarbage("stop")
