@@ -8,6 +8,7 @@ mod usage;
 pub(in crate::render) use aliases::Aliases;
 
 use crate::dialect::constant_text;
+use crate::func::Constant;
 use crate::ir::{global_name, Capture, Expr, Node, Stmt, UnaryOp};
 use crate::registers::Registers;
 use crate::render::key;
@@ -120,7 +121,12 @@ impl<'a> Assignments<'a> {
         writes.single_value = false;
         writes.builds_text =
           writes.builds_text && source.is_some_and(|value| extends_text(value, r));
-        if writes.hint != hint {
+        let update = names.readable
+          && !names.node.written_captures.contains(r)
+          && matches!(writes.hint, Some(Hint::Name(_)))
+          && hint.is_none()
+          && source.is_some_and(|value| updates_binding(value, r));
+        if !update && writes.hint != hint {
           writes.hint = None;
         }
       })
@@ -203,6 +209,52 @@ impl<'a> Assignments<'a> {
       }
     }
   }
+}
+
+// A fallback or arithmetic update can keep the original name.
+// A replacement, a comparison or a call can change the role entirely.
+fn updates_binding(value: &Expr, slot: usize) -> bool {
+  let Binary(op, left, _, _) = value else {
+    return false;
+  };
+  matches!(**left, Reg(r) | RetainedLocal(r) if r == slot)
+    && (matches!(*op, "or" | "..") || crate::bytecode::Arithmetic::opcode(op).is_some())
+}
+
+// In receiver and receiver.field the field is the only named
+// source of the result. An unrelated condition gives weaker evidence.
+fn optional_field<'a>(node: &'a Node, value: &Expr) -> Option<&'a str> {
+  let Binary("and", guard, access, _) = value else {
+    return None;
+  };
+  let Field(owner, field) = access.as_ref() else {
+    return None;
+  };
+  let mut tested = guard.as_ref();
+  while let Binary("and", _, last, _) = tested {
+    tested = last;
+  }
+  if let Binary("~=", a, b, _) = tested {
+    let nil = |v: &Expr| {
+      matches!(v, Nil)
+        || matches!(v, K(i) if matches!(node.f.constants.get(*i), Some(Constant::Nil)))
+    };
+    tested = if nil(a) {
+      b
+    } else if nil(b) {
+      a
+    } else {
+      return None;
+    };
+  }
+  // Matching access paths provide naming evidence only. Repeating
+  // the lookup can still invoke a metamethod and return another value.
+  if tested.common_binding(owner).is_none()
+    && !(matches!(tested, Field(..) | Global(_)) && tested == owner.as_ref())
+  {
+    return None;
+  }
+  key(node, field)
 }
 
 // Concatenating a value with itself or another operand is evidence
@@ -418,13 +470,16 @@ impl Hints<'_, '_> {
       Global(k) => global_name(node.f, *k).map(lower_initial_word),
       Table { .. } if self.exports == Some(r) => Some("exports".into()),
       Unary(UnaryOp::Length, _) if self.readable => Some("length".into()),
+      Binary("and", ..) if self.readable => optional_field(node, source).map(str::to_owned),
       Binary("or", first, fallback, _) if self.readable => {
-        let Field(_, k) = first.as_ref() else {
-          return None;
+        let name = match first.as_ref() {
+          Field(_, k) => key(node, k)?,
+          value => optional_field(node, value)?,
         };
-        let name = key(node, k)?;
         match fallback.as_ref() {
-          K(_) | Bool(_) | Nil | Table { .. } => Some(name.into()),
+          K(_) | Bool(_) | Nil | Table { .. } | Reg(_) | RetainedLocal(_) | Up(_) => {
+            Some(name.into())
+          }
           Field(_, other) if key(node, other) == Some(name) => Some(name.into()),
           _ => None,
         }

@@ -3,6 +3,44 @@ use super::{function, Case};
 
 pub(super) const CASE: Case = Case {
   program: r#"
+  function Counters(row, send)
+    local n = row.count
+    send(n)
+    n = n + 1
+    send(n)
+    return n
+  end
+  function Messages(row, fallback, send)
+    local m = row.message
+    send(m)
+    m = m or fallback
+    send(m)
+    return m
+  end
+  function Label(row, fallback, send)
+    local text = row and row.label or fallback
+    send(text)
+    return text
+  end
+  function Code(row, send)
+    local number = row ~= nil and row.code
+    send(number)
+    return number
+  end
+  function Different(row, send)
+    local field = row.title
+    send(field)
+    field = row.subtitle
+    send(field)
+    return field
+  end
+  function Shadow(row, send)
+    local n = row.count
+    send(n)
+    n = n + 1
+    send(n)
+    return count, n
+  end
   function Branch(flag, get, use)
     if flag then
       local width, height = get(1)
@@ -74,6 +112,20 @@ pub(super) const CASE: Case = Case {
   end
 "#,
   exercise: r##"
+  do
+    local seen
+    local function send(v) seen = v end
+    local row = { count = 2, message = false, code = 0, label = "label", title = "a", subtitle = "b" }
+    assert(Counters(row, send) == 3 and seen == 3)
+    assert(Messages(row, "empty", send) == "empty" and seen == "empty")
+    assert(Label(row, "other", send) == "label" and seen == "label")
+    assert(Label(nil, "other", send) == "other" and seen == "other")
+    assert(Code(row, send) == 0 and seen == 0)
+    assert(Code(nil, send) == false and seen == false)
+    assert(Different(row, send) == "b" and seen == "b")
+    local saved, n = Shadow(row, send)
+    assert(saved == count and n == 3 and seen == 3)
+  end
   local log = ""
   local function use(a, b)
     log = log .. tostring(a) .. tostring(b)
@@ -113,6 +165,21 @@ fn inspect(source: &str, stripped: bool) {
   let lines = function(source, "Lines");
   let safe = function(source, "Safe");
   if stripped {
+    for (name, declaration) in [
+      ("Counters", "local count = "),
+      ("Messages", "local message = "),
+      ("Label", "local label = "),
+      ("Code", "local code = "),
+      ("Shadow", "local count_2 = "),
+    ] {
+      let body = function(source, name);
+      assert!(body.contains(declaration), "{body}");
+    }
+    let different = function(source, "Different");
+    assert!(
+      !different.contains("local title = ") && !different.contains("local subtitle = "),
+      "{different}"
+    );
     assert!(
       !branch.contains("width") && !branch.contains("count"),
       "{branch}"
