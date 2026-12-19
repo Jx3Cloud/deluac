@@ -1,4 +1,6 @@
 //! Simplify writes to existing locals without changing their lifetimes.
+mod dead;
+
 use super::values::{Known, Value};
 use crate::bytecode::{Arity, Operand, Operation, RegisterValue, Store};
 use crate::ir::{Condition, Expr, Lift, Stmt};
@@ -15,13 +17,14 @@ pub(in crate::ir::prototype) fn discard_redundant_updates(
     return;
   }
   let protected = cells | lift.all_captures;
-  Updates {
+  let mut updates = Updates {
     lift,
     protected,
     discard_dead: lift.optimization == crate::source::OptimizationLevel::Roundtrip,
     shared: Default::default(),
-  }
-  .block(body, Known::default());
+  };
+  updates.discard_overwritten(body);
+  updates.block(body, Known::default());
 }
 
 // If the next operand reuses this slot, it did not remain a local.

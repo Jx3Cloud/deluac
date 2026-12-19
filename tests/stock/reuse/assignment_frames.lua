@@ -123,3 +123,24 @@ fallback(spill, src, false)
 fallback_call(spill, src, false, produce)
 update_result(spill, src, produce)
 same_result(spill, src, false)
+-- The final choice reuses the slots where Lua saved the first
+-- two operands. A second write to a must keep its place in the group.
+local function spill_group()
+  local a, b, c, d, e, f = make(1), make(2), make(3), make(4), make(5), make(6)
+end
+local function repeated(spill, src, flag)
+  spill()
+  local saved = src.first
+  local a, b = flag, src
+  b, a, a = flag, a, b
+  return a or b
+end
+local function compared(spill, src, flag)
+  spill()
+  local saved = src.first
+  local a, b = flag, src
+  b, a, a = flag, a, b
+  return a == b and flag
+end
+assert(repeated(spill_group, src, false) == false)
+assert(compared(spill_group, src, true) == true)

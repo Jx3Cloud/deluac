@@ -740,13 +740,18 @@ impl Lift<'_> {
     if let Some(test) = self.test_set_for_lift(pc) {
       let base = test.copy.destination;
       let join = self.plain_jump_target(pc + 1)?;
-      // A new short-circuit field value can reuse the preceding
-      // assignment's slots while testing an older binding.
+      // A field write or a scalar return can consume a short-circuit
+      // result where the preceding assignment began staging its operands.
       return (join < end
         && join > pc + 2
         && test.copy.source < base
-        && matches!(self.ins(join), Some((Op::SetTable, table, key, value, _))
-          if table < base && (key < base || key >= 256) && value == base))
+        && match self.ins(join)? {
+          (Op::SetTable, table, key, value, _) => {
+            table < base && (key < base || key >= 256) && value == base
+          }
+          (Op::Return, result, 2, ..) => result == base,
+          _ => false,
+        })
       .then_some(base);
     }
     let (op, tested, left, right, _) = self.ins(pc)?;

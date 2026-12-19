@@ -156,12 +156,12 @@ pub(super) const CASE: Case = Case {
         .filter(|line| line.contains(" = ") && !line.trim_start().starts_with("local "))
         .count()
     };
-    for name in ["Reset", "Copy", "Through", "Same", "Paired"] {
+    // Either returns the saved value on one path. That path's
+    // assignment to the parameter cannot affect the result.
+    for name in ["Reset", "Copy", "Through", "Same", "Paired", "Either"] {
       assert_eq!(updates(name), 0, "{}", function(source, name));
     }
-    for name in ["Either", "Swapped"] {
-      assert_eq!(updates(name), 1, "{}", function(source, name));
-    }
+    assert_eq!(updates("Swapped"), 1, "{}", function(source, "Swapped"));
     for name in ["SameNil", "SameFalse", "SameString"] {
       let body = function(source, name);
       assert!(!body.contains("if "), "{body}");

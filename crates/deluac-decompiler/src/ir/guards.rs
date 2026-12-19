@@ -567,7 +567,11 @@ impl Lift<'_> {
           .or_else(|| self.branch_base_after_writes(test, start, jump))
           .or_else(|| self.branch_base_after_nested_tests(test, start, jump))
           .or_else(|| self.branch_base_before_field_local(start, jump))
-          .or_else(|| self.literal_choice_base(test, start, jump));
+          .or_else(|| {
+            (self.optimization == OptimizationLevel::Roundtrip)
+              .then(|| self.literal_choice_base(test, start, jump))
+              .flatten()
+          });
       }
 
       // A direct return can use values already in registers. Look for the
@@ -866,9 +870,6 @@ impl Lift<'_> {
     start: usize,
     jump: usize,
   ) -> Option<usize> {
-    if self.optimization != OptimizationLevel::Roundtrip {
-      return None;
-    }
     let (op, tested, left, right, _) = self.ins(test)?;
     // The test can jump to either boolean load. The selected expression
     // skips both loads to reach the consumer of their common result slot.

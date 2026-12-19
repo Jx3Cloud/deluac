@@ -87,6 +87,8 @@ mod numeric_loops;
 mod operands;
 #[path = "readable/optional_values.rs"]
 mod optional_values;
+#[path = "readable/overwritten.rs"]
+mod overwritten;
 #[path = "readable/padding.rs"]
 mod padding;
 #[path = "readable/parameter_defaults.rs"]
@@ -107,6 +109,8 @@ mod releases;
 mod results;
 #[path = "readable/retention.rs"]
 mod retention;
+#[path = "readable/return_copies.rs"]
+mod return_copies;
 #[path = "readable/reused_slots.rs"]
 mod reused_slots;
 #[path = "readable/roles.rs"]
@@ -185,6 +189,8 @@ pub const CASES: &[Case] = &[
   literal_guards::CASE,
   literals::CASE,
   local_values::CASE,
+  overwritten::CASE,
+  return_copies::CASE,
   list_entries::CASE,
   known_tests::CASE,
   adjacent::CASE,

@@ -10,6 +10,8 @@ use crate::simplify::{
 use crate::source::OptimizationLevel;
 use Expr::*;
 
+mod copies;
+
 struct ScalarWrite<'a> {
   slot: usize,
   value: &'a Expr,
@@ -374,6 +376,9 @@ impl ReadableChoices<'_> {
   // Every path must either leave the function or supply exactly one
   // value for this return. Check every arm before changing any of them.
   pub(super) fn forward_result(&self, body: &mut Vec<Stmt>, following: &mut Option<Stmt>) {
+    if let Some(ret) = following {
+      self.forward_aliases(body, ret);
+    }
     let Some((last, prefix)) = body.split_last_mut() else {
       return;
     };
