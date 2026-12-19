@@ -280,14 +280,15 @@ impl<'a> Node<'a> {
     // Record field stores while constructors still consist of individual writes.
     // A read-only capture still denotes the incoming parameter. Writes
     // through even a deeply nested closure invalidate that evidence.
-    let unstable = if target == OptimizationLevel::Readable && f.locals.is_empty() {
+    let infer_roles = target == OptimizationLevel::Readable && f.locals.is_empty();
+    let unstable = if infer_roles {
       written_captures | cells
     } else {
       lift.all_captures
     };
-    let (parameter_names, stable_parameters) = body
+    let parameter_names = body
       .as_deref()
-      .map(|b| names::parameter_names(f, b, unstable))
+      .map(|b| names::parameter_names(f, b, unstable, infer_roles))
       .unwrap_or_default();
     let mut node = Self {
       f,
@@ -319,7 +320,6 @@ impl<'a> Node<'a> {
       },
       entry_locals: Registers::EMPTY,
       parameter_names,
-      stable_parameters,
       globals,
       has_checked_globals,
       environments,

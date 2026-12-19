@@ -5,6 +5,8 @@ use crate::dialect::constant_text;
 use crate::ir::{Expr, Node};
 use Expr::*;
 
+pub(super) const METATABLE: &str = "mt";
+
 type Roles = &'static [&'static str];
 
 #[derive(Default)]
@@ -27,8 +29,8 @@ pub(super) fn signature(hints: &Hints, callee: &Expr, args: &[Expr]) -> Signatur
     ("", "next" | "rawget") => roles(&["tbl", "key"], &[]),
     ("", "ipairs") => roles(&["items"], &[]),
     ("", "rawset") => roles(&["tbl", "key", "value"], &[]),
-    ("", "setmetatable") => roles(&["tbl", "mt"], &[]),
-    ("", "getmetatable") => roles(&[], &["mt"]),
+    ("", "setmetatable") => roles(&["tbl", METATABLE], &[]),
+    ("", "getmetatable") => roles(&[], &[METATABLE]),
     ("", "pcall") => roles(&["fn"], &["ok", "result"]),
     ("", "xpcall") => roles(&["fn", "handler"], &["ok", "result"]),
     ("", "require") => roles(&["moduleName"], &[]),

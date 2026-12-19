@@ -476,19 +476,7 @@ impl<'selection> Render<'selection> {
         let base = names
           .unique(r)
           .map(str::to_owned)
-          .or_else(|| {
-            if style.naming_mode != NamingMode::Heuristic {
-              None
-            } else {
-              node
-                .parameter_names
-                .get(r)
-                .copied()
-                .flatten()
-                .map(str::to_owned)
-                .or_else(|| inferred.defaults.get(&r).cloned())
-            }
-          })
+          .or_else(|| inferred.defaults.get(&r).cloned())
           .filter(|name| f.language.can_bind(name))
           .unwrap_or_else(|| {
             if style.naming_mode == NamingMode::DebugLike {
@@ -679,10 +667,11 @@ impl<'selection> Render<'selection> {
       }
     }
     let receiver = name.is_some_and(|(name, _)| name.contains('.'))
-      && s
-        .declarations
-        .as_ref()
-        .is_some_and(|names| names.receivers.contains(&child.f.id));
+      && (child.parameter_names.fields.first() == Some(&Some("__index"))
+        || s
+          .declarations
+          .as_ref()
+          .is_some_and(|names| names.receivers.contains(&child.f.id)));
     let scope = self.scope(
       child,
       up,

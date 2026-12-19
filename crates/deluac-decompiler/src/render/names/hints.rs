@@ -3,6 +3,7 @@
 mod aliases;
 mod functions;
 mod library;
+mod parameters;
 mod receivers;
 mod usage;
 
@@ -300,12 +301,6 @@ pub(in crate::render) fn infer(
   let receivers = assignments.receivers(node);
   let mut bindings = assignments.bindings;
   let mut uses = assignments.uses;
-  // A generic role seen only in this scope can displace a more
-  // useful name in a nested function. Count it when checking for
-  // conflicting uses, then keep only specific roles for captures.
-  uses.parameters.retain(|r, role| {
-    !node.captured.contains(*r) || !matches!(*role, Some("tbl" | "key" | "value" | "items"))
-  });
   for (binding, writes) in &mut bindings {
     if uses.called.contains(binding) {
       if writes.single_value && writes.hint.is_none() {
@@ -344,34 +339,10 @@ pub(in crate::render) fn infer(
     }
   }
   let mut names = Inferred {
+    defaults: names.incoming_names(&mut uses, &assignments.owners, reserved, &seen),
     receivers,
     ..Inferred::default()
   };
-  if receiver
-    && readable
-    && node.stable_parameters.contains(0)
-    && !reserved.contains("self")
-    && !uses.parameters.contains_key(&0)
-  {
-    names.defaults.insert(0, "self".into());
-  }
-  for (&r, &role) in &uses.parameters {
-    if let Some(name) = role {
-      names.defaults.insert(r, name.to_owned());
-    }
-  }
-  // These hints must not displace a stronger name, even when its
-  // parameter or the local that claims it occurs later in the source.
-  let callback = uses.callback().map(|r| (r, "callback"));
-  for (r, name) in callback.into_iter().chain(uses.field_roles()) {
-    if !reserved.contains(name)
-      && !seen.contains(name)
-      && !node.parameter_names.contains(&Some(name))
-      && !names.defaults.values().any(|other| other == name)
-    {
-      names.defaults.entry(r).or_insert_with(|| name.to_owned());
-    }
-  }
   for (binding @ &Binding { owner, slot: r }, writes) in &bindings {
     // The function header names incoming values. A later assignment to
     // the same register cannot describe the original parameter.

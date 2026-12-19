@@ -156,7 +156,7 @@ pub fn compare_ir(left: &Chunk, right: &Chunk, optimization: OptimizationLevel) 
       && a.cells == b.cells
       && a.captured == b.captured
       && a.entry_locals == b.entry_locals
-      && a.parameter_names == b.parameter_names
+      && a.parameter_names.fields == b.parameter_names.fields
       && a.globals == b.globals
       && a.children.len() == b.children.len();
     comparison.resolved_match &= resolved;

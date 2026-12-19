@@ -463,9 +463,7 @@ pub(crate) struct Node<'a> {
   // Register level of a lexical block ending after the explicit return.
   pub return_scope: Option<usize>,
   pub entry_locals: Registers,
-  pub parameter_names: Vec<Option<&'a str>>,
-  // Inputs which still name their incoming value before simplification.
-  pub stable_parameters: Registers,
+  pub parameter_names: super::names::ParameterNames<'a>,
   // A local in this function must leave these global accesses visible in
   // its own body and in every closure it encloses.
   pub globals: HashSet<&'a str>,

@@ -92,7 +92,7 @@ impl Methods<'_> {
       let Some(child) = parent.children.get(*i) else {
         continue;
       };
-      if !child.stable_parameters.contains(0) {
+      if !child.parameter_names.unchanged.contains(0) {
         continue;
       }
 

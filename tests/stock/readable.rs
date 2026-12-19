@@ -55,6 +55,8 @@ mod numeric_loops;
 mod operands;
 #[path = "readable/padding.rs"]
 mod padding;
+#[path = "readable/parameter_defaults.rs"]
+mod parameter_defaults;
 #[path = "readable/paths.rs"]
 mod paths;
 #[path = "readable/predicates.rs"]
@@ -136,6 +138,7 @@ pub const CASES: &[Case] = &[
   numeric_loops::CASE,
   operands::CASE,
   padding::CASE,
+  parameter_defaults::CASE,
   paths::CASE,
   predicates::CASE,
   receivers::CASE,

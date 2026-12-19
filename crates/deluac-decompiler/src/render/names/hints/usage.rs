@@ -193,7 +193,7 @@ impl<'a> Assignments<'a> {
           self.input_role(owner, "items");
         }
         if hints.readable
-          && matches!(**field, Reg(r) | RetainedLocal(r) if hints.node.stable_parameters.contains(r))
+          && matches!(**field, Reg(r) | RetainedLocal(r) if hints.node.parameter_names.unchanged.contains(r))
         {
           self.argument(hints.node, owner, "tbl");
           self.argument(hints.node, field, "key");
@@ -325,7 +325,7 @@ fn defaulted_input(node: &Node, field: &Expr, value: &Expr) -> Option<usize> {
 
 fn parameter(node: &Node, arg: &Expr) -> Option<usize> {
   match *arg {
-    Reg(r) | RetainedLocal(r) if node.stable_parameters.contains(r) => Some(r),
+    Reg(r) | RetainedLocal(r) if node.parameter_names.roles.contains(r) => Some(r),
     _ => None,
   }
 }
