@@ -60,7 +60,7 @@ pub(crate) fn loop_local_limit(statement: &Stmt) -> Option<usize> {
     .min()
 }
 
-fn local_limit(statement: &Stmt) -> Option<usize> {
+pub(super) fn local_limit(statement: &Stmt) -> Option<usize> {
   match statement {
     Stmt::If(test, yes, no) => yes
       .iter()

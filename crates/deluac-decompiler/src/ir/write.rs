@@ -17,6 +17,9 @@ pub(crate) enum LocalAttribute {
 pub(crate) struct AssignmentTargets {
   expressions: Vec<Expr>,
   origin: Option<WriteOrigin>,
+  // Sites of equal scalar stores on mutually exclusive paths. They
+  // are not an instruction range, since other tests can lie between.
+  pub(super) shared_stores: Vec<usize>,
   // An unread nil declaration replaced by this write can precede the
   // instructions that compute its value. Keep both positions distinct.
   pub declaration: Option<usize>,
@@ -83,6 +86,7 @@ impl AssignmentTargets {
   // Splitting or joining whole stores breaks the one-to-one correspondence.
   pub fn regroup(&mut self) -> &mut Vec<Expr> {
     self.origin = None;
+    self.shared_stores.clear();
     self.declaration = None;
     &mut self.expressions
   }
@@ -141,12 +145,33 @@ impl Stmt {
       AssignmentTargets {
         expressions: targets,
         origin: None,
+        shared_stores: Vec::new(),
         declaration: None,
         attributes: Vec::new(),
         declares_globals: false,
       },
       values,
     )
+  }
+
+  // The caller has proved the two actions equal. Keep the other
+  // release site only for a single, direct literal in the same slot.
+  pub(crate) fn share_store(&mut self, other: &Stmt) {
+    let (Self::Set(to, values), Self::Set(from, _)) = (self, other) else {
+      return;
+    };
+    if !matches!(to.as_slice(), [Expr::Reg(_)])
+      || !matches!(values.as_slice(), [Expr::K(_) | Expr::Bool(_) | Expr::Nil])
+      || to.declaration.is_some()
+      || from.declaration.is_some()
+    {
+      return;
+    }
+    let Some(span) = from.range().filter(|r| r.len() == 1) else {
+      return;
+    };
+    to.shared_stores.push(span.start);
+    to.shared_stores.extend_from_slice(&from.shared_stores);
   }
 
   // Only adjacent producers belong to the consumer's instruction range.

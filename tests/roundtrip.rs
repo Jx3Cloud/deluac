@@ -372,27 +372,30 @@ fn check_with_runner(
     }
     for layout in [chunk.layout, foreign] {
       let chunk = Chunk::decode(&chunk.encode(layout)?)?;
-      let mut bytes = Vec::new();
-      reconstruct(&chunk, &mut bytes)?;
-      let source = String::from_utf8(bytes)?;
-      assert_eq!(
-        run(source.as_bytes(), exercise).with_context(|| source.clone())?,
-        expected,
-        "{source}"
-      );
-      assert!(!source.contains("local code ="), "{source}");
-      for needle in readable {
-        assert!(source.contains(needle), "missing {needle} in {source}");
+      for optimization in [OptimizationLevel::Roundtrip, OptimizationLevel::Readable] {
+        let options = deluac_decompiler::source::SourceOptions {
+          optimization,
+          ..Default::default()
+        };
+        let input = deluac_decompiler::inspection::Normalized::new(&chunk, 0, &options)?;
+        let tree = input.lift();
+        let mut bytes = Vec::new();
+        tree.render(&mut bytes)?;
+        let source = String::from_utf8(bytes)?;
+        // A user local can also be named code. Check the actual lowering
+        // for both targets instead of guessing from a rendered name.
+        assert!(tree.statistics().block_prototypes.is_empty(), "{source}");
+        assert_eq!(
+          run(source.as_bytes(), exercise).with_context(|| source.clone())?,
+          expected,
+          "{optimization:?}\n{source}"
+        );
+        if optimization == OptimizationLevel::Roundtrip {
+          for needle in readable {
+            assert!(source.contains(needle), "missing {needle} in {source}");
+          }
+        }
       }
-
-      let mut optimized = Vec::new();
-      reconstruct_with_optimization(&chunk, &mut optimized, OptimizationLevel::Readable)?;
-      let source = String::from_utf8(optimized)?;
-      assert_eq!(
-        run(source.as_bytes(), exercise).with_context(|| source.clone())?,
-        expected,
-        "{source}"
-      );
     }
   }
   Ok(())

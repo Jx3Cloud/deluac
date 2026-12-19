@@ -14,6 +14,7 @@ use crate::simplify::{
 };
 use crate::source::OptimizationLevel;
 
+mod guards;
 mod nil_operands;
 
 use nil_operands::AnalyzeNilOperands;
@@ -94,15 +95,8 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
   }
 }
 
-// Lua 5.1 can skip the initial LOADNIL, even in a vararg function.
-// Tests of incoming values allocate nothing. If the first call leaves
-// a gap above the arguments, those slots were reserved before the test.
-pub(super) fn entry_call(lift: &Lift<'_>) -> Option<(usize, usize, Arity)> {
-  if lift.f.compiler.entry_nils != EntryNils::Implicit {
-    return None;
-  }
+fn incoming_tests(lift: &Lift<'_>, incoming: usize) -> Option<usize> {
   let start = comparison_prefix(lift);
-  let incoming = lift.f.argument_slots();
   for pc in (0..start).step_by(2) {
     if lift.graph.at(pc)?.flow.reads & !Registers::below(incoming) != Registers::EMPTY
       || lift.plain_jump_target(pc + 1)? <= pc + 1
@@ -110,6 +104,18 @@ pub(super) fn entry_call(lift: &Lift<'_>) -> Option<(usize, usize, Arity)> {
       return None;
     }
   }
+  Some(start)
+}
+
+// Lua 5.1 can skip the initial LOADNIL, even in a vararg function.
+// Tests of incoming values allocate nothing. If the first call leaves
+// a gap above the arguments, those slots were reserved before the test.
+pub(super) fn entry_call(lift: &Lift<'_>) -> Option<(usize, usize, Arity)> {
+  if lift.f.compiler.entry_nils != EntryNils::Implicit {
+    return None;
+  }
+  let incoming = lift.f.argument_slots();
+  let start = incoming_tests(lift, incoming)?;
   let load = lift.graph.lift(start).ok()?;
   let (base, receiver) = match load.operation {
     Operation::Load { destination, .. } => (destination, 0),
@@ -141,6 +147,11 @@ fn implicit_entry_frame(lift: &Lift<'_>, parameters: usize) -> Option<usize> {
   // could instead hold operands, as in `return nil, f()`.
   if let Some((base, _, results)) = entry_call(lift) {
     if results == Arity::Fixed(0) || matches!(op, Op::Test | Op::Eq | Op::Lt | Op::Le) {
+      return Some(base);
+    }
+  }
+  if lift.f.signature.varargs.is_variadic() || matches!(op, Op::Test | Op::Eq | Op::Lt | Op::Le) {
+    if let Some(base) = guards::entry_frame(lift, parameters) {
       return Some(base);
     }
   }
@@ -395,6 +406,103 @@ pub(super) struct AnalyzeNilReservations<'lift, 'code> {
   pub entry_after_prefix: Option<usize>,
 }
 
+pub(super) fn lookup_destination(op: Operation<'_>) -> Option<usize> {
+  match op {
+    Operation::Load {
+      destination,
+      value:
+        RegisterValue::Field { .. } | RegisterValue::UpvalueField { .. } | RegisterValue::Global(_),
+    } => Some(destination),
+    _ => None,
+  }
+}
+
+// When a lookup starts the first captured initializer, fresh nils
+// below it only shift the whole expression. Check every path to its
+// closure. No operand can use the gap, and no callee can leave a
+// temporary for a later lookup to see.
+pub(super) fn captured_initializer(
+  lift: &Lift<'_>,
+  start: usize,
+  dst: usize,
+  reaches_callback: impl Fn(usize) -> bool,
+) -> bool {
+  let gap = range(lift.f.argument_slots(), dst);
+  if !lift.all_captures.contains(dst) || lift.live_at(start) & gap != Registers::EMPTY {
+    return false;
+  }
+  let mut join = start;
+  for (pc, step) in lift.graph.iter().skip_while(|(pc, _)| *pc < start) {
+    match step.operation {
+      Operation::Closure { .. } => {
+        return pc >= join
+          && step.flow.reads.contains(dst)
+          && !reaches_callback(pc)
+          && !lift.has_external_entry(0, step.end);
+      }
+      Operation::Load { .. } | Operation::Test(Test::Truth { .. }) | Operation::Jump => {}
+      Operation::Call { callee, .. } if callee >= dst && !reaches_callback(pc) => {}
+      _ => return false,
+    }
+    if step.flow.reads & gap != Registers::EMPTY
+      || step.possible_writes() & Registers::below(dst) != Registers::EMPTY
+    {
+      return false;
+    }
+    for &(next, _) in step.flow.successors.iter().flatten() {
+      if next <= pc {
+        return false;
+      }
+      join = join.max(next);
+    }
+  }
+  false
+}
+
+impl AnalyzeNilReservations<'_, '_> {
+  // A lookup above a clear can use a temporary even if the initial
+  // nil is never read. A later callback can observe what it overwrites.
+  fn allows_replacement(&self, pc: usize, end: usize, first: usize, last: usize) -> bool {
+    let readable = self.lift.optimization == OptimizationLevel::Readable;
+    let Some(frame) = self.reference_frames.get(pc) else {
+      return readable;
+    };
+    if frame.reserves_call {
+      return false;
+    }
+    let Some((next, dst)) = self
+      .lift
+      .graph
+      .at(end)
+      .and_then(|next| lookup_destination(next.operation).map(|dst| (next, dst)))
+    else {
+      return readable;
+    };
+    if dst == last + 1
+      && self
+        .reference_frames
+        .get(next.end)
+        .is_some_and(|f| f.reaches_callback)
+    {
+      return readable
+        && pc == 0
+        && first == self.lift.f.argument_slots()
+        && captured_initializer(self.lift, end, dst, |p| {
+          self.reference_frames[p].reaches_callback
+        });
+    }
+    // Even a function that preserves its layout can initialize a
+    // fresh slot in place. The lookup writes after __index returns,
+    // so the clear cannot be releasing any earlier object here.
+    readable
+      || first == last
+        && dst == first
+        && usize::from(frame.top) <= first
+        && next.flow.reads & !Registers::below(first) == Registers::EMPTY
+        && !self.lift.has_external_entry(pc, next.end)
+  }
+}
+
 impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
   type Facts = NilReservations;
 
@@ -402,8 +510,8 @@ impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
     let Self {
       lift,
       incoming,
-      reference_frames,
       entry_after_prefix,
+      ..
     } = *self;
     let prefix = comparison_prefix(lift);
     let entry_base = if prefix == 0 {
@@ -442,18 +550,14 @@ impl Analyze<&[Stmt]> for AnalyzeNilReservations<'_, '_> {
           // Prove the value dead across all successors, including loop
           // back edges. Scope recovery will distinguish a fresh declaration
           // from a clear that releases an existing reference.
-          if lift.optimization == OptimizationLevel::Readable {
+          if self.allows_replacement(pc, instruction.end, first, last) {
             // A single LOADNIL can initialize both live and dead locals.
             // A closure that is created after a replacement write
             // cannot read the initial nil. Keep captures already open
             // on any incoming edge, including earlier iterations.
             let dead =
               range(first, last + 1) & !(lift.captured_at(pc) | lift.live_at(instruction.end));
-            if dead != Registers::EMPTY
-              && !reference_frames
-                .get(pc)
-                .is_some_and(|frame| frame.reserves_call)
-            {
+            if dead != Registers::EMPTY {
               result.unread.push((pc, dead));
             }
           }
@@ -549,6 +653,7 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
     let reservations = ScopeReservations {
       changes: &binding_changes,
       entry: nil.implicit,
+      revisit: false,
       // Only an implicit entry local occupies its slot throughout the
       // function. A LOADNIL can be an operand or initialize a binding in
       // just one branch. In round-trip mode we retain those writes and
@@ -651,6 +756,7 @@ impl Transform<(&mut Vec<Stmt>, NilReservations)> for RecoverDeclarations<'_, '_
         Some(incoming),
         ScopeReservations {
           nil: reservations.nil & !reusable,
+          revisit: true,
           ..reservations
         },
       );

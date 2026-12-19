@@ -3,6 +3,119 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  include_str!("reuse/conditional_operands.lua"),
+  include_str!("reuse/grouped_stores.lua"),
+  include_str!("reuse/lookup_results.lua"),
+  include_str!("reuse/captured_operands.lua"),
+  include_str!("reuse/compared_booleans.lua"),
+  include_str!("reuse/shared_operands.lua"),
+  include_str!("reuse/field_operands.lua"),
+  include_str!("reuse/computed_fields.lua"),
+  include_str!("reuse/parallel_stores.lua"),
+  // A shorter group replaces the results of a call or a sequence of
+  // copies. A later call can observe which locals the branch released.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function read()
+  collectgarbage()
+  print(held[1] ~= nil, held[2] ~= nil, held[3] ~= nil)
+  local a, b, c = {}, {}, {}
+  held[1], held[2], held[3] = a, b, c
+  return a, b, c
+end
+local function visit(first, again, read)
+  do
+    local ok, message, code = read()
+    if not ok then return nil, message, code end
+  end
+  local value
+  if first then
+    local message, code
+    value, message, code = read()
+    if not value then return nil, message, code end
+  end
+  if again then
+    local next_value = read()
+    return next_value
+  end
+  return value
+end
+local function copy(first, again, read)
+  do
+    local ok, message, code = first, again, read
+    if not ok then return nil, message, code end
+  end
+  local value = false
+  if first then
+    local message, code
+    value, message, code = read()
+    if not value then return nil, message, code end
+  end
+  if again then
+    local next_value = read()
+    return next_value
+  end
+  return value
+end
+local function retry(first, again, read)
+  do
+    local ok, message = read()
+    if not ok then return nil, message end
+  end
+  local value
+  if first then
+    local message, code
+    value, message, code = read()
+    if not value then return nil, message, code end
+  end
+  repeat
+    local message, code
+    value, message, code = read()
+    if not value then return nil, message, code end
+  until value
+  return value
+end
+for _, visit_block in ipairs({ visit, copy, retry }) do
+  print(visit_block(true, true, read) ~= nil)
+end"#,
+  // A later call can set the stack height for an earlier lookup.
+  // A branch-local nil can release a temporary only on that branch.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function spill()
+  local x, y, z = {}, {}, {}
+  held[1], held[2], held[3] = x, y, z
+end
+local function later(spill, src, run, get)
+  spill()
+  local first = src.first
+  if run then
+    local item
+    item = get()
+    return item
+  end
+  return src.last
+end
+local function branch(spill, src, run, get)
+  spill()
+  if src.first then local prior = src.previous end
+  if run then
+    local left, right
+    left, right = get()
+    return left, right
+  end
+  return src.last
+end
+local src = setmetatable({}, { __index = function(_, key)
+  collectgarbage()
+  print(key, held[1] ~= nil, held[2] ~= nil, held[3] ~= nil)
+  return true
+end })
+local function get() return "left", "right" end
+for _, run in ipairs({ true, false }) do
+  print(later(spill, src, run, get))
+  print(branch(spill, src, run, get))
+end"#,
   // A local below the test determines which slots both arms write.
   // Even dead updates can reserve space for the next lookup.
   r#"collectgarbage("stop")
@@ -2710,6 +2823,49 @@ assert(amount == 0 and status == "E")"#,
 ];
 
 pub const CASES: &[&str] = &[
+  // A guard that returns a local can still reserve slots above it.
+  // Check the result count when the other path returns a call directly.
+  r#"local function pick(src, key, ready, ...)
+  local result
+  if ready or key then
+    result = key or src.key
+    return result
+  end
+  return src.default
+end
+local function compare(src, key, ready)
+  local equal
+  if ready then
+    equal = src.key == key
+    return equal
+  end
+  return ready
+end
+local function from_call(run, open, flag, ...)
+  local first, next_value
+  if run(flag, open()) then
+    next_value = ...
+    return next_value
+  end
+  return open()
+end
+local function capture(enabled, data)
+  local result, spare
+  if enabled then
+    result = function() return data end
+    return result
+  end
+  return enabled
+end
+local src = { key = "a", default = "b" }
+local function open() return 7, 8 end
+for _, ready in ipairs({ true, false }) do
+  print(pick(src, false, ready), pick(src, "c", ready))
+  print(compare(src, "a", ready), compare(src, "b", ready))
+  print(from_call(function(value) return value end, open, ready, 1, 2))
+  local get = capture(ready, 9)
+  print(get and get())
+end"#,
   // A failed test can bypass several false clauses. Recover the jump
   // that separates each arm, even when a closure or break ends it.
   r#"local function dispatch(a, b, emit)

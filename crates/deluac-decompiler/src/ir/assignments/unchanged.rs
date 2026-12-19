@@ -126,8 +126,15 @@ impl Analyze<(&Lift<'_>, &[Stmt], usize)> for AnalyzeStagedTail {
       return None;
     }
     if let Some(saved) = target.saved_address {
-      // Later reuse above the copy identifies an independent local.
-      return (!self.reused || self.first_temporary <= saved).then_some(target);
+      // Reuse above the copy identifies an independent local. A
+      // second attempt can widen the operand window below that reuse.
+      // Check the next instruction before accepting the wider window.
+      if self.reused && self.first_temporary > saved
+        || self.following_write(lift) == Some(saved + 1)
+      {
+        return None;
+      }
+      return Some(target);
     }
     // Reinstating the final local forces Lua to save an overlapping key
     // or receiver before the RHS can change it. Without that evidence
@@ -141,6 +148,12 @@ impl Analyze<(&Lift<'_>, &[Stmt], usize)> for AnalyzeStagedTail {
 }
 
 impl AnalyzeStagedTail {
+  // A copy or TESTSET can write the next result directly. No
+  // separate call or constructor has to reclaim the operand frame.
+  fn following_write(&self, lift: &Lift<'_>) -> Option<usize> {
+    lift.graph.at(self.end)?.possible_writes().iter().next()
+  }
+
   fn verify_direct_operand(
     &self,
     lift: &Lift<'_>,
@@ -157,7 +170,11 @@ impl AnalyzeStagedTail {
       Operation::Load {
         value: RegisterValue::Copy(_),
         ..
-      } if self.reused && count > 1 => false,
+      } if count > 1
+        && (self.reused || self.following_write(lift) == Some(self.first_temporary)) =>
+      {
+        false
+      }
       _ => return None,
     };
     if first == 0 {

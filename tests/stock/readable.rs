@@ -17,12 +17,18 @@ mod captured_initializers;
 mod captures;
 #[path = "readable/choices.rs"]
 mod choices;
+#[path = "readable/conditional_initializers.rs"]
+mod conditional_initializers;
 #[path = "readable/declarations.rs"]
 mod declarations;
 #[path = "readable/defaults.rs"]
 mod defaults;
+#[path = "readable/distinct_literals.rs"]
+mod distinct_literals;
 #[path = "readable/exits.rs"]
 mod exits;
+#[path = "readable/fallbacks.rs"]
+mod fallbacks;
 #[path = "readable/field_inputs.rs"]
 mod field_inputs;
 #[path = "readable/imports.rs"]
@@ -49,6 +55,8 @@ mod loops;
 mod names;
 #[path = "readable/negative_guards.rs"]
 mod negative_guards;
+#[path = "readable/nested_guards.rs"]
+mod nested_guards;
 #[path = "readable/numeric_loops.rs"]
 mod numeric_loops;
 #[path = "readable/operands.rs"]
@@ -83,6 +91,8 @@ mod scoped_exits;
 mod scopes;
 #[path = "readable/sequences.rs"]
 mod sequences;
+#[path = "readable/shared_stores.rs"]
+mod shared_stores;
 #[path = "readable/string_methods.rs"]
 mod string_methods;
 #[path = "readable/strings.rs"]
@@ -121,9 +131,12 @@ pub const CASES: &[Case] = &[
   captured_initializers::CASE,
   captures::CASE,
   choices::CASE,
+  conditional_initializers::CASE,
   declarations::CASE,
   defaults::CASE,
+  distinct_literals::CASE,
   exits::CASE,
+  fallbacks::CASE,
   field_inputs::CASE,
   imports::CASE,
   in_place::CASE,
@@ -137,6 +150,7 @@ pub const CASES: &[Case] = &[
   loops::CASE,
   names::CASE,
   negative_guards::CASE,
+  nested_guards::CASE,
   numeric_loops::CASE,
   operands::CASE,
   padding::CASE,
@@ -154,6 +168,7 @@ pub const CASES: &[Case] = &[
   scoped_exits::CASE,
   scopes::CASE,
   sequences::CASE,
+  shared_stores::CASE,
   string_methods::CASE,
   table_names::CASE,
   strings::CASE,

@@ -53,6 +53,27 @@ fn set(dst: usize, input: usize, range: Range<usize>) -> Stmt {
 }
 
 #[test]
+fn sharing_a_literal_keeps_disjoint_release_sites_until_regrouping() {
+  let literal = |pc| {
+    Stmt::assign(vec![Expr::Reg(2)], vec![Expr::Bool(true)]).with_write_origin(WriteOrigin {
+      instructions: pc..pc + 1,
+      inputs: Registers::EMPTY,
+    })
+  };
+  let mut first = literal(5);
+  let mut second = literal(10);
+  second.share_store(&literal(18));
+  first.share_store(&second);
+  let Stmt::Set(mut targets, _) = first else {
+    unreachable!()
+  };
+  assert_eq!(targets.range(), Some(&(5..6)));
+  assert_eq!(targets.shared_stores, [10, 18]);
+  targets.regroup().push(Expr::Reg(3));
+  assert!(targets.shared_stores.is_empty());
+}
+
+#[test]
 fn shared_instruction_and_repeated_assignment_are_distinct() {
   let pair = [set(2, 0, 5..6), set(3, 0, 5..6)];
   assert!(!copies_assignment(&pair));

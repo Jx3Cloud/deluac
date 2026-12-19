@@ -384,7 +384,18 @@ impl<'a> Node<'a> {
           reserved: if optimization == OptimizationLevel::Readable {
             reserved
           } else {
-            reserved | lift.live_at(0)
+            // A lookup above a Lua 5.1 entry declaration may be
+            // the first instruction. Even a write-only slot is
+            // occupied while the result of that lookup is tested.
+            let implicit = if f.compiler.entry_nils == EntryNils::Implicit {
+              lift
+                .graph
+                .value_destination(0)
+                .map_or(Registers::EMPTY, Registers::below)
+            } else {
+              Registers::EMPTY
+            };
+            reserved | lift.live_at(0) | implicit
           },
           implicit_nil: if f.compiler.entry_nils == EntryNils::Implicit {
             lift.live_at(0) & !reserved & !observable
@@ -411,7 +422,7 @@ impl<'a> Node<'a> {
     }
     if let Some(body) = &mut node.body {
       if target == OptimizationLevel::Readable && !has_closing_local && !has_checked_globals {
-        releases::fold_call_copies(
+        releases::fold_register_copies(
           &lift,
           body,
           Registers::below(incoming) | node.entry_locals,

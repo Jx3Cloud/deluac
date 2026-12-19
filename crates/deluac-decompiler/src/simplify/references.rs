@@ -71,6 +71,19 @@ pub(super) fn keeps_evaluation(
   if !occupied {
     return false;
   }
+  // Parallel assignments can stage a copy even when a field
+  // store could use the original local directly. The copy can
+  // overwrite a callee's temporary before __newindex, or set
+  // the height of the frame seen by an earlier lookup.
+  if let (Reg(source) | RetainedLocal(source), Stmt::Set(to, from)) = (value, consumer) {
+    if *source < slot
+      && entry.observable_temporary()
+      && matches!(from.as_slice(), [copy] if local(copy, slot))
+      && matches!(to.as_slice(), [target] if matches!(target, Field(..)) || local(target, *source))
+    {
+      return true;
+    }
+  }
   // Even a literal or a copy below the new table fixes the slots
   // overwritten by its fields and the next observable operation.
   if entry.holds_temporary && super::allocation::constructor_reads_local(consumer, slot) {
@@ -169,6 +182,23 @@ fn keeps_test_slot(
         .is_some_and(|frame| frame.observed && frame.holds_temporary);
   }
 
+  let reused = || {
+    test.later_term_reuses(slot)
+      || [yes.first(), no.first(), following]
+        .into_iter()
+        .flatten()
+        .any(|arm| operand_frame_base(arm) == Some(slot))
+  };
+  // A comparison needs a value on both paths. Giving its boolean
+  // operand a name can lift the next call above its original slot.
+  let direct = local(first_test(test), slot);
+  if !direct
+    && value.is_boolean()
+    && (test.retains_write() && yes.is_empty() && no.is_empty() || reused())
+  {
+    return false;
+  }
+
   // Neither arm reaches the implicit return after two terminal
   // branches. Its base cannot establish reuse of the test slot.
   let returns = |arm: &[Stmt]| matches!(arm.last(), Some(Stmt::Return { .. }));
@@ -192,13 +222,9 @@ fn keeps_test_slot(
   if matches!(
     value,
     Bool(_) | Nil | K(_) | Unary(UnaryOp::Not | UnaryOp::MaterializedNot, _)
-  ) && local(first_test(test), slot)
+  ) && direct
     && test.prepared_inputs().contains(slot)
-    && (test.later_term_reuses(slot)
-      || [yes.first(), no.first(), following]
-        .into_iter()
-        .flatten()
-        .any(|arm| operand_frame_base(arm) == Some(slot)))
+    && reused()
   {
     return false;
   }
@@ -243,7 +269,7 @@ fn keeps_test_slot(
   if !may_skip_write(value) {
     return false;
   }
-  let direct = local(first_test(test), slot) || value.is_boolean();
+  let direct = direct || value.is_boolean();
   let entry = frames[span.start];
   entry.observed && (usize::from(entry.top) == slot + 1 || direct && above.next().is_some())
     || direct && !value.callback_free() && frames.get(span.end).is_some_and(|frame| frame.observed)
@@ -274,7 +300,7 @@ fn return_observes_frame(result: &[Expr]) -> bool {
 // A method or a call with an argument already reserves the next
 // register. Reading its result directly in one operation keeps the
 // same stack height during the lookup or operator metamethod.
-fn fits_call_frame(producer: &Expr, result: &[Expr], slot: usize) -> bool {
+pub(super) fn fits_call_frame(producer: &Expr, result: &[Expr], slot: usize) -> bool {
   // In f()[key()] the key call already starts one register above
   // the receiver. The destination changes only after the lookup.
   if let (Call(.., base), [Field(owner, key)]) = (producer, result) {

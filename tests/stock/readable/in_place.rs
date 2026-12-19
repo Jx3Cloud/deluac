@@ -73,6 +73,44 @@ pub(super) const CASE: Case = Case {
     local result = function() return read(a) end
     return result
   end
+  function Publish(create, options)
+    local item = create()
+    item.ready = options.ready
+    local exported = item
+    return exported
+  end
+  function Install(create, options)
+    local item = create()
+    function item.read() return options.ready end
+    local exported = item
+    return exported
+  end
+  function Configure(create, key, get)
+    local item = create()
+    item[key] = get()
+    local exported = item
+    return exported
+  end
+  function Activate(create)
+    local item = create()
+    item.ready = true
+    local exported = item
+    return exported
+  end
+  function Score(item)
+    if item and item.count then return item.count * 2 + (item.bonus or 5) end
+  end
+  function ReadScore(get, item)
+    if get(item) then
+      local result = get(item).count * 2 + (item.bonus or 5)
+      return result
+    end
+  end
+  function SaveScore(item, save)
+    local result
+    save(function() return result end)
+    if item then result = item.count * 2 + (item.bonus or 5) return result end
+  end
 "#,
   exercise: r#"
   local t = { value = 8 }
@@ -102,12 +140,61 @@ pub(super) const CASE: Case = Case {
   one(9, One(t, read, make))
   local fn = Lambda(t, read, make)
   assert(fn() == 9)
+  local options, target = { ready = false }, {}
+  local function create() return target, "extra" end
+  one(target, Publish(create, options))
+  assert(target.ready == false)
+  one(target, Install(create, options))
+  assert(target.read() == false)
+  options.ready = true
+  assert(target.read() == true)
+  one(target, Configure(create, "count", function() return 7, 8 end))
+  assert(target.count == 7)
+  one(target, Activate(create))
+  assert(target.ready == true)
+  local trace, saved = "", nil
+  local count = setmetatable({}, {
+    __mul = function(_, n) trace = trace .. "M" return 3 * n end,
+  })
+  local item = setmetatable({}, {
+    __index = function(_, key)
+      trace = trace .. key
+      if key == "count" then return count end
+      return false
+    end,
+  })
+  assert(select('#', Score(false)) == 0)
+  one(11, Score(item))
+  assert(trace == "countcountMbonus")
+  trace = ""
+  one(11, ReadScore(function(x) trace = trace .. "R" return x, 7 end, item))
+  assert(trace == "RRcountMbonus")
+  one(11, SaveScore(item, function(f) saved = f end))
+  assert(saved() == 11)
   return tostring(calls)
 "#,
   inspect,
 };
 
 fn inspect(source: &str, stripped: bool) {
+  for name in ["Publish", "Install", "Configure"] {
+    let body = function(source, name);
+    assert_eq!(body.matches("local ").count(), 1, "{body}");
+    if !stripped {
+      assert!(body.contains("return item"), "{body}");
+    }
+  }
+  let activate = function(source, "Activate");
+  assert_eq!(activate.matches("local ").count(), 2, "{activate}");
+  for name in ["Score", "ReadScore"] {
+    let body = function(source, name);
+    assert!(
+      !body.contains("local ") && body.contains(".count * 2 + ("),
+      "{body}"
+    );
+  }
+  let saved = function(source, "SaveScore");
+  assert!(saved.contains("local ") && saved.contains(" = "), "{saved}");
   for name in ["Plain", "Choice", "InPlace", "Index", "Created"] {
     let text = function(source, name);
     assert_eq!(text.matches("local ").count(), 2, "{text}");

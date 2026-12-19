@@ -77,17 +77,32 @@ fn strip_shared_terms(whole: &mut Vec<&Expr>, operator: &str, fallback: &mut Exp
   merge_operand(whole.pop()?, fallback).then_some(())
 }
 
-// Both branches reach the same fallback. Split only a chain of the
-// same operator, so the prefix keeps its evaluation order and laziness.
+// Both branches reach the same fallback. Factor out a common tail
+// before splitting a chain of repeated operators. The prefix keeps
+// its evaluation order and laziness.
 pub(crate) fn shared_choice(
   test: &Expr,
   extended: &Expr,
   shared: &Expr,
   positive: bool,
 ) -> Option<Expr> {
-  let Expr::Binary(operator @ ("or" | "and"), ..) = extended else {
+  let Expr::Binary(operator @ ("or" | "and"), head, tail, _) = extended else {
     return None;
   };
+  // One path can enter the other at the middle operand of
+  // "predicate and value or fallback". Rejoin the test before
+  // the value so both paths use the same operand frame.
+  if let Expr::Binary(op, value, fallback, _) = shared {
+    if op == operator && matches!(&**head, Expr::Binary(inner @ ("or" | "and"), ..) if inner != op)
+    {
+      let mut last = fallback.as_ref().clone();
+      if merge_operand(tail, &mut last) {
+        if let Some(first) = shared_choice(test, head, value, positive) {
+          return Some(binary(operator, first, last));
+        }
+      }
+    }
+  }
   let mut fallback = shared.clone();
   let prefix = if let Some(prefix) = prefix_before_shared_not(extended, shared) {
     prefix
@@ -869,6 +884,27 @@ mod tests {
         shared_choice(&Reg(0), &extended, &compare(short), true).as_ref(),
         Some(&result)
       );
+    }
+  }
+
+  #[test]
+  fn choices_can_rejoin_before_the_shared_value_and_fallback() {
+    for (outer, inner, positive) in [("or", "and", false), ("and", "or", true)] {
+      let extended = binary(outer, binary(inner, Reg(1), RetainedLocal(2)), Reg(3));
+      let shared = binary(outer, Reg(2), RetainedLocal(3));
+      let gate = binary(outer, Reg(0), Reg(1));
+      let expected = binary(
+        outer,
+        binary(inner, gate, RetainedLocal(2)),
+        RetainedLocal(3),
+      );
+      assert_eq!(
+        shared_choice(&Reg(0), &extended, &shared, positive),
+        Some(expected)
+      );
+      for different in [binary(outer, Reg(4), Reg(3)), binary(outer, Reg(2), Reg(4))] {
+        assert!(shared_choice(&Reg(0), &extended, &different, positive).is_none());
+      }
     }
   }
 

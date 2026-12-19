@@ -323,25 +323,24 @@ type BranchArm<'a> = (&'a Condition, &'a [Stmt]);
 
 // A discarded value is safe to express as a local only if this
 // doesn't add a write on a path that skipped its producer.
-fn discard_as_value(test: &Condition, node: &Node) -> bool {
+fn discarded_value<'a>(test: &'a Condition, node: &Node) -> Option<&'a Expr> {
   if !node.readable_syntax() || test.explicit_skip().is_some() || node.f.signature.stack >= 200 {
-    return false;
+    return None;
   }
   if test.retains_frame() && test.can_use_arm_frame() {
-    return false;
+    return None;
   }
   if !test.observed_result() && !test.retains_write() {
-    return true;
+    return Some(test);
   }
   match &test.expr {
     // A comparison tests its operands directly. Capturing the Boolean
     // in a temporary overwrites an operand before the next lookup.
-    Expr::Binary("==" | "~=" | "<" | "<=" | ">" | ">=", ..) => false,
-    Expr::Binary("and" | "or", first, last, _) => {
-      matches!(**last, Expr::Bool(false))
-        && matches!(**first, Expr::Field(..) | Expr::Method(..) | Expr::Call(..))
-    }
-    _ => true,
+    Expr::Binary("==" | "~=" | "<" | "<=" | ">" | ">=", ..) => test.compared_value(),
+    Expr::Binary("and" | "or", first, last, _) => (matches!(**last, Expr::Bool(false))
+      && matches!(**first, Expr::Field(..) | Expr::Method(..) | Expr::Call(..)))
+    .then_some(&test.expr),
+    _ => Some(test),
   }
 }
 
@@ -1851,7 +1850,7 @@ impl<'selection> Render<'selection> {
     if let [(test, body)] = arms.as_slice() {
       if tail.is_empty() && n.readable_syntax() && test.explicit_skip().is_none() {
         let action = s.discarded_literal(body, n);
-        if action.is_some() || body.is_empty() && !discard_as_value(test, n) {
+        if action.is_some() || body.is_empty() && discarded_value(test, n).is_none() {
           return self.write_discarded_guard(test, action, n, s, id, level);
         }
       }
@@ -1860,7 +1859,7 @@ impl<'selection> Render<'selection> {
     // makes that evaluation explicit without shadowing a user's _ or
     // keeping its result alive. Leave room for Lua's 200-local limit.
     if let [prefix @ .., (test, [])] = arms.as_slice() {
-      if tail.is_empty() && discard_as_value(test, n) {
+      if let Some(test) = discarded_value(test, n).filter(|_| tail.is_empty()) {
         if prefix.is_empty() {
           let value = self.expr(test, n, s, id, level)?;
           self.line(level, &format!("do local _ = {value} end"));
@@ -2059,7 +2058,9 @@ impl<'selection> Render<'selection> {
       self.line(level, &format!("{keyword} {condition} then"));
       // A sole unused result is scoped by the arm itself.
       if let [Stmt::If(ignored, yes, no)] = branch {
-        if yes.is_empty() && no.is_empty() && discard_as_value(ignored, n) {
+        if let Some(ignored) =
+          discarded_value(ignored, n).filter(|_| yes.is_empty() && no.is_empty())
+        {
           let value = self.expr(ignored, n, s, id, level + 1)?;
           self.line(level + 1, &format!("local _ = {value}"));
           continue;
@@ -2572,7 +2573,7 @@ impl<'selection> Render<'selection> {
       Stmt::Return { values, .. } => {
         let frame = s.register_frame();
         if n.optimization == OptimizationLevel::Roundtrip {
-          if let Some(plan) = value::assigned_boolean(stmt, n, &frame) {
+          if let Some(plan) = value::assigned_result(stmt, n, &frame) {
             return self.write_return_plan(plan, n, s, id, d);
           }
         }

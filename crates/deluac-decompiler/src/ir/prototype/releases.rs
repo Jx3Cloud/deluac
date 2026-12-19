@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 mod guards;
 mod layout;
 mod updates;
-pub(super) use updates::{discard_scalar_updates, fold_call_copies};
+pub(super) use updates::{discard_scalar_updates, fold_register_copies};
 
 pub(super) struct AnalyzeReleases {
   pub has_closing_local: bool,
@@ -28,6 +28,8 @@ pub(super) struct ReleasePlan {
   // Live writes can survive in the simplified body. Keep their instruction
   // positions until we know whether we have to recover the original frame.
   pending: Vec<(usize, Registers)>,
+  // Call bases whose temporary slots can be seen by a later callback.
+  observed_calls: Registers,
   pub strings: Vec<usize>,
   // A tested literal or NOT can release an older reference. Only those
   // individual tests must survive the final boolean simplification.
@@ -43,7 +45,7 @@ pub(super) struct ReleasePlan {
 
 impl ReleasePlan {
   pub(super) fn lost(self, lift: &Lift<'_>, body: &[Stmt]) -> bool {
-    layout::lost(lift, body, self.pending)
+    layout::lost(lift, body, self.pending, self.observed_calls)
   }
 }
 
@@ -52,7 +54,9 @@ struct Site {
   initial: bool,
   join: bool,
   track_overwrite: bool,
+  compared_boolean: bool,
   call_base: usize,
+  implicit_callback: bool,
   reaches_callback: bool,
 }
 
@@ -74,7 +78,7 @@ impl References {
 
 // Incoming parameters with no writes or captures keep their original
 // value live. An extra copy of one cannot be the last strong reference.
-fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<References>> {
+fn references(lift: &Lift<'_>, anchored: Registers, sites: &[Site]) -> Vec<Option<References>> {
   let mut before = vec![None; lift.f.code.len()];
   let mut queue = VecDeque::from([0]);
   before[0] = Some(References::EMPTY);
@@ -136,7 +140,7 @@ fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<References>> {
         observed: prior.observed
           || incoming.observed
           || incoming.first_temporary <= usize::from(lift.f.signature.stack)
-            && implicit_callback(step.operation),
+            && sites[pc].implicit_callback,
       };
       if *known != Some(merged) {
         *known = Some(merged);
@@ -150,10 +154,13 @@ fn references(lift: &Lift<'_>, anchored: Registers) -> Vec<Option<References>> {
 // A metamethod runs above the caller's entire frame, while an
 // explicit call starts at its callee slot. Equality against a
 // primitive constant cannot invoke __eq.
-fn implicit_callback(op: Operation) -> bool {
+fn implicit_callback(op: Operation, has_closing_local: bool) -> bool {
   use crate::bytecode::{Comparison, Operand::Constant, Test};
   match op {
     Operation::Call { .. } | Operation::TailCall { .. } => false,
+    // A plain CLOSE only detaches captures. A to-be-closed local
+    // can run Lua above the whole frame, even on an earlier iteration.
+    Operation::Close(_) => has_closing_local,
     Operation::Test(Test::Compare {
       operator: Comparison::Equal,
       left,
@@ -171,6 +178,7 @@ fn last_choice_observer(
   lift: &Lift<'_>,
   before: &[Option<References>],
   top: usize,
+  sites: &[Site],
 ) -> Option<(usize, bool)> {
   let mut tested = false;
   let mut observes = false;
@@ -195,7 +203,7 @@ fn last_choice_observer(
       exposed |= step.possible_writes() & refs.slots != Registers::EMPTY;
       tested |= refs.slots & !lift.live_at(pc) != Registers::EMPTY;
     }
-    if implicit_callback(step.operation) {
+    if sites[pc].implicit_callback {
       observes_temporary |= refs.first_temporary <= top;
       observes = true;
     }
@@ -208,8 +216,13 @@ fn last_choice_observer(
 // A literal jump may skip the only operand reserving the top slot.
 // An open result list can extend past the frame. VARARG still needs
 // its first destination, even when the caller supplied no arguments.
-fn choice_frame(lift: &Lift<'_>, before: &[Option<References>], top: usize) -> Option<ChoiceFrame> {
-  let (last_observer, observes_temporary) = last_choice_observer(lift, before, top)?;
+fn choice_frame(
+  lift: &Lift<'_>,
+  before: &[Option<References>],
+  top: usize,
+  sites: &[Site],
+) -> Option<ChoiceFrame> {
+  let (last_observer, observes_temporary) = last_choice_observer(lift, before, top, sites)?;
   let mut last_reservation = None;
   let mut last_reachable_reservation = None;
   for (pc, step) in lift.graph.iter() {
@@ -391,6 +404,26 @@ fn inverting(step: &GraphInstruction<'_>) -> bool {
   )
 }
 
+// A comparison can consume a NOT or the result of two complementary
+// boolean loads. Both spellings materialize a value before testing it.
+fn compared_boolean(graph: &InstructionGraph<'_>, pc: usize, step: &GraphInstruction<'_>) -> bool {
+  let boolean = inverting(step)
+    || matches!(
+      step.operation,
+      Operation::Load {
+        value: RegisterValue::Boolean(_),
+        ..
+      }
+    ) && !literal(graph, pc, step);
+  boolean
+    && graph.at(step.end).is_some_and(|test| {
+      matches!(
+        test.operation,
+        Operation::Test(crate::bytecode::Test::Compare { .. })
+      ) && step.possible_writes() & test.flow.reads != Registers::EMPTY
+    })
+}
+
 // These instructions can disappear with their last use, even though
 // they overwrite a reference before a callback can observe it.
 fn may_drop_write(lift: &Lift<'_>, step: &GraphInstruction<'_>) -> bool {
@@ -486,6 +519,21 @@ fn last_test(lift: &Lift<'_>, pc: usize, slots: Registers) -> bool {
       .all(|&(next, _)| lift.live_at(next) & slots == Registers::EMPTY)
 }
 
+// At a short-circuit join a literal can replace the previous operand
+// just before an arithmetic metamethod runs. When the operation consumes
+// its last use above the result slot, lifting it into the expression
+// would lose the separate write. Keep the frame on the first attempt.
+fn last_operand(lift: &Lift<'_>, pc: usize, slots: Registers) -> bool {
+  let Some(next) = lift.graph.at(pc) else {
+    return false;
+  };
+  matches!(next.operation, Operation::Load {
+    destination, value: RegisterValue::Arithmetic { .. },
+  } if slots & Registers::below(destination + 1) == Registers::EMPTY)
+    && next.flow.reads & slots != Registers::EMPTY
+    && lift.live_at(next.end) & slots == Registers::EMPTY
+}
+
 // A literal followed by a test of that register has one reachable edge.
 // Lua can thread the edge through a second jump.
 fn literal_successor<'a, 'f>(
@@ -565,10 +613,12 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       }
       written |= step.possible_writes();
       has_literal |= literal(graph, pc, step);
-      sites[pc].track_overwrite = may_drop_write(lift, step);
+      sites[pc].compared_boolean = compared_boolean(graph, pc, step);
+      sites[pc].track_overwrite = may_drop_write(lift, step) || sites[pc].compared_boolean;
       track_overwrites |= sites[pc].track_overwrite;
       if may_invoke(step.operation) {
         last = pc;
+        sites[pc].implicit_callback = implicit_callback(step.operation, self.has_closing_local);
         // Closing an ordinary captured local only detaches its upvalue.
         // A to-be-closed local can also invoke a metamethod.
         match step.operation {
@@ -597,10 +647,24 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     if plan.implicit_call_end != 0 {
       for (pc, step) in graph.iter().rev() {
         if pc < plan.implicit_call_end {
-          sites[pc].reaches_callback = implicit_callback(step.operation)
+          sites[pc].reaches_callback = sites[pc].implicit_callback
             || step.flow.successors.iter().flatten().any(|&(next, _)| {
               next <= pc || sites.get(next).is_some_and(|site| site.reaches_callback)
             });
+          // In "v = x and true or false" the literal writes can
+          // leave the tested operand above v. A double negation
+          // would overwrite that slot before the next callback.
+          if let Operation::Test(crate::bytecode::Test::Truth { register, .. }) = step.operation {
+            plan.preserve |= crate::func::boolean::literal_boolean_tail(&lift.f.code, pc)
+              .is_some_and(|(dst, join)| dst < register && sites[join].reaches_callback);
+          }
+          if let Operation::Call { callee, .. } = step.operation {
+            if sites[pc].reaches_callback
+              && lift.all_captures & !Registers::below(callee) != Registers::EMPTY
+            {
+              plan.observed_calls |= slot(callee);
+            }
+          }
         }
       }
       plan.preserve |= super::reservations::entry_call(lift)
@@ -610,8 +674,28 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     if last == 0 {
       return plan;
     }
+    // With implicit entry nils the first lookup or constructor can
+    // already start above a local. A later callback can see the slot
+    // it occupies even if the local's first value is unused.
+    if lift.f.compiler.entry_nils == crate::dialect::EntryNils::Implicit {
+      plan.preserve |= graph.at(0).is_some_and(|step| {
+        let first = match step.operation {
+          Operation::NewTable { target, .. } => Some(target),
+          op => super::reservations::lookup_destination(op),
+        };
+        let incoming = lift.f.argument_slots();
+        first.is_some_and(|dst| {
+          dst > incoming
+            && range(incoming, dst) & !lift.live_at(0) != Registers::EMPTY
+            && sites[step.end].reaches_callback
+            && !super::reservations::captured_initializer(lift, 0, dst, |p| {
+              sites[p].reaches_callback
+            })
+        })
+      });
+    }
     let anchored = Registers::below(lift.f.incoming_registers()) & !(written | lift.all_captures);
-    let before = references(lift, anchored);
+    let before = references(lift, anchored, &sites);
     let top = usize::from(lift.f.signature.stack).saturating_sub(1);
     plan.reference_frames = before
       .iter()
@@ -634,7 +718,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         },
       })
       .collect();
-    plan.choice_frame = choice_frame(lift, &before, top);
+    plan.choice_frame = choice_frame(lift, &before, top, &sites);
     plan.preserve |= plan
       .choice_frame
       .and_then(|frame| frame.skipped_reservation())
@@ -703,6 +787,18 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
           & (refs.slots | !Registers::below(refs.first_temporary))
           & observed.get(step.end).copied().unwrap_or(Registers::EMPTY);
         match step.operation {
+          // At the join one of the final boolean loads may be unreachable.
+          // Account for every path into the comparison, including jumps
+          // past that load from an earlier NOT.
+          _ if sites[pc].compared_boolean
+            && sites[step.end].reaches_callback
+            && before[step.end].is_some_and(|joined| {
+              joined.first_temporary <= top
+                || joined.slots & step.possible_writes() != Registers::EMPTY
+            }) =>
+          {
+            plan.tests.writes.push(step.end);
+          }
           Operation::Load {
             destination,
             value: RegisterValue::Copy(source),
@@ -828,8 +924,12 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         }
         let risk =
           step.possible_writes() & exposed & !following.overwritten & !(following.operands & live);
+        // A call can supply every new local directly. Moving it down
+        // can still shrink the stack seen by an earlier metamethod.
         if risk != Registers::EMPTY
-          && !(sites[pc].initial && assigned_results(graph, following.effect, risk))
+          && !(sites[pc].initial
+            && !plan.reference_frames[pc].observed
+            && assigned_results(graph, following.effect, risk))
         {
           if risk & !live != Registers::EMPTY
             && risk == step.possible_writes()
@@ -838,7 +938,10 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
             // No earlier reference in this slot. Only the replacement
             // needs to stay here, even when its lookup can run Lua.
             plan.pending.push((step.end, risk));
-          } else if last_test(lift, step.end, risk) || risk & !live != Registers::EMPTY {
+          } else if last_test(lift, step.end, risk)
+            || risk & !live != Registers::EMPTY
+            || sites[step.end].join && last_operand(lift, step.end, risk)
+          {
             plan.preserve = true;
           } else {
             plan.pending.push((pc, risk));

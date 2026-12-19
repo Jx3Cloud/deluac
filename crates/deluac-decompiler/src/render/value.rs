@@ -112,7 +112,7 @@ pub(super) fn false_fallback_values(
   alternatives
 }
 
-pub(super) fn assigned_boolean<'stmt>(
+pub(super) fn assigned_result<'stmt>(
   statement: &'stmt Stmt,
   node: &Node,
   frame: &RegisterFrame,
@@ -124,21 +124,39 @@ pub(super) fn assigned_boolean<'stmt>(
   else {
     return None;
   };
-  let [value @ Expr::Binary(..)] = values.as_slice() else {
+  let [value] = values.as_slice() else {
     return None;
   };
-  // Lua wrote the boolean into an existing local before returning it.
+  // Lua wrote the result into an existing local before returning it.
   // Returning the expression directly would allocate above that local.
   let target = site.base;
   (frame.locals.contains(target)
     && !(node.captured | frame.cells).contains(target)
-    && value.is_boolean()
-    && return_local_write(site.through(&node.f.code)?, target, value))
+    && assigned_before_return(site.instructions(&node.f.code)?, target, value))
   .then_some(ReturnPlan::Local {
     target,
     value,
     declare: false,
   })
+}
+
+fn assigned_before_return(code: &[Word], target: usize, value: &Expr) -> bool {
+  match value {
+    // A direct return of a register emits no assignment.
+    Expr::Reg(_) | Expr::RetainedLocal(_) | Expr::Spread(_) => false,
+    // A closure can be followed by its capture descriptors.
+    Expr::Closure { base, .. } => *base == target,
+    Expr::Field(..) | Expr::Unary(..) | Expr::Binary(..) => {
+      return_local_write(code, target, value)
+        || code.last_chunk::<2>().is_some_and(|words| {
+          let (op, to, ..) = fields(words[0]);
+          to == target
+            && (op.is_plain_load() || op.is_operator())
+            && matches!(fields(words[1]), (Op::Return, slot, 2, ..) if slot == target)
+        })
+    }
+    _ => return_local_write(code, target, value),
+  }
 }
 
 fn return_local_write(code: &[Word], dst: usize, value: &Expr) -> bool {
@@ -156,6 +174,7 @@ fn return_local_write(code: &[Word], dst: usize, value: &Expr) -> bool {
       | Expr::Bool(_)
       | Expr::Nil
       | Expr::PaddedNil
+      | Expr::Varargs
   ) {
     return false;
   }
@@ -167,6 +186,7 @@ fn return_local_write(code: &[Word], dst: usize, value: &Expr) -> bool {
       ((Op::Move, to, from, _, _), Expr::Reg(r) | Expr::RetainedLocal(r)) => {
         to == dst && from == *r && to != from
       }
+      ((Op::Vararg, to, 2, ..), Expr::Varargs) => to == dst,
       ((Op::LoadK, to, _, _, k), Expr::K(index)) => to == dst && k == *index,
       ((Op::LoadBool, to, bit, 0, _), Expr::Bool(value)) => to == dst && bit == usize::from(*value),
       ((Op::LoadNil, to, end, _, _), Expr::Nil | Expr::PaddedNil) => to == dst && end == dst,

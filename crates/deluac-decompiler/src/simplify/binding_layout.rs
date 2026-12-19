@@ -17,14 +17,17 @@ pub(super) fn keeps_nil_group(slots: &[Expr], next: &Stmt) -> bool {
   // A single LOADNIL can introduce several locals or prepare nil operands.
   // Preserve the whole frame when the next operation doesn't consume them.
   // An allocation above the entire clear still reserves the slot
-  // of an overwritten binding. A spread retains the call's frame.
-  let frame = operand_frame_base(next).or_else(|| match next {
-    Stmt::Set(_, values) => match values.as_slice() {
-      [Spread(value)] => value.frame_base(),
+  // of an overwritten binding. A closure capturing the last nil
+  // still starts above every slot in the group, just like a call.
+  let frame = operand_frame_base(next)
+    .or_else(|| next.closure_initializer())
+    .or_else(|| match next {
+      Stmt::Set(_, values) => match values.as_slice() {
+        [Spread(value)] => value.frame_base(),
+        _ => None,
+      },
       _ => None,
-    },
-    _ => None,
-  });
+    });
   if matches!(slots.last(), Some(Reg(last)) if frame == Some(*last + 1)) {
     return true;
   }
@@ -662,33 +665,37 @@ fn keeps_store_operand(
   following: &[(Stmt, Live)],
   cells: Live,
 ) -> bool {
-  // Even a literal can reserve its slot while __newindex observes
-  // references at the top of the enclosing frame.
+  // Whether this slot is still occupied depends on where the next
+  // allocation starts, even for arithmetic and unary operands.
   let scalar = matches!(value, K(_) | Bool(_) | Nil);
-  if !scalar
-    && !matches!(
-      value,
-      Call(..) | Method(..) | Table { .. } | Field(..) | Closure { .. }
-    )
-  {
-    return false;
-  }
-  let Some((Field(table, key), Reg(source))) = single_store(next) else {
+  let Some((Field(table, key), stored)) = single_store(next) else {
     return false;
   };
-  *source == slot
-    && matches!(table.as_ref(), Reg(t) | RetainedLocal(t) if *t < slot)
-    && lower_rk(key, slot, cells)
+  // A store can consume the receiver, key or value in this slot.
+  // The value may also be computed just above the address. Look
+  // past the store for the first allocation that can reuse the slot.
+  let direct = |expr: &Expr| matches!(expr, Reg(r) if *r == slot);
+  let lower = |expr: &Expr| lower_rk(expr, slot, cells) || matches!(expr, Bool(_) | Nil);
+  let lower_table = matches!(table.as_ref(), Reg(t) | RetainedLocal(t) if *t < slot);
+  let address = direct(table) && lower(key) || lower_table && direct(key);
+  let operand = lower_table && lower(key) && direct(stored)
+    || address && (lower(stored) || operand_frame_base(next) == Some(slot + 1));
+  operand
     && following
       .iter()
       .rev()
       .find(|(stmt, _)| !uses_only_lower_registers(stmt, slot, cells))
       .is_some_and(|(stmt, _)| {
-        operand_frame_base(stmt).or_else(|| super::allocation::branch_frame(stmt)) == Some(slot + 1)
-          || scalar && stmt.local_initializer().is_some_and(|s| s.contains(slot + 1))
+        // The operand can be any member of a group. A following
+        // allocation above the whole group still proves that a
+        // lookup used a temporary instead of the stored local.
+        operand_frame_base(stmt).or_else(|| super::allocation::branch_frame(stmt)).is_some_and(|base| base > slot)
+          || stmt.local_initializer().is_some_and(|s| {
+            s.iter().next().is_some_and(|r| r > slot) || scalar && s.contains(slot + 1)
+          })
           // A single lookup can write directly to the next local
           // without reserving its own operand frame.
-          || matches!(single_store(stmt), Some((Reg(r), Field(..) | Global(_))) if *r == slot + 1)
+          || matches!(single_store(stmt), Some((Reg(r), Field(..) | Global(_))) if *r > slot)
       })
 }
 

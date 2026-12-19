@@ -81,6 +81,12 @@ impl Plan<(&[Stmt], &StatementOrigins, AssignmentOperandWindow)>
       return None;
     }
     let rhs_base = window.staged_results.start;
+    // Reusing a lone source above the address shows that the
+    // receiver or key remained a local. Do not widen a rejected
+    // store into a parallel assignment below that boundary.
+    if staged == 1 && reused_base == Some(rhs_base) {
+      return None;
+    }
     // Only slots observed in the LHS can extend the window below the
     // staged results. The assignment planner verifies their producers.
     let prepared = if include_prepared {

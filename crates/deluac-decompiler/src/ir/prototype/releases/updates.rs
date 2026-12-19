@@ -1,5 +1,5 @@
 //! Simplify writes to existing locals without changing their lifetimes.
-use crate::bytecode::{Arity, Operation, RegisterValue};
+use crate::bytecode::{Arity, Operand, Operation, RegisterValue, Store};
 use crate::ir::{Expr, Lift, Stmt};
 use crate::registers::{slot, Registers};
 
@@ -30,16 +30,16 @@ pub(super) fn reused_call_result(lift: &Lift<'_>, pc: usize, source: usize) -> b
 
 // A later local can occupy the result slot and even be captured.
 // That does not require giving a name to the earlier call result.
-pub(in crate::ir::prototype) fn fold_call_copies(
+pub(in crate::ir::prototype) fn fold_register_copies(
   lift: &Lift<'_>,
   body: &mut Vec<Stmt>,
   incoming: Registers,
   cells: Registers,
 ) {
   let mut bound = incoming;
-  let mut call_top = 0;
+  let mut reserved_top = 0;
   body.dedup_by(|next, current| {
-    if let Some(value) = returned_copy(lift, current, next, bound, cells, call_top) {
+    if let Some(value) = returned_copy(lift, current, next, bound, cells, reserved_top) {
       next.absorb_write(current);
       let Stmt::Return { values, .. } = next else {
         unreachable!()
@@ -61,22 +61,67 @@ pub(in crate::ir::prototype) fn fold_call_copies(
       Stmt::Label(_) | Stmt::Close { .. } | Stmt::Goto { .. }
     ) {
       bound = incoming;
-      call_top = 0;
+      reserved_top = 0;
     } else {
-      if let Stmt::Set(_, values) = &*current {
-        let top = match values.as_slice() {
-          [Expr::Call(_, args, base)] => base + 1 + args.len(),
-          [Expr::Method(_, _, args, base)] => base + 2 + args.len(),
-          _ => 0,
-        };
-        if top > call_top && current.call_initializer().is_some() {
-          call_top = top;
-        }
+      if let Some(top) = reserved_by_write(lift, current, bound) {
+        reserved_top = reserved_top.max(top);
       }
       bound |= current.local_initializer().unwrap_or_default();
     }
     false
   });
+}
+
+// A call initializer reserves space for its arguments. A computed
+// field value also needs a register above the active locals. Literal
+// values and copies can be stored directly, even without that slot.
+fn reserved_by_write(lift: &Lift<'_>, stmt: &Stmt, bound: Registers) -> Option<usize> {
+  let Stmt::Set(to, values) = stmt else {
+    return None;
+  };
+  let [value] = values.as_slice() else {
+    return None;
+  };
+  match value {
+    Expr::Call(_, args, base) if stmt.call_initializer().is_some() => {
+      return Some(base + 1 + args.len());
+    }
+    Expr::Method(_, _, args, base) if stmt.call_initializer().is_some() => {
+      return Some(base + 2 + args.len());
+    }
+    Expr::Field(..)
+    | Expr::Closure { .. }
+    | Expr::Table { .. }
+    | Expr::Call(..)
+    | Expr::Method(..) => {}
+    _ => return None,
+  }
+  let [Expr::Field(owner, key)] = to.as_slice() else {
+    return None;
+  };
+  let (Expr::Reg(table) | Expr::RetainedLocal(table)) = owner.as_ref() else {
+    return None;
+  };
+  if !matches!(
+    key.as_ref(),
+    Expr::K(_) | Expr::Reg(_) | Expr::RetainedLocal(_)
+  ) {
+    return None;
+  }
+  let pc = to.range()?.end.checked_sub(1)?;
+  let Operation::Store(Store::Field {
+    table: receiver,
+    value: Operand::Register(src),
+    ..
+  }) = lift.graph.at(pc)?.operation
+  else {
+    return None;
+  };
+  (*table == receiver
+    && bound.contains(receiver)
+    && bound == Registers::below(src)
+    && to.temporary_base(values) == Some(src))
+  .then_some(src + 1)
 }
 
 // Both choices require a single, unmodified register copy. A
@@ -122,7 +167,7 @@ impl RegisterCopy {
 }
 
 // The final MOVE to a fresh slot can be the only reason the function
-// needs that slot. An earlier call can reserve it independently. Stay
+// needs that slot. A call or field store can reserve it earlier. Stay
 // in the outer block, where the caller ruled out closing callbacks.
 fn returned_copy(
   lift: &Lift<'_>,
@@ -130,7 +175,7 @@ fn returned_copy(
   next: &Stmt,
   bound: Registers,
   cells: Registers,
-  call_top: usize,
+  reserved_top: usize,
 ) -> Option<Expr> {
   let Stmt::Return {
     site: Some(site),
@@ -150,7 +195,7 @@ fn returned_copy(
   (destination == *result
     && destination == site.base
     && source < destination
-    && destination < call_top
+    && destination < reserved_top
     && bound.contains(source)
     && !(bound | cells | lift.all_captures).contains(destination)
     && pc + 1 == site.range().start

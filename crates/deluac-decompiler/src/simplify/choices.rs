@@ -325,6 +325,26 @@ pub(super) struct PlanAssignedChoice<'a> {
   pub optimization: OptimizationLevel,
 }
 
+fn assignment(arm: &[Stmt]) -> Option<(usize, &Expr)> {
+  let [statement] = arm else {
+    return None;
+  };
+  AnalyzeRegisterResult.analyze(statement)
+}
+
+// A test above an existing local can leave a lookup or call result
+// there on either edge. A logical initializer or a shared write can
+// reuse that slot before the next callback.
+fn observed_operand(test: &Condition, dst: usize, frames: &[crate::ir::ReferenceFrame]) -> bool {
+  (test.prepared_inputs() & !Live::below(dst + 1) != Live::EMPTY
+    || test.temporary_base().is_some_and(|r| r > dst))
+    && test.test_positions().any(|pc| {
+      frames
+        .get(pc)
+        .is_some_and(|frame| frame.reaches_callback && usize::from(frame.top) > dst + 1)
+    })
+}
+
 impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice<'_> {
   type Output = Option<Stmt>;
 
@@ -338,12 +358,6 @@ impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice<'_> {
       optimization,
       reference_frames,
     } = *self;
-    fn assignment(arm: &[Stmt]) -> Option<(usize, &Expr)> {
-      let [statement] = arm else {
-        return None;
-      };
-      AnalyzeRegisterResult.analyze(statement)
-    }
     let (dst, yes) = assignment(yes)?;
     let unchanged = Reg(dst);
     let keeps_dst = no.is_empty();
@@ -356,6 +370,11 @@ impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice<'_> {
       }
       _ => return None,
     };
+    if optimization == OptimizationLevel::Readable
+      && observed_operand(condition, dst, reference_frames)
+    {
+      return None;
+    }
     // When both paths reach the same fallback, the test of a constructor
     // or closure belongs to the outer "and ... or ..." expression.
     // Preserve that test exactly once.
@@ -442,8 +461,8 @@ impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice<'_> {
 }
 
 // After recovering declarations, a fresh local can still have one
-// scalar write on each path. Only consume a direct test and operands
-// which cannot allocate a temporary above the new local.
+// scalar write on each path. A direct test can include comparisons
+// with literals, but must not invoke callbacks or need another slot.
 pub(crate) fn assigned_initializer(
   stmt: &Stmt,
   slot: usize,
@@ -455,7 +474,8 @@ pub(crate) fn assigned_initializer(
   if test.observed_result()
     || test.retains_write()
     || test.explicit_skip().is_some()
-    || !matches!(test.tested_value(), Reg(_) | RetainedLocal(_))
+    || !test.callback_free()
+    || !test.can_use_arm_frame()
   {
     return None;
   }
@@ -584,6 +604,16 @@ impl ReadableChoices<'_> {
   fn stack_limit(&self) -> Option<usize> {
     self
       .choice_frame
+      .map(|_| usize::from(self.function.signature.stack))
+  }
+
+  // Removing the last use of the highest slot can lower the frame
+  // on every path. Only a callback above a callee's temporaries can
+  // observe the size of the entire frame across different arms.
+  fn observed_stack_limit(&self) -> Option<usize> {
+    self
+      .choice_frame
+      .filter(|frame| frame.observes_temporary)
       .map(|_| usize::from(self.function.signature.stack))
   }
 
@@ -720,10 +750,14 @@ fn simplify_choice_block(
   let mut rest = body.as_mut_slice();
   while let Some((stmt, tail)) = rest.split_first_mut() {
     rest = tail;
+    if let Some(opts) = nested {
+      opts.initialize_nil(stmt, rest);
+    }
     if let Some(opts) = settings {
       transfers::simplify_iteration_exit(stmt);
       unused::preserve_frame(stmt, opts);
       guards::collect_alternatives(stmt);
+      guards::share_nested(stmt, opts);
     }
     // Simplify the condition before using it as a fact. On either
     // path through `if x and true` we already know the truth of x.
@@ -811,14 +845,29 @@ fn simplify_choice_block(
     unused::remove_empty_branches(body, end);
     unused::remove_call_clears(body, options);
     guards::combine_tests(body);
+    let mut selected = false;
+    let mut finish_test = |test: &mut Condition| {
+      if !test.observed_result() && !test.retains_write() {
+        if let Some(expr) = super::predicates::joined_test(test, &options.function.constants) {
+          // A constant produced by joining guards can make an arm
+          // disappear after the frame checks on the original tests.
+          let constant = matches!(expr, Bool(_));
+          if !constant || options.stack_limit().is_none() {
+            selected |= constant;
+            test.expr = expr;
+          }
+        }
+      }
+      group_negations(test);
+    };
     for stmt in body.iter_mut() {
       match stmt {
         Stmt::If(test, ..) | Stmt::While(_, test, ..) | Stmt::Repeat(_, test, ..) => {
-          group_negations(test)
+          finish_test(test)
         }
         Stmt::ElseIf(arms, _) => {
           for (test, _) in arms {
-            group_negations(test);
+            finish_test(test);
           }
         }
         _ => {}
@@ -827,13 +876,16 @@ fn simplify_choice_block(
         *stmt = action;
       }
     }
+    if selected {
+      unused::remove_empty_branches(body, end);
+    }
     options.combine_updates(body);
     // Loop setup falls through to a test in the same Lua block. A
     // top-level return or break here would make that test illegal.
     if end == BlockEnd::BeforeLoopTest {
       return;
     }
-    if !guards::trim_unreachable(body, options.stack_limit()) {
+    if !guards::trim_unreachable(body, options.observed_stack_limit()) {
       return;
     }
     FoldTerminalReturns {

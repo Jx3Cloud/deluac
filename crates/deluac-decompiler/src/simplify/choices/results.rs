@@ -1,8 +1,12 @@
 //! Forward scalar writes to their only use without moving earlier effects.
 use super::{returned_value, Live, ReadableChoices};
 use crate::ir::{Expr, Stmt};
-use crate::simplify::references::{keeps_evaluation, needs_reference, retains_value};
-use crate::simplify::{propagation::substitute_single_read, readability::compact_result};
+use crate::simplify::references::{
+  fits_call_frame, keeps_evaluation, needs_reference, retains_value,
+};
+use crate::simplify::{
+  operand_frame_base, propagation::substitute_single_read, readability::compact_result,
+};
 use crate::source::OptimizationLevel;
 use Expr::*;
 
@@ -119,6 +123,58 @@ impl ReadableChoices<'_> {
     true
   }
 
+  // A leading literal initializes the first slot and leaves the rest
+  // nil. Keep their order even when a closure captures one of the
+  // later slots. Moving a call or a lookup could expose the old nil.
+  pub(super) fn initialize_nil(&self, first: &mut Stmt, mut rest: &mut [Stmt]) {
+    let Stmt::Set(targets, values) = first else {
+      return;
+    };
+    let ([Reg(slot), ..], [value @ Nil]) = (targets.as_slice(), values.as_mut_slice()) else {
+      return;
+    };
+    if self.reserved.contains(*slot)
+      || targets.declares_globals
+      || !targets.attributes.is_empty()
+      || !targets.iter().zip(*slot..).all(|(to, r)| *to == Reg(r))
+    {
+      return;
+    }
+    // Declaration recovery can split a full run of writes into locals
+    // whose initializers use earlier bindings, as in "a = 5; b = a".
+    // Folding only the first would hide that run.
+    if targets.len() > 1
+      && rest.get(..targets.len()).is_some_and(|writes| {
+        writes.iter().zip(*slot..).all(|(stmt, r)| {
+          scalar_write(stmt).is_some_and(|write| write.slot == r && write.value.callback_free())
+        })
+      })
+    {
+      return;
+    }
+    while let Some((stmt, tail)) = rest.split_first_mut() {
+      rest = tail;
+      if let Stmt::Locals(slots, inner, crate::ir::LocalScopeEnd::Inferred) = stmt {
+        if slots.contains(*slot) {
+          return;
+        }
+        rest = inner;
+        continue;
+      }
+      if stmt.closure_initializer().is_some() && !stmt.free_registers().contains(*slot) {
+        continue;
+      }
+      let Some(write) = scalar_write(stmt) else {
+        return;
+      };
+      if write.slot == *slot && matches!(write.value, K(_) | Bool(_)) {
+        *value = write.value.clone();
+        *stmt = Stmt::Empty;
+      }
+      return;
+    }
+  }
+
   pub(super) fn combine_updates(mut self, body: &mut Vec<Stmt>) {
     body.dedup_by(|next, first| {
       let merged = self.initialize_with_update(first, next);
@@ -159,8 +215,8 @@ impl ReadableChoices<'_> {
     let Stmt::Return { values, site } = ret else {
       return false;
     };
-    // A final return can determine the whole frame's stack size. An
-    // earlier metamethod may observe a reference left by another call.
+    // A return can set the frame size seen by a metamethod in a
+    // different arm, even when this arm runs no metamethod itself.
     if let Some((site, pc)) = site.as_ref().zip(
       self
         .choice_frame
@@ -172,11 +228,9 @@ impl ReadableChoices<'_> {
           && write.end == Some(pc + 1);
       if replaces_peak
         && self
-          .reference_frames
-          .get(site.range().start)
-          .is_some_and(|frame| {
-            frame.observed && !write.reserves_frame(values, usize::from(frame.top))
-          })
+          .observed_stack_limit()
+          .is_some_and(|top| !write.reserves_frame(values, top))
+        && !(site.base == slot + 1 && fits_call_frame(value, values, slot))
       {
         return false;
       }
@@ -226,11 +280,17 @@ impl ReadableChoices<'_> {
 
   // Even a layout-preserving function can return the initializer of
   // its last local directly. Both forms put the sole result in the first
-  // free slot. A call or constructor records its base and the implicit
-  // return can identify the final local. A short circuit already selects
+  // free slot. The value can reuse the first slot of its own operands,
+  // or the implicit return can identify the final local. A short circuit selects
   // one result in the return slot unless lowering identified a write
   // to an existing local and marked the read as RetainedLocal.
-  fn in_place(&self, prefix: &[Stmt], write: ScalarWrite<'_>, ret: &Stmt) -> bool {
+  fn in_place(
+    &self,
+    prefix: &[Stmt],
+    write: ScalarWrite<'_>,
+    base: Option<usize>,
+    ret: &Stmt,
+  ) -> bool {
     let ScalarWrite { slot, value, end } = write;
     let Stmt::Return {
       values,
@@ -250,7 +310,7 @@ impl ReadableChoices<'_> {
     adjacent
       && matches!(values.as_slice(), [Reg(r) | RetainedLocal(r)] if *r == slot)
       && site.base == slot
-      && (value.frame_base() == Some(slot)
+      && (base == Some(slot)
         || frame == Live::below(slot + 1)
         || matches!(values.as_slice(), [Reg(_)]) && matches!(value, Binary("and" | "or", ..)))
       && !self.reserved.contains(slot)
@@ -278,7 +338,7 @@ impl ReadableChoices<'_> {
       let Some(ret) = following else { return };
       if self.observable.contains(write.slot) {
         if matches!(&*last, Stmt::Set(to, _) if to.declaration.is_some())
-          || !self.in_place(prefix, write, ret)
+          || !self.in_place(prefix, write, operand_frame_base(last), ret)
         {
           return;
         }

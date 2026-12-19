@@ -33,6 +33,15 @@ pub(super) fn simplify_test(expr: &mut Expr, constants: &[Constant], frame: Opti
   }
 }
 
+// After two branches become one condition, both operands have already
+// been simplified. Only compare their outcomes at the new join.
+pub(super) fn joined_test(expr: &Expr, constants: &[Constant]) -> Option<Expr> {
+  let Binary(op @ ("and" | "or"), left, right, _) = expr else {
+    return None;
+  };
+  TEST.combine(*op == "and", left, right, constants)
+}
+
 // Even a call in an unreachable operand can reserve the highest slot.
 // Shrinking the frame lets a later metamethod reuse it sooner.
 pub(super) fn reaches_top(expr: &Expr, top: usize) -> bool {
@@ -394,24 +403,26 @@ pub(super) fn choice<'a>(
 }
 
 // Primitive literal comparisons cannot dispatch __eq. Distinguish
-// nil, both booleans and any other value. One extra case covers values
-// equal to the same numeric or string literal on either side. It still
-// means the original input, including its numeric subtype and sign.
+// nil, both booleans, up to two distinct numbers or strings and all
+// other values. Each case still means the original input, including
+// its numeric subtype and sign.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TestValue {
   Nil,
   Bool(bool),
-  Equal,
+  First,
+  Second,
   Other,
 }
 
-type Outcomes = [TestValue; 5];
+type Outcomes = [TestValue; 6];
 
 const INPUTS: Outcomes = [
   TestValue::Nil,
   TestValue::Bool(false),
   TestValue::Bool(true),
-  TestValue::Equal,
+  TestValue::First,
+  TestValue::Second,
   TestValue::Other,
 ];
 
@@ -434,19 +445,38 @@ impl TestValue {
   }
 }
 
-// Compare one distinct numeric or string literal at a time. Two
-// immediate operands can occupy different slots after normalization.
+// Each class stands for all inputs equal to this literal. Short and
+// long string tags can carry the same bytes. Numeric equality can
+// depend on the layout, so leave ambiguous pairs separate in source.
+fn same_class(a: &Constant, b: &Constant) -> Option<bool> {
+  match (a, b) {
+    (Constant::Integer(_), Constant::Number(_)) | (Constant::Number(_), Constant::Integer(_)) => {
+      None
+    }
+    (Constant::Number(x), Constant::Number(y)) if *x == 0 || *y == 0 => {
+      // Either sign bit can represent negative zero on a float build.
+      (!matches!(x | y, 0x8000_0000 | 0x8000_0000_0000_0000)).then_some(x == y)
+    }
+    (Constant::String(bytes) | Constant::LongString(bytes), _) => {
+      Some(b.as_string() == Some(bytes.as_slice()))
+    }
+    _ => Some(a == b),
+  }
+}
+
 #[derive(Clone, Copy)]
 struct Inputs<'a> {
   constants: &'a [Constant],
-  compared: Option<&'a Constant>,
+  first: Option<&'a Constant>,
+  second: Option<&'a Constant>,
 }
 
 impl<'a> Inputs<'a> {
   fn new(constants: &'a [Constant]) -> Self {
     Self {
       constants,
-      compared: None,
+      first: None,
+      second: None,
     }
   }
 
@@ -454,7 +484,10 @@ impl<'a> Inputs<'a> {
     if let K(i) = expr {
       let k = self.constants.get(*i)?;
       if k.is_truthy_literal() {
-        return (*self.compared.get_or_insert(k) == k).then_some(TestValue::Equal);
+        if same_class(self.first.get_or_insert(k), k)? {
+          return Some(TestValue::First);
+        }
+        return same_class(self.second.get_or_insert(k), k)?.then_some(TestValue::Second);
       }
     }
     TestValue::literal(expr, self.constants)

@@ -253,9 +253,7 @@ impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
             None
           }
         });
-      let shorter = (self.roundtrip && self.captured_reuse.is_none())
-        .then(|| shorter_group(&body[index..], &declarations))
-        .flatten();
+      let shorter = shorter_group(&body[index..], &declarations);
       let named = named_change(statement, self.changes);
       if let Some(base) = reuse
         .or(shorter)
@@ -320,6 +318,34 @@ impl Plan<&[Stmt]> for PlanFrameScopes<'_> {
 // read. A shorter run of new initializers followed by an allocation
 // inside that group establishes where the previous locals ended.
 fn shorter_group(tail: &[Stmt], declarations: &[Option<Declaration>]) -> Option<usize> {
+  // A direct guard need not allocate a slot of its own. The first
+  // shorter group can start inside an arm. Check the liveness of
+  // every path at the guard before ending the earlier scope.
+  if let Stmt::If(test, yes, no) = tail.first()? {
+    if !test.can_use_arm_frame() {
+      return None;
+    }
+    return [yes, no]
+      .into_iter()
+      .filter_map(|arm| shorter_declaration(arm, declarations))
+      .min();
+  }
+  shorter_declaration(tail, declarations)
+}
+
+fn shorter_declaration(mut tail: &[Stmt], declarations: &[Option<Declaration>]) -> Option<usize> {
+  // A capture can already have put the new locals in their own scope.
+  while let [Stmt::Locals(slots, body, _), ..] = tail {
+    // A scoped declaration inside an arm has a distinct identity
+    // even when its width matches that of the preceding group.
+    if body.first().and_then(Stmt::local_initializer) == Some(*slots)
+      && slots.count() > 1
+      && captures(body) & *slots != Live::EMPTY
+    {
+      return slots.iter().next();
+    }
+    tail = body;
+  }
   let Stmt::Set(targets, _) = tail.first()? else {
     return None;
   };
@@ -327,14 +353,32 @@ fn shorter_group(tail: &[Stmt], declarations: &[Option<Declaration>]) -> Option<
     return None;
   };
   let base = *base;
-  let width = declarations.get(base)?.as_ref()?.bindings.count();
+  let first = declarations.get(base)?.as_ref()?;
+  let mut width = first.bindings.count();
+  // Adjacent initializers can declare a group one slot at a time.
+  // The exit check also verifies the allocation above these slots.
+  if width == 1 {
+    while declarations
+      .get(base + width)
+      .and_then(Option::as_ref)
+      .is_some_and(|decl| decl.at == first.at + width && decl.bindings.count() == 1)
+    {
+      width += 1;
+    }
+  }
   if width < 2 {
     return None;
   }
   let mut top = base;
   for stmt in tail {
-    if matches!(stmt, Stmt::Set(_, from)
-        if matches!(from.as_slice(), [Expr::Nil | Expr::Bool(_) | Expr::K(_) | Expr::Field(..) | Expr::Reg(_) | Expr::RetainedLocal(_)]))
+    // The closure itself may capture a member of the shorter group.
+    // Its destination still identifies the first slot above those locals.
+    if top > base && stmt.closure_initializer() == Some(top) {
+      return Some(base);
+    }
+    if matches!(stmt, Stmt::Set(_, values)
+        if values.iter().all(|value| value.reads() & !Live::below(top) == Live::EMPTY)
+          && operand_frame_base(stmt).is_none_or(|frame| top==base && frame==base))
     {
       if let Some(slots) = stmt
         .local_initializer()
@@ -362,8 +406,25 @@ fn shorter_group(tail: &[Stmt], declarations: &[Option<Declaration>]) -> Option<
     if let Some(frame) = key.or_else(|| operand_frame_base(stmt)) {
       return (frame == top).then_some(base);
     }
+    // A branch or a loop can introduce locals in the old group's
+    // upper slots. Only follow paths that take no input from them.
+    // An allocation below the previous limit shows that the old
+    // group no longer occupies all of its slots.
+    if matches!(stmt, Stmt::If(..) | Stmt::Repeat(..))
+      && live_in(stmt, Live::EMPTY, Live::EMPTY) & !Live::below(top) == Live::EMPTY
+    {
+      if let Some(frame) = super::allocation::local_limit(stmt) {
+        if frame < base + width {
+          return (frame >= top).then_some(base);
+        }
+      }
+      continue;
+    }
     let lower = |stmt: &Stmt| {
       uses_only_lower_registers(stmt, top, Live::EMPTY)
+        || matches!(stmt, Stmt::Set(to, from) if matches!((to.as_slice(), from.as_slice()),
+        ([Expr::Reg(r)], [value @ Expr::Binary("and" | "or", ..)]) if *r < top
+          && value.reads() & !Live::below(top) == Live::EMPTY))
         || matches!(stmt, Stmt::Set(to, from) if matches!((to.as_slice(), from.as_slice()),
         ([Expr::RetainedLocal(r)], [Expr::K(_) | Expr::Bool(_) | Expr::Nil]) if *r < top))
     };
@@ -509,7 +570,11 @@ impl PlanFrameScopes<'_> {
       // The guard needs the table's slot for its first operand.
       // A capture beyond that reuse belongs to a later binding.
       let reuses_table = table && matches!(body[end], Stmt::While(..) | Stmt::If(..));
-      if !(closure_binding || reuses_table || (table || call) && (reused_frame || stores_closure)) {
+      if !(closure_binding
+        || reuses_table
+        || shorter && info.captured.contains(base)
+        || (table || call) && (reused_frame || stores_closure))
+      {
         return None;
       }
     }
@@ -541,7 +606,13 @@ impl PlanFrameScopes<'_> {
     let computed_frame = !owns_frame
       && match values.as_slice() {
         [Expr::Field(..) | Expr::Closure { .. }] => true,
-        [Expr::Reg(_) | Expr::RetainedLocal(_)] => branch || replaces_with_concat,
+        [Expr::Reg(_) | Expr::RetainedLocal(_)] => {
+          branch
+            || shorter
+            || replaces_with_concat
+            || (operand_frame_base(&body[end]) == Some(base)
+              && body[end].local_initializer() == Some(slot(base)))
+        }
         [Expr::Nil
         | Expr::Bool(_)
         | Expr::K(_)

@@ -252,6 +252,18 @@ impl Condition {
     }
   }
 
+  // A comparison consumes its operand as a value. Even the short
+  // path of a logical operand must produce that value. Dropping the
+  // comparison can still leave a write on every path to this test.
+  pub(crate) fn compared_value(&self) -> Option<&Expr> {
+    self.expr.comparison_operand().filter(|value| {
+      matches!(
+        value,
+        Expr::Binary("and" | "or", ..) | Expr::Unary(UnaryOp::MaterializedNot, _)
+      )
+    })
+  }
+
   pub(crate) fn retains_write(&self) -> bool {
     self.origin.as_ref().is_some_and(|site| site.retains_write)
   }

@@ -1,21 +1,10 @@
 //! Simplify only paths that fall off the end of the current function.
-use super::{guards, unused, BlockEnd};
-use crate::ir::{Expr, LocalScopeEnd, Stmt, UnaryOp};
-
-const MAX_JOINED_TERMS: usize = 3;
+use super::guards::{self, terms, MAX_JOINED_TERMS};
+use super::{unused, BlockEnd};
+use crate::ir::{Expr, LocalScopeEnd, Stmt};
 
 fn just_return(arm: &[Stmt]) -> bool {
   matches!(arm, [Stmt::Return { values, .. }] if values.is_empty())
-}
-
-// The final branch may have become a nested guard. Keep long
-// conditions separate so an extra term cannot obscure the main test.
-fn terms(test: &Expr) -> usize {
-  match test {
-    Expr::Binary("and" | "or", left, right, _) => terms(left) + terms(right),
-    Expr::Unary(UnaryOp::Not | UnaryOp::MaterializedNot, value) => terms(value),
-    _ => 1,
-  }
 }
 
 fn cleanup(stmt: Stmt) -> Vec<Stmt> {

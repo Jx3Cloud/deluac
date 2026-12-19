@@ -1,20 +1,17 @@
 //! Preserve writes that can be seen from a later lookup, even when
 //! the branch itself has no work left.
-use super::super::ReadableChoices;
-use super::{comparison_operand, discardable, effects, guarded, has_label, operand, outcome};
+use super::super::{assignment, observed_operand, ReadableChoices};
+use super::{discardable, effects, guarded, has_label, operand, outcome};
 use crate::ir::{Condition, Expr, Stmt};
 use crate::registers::Registers;
 use crate::simplify::predicates::reaches_top;
 use Expr::*;
 
 pub(super) fn discard(test: &Condition) -> Stmt {
-  if test.retains_negation() {
+  // Carry the write through guard merging. A bypass of this test
+  // must also bypass the assignment to the discarded result.
+  if test.retains_negation() || test.compared_value().is_some() {
     return Stmt::If(test.clone(), vec![], vec![]);
-  }
-  // A comparison takes a value, so both paths already wrote the
-  // operand to the slot. A plain truth test can bypass that write.
-  if let Some(expr @ Binary("and" | "or", ..)) = comparison_operand(test) {
-    return Stmt::If(Condition::synthetic(expr.clone()), vec![], vec![]);
   }
   if let Binary(op, first, last, _) = &test.expr {
     if test.retains_write()
@@ -346,6 +343,15 @@ fn keep_arms(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableChoic
     && crate::simplify::predicates::fixed_truth(test, &options.function.constants).is_some()
 }
 
+pub(in crate::simplify::choices) fn protects_nested(
+  test: &Condition,
+  yes: &[Stmt],
+  no: &[Stmt],
+  options: ReadableChoices<'_>,
+) -> bool {
+  keep_arms(test, yes, no, options) || keep_layout(test, yes, no, options)
+}
+
 // A final literal can reuse the first test's temporary. Declaring
 // it before the condition would grow the frame. Limit its binding
 // to the arm where the write occurs, after its last possible read.
@@ -382,7 +388,23 @@ fn localize_test_write(test: &mut Condition, arm: &mut Vec<Stmt>) {
 pub(in crate::simplify::choices) fn preserve_frame(stmt: &mut Stmt, options: ReadableChoices<'_>) {
   use crate::ir::{binary, negate};
   if let Stmt::If(test, yes, no) = stmt {
-    if keep_arms(test, yes, no, options) {
+    // A placeholder for a declaration can turn into an assignment
+    // after the earlier choice folding pass has already seen the test.
+    // A retained literal only needs the write and its reachable
+    // action. Discarding its result preserves the original slot.
+    let keep_operand = !(test.retains_write() && matches!(test.expr, Nil | Bool(_)))
+      && assignment(yes).is_some_and(|(dst, _)| {
+        assignment(no).is_some_and(|(r, _)| r == dst)
+          && observed_operand(test, dst, options.reference_frames)
+      });
+    // A direct lookup or call writes a single temporary on every
+    // path. A scoped discard can preserve it ahead of a shared write.
+    if keep_operand
+      && yes == no
+      && matches!(test.expr, Call(..) | Method(..) | Field(..) | Global(..))
+    {
+      test.retain_frame();
+    } else if keep_operand || keep_arms(test, yes, no, options) {
       test.retain_arms();
       localize_test_write(test, yes);
       localize_test_write(test, no);

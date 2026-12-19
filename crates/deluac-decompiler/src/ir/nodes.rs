@@ -531,10 +531,7 @@ impl Expr {
       Reg(_) | RetainedLocal(_) | K(_) | Bool(_) | Nil | Up(_) | TableUpvalue(_) | Varargs => true,
       Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) => inner.callback_free(),
       Binary("and" | "or", a, b, None) => a.callback_free() && b.callback_free(),
-      Binary("==" | "~=", a, b, None) => match (a.as_ref(), b.as_ref()) {
-        (K(_) | Bool(_) | Nil, value) | (value, K(_) | Bool(_) | Nil) => value.callback_free(),
-        _ => false,
-      },
+      Binary("==" | "~=", ..) => self.comparison_operand().is_some_and(Expr::callback_free),
       _ => false,
     }
   }
@@ -565,6 +562,18 @@ impl Expr {
     match self {
       Expr::Call(.., base) | Expr::Method(.., base) | Expr::Table { base, .. } => Some(*base),
       Expr::Binary("..", _, _, base) => *base,
+      _ => None,
+    }
+  }
+
+  // Lua can call __eq for two tables or userdata. Comparing against a
+  // scalar constant cannot do that. When the result is ignored, only the
+  // other operand can have effects, even if that operand is itself a call.
+  pub(crate) fn comparison_operand(&self) -> Option<&Expr> {
+    use Expr::*;
+    match self {
+      Binary("==" | "~=", a, b, _) if matches!(**a, Nil | Bool(_) | K(_)) => Some(b),
+      Binary("==" | "~=", a, b, _) if matches!(**b, Nil | Bool(_) | K(_)) => Some(a),
       _ => None,
     }
   }

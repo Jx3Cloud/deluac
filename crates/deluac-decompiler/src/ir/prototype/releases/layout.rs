@@ -17,9 +17,14 @@ fn within(
 
 // A live initializer can survive simplification. Only retry if a write
 // actually vanished or an earlier result can occupy a different slot.
-pub(super) fn lost(lift: &Lift<'_>, body: &[Stmt], mut pending: Vec<(usize, Registers)>) -> bool {
+pub(super) fn lost(
+  lift: &Lift<'_>,
+  body: &[Stmt],
+  mut pending: Vec<(usize, Registers)>,
+  observed_calls: Registers,
+) -> bool {
   let bound = Registers::below(lift.f.incoming_registers());
-  if displaced(lift, body, bound, Registers::EMPTY) {
+  if displaced(lift, body, bound, Registers::EMPTY, observed_calls) {
     return true;
   }
   if pending.is_empty() {
@@ -61,6 +66,21 @@ pub(super) fn lost(lift: &Lift<'_>, body: &[Stmt], mut pending: Vec<(usize, Regi
     let Stmt::Set(to, values) = stmt else {
       return;
     };
+    // One retained store can release the same slot at several original
+    // sites. Recheck both the destination and literal on the final IR.
+    if let ([Expr::Reg(r)], [value]) = (to.as_slice(), values.as_slice()) {
+      for &pc in &to.shared_stores {
+        if lift
+          .graph
+          .at(pc)
+          .is_some_and(|step| same_literal(step.operation, value))
+        {
+          for (_, slots) in within(&mut pending, pc..pc + 1) {
+            *slots &= !slot(*r);
+          }
+        }
+      }
+    }
     let Some(span) = to.range() else {
       return;
     };
@@ -121,6 +141,7 @@ fn displaced(
   body: &[Stmt],
   mut bound: Registers,
   mut affected: Registers,
+  observed_calls: Registers,
 ) -> bool {
   let mut stores = StoredValues::default();
   for stmt in body {
@@ -128,6 +149,26 @@ fn displaced(
       return true;
     }
     stores.record(lift, stmt);
+    // A callee is allocated above every active local. A binding
+    // captured later in that slot must start after the call. Leaving
+    // either declaration outside its arm moves the call and the
+    // temporary references that a following lookup can still see.
+    if observed_calls != Registers::EMPTY && bound & lift.all_captures != Registers::EMPTY {
+      let callee = match stmt {
+        Stmt::Call { base, .. } => Some(*base),
+        Stmt::Set(_, values) => match values.as_slice() {
+          [Expr::Call(.., base) | Expr::Method(.., base)] => Some(*base),
+          _ => None,
+        },
+        _ => None,
+      };
+      if callee.is_some_and(|base| {
+        observed_calls.contains(base)
+          && bound & lift.all_captures & !Registers::below(base) != Registers::EMPTY
+      }) {
+        return true;
+      }
+    }
     if affected != Registers::EMPTY {
       let base = crate::simplify::operand_frame_base(stmt).or_else(|| match stmt {
         Stmt::Return { values, .. } => values.first()?.frame_base(),
@@ -140,14 +181,22 @@ fn displaced(
         return true;
       }
     }
-    let check = |inner: &[Stmt]| displaced(lift, inner, bound, affected);
+    let check = |inner: &[Stmt]| displaced(lift, inner, bound, affected, observed_calls);
     let lost = match stmt {
-      Stmt::For(first, _, inner, _) => {
-        displaced(lift, inner, Registers::below(*first + 1), affected)
-      }
-      Stmt::Each(first, count, _, inner, _) => {
-        displaced(lift, inner, Registers::below(*first + count), affected)
-      }
+      Stmt::For(first, _, inner, _) => displaced(
+        lift,
+        inner,
+        Registers::below(*first + 1),
+        affected,
+        observed_calls,
+      ),
+      Stmt::Each(first, count, _, inner, _) => displaced(
+        lift,
+        inner,
+        Registers::below(*first + count),
+        affected,
+        observed_calls,
+      ),
       Stmt::If(_, a, b) | Stmt::While(a, _, b, ..) => check(a) || check(b),
       Stmt::ElseIf(arms, tail) => check(tail) || arms.iter().any(|(_, b)| check(b)),
       Stmt::Locals(_, inner, _) | Stmt::Repeat(inner, ..) => check(inner),

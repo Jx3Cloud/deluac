@@ -6,23 +6,14 @@ use crate::registers::Registers;
 use Expr::*;
 
 mod observed;
-pub(super) use observed::{preserve_frame, rejoin_returns, remove_call_clears, reserves_top};
-
-// Lua can call __eq for two tables or userdata. Comparing against a
-// scalar constant cannot do that. When the result is ignored, only the
-// other operand can have effects, even if that operand is itself a call.
-fn comparison_operand(test: &Expr) -> Option<&Expr> {
-  match test {
-    Binary("==" | "~=", a, b, _) if matches!(**a, Nil | Bool(_) | K(_)) => Some(b),
-    Binary("==" | "~=", a, b, _) if matches!(**b, Nil | Bool(_) | K(_)) => Some(a),
-    _ => None,
-  }
-}
+pub(super) use observed::{
+  preserve_frame, protects_nested, rejoin_returns, remove_call_clears, reserves_top,
+};
 
 fn operand(test: &Expr) -> &Expr {
   match test {
     Unary(UnaryOp::Not | UnaryOp::MaterializedNot, value) | SingleResult(value) => operand(value),
-    Binary("==" | "~=", ..) => comparison_operand(test).map_or(test, operand),
+    Binary("==" | "~=", ..) => test.comparison_operand().map_or(test, operand),
     Binary("and" | "or", a, b, _) if b.inert() => operand(a),
     _ => test,
   }
@@ -66,7 +57,7 @@ fn effects(test: &Expr) -> Option<Stmt> {
 
 pub(super) fn discard(test: &Condition) -> Stmt {
   // A constant prefix can make every observed producer unreachable.
-  if test.retains_write() && !test.observed_result() && comparison_operand(test).is_none() {
+  if test.retains_write() && !test.observed_result() && test.comparison_operand().is_none() {
     return Stmt::If(test.clone(), vec![], vec![]);
   }
   if test.retains_write() || test.observed_result() && !discardable(test) {

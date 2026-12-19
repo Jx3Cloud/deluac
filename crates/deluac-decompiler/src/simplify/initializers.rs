@@ -17,6 +17,9 @@ use Expr::*;
 pub(crate) struct ScopeReservations<'a> {
   pub changes: &'a [(usize, usize)],
   pub entry: Live,
+  // The first pass delimits earlier groups before a mixed nil
+  // initializer can be split between an update and new bindings.
+  pub revisit: bool,
   pub nil: Live,
   pub copied_results: &'a [usize],
   pub captured: Live,
@@ -423,6 +426,7 @@ pub(crate) fn scope_initializers(
   // guard. An assignment to an existing local cannot start such a scope.
   let mut declared = Live::EMPTY;
   let mut next_free = None;
+  let mut released = Live::EMPTY;
   let mut suffix = suffix.into_iter().rev();
   body.retain_mut(|statement| {
     let after = suffix.next().unwrap();
@@ -469,7 +473,29 @@ pub(crate) fn scope_initializers(
         }
       }
     }
-    scope_statement(statement, earlier, after, reservations);
+    // A capture in an arm after a finished scope cannot belong to
+    // the earlier occupants of those slots. Let each arm declare its
+    // own bindings, retaining test inputs and values live at the join.
+    let available = if matches!(statement, Stmt::If(..)) {
+      released
+    } else {
+      Live::EMPTY
+    };
+    scope_statement(
+      statement,
+      earlier & !available,
+      after,
+      ScopeReservations {
+        nil: reservations.nil & !available,
+        ..reservations
+      },
+    );
+    released = match statement {
+      Stmt::Locals(slots, _, LocalScopeEnd::BeforeReuse) => {
+        *slots & reservations.captured & !reservations.entry
+      }
+      _ => Live::EMPTY,
+    };
     if reservations.keep_nil_declarations {
       if let Some(plan) = (PlanDeferredCapture {
         captured: reservations.captured,
@@ -615,6 +641,14 @@ fn scope_statement(
         after.used
       };
       if *end == LocalScopeEnd::Inferred {
+        // A previous pass can end a lower binding before this arm.
+        // Keep every fresh slot of the same LOADNIL in one declaration
+        // so that a new lower slot is not allocated after its siblings.
+        if let Some(group) = body.first().and_then(nil_initializer) {
+          if *slots & !group == Live::EMPTY && group & reservations.captured == Live::EMPTY {
+            *slots |= group & !(earlier | later | reservations.entry);
+          }
+        }
         scope_capture_initializers(slots, body, earlier | later, reservations.captured);
       }
       // A closure declared at the start of this block reserves its
@@ -827,9 +861,13 @@ fn plan_declarations(
         .and_then(|slots| {
           // A single LOADNIL can update an earlier declaration and
           // introduce the rest of its slots inside this same block.
-          // Hoisting the new slots would shift the preceding calls.
+          // An arm that returns has no join. Elsewhere split a
+          // mixed group only once earlier scopes are known.
           if matches!(statement, Stmt::Set(_, values) if matches!(values.as_slice(), [Nil]))
-            && slots & (outside | reservations.captured) == Live::EMPTY
+            && slots & reservations.captured == Live::EMPTY
+            && (slots & outside == Live::EMPTY
+              || kind == ScopeKind::Arm && matches!(body.last(), Some(Stmt::Return { .. }))
+              || reservations.revisit && kind != ScopeKind::Iterator)
           {
             let fresh = slots & !seen;
             (fresh != Live::EMPTY).then_some(fresh)
@@ -955,16 +993,20 @@ fn can_reuse_reserved_slots(
   }
 }
 
+fn nil_initializer(statement: &Stmt) -> Option<Live> {
+  match statement {
+    Stmt::Set(_, values) if matches!(values.as_slice(), [Nil]) => statement.local_initializer(),
+    _ => None,
+  }
+}
+
 fn nil_initializers(body: &[Stmt]) -> Live {
   if let [Stmt::If(_, yes, no)] = body {
     return nil_initializers(yes) | nil_initializers(no);
   }
   body
     .iter()
-    .filter_map(|statement| match statement {
-      Stmt::Set(_, values) if matches!(values.as_slice(), [Nil]) => statement.local_initializer(),
-      _ => None,
-    })
+    .filter_map(nil_initializer)
     .fold(Live::EMPTY, |slots, initialized| slots | initialized)
 }
 
@@ -1057,9 +1099,22 @@ fn private_call_bindings(
   cleared: Live,
   reservations: ScopeReservations<'_>,
 ) -> Live {
-  if !reservations.keep_nil_declarations
-    || independent & (reservations.captured | cleared) == Live::EMPTY
-  {
+  // A call or a table must allocate above the active locals. A
+  // returning arm can reuse those slots before a closure captures
+  // them on the continuing path, even without an explicit clear.
+  if !reservations.keep_nil_declarations {
+    return body
+      .first()
+      .and_then(|first| {
+        first.call_initializer().or_else(|| {
+          let dst = first.table_destination()?;
+          (super::operand_frame_base(first) == Some(dst)).then(|| slot(dst))
+        })
+      })
+      .filter(|&slots| slots & independent == slots && slots & reservations.captured != Live::EMPTY)
+      .unwrap_or_default();
+  }
+  if independent & (reservations.captured | cleared) == Live::EMPTY {
     return Live::EMPTY;
   }
   let mut unused = independent;

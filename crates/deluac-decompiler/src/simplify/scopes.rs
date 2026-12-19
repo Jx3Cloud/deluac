@@ -797,6 +797,17 @@ pub(super) fn preserves_declaration_frame(
           to.len() == values.len()
             && match values.get(index) {
               Some(Reg(src) | RetainedLocal(src)) => *src >= end,
+              // A lookup or call can stage an operand above the local
+              // before an operator writes its result down into the slot.
+              // The declaration belongs before that operand's setup.
+              Some(value @ (Unary(..) | Binary(..)))
+                if try_capture_scopes && value.reads() & !Live::below(end) != Live::EMPTY =>
+              {
+                true
+              }
+              // Short-circuiting a local into another local can skip
+              // a lookup. Both paths still write this binding in place.
+              Some(Binary("and" | "or", ..)) if try_capture_scopes && locals.count() > 1 => true,
               Some(Binary("+" | "-" | "*" | "/" | "^" | "%", left, right, None)) => {
                 matches!(left.as_ref(), Reg(r) | RetainedLocal(r) if r == slot)
                   && matches!(right.as_ref(), Reg(_) | RetainedLocal(_) | K(_))

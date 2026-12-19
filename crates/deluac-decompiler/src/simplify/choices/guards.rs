@@ -1,5 +1,5 @@
 //! Simplify control flow once all lexical scopes have been recovered.
-use crate::ir::{Condition, Expr, LocalScopeEnd, Stmt};
+use crate::ir::{Condition, Expr, LocalScopeEnd, Stmt, UnaryOp};
 use crate::registers::Registers;
 use crate::render::fits_expression;
 use crate::simplify::predicates::Guard;
@@ -98,9 +98,9 @@ pub(super) fn refine_tests(
   let constants = &options.function.constants;
   let frame = options.stack_limit();
   let refine = |test: &Condition, taken: bool, body: &mut [Stmt]| {
-    // An unreachable arm may be retained for its original stack use.
-    // Rewriting it with facts from an impossible edge can shrink that frame.
-    if test.retains_frame() && super::outcome(test) == Some(!taken) {
+    // Keep writes that preserve tested operands. Even an unreachable
+    // arm can set the frame size seen by callbacks on the other path.
+    if test.retains_arms() || test.retains_frame() && super::outcome(test) == Some(!taken) {
       return;
     }
     refine_path(Guard::new(test, taken, constants), body, options)
@@ -198,9 +198,14 @@ pub(super) fn combine_tests(body: &mut Vec<Stmt>) {
       // Sibling arms are mutually exclusive. Unlike consecutive
       // statements, even a nonterminal action can execute only once.
       arms.dedup_by(|(right, b), (left, a)| {
-        (same_exit(a, b) || matches!(a.as_slice(), [Stmt::Call { .. } | Stmt::Set(..)]) && a == b)
-          && merge_tests(left, right)
+        if same_action(a, b) && merge_tests(left, right) {
+          share_stores(a, b);
+          true
+        } else {
+          false
+        }
       });
+      share_fallback(arms, tail);
       if arms.len() == 1 {
         let (test, arm) = arms.pop().unwrap();
         *stmt = Stmt::If(test, arm, std::mem::take(tail));
@@ -241,9 +246,119 @@ pub(super) fn combine_tests(body: &mut Vec<Stmt>) {
   });
 }
 
+// Keep a short guard from obscuring the main test.
+pub(super) const MAX_JOINED_TERMS: usize = 3;
+
+pub(super) fn terms(test: &Expr) -> usize {
+  match test {
+    Expr::Binary("and" | "or", left, right, _) => terms(left) + terms(right),
+    Expr::Unary(UnaryOp::Not | UnaryOp::MaterializedNot, value) => terms(value),
+    _ => 1,
+  }
+}
+
+fn share_stores(action: &mut [Stmt], other: &[Stmt]) {
+  for (kept, removed) in action.iter_mut().zip(other) {
+    kept.share_store(removed);
+  }
+}
+
+fn same_action(a: &[Stmt], b: &[Stmt]) -> bool {
+  same_exit(a, b)
+    || !a.is_empty()
+      && a == b
+      && a.iter().all(|s| match s {
+        Stmt::Call { .. } => true,
+        Stmt::Set(to, _) => !to.declares_globals && to.attributes.is_empty(),
+        _ => false,
+      })
+}
+
+// Do this before simplifying the inner actions independently. A
+// conditional call argument, for example, can hide a common call.
+pub(super) fn share_nested(stmt: &mut Stmt, options: super::ReadableChoices<'_>) {
+  let (test, yes, no) = match stmt {
+    Stmt::If(test, yes, no) => (test, yes, no),
+    Stmt::ElseIf(arms, tail) => {
+      let Some((test, yes)) = arms.last_mut() else {
+        return;
+      };
+      (test, yes, tail)
+    }
+    _ => return,
+  };
+  if no.is_empty() {
+    return;
+  }
+  let [Stmt::If(inner, arm, rest)] = yes.as_mut_slice() else {
+    return;
+  };
+  if !can_share(test, inner)
+    || super::outcome(inner).is_some()
+    || super::outcome(test).is_some()
+    || super::unused::protects_nested(inner, arm, rest, options)
+  {
+    return;
+  }
+  // A failed outer test bypasses the inner test and its effects.
+  if !arm.is_empty() && same_action(rest, no) {
+    let combined = test.clone().and(inner.clone());
+    if fits_expression(&combined) {
+      *test = combined;
+      share_stores(no, rest);
+      *yes = std::mem::take(arm);
+    }
+  } else if same_action(arm, no) {
+    let combined = test.clone().map_expr(Expr::inverted_test).or(inner.clone());
+    if fits_expression(&combined) {
+      *test = combined;
+      share_stores(arm, no);
+      *no = std::mem::take(rest);
+      *yes = std::mem::take(arm);
+    }
+  }
+}
+
+fn can_share(first: &Condition, second: &Condition) -> bool {
+  can_join(first)
+    && !first.retains_negation()
+    && first.explicit_skip().is_none()
+    && second.explicit_skip().is_none()
+    && !first.jump_literal()
+    && !super::unused::keeps_skipped_arm(first)
+    && !super::unused::keeps_skipped_arm(second)
+    && terms(first) + terms(second) <= MAX_JOINED_TERMS
+}
+
+// In "if a then X elseif b then Y else X end", only a failed
+// first test can reach b. Keep both tests in that order and use
+// a single fallback for the two paths to X.
+fn share_fallback(arms: &mut Vec<(Condition, Vec<Stmt>)>, tail: &mut [Stmt]) {
+  let [.., (first, action), (second, other)] = arms.as_mut_slice() else {
+    return;
+  };
+  if !same_action(action, tail) || !can_share(first, second) {
+    return;
+  }
+  let test = first
+    .clone()
+    .map_expr(Expr::inverted_test)
+    .and(second.clone());
+  if fits_expression(&test) {
+    *first = test;
+    share_stores(tail, action);
+    *action = std::mem::take(other);
+    arms.pop();
+  }
+}
+
 fn same_exit(a: &[Stmt], b: &[Stmt]) -> bool {
   match (a, b) {
-    ([Stmt::Return { values: a, .. }], [Stmt::Return { values: b, .. }]) => a == b,
+    // Empty returns do not allocate a result. For other returns
+    // preserve the base where Lua evaluates operands and callbacks.
+    ([Stmt::Return { values: left, .. }], [Stmt::Return { values: right, .. }]) => {
+      left.is_empty() && right.is_empty() || a == b
+    }
     ([Stmt::Break], [Stmt::Break]) => true,
     // JumpSite equality includes the closing and escaping upvalues.
     ([Stmt::Goto { .. }], [Stmt::Goto { .. }]) => a == b,
@@ -262,7 +377,7 @@ fn can_chain(test: &Condition) -> bool {
   while let Expr::Binary("and" | "or", _, right, _) = last {
     last = right;
   }
-  if let Expr::Unary(crate::ir::UnaryOp::Not, value) = last {
+  if let Expr::Unary(UnaryOp::Not, value) = last {
     last = value;
   }
   matches!(
@@ -274,8 +389,12 @@ fn can_chain(test: &Condition) -> bool {
   )
 }
 
+fn can_join(first: &Condition) -> bool {
+  can_chain(first) && !(first.observed_result() && super::unused::outcome(first).is_some())
+}
+
 pub(super) fn merge_tests(left: &mut Condition, right: &Condition) -> bool {
-  if !can_chain(left) || left.observed_result() && super::unused::outcome(left).is_some() {
+  if !can_join(left) {
     return false;
   }
   let combined = left.clone().or(right.clone());
@@ -448,8 +567,10 @@ fn take_continuation(
   // test, including calls and any observable lookup, ahead of it.
   if matches!(yes.as_slice(), [Stmt::Call { .. } | Stmt::Set(..)])
     && yes == no
+    && !super::unused::keeps_skipped_arm(test)
     && (can_move(yes, false) || supplies_next(yes, next))
   {
+    share_stores(no, yes);
     let tail = std::mem::take(no);
     *stmt = super::unused::discard(test);
     return Some(tail);
@@ -629,7 +750,26 @@ fn only_the_last_alternative_can_share_an_empty_failure_path() {
   assert_eq!(arms[1].1, [Stmt::Break]);
 
   // When test 1 succeeds but test 2 fails the final else must not run.
-  let mut fallback = chain(vec![Stmt::Break]);
+  let distinct = || {
+    chain(vec![Stmt::Return {
+      values: vec![],
+      site: None,
+    }])
+  };
+  let mut fallback = distinct();
   combine_tests(&mut fallback);
-  assert_eq!(fallback, chain(vec![Stmt::Break]));
+  assert_eq!(fallback, distinct());
+
+  // An identical first and last action can be shared. Test 2 still
+  // belongs inside the middle arm and can fall through on its own.
+  let mut shared = chain(vec![Stmt::Break]);
+  combine_tests(&mut shared);
+  assert_eq!(
+    shared,
+    [Stmt::If(
+      test(0).map_expr(Expr::inverted_test).and(test(1)),
+      vec![Stmt::If(test(2), vec![Stmt::Break], vec![])],
+      vec![Stmt::Break],
+    )]
+  );
 }

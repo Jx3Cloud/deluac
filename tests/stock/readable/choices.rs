@@ -46,6 +46,12 @@ pub(super) const CASE: Case = Case {
     f(y)
     return y
   end
+  function LocalStore(x, probe)
+    local value
+    if check(6, x) then value = 7 else value = 7 end
+    probe(value)
+    return value
+  end
   function SameStore(x)
     local value
     if check(6, x) then value = 7 else value = 7 end
@@ -91,6 +97,8 @@ pub(super) const CASE: Case = Case {
   verify(0)
   verify(true)
   log = ""
+  assert(LocalStore(false, probe) == 7 and log == "67", log)
+  log = ""
   assert(SameStore(false) == 7 and SameStore(0) == 7 and log == "6767", log)
   assert(Indicator(0, true) == "a" and Indicator(nil, 0) == "b" and Indicator(false, false) == "c")
   assert(select("#", Dynamic(0)) == 1 and select("#", Dynamic(false)) == 3)
@@ -130,11 +138,18 @@ fn inspect(source: &str, _stripped: bool) {
     !function(source, "AssignedIdentity").contains("false"),
     "{source}"
   );
-  let store = function(source, "SameStore");
-  assert!(
-    store.contains("\n  check(6, ") && !store.contains("if ") && store.matches(" = 7").count() == 1,
-    "{store}"
-  );
+  // Looking up the global probe can run __index before the call
+  // reuses the temporary. A direct parameter needs no such lookup.
+  for (name, effect) in [
+    ("LocalStore", "\n  check(6, "),
+    ("SameStore", "do local _ = check(6, "),
+  ] {
+    let store = function(source, name);
+    assert!(
+      store.contains(effect) && !store.contains("if ") && store.matches(" = 7").count() == 1,
+      "{store}"
+    );
+  }
   assert!(
     function(source, "Indicator").contains("elseif "),
     "{source}"
