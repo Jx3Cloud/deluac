@@ -12,6 +12,7 @@ pub const WEAK_REFERENCES: &[&str] = &[
   include_str!("reuse/field_operands.lua"),
   include_str!("reuse/computed_fields.lua"),
   include_str!("reuse/parallel_stores.lua"),
+  include_str!("reuse/guard_temporaries.lua"),
   // A shorter group replaces the results of a call or a sequence of
   // copies. A later call can observe which locals the branch released.
   r#"collectgarbage("stop")

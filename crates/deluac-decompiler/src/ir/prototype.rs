@@ -327,7 +327,9 @@ impl<'a> Node<'a> {
     let returned_local = node.body.as_deref().map_or(Registers::EMPTY, |body| {
       returned_entry_locals(f, body, optimization)
     });
-    let entry_after_prefix = reservations::AnalyzeEntryNilAfterPrefix.analyze(&lift);
+    let entry_after_prefix = reservations::AnalyzeEntryNilAfterPrefix
+      .analyze(&lift)
+      .or(release_plan.entry_operand);
     let mut snapshot = |pass, before, body: &[Stmt]| {
       if let Some(t) = trace.as_mut() {
         (t.observe)(Snapshot {

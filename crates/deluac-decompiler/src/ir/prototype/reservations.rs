@@ -107,10 +107,10 @@ fn incoming_tests(lift: &Lift<'_>, incoming: usize) -> Option<usize> {
   Some(start)
 }
 
-// Lua 5.1 can skip the initial LOADNIL, even in a vararg function.
-// Tests of incoming values allocate nothing. If the first call leaves
-// a gap above the arguments, those slots were reserved before the test.
-pub(super) fn entry_call(lift: &Lift<'_>) -> Option<(usize, usize, Arity)> {
+// Lua 5.1 can skip an initial LOADNIL, even in a vararg function.
+// After tests of incoming values, the first operand can reveal a
+// gap. Keep its base, the next instruction and any receiver slot.
+pub(super) fn entry_operand(lift: &Lift<'_>) -> Option<(usize, usize, usize)> {
   if lift.f.compiler.entry_nils != EntryNils::Implicit {
     return None;
   }
@@ -125,9 +125,14 @@ pub(super) fn entry_call(lift: &Lift<'_>) -> Option<(usize, usize, Arity)> {
   if base <= incoming {
     return None;
   }
+  Some((base, load.end, receiver))
+}
+
+pub(super) fn entry_call(lift: &Lift<'_>) -> Option<(usize, usize, Arity)> {
+  let (base, start, receiver) = entry_operand(lift)?;
   let (end, results) = super::super::frames::call_with_fixed_arguments(
     lift,
-    load.end,
+    start,
     lift.f.code.len(),
     base,
     receiver,
@@ -467,7 +472,7 @@ impl AnalyzeNilReservations<'_, '_> {
     let Some(frame) = self.reference_frames.get(pc) else {
       return readable;
     };
-    if frame.reserves_call {
+    if frame.reserves_operand {
       return false;
     }
     let Some((next, dst)) = self

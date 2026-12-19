@@ -25,6 +25,8 @@ pub(super) struct ReleasePlan {
   // A dead store or a constant condition can be discarded before
   // simplification. Preserve the frame on the first attempt.
   pub preserve: bool,
+  // Lua 5.1 can leave a gap below the first observed operand.
+  pub entry_operand: Option<usize>,
   // Live writes can survive in the simplified body. Keep their instruction
   // positions until we know whether we have to recover the original frame.
   pending: Vec<(usize, Registers)>,
@@ -55,7 +57,8 @@ struct Site {
   join: bool,
   track_overwrite: bool,
   compared_boolean: bool,
-  call_base: usize,
+  operand_base: usize,
+  lowest_write: Option<u8>,
   implicit_callback: bool,
   reaches_callback: bool,
 }
@@ -451,10 +454,70 @@ fn may_drop_write(lift: &Lift<'_>, step: &GraphInstruction<'_>) -> bool {
     })
 }
 
-// Find the next call on each forward path through its setup and
-// any tests. Dropping an unread local below that call moves the
-// callee's temporaries, even if no references existed beforehand.
-fn reserved_before_call(step: &GraphInstruction<'_>, sites: &[Site], observer_end: usize) -> usize {
+// Follow only paths that can still reach a callback after a write.
+// At a join keep the lowest register that either path might change.
+// A back edge can revisit any earlier assignment.
+fn lowest_write_before_callback(
+  pc: usize,
+  step: &GraphInstruction<'_>,
+  sites: &[Site],
+) -> Option<u8> {
+  let mut lowest = None;
+  for &(next, writes) in step.flow.successors.iter().flatten() {
+    if next <= pc {
+      return Some(0);
+    }
+    if let Some(site) = sites.get(next).filter(|s| s.reaches_callback) {
+      let here = writes.iter().next().map(|r| r as u8);
+      lowest = [lowest, here, site.lowest_write]
+        .into_iter()
+        .flatten()
+        .min();
+    }
+  }
+  lowest
+}
+
+fn tested_writes(
+  graph: &InstructionGraph<'_>,
+  pc: usize,
+  step: &GraphInstruction<'_>,
+) -> Registers {
+  pc.checked_sub(1)
+    .and_then(|prev| graph.at(prev))
+    .filter(|producer| may_invoke(producer.operation))
+    .map_or(Registers::EMPTY, |producer| {
+      producer.possible_writes() & step.flow.reads
+    })
+}
+
+// A condition can leave a result above locals written on either arm.
+// It has no more reads, but a later metamethod can still observe it.
+// If one path uses the result, it is an operand of a value expression.
+fn observed_test_slot(
+  lift: &Lift<'_>,
+  pc: usize,
+  step: &GraphInstruction<'_>,
+  observed: &[Registers],
+) -> Option<usize> {
+  if !matches!(step.operation, Operation::Test(_)) {
+    return None;
+  }
+  let result = tested_writes(&lift.graph, pc, step) & observed_after(step, observed);
+  if result == Registers::EMPTY {
+    return None;
+  }
+  lift.dead_test_inputs(pc, result).iter().next()
+}
+
+// Follow the setup of the next call or tested operand on each path.
+// Removing a lower binding can move a temporary into a slot that an
+// intervening assignment overwrites before a callback.
+fn reserved_before_operand(
+  step: &GraphInstruction<'_>,
+  sites: &[Site],
+  observer_end: usize,
+) -> usize {
   if step.end >= observer_end {
     return 0;
   }
@@ -465,12 +528,14 @@ fn reserved_before_call(step: &GraphInstruction<'_>, sites: &[Site], observer_en
     | Operation::Method { .. }
     | Operation::NewTable { .. }
     | Operation::Test(_)
+    | Operation::Store(_)
+    | Operation::Vararg(_)
     | Operation::Jump => step
       .flow
       .successors
       .iter()
       .flatten()
-      .filter_map(|&(pc, _)| sites.get(pc).map(|site| site.call_base))
+      .filter_map(|&(pc, _)| sites.get(pc).map(|site| site.operand_base))
       .max()
       .unwrap_or(0),
     _ => 0,
@@ -597,6 +662,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     // which a release can be observed, even past the last call in the code.
     let mut last = 0;
     let mut has_literal = false;
+    let mut tested_operand = false;
     let mut track_overwrites = false;
     let mut sites = vec![Site::default(); lift.f.code.len() + 1];
     let mut written = Registers::EMPTY;
@@ -604,6 +670,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       // A literal jump can skip the only arm that sets the frame's
       // high point. Recover the arm before simplifying its condition.
       if let Operation::Test(_) = step.operation {
+        tested_operand = tested_operand || tested_writes(graph, pc, step) != Registers::EMPTY;
         if lift.skipped_test_frame(pc) {
           plan.preserve = true;
         }
@@ -651,6 +718,9 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
             || step.flow.successors.iter().flatten().any(|&(next, _)| {
               next <= pc || sites.get(next).is_some_and(|site| site.reaches_callback)
             });
+          if tested_operand && sites[pc].reaches_callback {
+            sites[pc].lowest_write = lowest_write_before_callback(pc, step, &sites);
+          }
           // In "v = x and true or false" the literal writes can
           // leave the tested operand above v. A double negation
           // would overwrite that slot before the next callback.
@@ -706,7 +776,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         holds_temporary: state.is_some_and(|r| r.first_temporary <= top),
         exposes_temporary: site.reaches_callback
           && state.is_some_and(|r| r.first_temporary == top + 1),
-        reserves_call: false,
+        reserves_operand: false,
         top: match state {
           Some(r) if r.first_temporary <= top => lift.f.signature.stack,
           Some(r) => r
@@ -729,7 +799,9 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     // previous callee as the metamethod starts.
     let temporary_at_top = before[last].is_some_and(|r| r.first_temporary <= top);
     let closure_peak = lift.all_captures.contains(top) && temporary_at_top;
-    if !(has_literal || track_overwrites || closure_peak) {
+    let track_results = tested_operand && plan.implicit_call_end != 0;
+    let entry = super::reservations::entry_operand(lift);
+    if !(has_literal || track_overwrites || closure_peak || track_results || entry.is_some()) {
       return plan;
     }
     let late_peak = temporary_at_top
@@ -737,29 +809,42 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         .iter()
         .take_while(|(pc, _)| *pc <= last)
         .any(|(_, s)| (s.flow.reads | s.possible_writes()).contains(top));
-    let mut observed = if track_overwrites {
+    let mut observed = if track_overwrites || track_results {
       vec![Registers::ALL; lift.f.code.len()]
     } else {
       Vec::new()
     };
     let mut following = Following::default();
     for (pc, step) in graph.iter().rev() {
-      let base = reserved_before_call(step, &sites, plan.implicit_call_end);
+      if !observed.is_empty() && !may_invoke(step.operation) {
+        observed[pc] = observed_after(step, &observed);
+      }
+      let mut base = reserved_before_operand(step, &sites, plan.implicit_call_end);
+      if track_results && sites[pc].reaches_callback {
+        if let Some(r) = observed_test_slot(lift, pc, step, &observed) {
+          plan.tests.results.push(pc);
+          // A direct lookup runs before its destination is overwritten.
+          // Only an intervening lower write can destroy a shifted result.
+          if sites[pc]
+            .lowest_write
+            .is_some_and(|dst| usize::from(dst) < r)
+          {
+            base = base.max(r);
+          }
+        }
+      }
       if base > lift.f.argument_slots() {
         let writes = step.possible_writes();
         if (sites[pc].track_overwrite || literal(graph, pc, step))
           && writes.contains(base - 1)
           && !lift.live_at(step.end).contains(base - 1)
         {
-          plan.reference_frames[pc].reserves_call = true;
+          plan.reference_frames[pc].reserves_operand = true;
           plan.pending.push((pc, slot(base - 1)));
         }
         // A replacement can take over the declaration. Only a
         // preceding slot can still affect the size of this frame.
-        sites[pc].call_base = writes.iter().next().map_or(base, |first| first.min(base));
-      }
-      if !observed.is_empty() && !may_invoke(step.operation) {
-        observed[pc] = observed_after(step, &observed);
+        sites[pc].operand_base = writes.iter().next().map_or(base, |first| first.min(base));
       }
       // Returning a closure that captures the highest local would
       // allocate it above that binding. The extra slot can keep a
@@ -950,10 +1035,19 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       }
       following.prepend(graph, pc, step);
     }
+    // A leading test of a parameter can skip the first temporary. Lua
+    // 5.1 emits no initializer for the nil slots below that temporary.
+    // Check the path through this particular load. An unrelated call
+    // on a sibling path can have the same base.
+    plan.entry_operand = entry.and_then(|(base, next, _)| {
+      (sites[0].operand_base == base && sites[next].operand_base >= base).then_some(base)
+    });
+    plan.preserve |= plan.entry_operand.is_some();
     plan.pending.reverse();
     plan.strings.sort_unstable();
     plan.strings.dedup();
     plan.tests.writes.reverse();
+    plan.tests.results.reverse();
     plan
   }
 }

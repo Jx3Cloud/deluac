@@ -14,7 +14,14 @@ fn operand(test: &Expr) -> &Expr {
   match test {
     Unary(UnaryOp::Not | UnaryOp::MaterializedNot, value) | SingleResult(value) => operand(value),
     Binary("==" | "~=", ..) => test.comparison_operand().map_or(test, operand),
-    Binary("and" | "or", a, b, _) if b.inert() => operand(a),
+    // A direct negated local only reverses a jump. An actual NOT
+    // instruction can overwrite the temporary left by the prefix.
+    Binary("and" | "or", a, b, _)
+      if b.inert()
+        || matches!(&**b, Unary(UnaryOp::Not, inner) if matches!(**inner, Reg(_) | RetainedLocal(_))) =>
+    {
+      operand(a)
+    }
     _ => test,
   }
 }

@@ -23,6 +23,8 @@ pub(crate) struct Condition {
 pub(super) struct TestObservations {
   pub frame: Option<ChoiceFrame>,
   pub writes: Vec<usize>,
+  // Tests whose input survives lower writes on the way to a callback.
+  pub results: Vec<usize>,
   pub last_observer: usize,
 }
 
@@ -43,8 +45,8 @@ pub(crate) struct ReferenceFrame {
   // A later implicit call can inspect the full frame before new
   // arguments overwrite any of the callee's old temporaries.
   pub reaches_callback: bool,
-  // Even a dead initializer can determine the next call's base.
-  pub reserves_call: bool,
+  // An unread initializer can fix the base of a call or test operand.
+  pub reserves_operand: bool,
 }
 
 impl ReferenceFrame {

@@ -427,7 +427,10 @@ impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice<'_> {
           && condition
             .last_test()
             .and_then(|pc| reference_frames.get(pc))
-            .is_some_and(|frame| frame.observable_temporary())
+            .is_some_and(|frame| {
+              frame.observable_temporary()
+                || frame.reaches_callback && usize::from(frame.top) > dst + 1
+            })
         {
           return None;
         }
@@ -700,6 +703,15 @@ enum BlockEnd {
   WhileBody,
 }
 
+fn literal_guard_term(test: &Expr) -> bool {
+  match test {
+    Bool(_) | Nil => true,
+    Unary(UnaryOp::Not, inner) => literal_guard_term(inner),
+    Binary("and" | "or", a, b, _) => literal_guard_term(a) || literal_guard_term(b),
+    _ => false,
+  }
+}
+
 fn simplify_choice_block(
   body: &mut Vec<Stmt>,
   settings: Option<ReadableChoices<'_>>,
@@ -734,12 +746,25 @@ fn simplify_choice_block(
     }
     .apply(&mut test.expr);
     if let Some(options) = settings {
-      super::predicates::simplify_test(
-        &mut test.expr,
-        &options.function.constants,
-        options.stack_limit(),
-        !options.observable,
-      );
+      let fold = |expr: &mut Expr| {
+        super::predicates::simplify_test(
+          expr,
+          &options.function.constants,
+          options.stack_limit(),
+          !options.observable,
+        )
+      };
+      // Folding an effectful prefix and a contradictory suffix to
+      // `lookup and false` can add a write that releases the lookup.
+      if test.observed_result() && !test.callback_free() && unused::outcome(test).is_none() {
+        let mut folded = test.expr.clone();
+        fold(&mut folded);
+        if !literal_guard_term(&folded) {
+          test.expr = folded;
+        }
+      } else {
+        fold(&mut test.expr);
+      }
     }
   };
   // Entry values belong to the root block. A loop, for example,

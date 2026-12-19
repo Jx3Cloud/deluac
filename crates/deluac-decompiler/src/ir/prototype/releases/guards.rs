@@ -60,11 +60,19 @@ impl Lift<'_> {
         .at(at)
         .is_some_and(|next| may_invoke(next.operation))
     };
+    let delayed = self
+      .retained_tests
+      .as_ref()
+      .is_some_and(|tests| tests.results.binary_search(&first).is_ok());
     if ![first, last]
       .into_iter()
       .any(|pc| observes(pc + 2) || self.plain_jump_target(pc + 1).is_some_and(observes))
     {
-      return TestStorage::Discard;
+      return if delayed {
+        TestStorage::Result
+      } else {
+        TestStorage::Discard
+      };
     }
     // If the arguments reach the top of the stack then removing
     // the other arm cannot shrink the frame seen by this call.
