@@ -16,6 +16,7 @@ pub(super) fn keeps_evaluation(
   stmt: &Stmt,
   slot: usize,
   consumer: &Stmt,
+  live_out: crate::registers::Registers,
   following: Option<&Stmt>,
   reference_frames: &[ReferenceFrame],
 ) -> bool {
@@ -58,6 +59,15 @@ pub(super) fn keeps_evaluation(
       return true;
     }
   }
+  // A guard can overwrite its tested local on every path. Moving its
+  // initializer into the test leaves the declaration in place, which
+  // allocates an extra slot and can expose a callee's first temporary.
+  if (entry.holds_temporary || entry.exposes_temporary)
+    && live_out.contains(slot)
+    && matches!(consumer, Stmt::If(test, ..) if choice_tests_register(test, slot))
+  {
+    return true;
+  }
   if !occupied {
     return false;
   }
@@ -65,6 +75,21 @@ pub(super) fn keeps_evaluation(
   // overwritten by its fields and the next observable operation.
   if entry.holds_temporary && super::allocation::constructor_reads_local(consumer, slot) {
     return true;
+  }
+  // A nil local can be folded into the test even after one or both
+  // of its updates have disappeared. Doing so can move the next lookup
+  // down a slot or stage a boolean conversion in the local itself.
+  let tested_nil = matches!(value, Nil) && entry.observable_temporary();
+  if let Stmt::If(test, yes, no) = consumer {
+    // Dead stores can disappear from both arms. A temporary above
+    // the tested local may still belong to the next lookup.
+    if entry.holds_temporary
+      && test.reads().contains(slot)
+      && (tested_nil || yes.is_empty() && no.is_empty())
+      && following.and_then(operand_frame_base) == Some(slot + 1)
+    {
+      return true;
+    }
   }
   if keeps_test_slot(value, slot, consumer, following, reference_frames, span) {
     return true;
@@ -90,7 +115,7 @@ pub(super) fn keeps_evaluation(
     if let ([Reg(r)], [Binary("and" | "or", first, second, _)]) = (dst.as_slice(), rhs.as_slice()) {
       if *r == slot
         && choice_tests_register(first, slot)
-        && !second.callback_free()
+        && (tested_nil && !second.inert() || !second.callback_free())
         // An explicit NOT followed by a negated test already writes
         // this slot. Splitting the pair can grow the frame instead.
         && !(matches!(value, Unary(UnaryOp::MaterializedNot, _))
@@ -144,27 +169,33 @@ fn keeps_test_slot(
         .is_some_and(|frame| frame.observed && frame.holds_temporary);
   }
 
-  // When a discarded test still needs its literal write, retain that
-  // single initializer. A separate local plus a discarded copy would
-  // clear an extra slot, even in an unreachable branch.
+  // Neither arm reaches the implicit return after two terminal
+  // branches. Its base cannot establish reuse of the test slot.
+  let returns = |arm: &[Stmt]| matches!(arm.last(), Some(Stmt::Return { .. }));
+  let following = following.filter(|_| !returns(yes) || !returns(no));
+
+  // Keep a required literal write inside the test when its arms
+  // disappear or the literal already fills the frame. Naming it
+  // separately can put the next use above the original top.
   if test.retains_write()
-    && yes.iter().chain(no).all(|s| matches!(s, Stmt::Empty))
+    && (yes.iter().chain(no).all(|s| matches!(s, Stmt::Empty))
+      || frames[span.start].holds_temporary && usize::from(frames[span.start].top) == slot + 1)
     && test.prepared_inputs().contains(slot)
     && matches!(value, Bool(_) | Nil | K(_))
     && local(test.tested_value(), slot)
   {
     return false;
   }
-  // A later condition term or the first expression in a branch
-  // can reuse a literal's slot. Giving that temporary a name moves
-  // the next operand one slot higher, even when Lua skips it.
+  // A later term, either arm or the operation after the join can
+  // reuse a literal's slot. Naming it moves the next operand one
+  // slot higher, even when Lua skips the test.
   if matches!(
     value,
     Bool(_) | Nil | K(_) | Unary(UnaryOp::Not | UnaryOp::MaterializedNot, _)
   ) && local(first_test(test), slot)
     && test.prepared_inputs().contains(slot)
     && (test.later_term_reuses(slot)
-      || [yes.first(), no.first().or(following)]
+      || [yes.first(), no.first(), following]
         .into_iter()
         .flatten()
         .any(|arm| operand_frame_base(arm) == Some(slot)))
@@ -174,7 +205,7 @@ fn keeps_test_slot(
 
   // The return must consume the condition's original layout. An
   // intervening assignment can reuse the slot for another local.
-  let returns = [yes.first(), no.first().or(following)]
+  let returns = [yes.first(), no.first(), following]
     .into_iter()
     .flatten()
     .filter_map(|arm| {
@@ -188,7 +219,11 @@ fn keeps_test_slot(
   if matches!(value, Unary(UnaryOp::MaterializedNot, _))
     && local(first_test(test), slot)
     && (test.observed_result() || matches!(first_choice_operand(test), Unary(UnaryOp::Not, _)))
-    && returns.clone().any(|site| site.base == slot)
+    && (returns.clone().any(|site| site.base == slot)
+      || test.retains_write()
+        && test.prepared_inputs().contains(slot)
+        && matches!(first_choice_operand(test), Unary(UnaryOp::Not, _))
+        && !returns.clone().any(|site| site.base > slot))
   {
     return false;
   }

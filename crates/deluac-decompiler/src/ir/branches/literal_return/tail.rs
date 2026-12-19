@@ -1,9 +1,9 @@
 //! Decode the two ways Lua can skip the right operand of a literal.
 //! A loaded literal is tested in place. An unconditional jump instead
 //! selects one of two boolean loads immediately before RETURN.
-use super::{scalar_return, BranchStep, LiteralReturn, LiteralTail, RegionBounds};
+use super::{scalar_return, BranchStep, ExitValue, LiteralReturn, LiteralTail, RegionBounds};
 use crate::bytecode::{Op, Operation, Test};
-use crate::ir::{binary, Condition, Expr, Lift, Stmt};
+use crate::ir::{binary, Condition, Expr, Lift, Stmt, UnaryOp};
 use crate::registers::Registers;
 use crate::structure::short_circuit::MAX_GUARD_TERMS;
 
@@ -46,6 +46,15 @@ impl LiteralTail {
   // Even a skipped operand is needed for exact recompilation. Its
   // short-circuit terms may use the same two loads or bypass both.
   pub(super) fn spelling(&self, lift: &mut Lift<'_>, depth: usize) -> Option<Expr> {
+    self.spelling_for_exit(lift, depth, None)
+  }
+
+  pub(super) fn spelling_for_exit(
+    &self,
+    lift: &mut Lift<'_>,
+    depth: usize,
+    exit: Option<ExitValue>,
+  ) -> Option<Expr> {
     let mut first = self.jump + 1;
     let mut operands = Vec::new();
     let skip_end = self.return_pc - 3;
@@ -98,6 +107,19 @@ impl LiteralTail {
       skipped = binary(if truth { "or" } else { "and" }, operand, skipped);
     }
 
+    // In Lua 5.1.2, negating the entire expression cancels pending
+    // TESTSET copies. If the guard jumps to the literal loads, keep
+    // that negation outside so a failed test cannot supply nil.
+    if matches!(exit, Some(ExitValue::Literal)) {
+      if let Expr::Unary(op @ UnaryOp::MaterializedNot, value) = skipped {
+        let inner = binary(
+          if self.truth { "and" } else { "or" },
+          Expr::Bool(!self.truth),
+          *value,
+        );
+        return Some(Expr::Unary(op, Box::new(inner)));
+      }
+    }
     Some(binary(
       if self.truth { "or" } else { "and" },
       Expr::Bool(self.truth),

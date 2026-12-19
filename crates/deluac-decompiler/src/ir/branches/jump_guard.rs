@@ -353,6 +353,17 @@ impl Lift<'_> {
       }
       if plan.ends_in_jump {
         condition.mark_jump_literal(lift);
+        if let Some(BranchElse::Lexical(other)) = &plan.region.else_arm {
+          if let Some(branch) = lift.skipped_after_test(
+            first,
+            &condition,
+            plan.region.then_arm.start,
+            other.start,
+            bounds,
+          ) {
+            return Some(branch);
+          }
+        }
       }
       let (stmt, end) = LiftBranchRegion.apply(BranchInput {
         condition,

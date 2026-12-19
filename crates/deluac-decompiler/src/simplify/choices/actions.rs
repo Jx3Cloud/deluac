@@ -141,11 +141,14 @@ impl ReadableChoices<'_> {
         // value first introduces a slot visible to __newindex.
         if matches!(target, Field(..) | Global(_))
           && (test.observed_result()
-            || self.choice_frame.is_some()
-              && to
-                .range()
-                .and_then(|span| self.reference_frames.get(span.start))
-                .is_some_and(|frame| usize::from(frame.top) > self.function.incoming_registers()))
+            || to
+              .range()
+              .and_then(|span| self.reference_frames.get(span.start))
+              .is_some_and(|frame| {
+                frame.observed
+                  || self.choice_frame.is_some()
+                    && usize::from(frame.top) > self.function.incoming_registers()
+              }))
         {
           return None;
         }

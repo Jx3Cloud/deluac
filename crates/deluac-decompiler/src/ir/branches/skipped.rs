@@ -1,5 +1,4 @@
 //! Recover constant-false clauses whose first jump the compiler bypassed.
-use super::{BranchStep, LiftedTest};
 use crate::bytecode::Op;
 use crate::ir::lowering::{LowerRetainedRange, RegionBounds, RegionInput};
 use crate::ir::{Condition, Expr, Lift, Stmt};
@@ -13,10 +12,13 @@ impl Lift<'_> {
     bounds: &RegionBounds,
   ) -> Option<(Stmt, usize)> {
     let otherwise = self.plain_jump_target(pc)?;
-    if otherwise <= pc + 2 || otherwise >= bounds.end {
+    // An empty then arm still has a jump over the else.
+    if otherwise < pc + 2 || otherwise >= bounds.end {
       return None;
     }
-    let join = self.plain_jump_target(otherwise - 1)?;
+    // Lua can thread the jump over an inner else through the
+    // enclosing arm's own jump to its continuation.
+    let join = bounds.arm_target(self.plain_jump_target(otherwise - 1)?);
     if join <= otherwise
       || join > bounds.end
       || self.cuts_loop(pc, join)
@@ -35,17 +37,13 @@ impl Lift<'_> {
   // common continuation just before the skipped clause's own jump.
   pub(super) fn skipped_after_test(
     &mut self,
-    test: &LiftedTest,
+    first: usize,
+    condition: &Condition,
+    start: usize,
+    otherwise: usize,
     bounds: &RegionBounds,
-  ) -> Option<BranchStep> {
-    let start = test.fallthrough();
-    let otherwise = test.jump;
-    if self.optimization != OptimizationLevel::Roundtrip
-      || !self.f.compiler.may_jump_on_true_literal
-      || test.raw_jump != otherwise
-      || otherwise <= start + 2
-      || otherwise > bounds.end
-    {
+  ) -> Option<(Stmt, usize)> {
+    if !self.recover_skipped_clauses() || otherwise <= start + 2 || otherwise > bounds.end {
       return None;
     }
     let (stop, join) = (start..otherwise - 1).find_map(|pc| {
@@ -53,17 +51,43 @@ impl Lift<'_> {
         .skipped_clause_join(pc, otherwise, bounds)
         .map(|join| (pc, join))
     })?;
-    if self.has_external_entry(test.first, join) || self.cuts_loop(test.first, join) {
+    // A jump into a LOADBOOL pair selects a value. In Lua 5.1.2,
+    // "else x = false and ..." can turn a preceding TEST into a
+    // TESTSET which copies nil. Only a bare jump can safely use the
+    // skipped operand. Readable mode can also simplify that jump.
+    if join == otherwise + 2
+      && self
+        .graph
+        .lift(otherwise)
+        .ok()?
+        .boolean_load(false, true)
+        .is_some()
+      && (self.retained_tests.is_some()
+        || (first..start).any(|pc| {
+          self.f.code[pc].op == Op::Test && self.plain_jump_target(pc + 1) == Some(otherwise)
+        }))
+    {
+      return None;
+    }
+    if self.has_external_entry(first, join) || self.cuts_loop(first, join) {
       return None;
     }
     self.try_lower(|lift| {
       let yes = lift.region(start, stop, bounds.depth + 1, bounds.loop_exit)?;
       let no = lift.skipped_clauses(stop + 1, otherwise, join, bounds)?;
-      Some(BranchStep::scoped(
-        join,
-        Stmt::If(test.predicate.clone(), yes, vec![no]),
-      ))
+      Some((Stmt::If(condition.clone(), yes, vec![no]), join))
     })
+  }
+
+  // A skipped call can set the frame size even when only behavior
+  // matters. Its arguments can then affect an unrelated lookup.
+  fn recover_skipped_clauses(&self) -> bool {
+    self.f.compiler.may_jump_on_true_literal
+      && (self.optimization == OptimizationLevel::Roundtrip
+        || self
+          .retained_tests
+          .as_ref()
+          .is_some_and(|tests| tests.frame.is_some()))
   }
 
   pub(in crate::ir) fn skipped_clause_join(
@@ -72,8 +96,7 @@ impl Lift<'_> {
     otherwise: usize,
     bounds: &RegionBounds,
   ) -> Option<usize> {
-    if self.optimization != OptimizationLevel::Roundtrip
-      || !self.f.compiler.may_jump_on_true_literal
+    if !self.recover_skipped_clauses()
       || otherwise <= stop + 1
       || otherwise > bounds.end
       || self.f.code.get(stop)?.op != Op::Jmp

@@ -171,10 +171,11 @@ fn last_choice_observer(
   lift: &Lift<'_>,
   before: &[Option<References>],
   top: usize,
-) -> Option<usize> {
+) -> Option<(usize, bool)> {
   let mut tested = false;
   let mut observes = false;
   let mut exposed = false;
+  let mut observes_temporary = false;
   let mut last = None;
   for (pc, step) in lift.graph.iter() {
     let Some(refs) = before[pc] else { continue };
@@ -195,18 +196,20 @@ fn last_choice_observer(
       tested |= refs.slots & !lift.live_at(pc) != Registers::EMPTY;
     }
     if implicit_callback(step.operation) {
-      exposed |= refs.first_temporary <= top;
+      observes_temporary |= refs.first_temporary <= top;
       observes = true;
     }
   }
-  last.filter(|_| exposed || tested && observes)
+  last
+    .filter(|_| exposed || observes_temporary || tested && observes)
+    .map(|last| (last, observes_temporary))
 }
 
 // A literal jump may skip the only operand reserving the top slot.
 // An open result list can extend past the frame. VARARG still needs
 // its first destination, even when the caller supplied no arguments.
 fn choice_frame(lift: &Lift<'_>, before: &[Option<References>], top: usize) -> Option<ChoiceFrame> {
-  let last_observer = last_choice_observer(lift, before, top)?;
+  let (last_observer, observes_temporary) = last_choice_observer(lift, before, top)?;
   let mut last_reservation = None;
   let mut last_reachable_reservation = None;
   for (pc, step) in lift.graph.iter() {
@@ -225,6 +228,7 @@ fn choice_frame(lift: &Lift<'_>, before: &[Option<References>], top: usize) -> O
     }
   }
   Some(ChoiceFrame {
+    observes_temporary,
     last_observer,
     last_reservation,
     last_reachable_reservation,
@@ -599,8 +603,8 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
             });
         }
       }
-      plan.preserve |=
-        super::reservations::entry_call(lift).is_some_and(|(_, end)| sites[end].reaches_callback);
+      plan.preserve |= super::reservations::entry_call(lift)
+        .is_some_and(|(_, end, _)| sites[end].reaches_callback);
     }
     plan.tests.last_observer = last;
     if last == 0 {
@@ -611,9 +615,13 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     let top = usize::from(lift.f.signature.stack).saturating_sub(1);
     plan.reference_frames = before
       .iter()
-      .map(|state| crate::ir::ReferenceFrame {
+      .zip(&sites)
+      .map(|(state, site)| crate::ir::ReferenceFrame {
+        reaches_callback: site.reaches_callback,
         observed: state.is_some_and(|r| r.observed),
         holds_temporary: state.is_some_and(|r| r.first_temporary <= top),
+        exposes_temporary: site.reaches_callback
+          && state.is_some_and(|r| r.first_temporary == top + 1),
         reserves_call: false,
         top: match state {
           Some(r) if r.first_temporary <= top => lift.f.signature.stack,

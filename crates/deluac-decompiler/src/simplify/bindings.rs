@@ -170,6 +170,7 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
         statement,
         register,
         consumer,
+        live_out,
         later.last().map(|(stmt, _)| stmt),
         window.settings.reference_frames,
       )

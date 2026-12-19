@@ -318,7 +318,7 @@ impl Lift<'_> {
   ) -> Option<BranchStep> {
     let tail = plan.tail;
     let next = tail.return_pc + 1;
-    let spelling = tail.spelling(self, bounds.depth)?;
+    let spelling = tail.spelling_for_exit(self, bounds.depth, Some(plan.exit))?;
     let frame = self.retained_tests.as_ref().and_then(|tests| tests.frame);
     let peak = frame
       .and_then(|f| f.skipped_reservation())

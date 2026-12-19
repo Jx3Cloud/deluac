@@ -504,6 +504,18 @@ impl Lift<'_> {
     if reg != other || join != exit {
       return None;
     }
+    // Two ordinary assignments can write straight into a local.
+    // Leave them to the choice pass, which knows if a boolean
+    // conversion would use an observable slot above the local.
+    if self.optimization == OptimizationLevel::Readable
+      && direct_fall
+      && direct_jump
+      && jump == fall + 2
+      && join == jump + 1
+      && self.plain_jump_target(fall + 1) == Some(join)
+    {
+      return None;
+    }
     // A separate result slot can sit above locals used by a single test.
     let cond = if first + 2 == fall {
       self.predicate_with_base(first, reg)?

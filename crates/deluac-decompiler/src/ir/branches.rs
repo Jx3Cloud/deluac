@@ -1087,6 +1087,11 @@ impl Lift<'_> {
     if !disjunction {
       condition.mark_jump_literal(self);
     }
+    if let Some((branch, join)) =
+      self.skipped_after_test(test.first, &condition, body_start, otherwise, bounds)
+    {
+      return Some(BranchStep::scoped(join, branch));
+    }
     let saved = self.attempt.checkpoint();
     let lifted = LiftBranchRegion.apply(BranchInput {
       condition,
@@ -1234,8 +1239,12 @@ impl Lift<'_> {
     {
       self.attempt.restore(saved);
     }
-    if let Some(branch) = self.skipped_after_test(&test, bounds) {
-      return Some(branch);
+    if test.jump == test.raw_jump {
+      if let Some((branch, join)) =
+        self.skipped_after_test(test.first, &test.predicate, fall, test.jump, bounds)
+      {
+        return Some(BranchStep::scoped(join, branch));
+      }
     }
     // A jump over an else can be threaded through the arm's final
     // break or goto. The reserved CLOSE belongs only to the latter.

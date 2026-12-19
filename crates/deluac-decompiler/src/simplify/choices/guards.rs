@@ -4,6 +4,12 @@ use crate::registers::Registers;
 use crate::render::fits_expression;
 use crate::simplify::predicates::Guard;
 
+// A known predicate can remove a NOT or a whole arm. Both can
+// determine how much stack space a prior callback saw.
+fn can_refine(test: &Condition, arm: &[Stmt], frame: Option<usize>) -> bool {
+  !test.retains_negation() && !frame.is_some_and(|top| super::unused::reserves_top(arm, top))
+}
+
 // Follow only a straight-line path. A new binding hides the old
 // local and assignment invalidates the fact before the next statement.
 fn refine_path(mut guard: Guard<'_>, mut body: &mut [Stmt], options: super::ReadableChoices<'_>) {
@@ -35,12 +41,16 @@ fn refine_path(mut guard: Guard<'_>, mut body: &mut [Stmt], options: super::Read
         {
           return;
         }
-        guard.apply(&mut next.expr, true, frame);
+        if can_refine(next, yes, frame) {
+          guard.apply(&mut next.expr, true, frame);
+        }
         return;
       }
       Stmt::ElseIf(arms, _) => {
-        if let Some((next, _)) = arms.first_mut() {
-          guard.apply(&mut next.expr, true, frame);
+        if let Some((next, arm)) = arms.first_mut() {
+          if can_refine(next, arm, frame) {
+            guard.apply(&mut next.expr, true, frame);
+          }
         }
         return;
       }
@@ -55,7 +65,13 @@ fn refine_path(mut guard: Guard<'_>, mut body: &mut [Stmt], options: super::Read
         return;
       }
       Stmt::Set(to, values) => {
-        if matches!(to.as_slice(), [Expr::Reg(_) | Expr::Up(_)]) && values.len() == 1 {
+        if matches!(to.as_slice(), [Expr::Reg(_) | Expr::Up(_)])
+          && values.len() == 1
+          && !to
+            .range()
+            .and_then(|span| options.reference_frames.get(span.start))
+            .is_some_and(|frame| frame.observable_temporary())
+        {
           guard.apply(&mut values[0], false, frame);
         }
         for target in to.iter() {
@@ -102,7 +118,9 @@ pub(super) fn refine_tests(
       let mut all = exits(yes);
       let mut previous = first;
       for (test, body) in rest {
-        Guard::new(previous, false, constants).apply(&mut test.expr, true, frame);
+        if can_refine(test, body, frame) {
+          Guard::new(previous, false, constants).apply(&mut test.expr, true, frame);
+        }
         if matches!(test.expr, Expr::Bool(false) | Expr::Nil) {
           continue;
         }
@@ -132,14 +150,22 @@ pub(super) fn refine_tests(
 // Give all those tests a shared view of the final fallback before
 // deciding whether it can be lifted or folded into a return.
 pub(super) fn collect_alternatives(stmt: &mut Stmt) {
-  if matches!(stmt, Stmt::If(test, ..) if test.jump_literal() || super::unused::keeps_skipped_arm(test))
-  {
-    return;
-  }
-  let (Stmt::If(_, _, tail) | Stmt::ElseIf(_, tail)) = stmt else {
-    return;
+  // A folded test can require a separate write or a skipped arm
+  // that sets the stack size. Keep it in its own if until its
+  // storage and effects have been resolved.
+  let eligible = |stmt: &Stmt| match stmt {
+    Stmt::If(test, ..) => {
+      !test.jump_literal()
+        && !super::unused::keeps_skipped_arm(test)
+        && super::outcome(test).is_none()
+    }
+    Stmt::ElseIf(..) => true,
+    _ => false,
   };
-  if !matches!(tail.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)]) {
+  let nested = |arm: &[Stmt]| matches!(arm, [next] if eligible(next));
+  if !eligible(stmt)
+    || !matches!(stmt, Stmt::If(_, _, tail) | Stmt::ElseIf(_, tail) if nested(tail))
+  {
     return;
   }
   let mut current = std::mem::replace(stmt, Stmt::Empty);
@@ -156,7 +182,7 @@ pub(super) fn collect_alternatives(stmt: &mut Stmt) {
       }
       _ => unreachable!(),
     };
-    if !matches!(tail.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)]) {
+    if !nested(&tail) {
       *stmt = Stmt::ElseIf(arms, tail);
       return;
     }

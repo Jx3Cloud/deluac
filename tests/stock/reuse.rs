@@ -3,6 +3,245 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // A local below the test determines which slots both arms write.
+  // Even dead updates can reserve space for the next lookup.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function spill()
+  local x, y = {}, {}
+  held[1], held[2] = x, y
+end
+local function entry(spill, src, flag, ...)
+  local v
+  spill()
+  if flag then v = nil else v = false end
+  return src.mark
+end
+local function replace(spill, src, flag)
+  spill()
+  local v = src.x
+  if v then v = src.z
+  elseif flag then v = src.x
+  else v = src.z end
+  return src.last, v
+end
+local function choose(spill, src, flag)
+  spill()
+  local v = src.x
+  if flag then v = 2 else v = 3 end
+  return src.last, v
+end
+local function boolean(spill, src, flag)
+  spill()
+  local v = src.x
+  if flag then v = true else v = false end
+  local x = src.mark
+  return v, x
+end
+local function convert(spill, src, flag)
+  spill()
+  local v = src.x
+  if flag then v = not not flag else v = false end
+  if src.mark then return v end
+end
+local function dead(spill, src, flag)
+  spill()
+  local v
+  if v or flag then v = true else v = false end
+  return src.mark
+end
+local function nil_guard(spill, src, flag)
+  spill()
+  local v
+  if not v then v = not not flag else v = false end
+  return src.mark
+end
+-- The first lookup writes directly to v. A separate declaration
+-- would put it one slot higher, above spill's first temporary.
+local function initialized(spill, src, flag)
+  spill()
+  local v = src.x
+  if v then
+    if flag then v = src.z else v = 1 end
+  else
+    v = src.z
+  end
+  src.done = v
+  return v
+end
+-- A final return with no values does not reuse a test slot when
+-- both paths already returned. A nil test can become just a jump.
+local function tested(spill, src, flag)
+  spill()
+  local seen = src.x
+  if not not seen then return seen else return flag end
+end
+local function single(spill, src)
+  for i = 1, 1 do
+    spill()
+    local seen = src.x
+    local missing
+    if missing then return seen end
+  end
+end
+local function compare(make, src, flag, box)
+  box.a = make()
+  if (flag and false) == true then
+    src.x = 1
+    return src.y
+  else
+    src.x = 2
+    return src.y
+  end
+end
+-- Bypassing a lookup in a test does not store the false flag.
+local function bypass(spill, src, flag)
+  spill()
+  local v = src.x
+  if flag and src.x then
+    if false then v = 2 else v = 1 end
+  else
+    v = 1
+  end
+  return src.last, v
+end
+-- Either skipped call reserves the same argument slot.
+local function skipped(spill, src, report)
+  spill()
+  local v = src.x
+  if true then
+    if false then report(v) else src.z = v end
+  else
+    report(v)
+  end
+  src.done = v
+end
+for _, state in ipairs({ true, false }) do
+  local function observe(_, key)
+    collectgarbage()
+    print(key, held[1] ~= nil, held[2] ~= nil)
+    return state
+  end
+  local src = setmetatable({}, { __index = observe, __newindex = observe })
+  print(entry(spill, src, state))
+  replace(spill, src, true)
+  choose(spill, src, state)
+  print(boolean(spill, src, state))
+  print(convert(spill, src, state))
+  print(dead(spill, src, state))
+  print(nil_guard(spill, src, state))
+  print(tested(spill, src, state))
+  print(single(spill, src))
+  local function make()
+    local value = {}
+    held[1] = value
+    return value
+  end
+  print(compare(make, src, state, setmetatable({}, { __mode = "v" })))
+  print(initialized(spill, src, state))
+  print(bypass(spill, src, state))
+  skipped(spill, src, print)
+end"#,
+  // An elseif can clear the previous test's temporary. A skipped
+  // call or double negation can set the height of the whole frame.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function spill()
+  local x, y = {}, {}
+  held[1], held[2] = x, y
+end
+local function lower(spill, src, flag)
+  spill()
+  local v = src.x
+  if false then src.z = v
+  elseif flag then src.z = 1
+  else src.z = v end
+  src.done = v
+  return v
+end
+local function reuse(spill, src)
+  spill()
+  local v = src.x
+  if nil then src.z = v
+  elseif false then src.z = 1
+  else src.z = v end
+  return src.last
+end
+local function skipped(spill, src)
+  spill()
+  local v = src.x
+  if false then src.z = v
+  elseif v then src.z = 1
+  else src.z = v end
+  return src.last, v
+end
+local function nested(spill, src, flag)
+  spill()
+  local v = src.x
+  if flag then src.z = 1
+  elseif false then src.z = v
+  elseif v then src.z = 2
+  else src.z = v end
+  return src.last, v
+end
+local function store(spill, src)
+  spill()
+  local v = src.x
+  if nil then src.z = v
+  elseif not not src.x then src.z = 1
+  else src.z = v end
+  return src.last
+end
+local function repeated(spill, src, flag, send)
+  spill()
+  local v = src.x
+  if flag then src.z = v
+  elseif flag then send(v)
+  else src.z = v end
+  return src.last
+end
+local function bypassed(spill, src, flag, send)
+  local v = flag
+  spill()
+  if flag then src.z = v
+  elseif nil then send(v)
+  else src.z = v end
+  if src.last then return v end
+end
+local function threaded(spill, src, send)
+  spill()
+  local v = src.x
+  if v and false then src.z = v
+  elseif false then send(v)
+  else src.z = v end
+  return src.last
+end
+local function unused_not(spill, src, flag)
+  spill()
+  local v = src.x
+  if true then src.z = v
+  elseif not not flag then v = 1
+  else v = 2 end
+  src.done = v
+  return v
+end
+for _, state in ipairs({ true, false }) do
+  local function observe(_, key)
+    collectgarbage()
+    print(key, held[1] ~= nil, held[2] ~= nil)
+    return state
+  end
+  local src = setmetatable({}, { __index = observe, __newindex = observe })
+  print(lower(spill, src, state))
+  print(reuse(spill, src))
+  skipped(spill, src)
+  nested(spill, src, false)
+  store(spill, src)
+  print(repeated(spill, src, state, error))
+  print(bypassed(spill, src, state, error))
+  print(threaded(spill, src, error))
+  print(unused_not(spill, src, state))
+end"#,
   // Even a return after two unconditional exits can reserve the last
   // slot in the frame where a lookup observes the preceding call.
   r#"collectgarbage("stop")
@@ -2510,11 +2749,19 @@ local function final(a, emit)
   elseif true then emit(9)
   else end
 end
+local function threaded(a, emit)
+  if a then
+    if false then else emit(10) end
+  else
+    emit(11)
+  end
+end
 local f
 choose(true, function(v) f = v end)
 print(f())
 for _, a in ipairs({false, true}) do
   final(a, print)
+  threaded(a, print)
   for _, b in ipairs({false, true}) do
     dispatch(a, b, print)
     skipped(a, b, print)

@@ -172,7 +172,10 @@ fn chain(mut arms: Vec<Arm>, tail: Vec<Stmt>) -> Stmt {
 // Work backwards so each such test guards just the remaining suffix.
 // Keep long dispatchers flat instead of introducing unbounded nesting.
 fn guard_suffix(mut arms: Vec<Arm>, mut rest: Vec<Stmt>) -> Stmt {
-  while let Some(i) = arms.iter().rposition(|(_, yes)| empty_arm(yes)) {
+  while let Some(i) = arms
+    .iter()
+    .rposition(|(test, yes)| !keeps_skipped_arm(test) && empty_arm(yes))
+  {
     let later = arms.split_off(i + 1);
     if !later.is_empty() {
       rest = vec![chain(later, rest)];
@@ -215,6 +218,26 @@ fn split_effect(test: &mut Condition, yes: &mut Vec<Stmt>, no: &mut Vec<Stmt>) {
   }
 }
 
+// An elseif chain may already be flat when a constant test is
+// recovered. Preserve the same skipped stack reservations as an if.
+pub(super) fn preserve_alternatives(arms: &mut [Arm], tail: &[Stmt], top: usize) {
+  if !arms
+    .iter()
+    .any(|(test, _)| matches!(test.expr, Bool(_) | Nil))
+  {
+    return;
+  }
+  let mut reserved = reserves_top(tail, top);
+  for (test, arm) in arms.iter_mut().rev() {
+    let here = reserves_top(arm, top);
+    if matches!(test.expr, Bool(true)) && reserved || matches!(test.expr, Bool(false) | Nil) && here
+    {
+      test.retain_arms();
+    }
+    reserved |= here || test.temporary_base() == top.checked_sub(1);
+  }
+}
+
 pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>, end: BlockEnd) {
   body.retain_mut(|stmt| {
     match stmt {
@@ -235,10 +258,12 @@ pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>, end: BlockEnd) {
         }
       }
       Stmt::ElseIf(arms, tail) => {
-        arms.retain(|(test, body)| !matches!(test.expr, Bool(false) | Nil) || has_label(body));
+        arms.retain(|(test, body)| {
+          !matches!(test.expr, Bool(false) | Nil) || keeps_skipped_arm(test) || has_label(body)
+        });
         if let Some(index) = arms
           .iter()
-          .position(|(test, _)| matches!(test.expr, Bool(true)))
+          .position(|(test, _)| matches!(test.expr, Bool(true)) && !keeps_skipped_arm(test))
         {
           if !has_label(tail) && arms[index..].iter().all(|(_, body)| !has_label(body)) {
             *tail = std::mem::take(&mut arms[index].1);

@@ -40,6 +40,18 @@ pub(super) const CASE: Case = Case {
     end
     return a
   end
+  function Reject(a, b)
+    if a and (b or false) then return a else return not (true or b) end
+  end
+  function Accept(a, b)
+    if a and (b or false) then return a else return not (false and b) end
+  end
+  function SelectField(row, a, c)
+    local selected
+    if row.x or false then selected = a or a ~= c or nil
+    else selected = false and a end
+    return selected
+  end
   function Retain(active, enabled, item)
     item = active == enabled and item
     return item
@@ -75,6 +87,12 @@ pub(super) const CASE: Case = Case {
       assert(Retain(active, enabled, "v") == (active == enabled and "v"))
     end
   end
+  assert(Reject(nil, true) == false)
+  assert(Accept(nil, true) == true)
+  assert(Reject(3, true) == 3)
+  assert(Accept(3, true) == 3)
+  assert(SelectField({}, 3, nil) == false)
+  assert(SelectField({ x = 1 }, 3, nil) == 3)
   assert(Retain(nil, nil, nil) == nil)
   assert(Retain(nil, false, nil) == false)
   return log
@@ -122,5 +140,6 @@ fn inspect(source: &str, stripped: bool) {
     assert_eq!(part.matches("if ").count(), 1, "{part}");
     assert_eq!(part.matches("return ").count(), 2, "{part}");
   }
+  assert!(!body("SelectField").contains("false and"), "{source}");
   assert!(body("Retain").contains(" and "), "{source}");
 }

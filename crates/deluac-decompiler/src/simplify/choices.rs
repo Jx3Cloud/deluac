@@ -318,6 +318,7 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for FoldNilFallbackGuard {
 
 // Recover lazy value expressions while retaining explicit scalar assignments.
 pub(super) struct PlanAssignedChoice<'a> {
+  pub reference_frames: &'a [crate::ir::ReferenceFrame],
   pub literals: &'a [Constant],
   pub pins: Live,
   pub parameters: Live,
@@ -335,6 +336,7 @@ impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice<'_> {
       pins,
       parameters,
       optimization,
+      reference_frames,
     } = *self;
     fn assignment(arm: &[Stmt]) -> Option<(usize, &Expr)> {
       let [statement] = arm else {
@@ -397,6 +399,19 @@ impl Plan<(&Condition, &[Stmt], &[Stmt])> for PlanAssignedChoice<'_> {
         values::boolean_choice(test, yes, no, ChoiceSite::RoundtripAssignment)
       }
       OptimizationLevel::Readable => {
+        // A literal choice tests its first constant in a temporary.
+        // A boolean conversion also stages its first NOT above the
+        // destination. Direct assignments can preserve a reference
+        // there until the next lookup, or keep the frame smaller.
+        if yes.callback_free()
+          && no.callback_free()
+          && condition
+            .last_test()
+            .and_then(|pc| reference_frames.get(pc))
+            .is_some_and(|frame| frame.observable_temporary())
+        {
+          return None;
+        }
         readable_choice(test, yes, no, literals, ChoiceSite::Assignment)
       }
     } {
@@ -572,6 +587,24 @@ impl ReadableChoices<'_> {
       .map(|_| usize::from(self.function.signature.stack))
   }
 
+  // A short circuit can write the temporary above a local. After
+  // the last observer that slot is free unless shrinking the entire
+  // frame would affect a callback on another path.
+  fn operand_limit(&self, statement: &Stmt) -> Option<usize> {
+    let frame = self.choice_frame?;
+    if let Stmt::Set(to, _) = statement {
+      if !frame.observes_temporary
+        && matches!(to.as_slice(), [Reg(_) | RetainedLocal(_)])
+        && to
+          .range()
+          .is_some_and(|span| span.start > frame.last_observer)
+      {
+        return None;
+      }
+    }
+    self.stack_limit()
+  }
+
   fn reserve(mut self, bound: Live) -> Self {
     self.reserved |= bound;
     self
@@ -706,11 +739,14 @@ fn simplify_choice_block(
         simplify_choice_block(no, nested, BlockEnd::Alternative);
       }
       Stmt::ElseIf(arms, tail) => {
-        for (test, arm) in arms {
+        for (test, arm) in &mut *arms {
           normalize(test);
           simplify_choices(arm, nested);
         }
         simplify_choice_block(tail, nested, BlockEnd::Alternative);
+        if let Some(top) = settings.and_then(|opts| opts.stack_limit()) {
+          unused::preserve_alternatives(arms, tail, top);
+        }
       }
       Stmt::While(setup, test, b, ..) => {
         if settings.is_some() && !setup.is_empty() {
@@ -759,7 +795,7 @@ fn simplify_choice_block(
         stmt,
         &opts.function.constants,
         opts.reserved & opts.observable,
-        opts.stack_limit(),
+        opts.operand_limit(stmt),
       );
       super::assignments::simplify_padding(stmt, opts.function);
       transfers::fold_guards(stmt);

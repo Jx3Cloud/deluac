@@ -142,6 +142,20 @@ pub(in crate::simplify::choices) fn reserves_top(arm: &[Stmt], top: usize) -> bo
 // shrinking the frame can expose a temporary left by an earlier call.
 fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableChoices<'_>) -> bool {
   let top = usize::from(options.function.signature.stack);
+  // Turning a short-circuit test into a discarded value emits a
+  // TESTSET on its bypass path. Keep the conditional write even
+  // when a shared action separates this test from the next lookup.
+  if matches!(&test.expr, Binary("and" | "or", first, last, _) if first.inert() && !discardable(last))
+    && test.temporary_base().is_some()
+    && test.test_positions().any(|pc| {
+      options
+        .reference_frames
+        .get(pc)
+        .is_some_and(|f| f.holds_temporary && f.reaches_callback)
+    })
+  {
+    return true;
+  }
   // Capturing a direct comparison in a new local can also grow
   // the frame a preceding lookup already observed.
   if test.can_use_arm_frame()
@@ -157,9 +171,19 @@ fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableCho
   let Some(frame) = options.choice_frame else {
     return false;
   };
-  // A constant test can be the only instruction that reserves
-  // the top slot. A callback can observe that slot even earlier.
-  if outcome(test).is_some()
+  // The write itself can reserve the last slot. Lua 5.1.2 can
+  // compile a literal test to a bare jump, so keep its discarded
+  // value alone when the skipped arm needs no space above it.
+  if test.retains_write()
+    && matches!(test.expr, Nil | Bool(_))
+    && !reserves_top(skipped_arm(test, yes, no), top)
+  {
+    return false;
+  }
+  // An unreachable test can reserve the top slot too. Simplifying
+  // a double negation removes the NOT that wrote it, even when
+  // both branches of the test remain in the output.
+  if (outcome(test).is_some() || frame.skipped_reservation().is_some())
     && test.temporary_base() == top.checked_sub(1)
     && test
       .last_test()
@@ -191,9 +215,11 @@ fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableCho
   let reserves = if test.setup().is_none() || test.jump_literal() || outcome(test).is_none() {
     false
   } else if outcome(test) == Some(false) {
+    // A later, unreachable call may use the same top slot but can
+    // disappear as well. Only a reachable use can replace this one.
     test
       .jump_target(&options.function.code)
-      .zip(frame.last_reservation)
+      .zip(frame.last_reachable_reservation)
       .is_none_or(|(target, last)| last < target)
   } else {
     true

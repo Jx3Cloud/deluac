@@ -97,7 +97,7 @@ impl Analyze<&Lift<'_>> for AnalyzeEntryNilAfterPrefix {
 // Lua 5.1 can skip the initial LOADNIL, even in a vararg function.
 // Tests of incoming values allocate nothing. If the first call leaves
 // a gap above the arguments, those slots were reserved before the test.
-pub(super) fn entry_call(lift: &Lift<'_>) -> Option<(usize, usize)> {
+pub(super) fn entry_call(lift: &Lift<'_>) -> Option<(usize, usize, Arity)> {
   if lift.f.compiler.entry_nils != EntryNils::Implicit {
     return None;
   }
@@ -119,14 +119,14 @@ pub(super) fn entry_call(lift: &Lift<'_>) -> Option<(usize, usize)> {
   if base <= incoming {
     return None;
   }
-  let (end, _) = super::super::frames::call_with_fixed_arguments(
+  let (end, results) = super::super::frames::call_with_fixed_arguments(
     lift,
     load.end,
     lift.f.code.len(),
     base,
     receiver,
   )?;
-  Some((base, end))
+  Some((base, end, results))
 }
 
 fn implicit_entry_frame(lift: &Lift<'_>, parameters: usize) -> Option<usize> {
@@ -136,10 +136,11 @@ fn implicit_entry_frame(lift: &Lift<'_>, parameters: usize) -> Option<usize> {
     return None;
   }
   let (op, destination, ..) = lift.ins(0)?;
-  // With no preceding guard a gap may be an operand, as in
-  // `return nil, f()`. Leave it to normal entry propagation.
-  if matches!(op, Op::Test | Op::Eq | Op::Lt | Op::Le) {
-    if let Some((base, _)) = entry_call(lift) {
+  // A statement call starts above every local, including implicit
+  // nils in a vararg function. When a call produces results the gap
+  // could instead hold operands, as in `return nil, f()`.
+  if let Some((base, _, results)) = entry_call(lift) {
+    if results == Arity::Fixed(0) || matches!(op, Op::Test | Op::Eq | Op::Lt | Op::Le) {
       return Some(base);
     }
   }

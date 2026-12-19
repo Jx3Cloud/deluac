@@ -916,11 +916,12 @@ fn can_reuse_reserved_slots(
     [Nil] => {
       // A private clear inside one arm need not reserve a slot
       // before the condition or shadow a sibling's first write.
-      let private = statement
-        .local_initializer()
-        .is_some_and(|slots| slots & (reservations.entry | reservations.captured) == Live::EMPTY);
+      let private = statement.local_initializer().is_some_and(|slots| {
+        slots & reservations.entry == Live::EMPTY
+          && (reservations.keep_nil_declarations || slots & reservations.captured == Live::EMPTY)
+      });
       match kind {
-        ScopeKind::Arm => private || targets.len() > 1 || reservations.keep_nil_declarations,
+        ScopeKind::Arm => private || targets.len() > 1,
         ScopeKind::ConditionalLoop => reservations.keep_nil_declarations,
         ScopeKind::Iterator => false,
       }
@@ -1130,8 +1131,11 @@ fn scope_arm(
   reservations: ScopeReservations<'_>,
 ) {
   let sibling_only = sibling_nil & !nil_initializers(body);
+  // A clear in a sibling arm cannot release an implicit entry
+  // local. Keep its reservation here so evidence of actual reuse,
+  // such as a call allocating results in those slots, still wins.
   let reservations = ScopeReservations {
-    nil: reservations.nil & !(sibling_only | reusable),
+    nil: (reservations.nil & !(sibling_only | reusable)) | reservations.entry,
     ..reservations
   };
   scope_suffix(body, outside, ScopeKind::Arm, reservations);

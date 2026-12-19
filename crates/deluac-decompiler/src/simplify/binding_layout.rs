@@ -793,14 +793,19 @@ fn keeps_slot_for_following_use(
         let before_result = returning_guard
           && value.arithmetic_operands().is_some()
           && matches!(stmt, Stmt::Set(to,from) if matches!((to.as_slice(),from.as_slice()),([Reg(slot)],[Field(_,_) | Binary(_,_,_,_)]) if *slot==*r+1));
-        // A guarded lookup updates its local on a miss. The next
-        // expression still allocates above that local.
-        let initializes_missing_field = matches!(value, Field(..))
-          && choice_tests_register(test, *r)
+        // A branch can update its tested local for the last time.
+        // The next operand still starts above it, even when neither
+        // write is ever read.
+        let updates_guard = (value.inert()
+          || matches!(value, Field(..)) && choice_tests_register(test, *r))
           && [yes, no].iter().any(
             |arm| matches!(arm.first().and_then(single_store), Some((Reg(slot), _)) if slot == r),
           )
-          && operand_frame_base(stmt) == Some(*r + 1);
+          && (operand_frame_base(stmt) == Some(*r + 1)
+            || stmt
+              .local_initializer()
+              .is_some_and(|slots| slots.iter().next() == Some(*r + 1))
+            || live_in(stmt, Live::EMPTY, Live::EMPTY).contains(*r));
         // A short-circuit result tested by a conditional goto still
         // occupies a local if the next frame begins above it.
         let before_continue = matches!(value, Binary("or" | "and", ..))
@@ -811,7 +816,7 @@ fn keeps_slot_for_following_use(
               if matches!(to.first(), Some(Reg(dst)) if *dst == *r + 1)));
         updates_outer_local
           || before_continue
-          || initializes_missing_field
+          || updates_guard
           || before_result
           || before_declaration
           || before_later_return

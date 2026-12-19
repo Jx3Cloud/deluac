@@ -86,7 +86,7 @@ impl ReadableChoices<'_> {
       return false;
     };
     if update.slot != slot
-      || keeps_evaluation(first, slot, next, None, self.reference_frames)
+      || keeps_evaluation(first, slot, next, Live::EMPTY, None, self.reference_frames)
       || !update.value.reads().contains(slot)
       || needs_reference(value) && !retains_value(update.value, slot, false, false)
     {
@@ -287,8 +287,14 @@ impl ReadableChoices<'_> {
           unreachable!()
         };
         *values = std::mem::take(from);
-      } else if keeps_evaluation(last, write.slot, ret, None, self.reference_frames)
-        || !self.inline_write(write, ret)
+      } else if keeps_evaluation(
+        last,
+        write.slot,
+        ret,
+        Live::EMPTY,
+        None,
+        self.reference_frames,
+      ) || !self.inline_write(write, ret)
       {
         return;
       }

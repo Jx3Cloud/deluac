@@ -37,14 +37,31 @@ pub(crate) struct ReferenceFrame {
   // Shrinking the frame only exposes a callee's slot when some of
   // its temporaries already overlap the caller.
   pub holds_temporary: bool,
+  // Extending this frame by one slot would retain the first
+  // temporary left by an earlier callee during a lookup.
+  pub exposes_temporary: bool,
+  // A later implicit call can inspect the full frame before new
+  // arguments overwrite any of the callee's old temporaries.
+  pub reaches_callback: bool,
   // Even a dead initializer can determine the next call's base.
   pub reserves_call: bool,
+}
+
+impl ReferenceFrame {
+  // Adding a temporary can overwrite a reference before a lookup.
+  // Removing one can shrink the frame seen by an earlier callback.
+  pub(crate) fn observable_temporary(self) -> bool {
+    self.observed || self.holds_temporary && self.reaches_callback
+  }
 }
 
 // A condition may have to retain the function's original stack height.
 // All positions are in the normalized instruction stream.
 #[derive(Clone, Copy)]
 pub(crate) struct ChoiceFrame {
+  // A skipped suffix can set the height exposed to a callback after
+  // a regular call. Merely testing an old local is insufficient.
+  pub observes_temporary: bool,
   pub last_observer: usize,
   pub last_reservation: Option<usize>,
   pub last_reachable_reservation: Option<usize>,

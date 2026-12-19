@@ -359,6 +359,7 @@ pub(super) fn simplify_children(
             if super::allocation::choice_tests_register(test, *dst)));
       if !exits_loop {
         if let Some(mut choice) = (PlanAssignedChoice {
+          reference_frames: settings.reference_frames,
           literals,
           pins,
           parameters,
