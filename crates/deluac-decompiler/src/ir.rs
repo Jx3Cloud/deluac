@@ -126,13 +126,24 @@ pub(super) fn boolean(e: Expr) -> Expr {
 }
 // A backwards branch can wrap statements already lifted in the outer loop.
 pub(super) fn has_free_break(body: &[Stmt]) -> bool {
-  body.iter().any(|stmt| match stmt {
-    Stmt::Break => true,
-    Stmt::If(_, yes, no) => has_free_break(yes) || has_free_break(no),
-    Stmt::ElseIf(arms, tail) => has_free_break(tail) || arms.iter().any(|(_, b)| has_free_break(b)),
-    Stmt::Locals(_, b, ..) => has_free_break(b),
-    _ => false,
-  })
+  free_breaks(body) != 0
+}
+
+// Follow branches and local scopes. Stop at nested loops, which
+// own all the breaks in their bodies.
+pub(super) fn free_breaks(body: &[Stmt]) -> usize {
+  body
+    .iter()
+    .map(|stmt| match stmt {
+      Stmt::Break => 1,
+      Stmt::If(_, yes, no) => free_breaks(yes) + free_breaks(no),
+      Stmt::ElseIf(arms, tail) => {
+        free_breaks(tail) + arms.iter().map(|(_, b)| free_breaks(b)).sum::<usize>()
+      }
+      Stmt::Locals(_, b, ..) => free_breaks(b),
+      _ => 0,
+    })
+    .sum()
 }
 
 // A close at the end of a break arm can be implicit in the enclosing loop.

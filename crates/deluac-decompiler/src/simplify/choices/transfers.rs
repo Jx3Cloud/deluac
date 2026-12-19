@@ -125,10 +125,23 @@ fn guard_remainder(body: &mut Vec<Stmt>, target: usize) -> bool {
       incoming += 1;
     }
   });
-  incoming == 0 || guard_suffix(body, target, incoming)
+  incoming == 0 || guard_suffix(body, Skip::Label(target), incoming)
 }
 
-fn can_guard(stmt: &Stmt, target: usize) -> bool {
+#[derive(Clone, Copy)]
+enum Skip {
+  Label(usize),
+  Break,
+}
+
+// A break from a one-pass repeat skips the remaining work exactly
+// like a jump to the block's end. Preserve any nested loop exits.
+pub(super) fn one_pass(body: &mut Vec<Stmt>) -> bool {
+  let incoming = crate::ir::free_breaks(body);
+  incoming == 0 || guard_suffix(body, Skip::Break, incoming)
+}
+
+fn can_guard(stmt: &Stmt, target: Skip) -> bool {
   let Stmt::If(test, yes, no) = stmt else {
     return false;
   };
@@ -139,7 +152,10 @@ fn can_guard(stmt: &Stmt, target: usize) -> bool {
   let invert = !test.retains_write() && !test.retains_negation() && (!test.retains_frame() || call);
   no.is_empty()
     && (yes.len() > 1 || invert)
-    && yes.last().is_some_and(|last| lexical_jump(last, target))
+    && yes.last().is_some_and(|last| match target {
+      Skip::Label(label) => lexical_jump(last, label),
+      Skip::Break => matches!(last, Stmt::Break),
+    })
 }
 
 fn can_move_tail(tail: &[Stmt]) -> bool {
@@ -168,7 +184,7 @@ fn guard_tail(stmt: &mut Stmt, tail: Vec<Stmt>) {
 // guards the action.
 fn guarded_action(arm: &[Stmt], target: usize) -> bool {
   matches!(arm, [guard @ Stmt::If(_, yes, _), rest @ .., last]
-    if yes.len() == 1 && lexical_jump(last, target) && can_guard(guard, target) && can_move_tail(rest))
+    if yes.len() == 1 && lexical_jump(last, target) && can_guard(guard, Skip::Label(target)) && can_move_tail(rest))
 }
 
 // Consecutive actions that all leave the iteration form a flat
@@ -212,7 +228,7 @@ fn fold_action_chain(body: &mut Vec<Stmt>, end: usize, target: usize, incoming: 
     return false;
   }
   let mut tail = body.drain(after..end).collect();
-  if total < incoming && !guard_suffix(&mut tail, target, 1) {
+  if total < incoming && !guard_suffix(&mut tail, Skip::Label(target), 1) {
     body.splice(after..after, tail);
     return false;
   }
@@ -241,13 +257,19 @@ fn fold_action_chain(body: &mut Vec<Stmt>, end: usize, target: usize, incoming: 
 
 // Keep preceding declarations in their original scope. An empty
 // CLOSE at the label already belongs to the iterator's lexical exit.
-fn guard_suffix(body: &mut Vec<Stmt>, target: usize, incoming: usize) -> bool {
-  let end = body.iter().rposition(|s| {
-    !matches!(s, Stmt::Close { pc, slots, .. } if *pc >= target && *slots == Registers::EMPTY)
-  }).map_or(0, |i| i+1);
-  if incoming > 1 && fold_action_chain(body, end, target, incoming) {
-    return true;
-  }
+fn guard_suffix(body: &mut Vec<Stmt>, target: Skip, incoming: usize) -> bool {
+  let end = match target {
+    Skip::Label(label) => {
+      let end = body.iter().rposition(|s| {
+        !matches!(s, Stmt::Close { pc, slots, .. } if *pc >= label && *slots == Registers::EMPTY)
+      }).map_or(0, |i| i+1);
+      if incoming > 1 && fold_action_chain(body, end, label, incoming) {
+        return true;
+      }
+      end
+    }
+    Skip::Break => body.len(),
+  };
   let Some(index) = body[..end].iter().position(|s| can_guard(s, target)) else {
     return match body[..end].last_mut() {
       Some(Stmt::Locals(

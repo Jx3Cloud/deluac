@@ -13,6 +13,7 @@ mod adjacent;
 mod exits;
 pub(crate) use exits::trim_final_returns;
 mod guards;
+mod iteration;
 mod loops;
 mod results;
 mod transfers;
@@ -779,6 +780,7 @@ fn simplify_choice_block(
     rest = tail;
     if let Some(opts) = nested {
       opts.initialize_nil(stmt, rest);
+      iteration::simplify(stmt, opts);
     }
     if let Some(opts) = settings {
       transfers::simplify_iteration_exit(stmt);
@@ -788,7 +790,7 @@ fn simplify_choice_block(
     }
     // Simplify the condition before using it as a fact. On either
     // path through `if x and true` we already know the truth of x.
-    if let Stmt::If(test, ..) = stmt {
+    if let Stmt::If(test, ..) | Stmt::While(_, test, ..) = stmt {
       normalize(test);
     }
     if let Some(opts) = settings {
@@ -813,7 +815,7 @@ fn simplify_choice_block(
             super::predicates::refine_alternatives(
               arms
                 .iter_mut()
-                .filter(|(test, _)| adjacent::direct(test))
+                .filter(|(test, _)| guards::direct(test))
                 .map(|(test, _)| &mut test.expr),
               &opts.function.constants,
               !opts.observable,
@@ -821,11 +823,10 @@ fn simplify_choice_block(
           }
         }
       }
-      Stmt::While(setup, test, b, ..) => {
+      Stmt::While(setup, _, b, ..) => {
         if settings.is_some() && !setup.is_empty() {
           simplify_choice_block(setup, nested, BlockEnd::BeforeLoopTest);
         }
-        normalize(test);
         let inner = nested.map(|opts| {
           opts.reserve(
             setup
@@ -873,7 +874,7 @@ fn simplify_choice_block(
       );
       super::assignments::simplify_padding(stmt, opts.function, opts.operand_limit(stmt).is_some());
       transfers::fold_guards(stmt);
-      loops::simplify(stmt);
+      loops::simplify(stmt, *opts);
       opts.reserved |= stmt.free_registers();
     }
   }

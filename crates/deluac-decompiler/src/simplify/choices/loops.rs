@@ -71,7 +71,68 @@ fn take_exit(body: &mut Vec<Stmt>, base: usize) -> Option<(Condition, usize)> {
   Some((test, base))
 }
 
-pub(super) fn simplify(stmt: &mut Stmt) {
+// On a normal back edge the header runs immediately after the last
+// statement. If that statement only breaks when the next test fails,
+// the header already makes the decision using the updated bindings.
+fn redundant_exit(header: &Condition, body: &[Stmt], options: super::ReadableChoices<'_>) -> bool {
+  let Some(Stmt::If(exit, yes, no)) = body.last() else {
+    return false;
+  };
+  if !matches!(yes.as_slice(), [Stmt::Break])
+    || !no.is_empty()
+    // A separate break jump can be part of the header's layout.
+    // We keep the header and only discard the exit in the body.
+    || !super::guards::direct_operand(header)
+    || !super::guards::direct(exit)
+    || header.reads() & options.observable != crate::registers::Registers::EMPTY
+  {
+    return false;
+  }
+  let mut prefix = &header.expr;
+  loop {
+    if crate::simplify::predicates::test_relation(prefix, exit, &options.function.constants)
+      == Some(false)
+    {
+      return true;
+    }
+    // If the first term fails, no other term can run.
+    let Expr::Binary("and", left, _, None) = prefix else {
+      return false;
+    };
+    prefix = left;
+  }
+}
+
+pub(super) fn constant_repeat(stmt: &mut Stmt) {
+  let Stmt::Repeat(body, test, None, _) = stmt else {
+    return;
+  };
+  if !matches!(test.expr, Expr::Bool(_) | Expr::Nil)
+    || test.observed_result()
+    || test.retains_write()
+    || test.jump_literal()
+    || super::guards::transfer(body)
+  {
+    return;
+  }
+  if matches!(test.expr, Expr::Bool(true)) {
+    // Keep the iteration scope even when a guard takes over its exits.
+    if super::transfers::one_pass(body) {
+      *stmt = unused::unconditional(std::mem::take(body), super::BlockEnd::BeforeLoopTest);
+    }
+  } else {
+    // An unconditional back edge lets leading guards become the header.
+    *stmt = Stmt::While(
+      Vec::new(),
+      Condition::synthetic(Expr::Bool(true)),
+      std::mem::take(body),
+      None,
+    );
+  }
+}
+
+pub(super) fn simplify(stmt: &mut Stmt, options: super::ReadableChoices<'_>) {
+  constant_repeat(stmt);
   let Stmt::While(setup, header, body, None) = stmt else {
     return;
   };
@@ -93,6 +154,9 @@ pub(super) fn simplify(stmt: &mut Stmt) {
     return;
   }
   header_tests(header, body);
+  if redundant_exit(header, body, options) {
+    body.pop();
+  }
   if matches!(header.expr, Expr::Bool(true)) {
     if let Some((exit, base)) = take_exit(body, 0) {
       *stmt = Stmt::Repeat(std::mem::take(body), exit, None, Some(base));

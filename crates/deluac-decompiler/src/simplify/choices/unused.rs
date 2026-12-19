@@ -127,7 +127,7 @@ pub(super) fn has_label(body: &[Stmt]) -> bool {
 
 // Keep the scope of any declarations. A direct exit can use the
 // enclosing block's return handling unless a loop test follows it.
-fn unconditional(mut body: Vec<Stmt>, end: BlockEnd) -> Stmt {
+pub(super) fn unconditional(mut body: Vec<Stmt>, end: BlockEnd) -> Stmt {
   match body.as_slice() {
     [] => Stmt::Empty,
     [Stmt::Break | Stmt::Return { .. }] if end != BlockEnd::BeforeLoopTest => body.pop().unwrap(),

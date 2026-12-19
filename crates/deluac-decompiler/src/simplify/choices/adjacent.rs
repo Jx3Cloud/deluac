@@ -1,29 +1,11 @@
 //! Join consecutive branches whose tests select the same paths.
-use super::{guards::can_move_into, ReadableChoices};
-use crate::ir::{Condition, Expr, Stmt};
+use super::{
+  guards::{can_move_into, direct, transfer},
+  ReadableChoices,
+};
+use crate::ir::{Expr, Stmt};
 use crate::registers::Registers;
 use crate::simplify::predicates::test_relation;
-
-pub(super) fn direct(test: &Condition) -> bool {
-  test.can_use_arm_frame()
-    && !test.observed_result()
-    && !test.retains_write()
-    && !test.jump_literal()
-    && !test.has_terminal_break()
-    && test.explicit_skip().is_none()
-}
-
-fn transfer(body: &[Stmt]) -> bool {
-  Stmt::any_in(body, |stmt| {
-    matches!(
-      stmt,
-      Stmt::Label(_)
-        | Stmt::Locals(_, _, crate::ir::LocalScopeEnd::Label(_))
-        | Stmt::Goto { .. }
-        | Stmt::Close { .. }
-    )
-  })
-}
 
 // A new declaration at this level must go out of scope before the
 // next arm begins. A write to the tested binding can change which arm

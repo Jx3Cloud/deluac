@@ -4,6 +4,30 @@ use crate::registers::Registers;
 use crate::render::fits_expression;
 use crate::simplify::predicates::Guard;
 
+pub(super) fn direct(test: &Condition) -> bool {
+  !test.has_terminal_break() && direct_operand(test)
+}
+
+pub(super) fn direct_operand(test: &Condition) -> bool {
+  test.can_use_arm_frame()
+    && !test.observed_result()
+    && !test.retains_write()
+    && !test.jump_literal()
+    && test.explicit_skip().is_none()
+}
+
+pub(super) fn transfer(body: &[Stmt]) -> bool {
+  Stmt::any_in(body, |stmt| {
+    matches!(
+      stmt,
+      Stmt::Label(_)
+        | Stmt::Locals(_, _, LocalScopeEnd::Label(_))
+        | Stmt::Goto { .. }
+        | Stmt::Close { .. }
+    )
+  })
+}
+
 // A known predicate can remove a NOT or a whole arm. Both can
 // determine how much stack space a prior callback saw.
 fn can_refine(test: &Condition, arm: &[Stmt], frame: Option<usize>) -> bool {
@@ -106,6 +130,14 @@ pub(super) fn refine_tests(
     refine_path(Guard::new(test, taken, constants), body, options)
   };
   let (last, tail, exits_all) = match stmt {
+    // Every entry into the body follows this successful test, even
+    // when the previous iteration wrote one of its inputs.
+    Stmt::While(setup, test, body, None) if setup.is_empty() => {
+      if frame.is_none() && !super::unused::has_label(body) {
+        refine(test, true, body);
+      }
+      return;
+    }
     Stmt::If(test, yes, no) => {
       refine(test, true, yes);
       (test, no, exits(yes))
