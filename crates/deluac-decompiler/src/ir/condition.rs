@@ -47,6 +47,9 @@ pub(crate) struct ReferenceFrame {
   pub reaches_callback: bool,
   // An unread initializer can fix the base of a call or test operand.
   pub reserves_operand: bool,
+  // Test operands left in the caller's frame until the next explicit
+  // call. A comparison may leave both operands there.
+  pub guard_references: [Option<u8>; 2],
 }
 
 impl ReferenceFrame {

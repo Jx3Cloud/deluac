@@ -850,6 +850,7 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns<'_> {
     let mut preserve_last = self.keep_chain;
     for _ in 0..2 {
       self.options.forward_result(body, &mut following);
+      self.options.forward_test(body, following.as_slice());
       unused::merge_equal_returns(body, &mut following);
       let Some((stmt, prefix)) = body.split_last_mut() else {
         break;

@@ -284,6 +284,18 @@ fn keeps_test_slot(
             .is_some_and(|slots| slots.iter().next() == Some(slot + 1))
       })
   };
+  // A call on either path can collect while the tested local is live.
+  // Keep a Boolean write too, since it can release the original object.
+  if !value.inert()
+    && test
+      .test_positions()
+      .next()
+      .and_then(|pc| frames.get(pc))
+      .is_some_and(|frame| frame.guard_references.contains(&Some(slot as u8)))
+    && !reused()
+  {
+    return true;
+  }
   // In "not not x" the first NOT can share a temporary with a
   // return. Naming that temporary would shift the return up.
   if matches!(value, Unary(UnaryOp::MaterializedNot, _))

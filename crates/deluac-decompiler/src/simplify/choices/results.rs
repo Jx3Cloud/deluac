@@ -76,6 +76,49 @@ fn direct_operand(result: &Expr, slot: usize) -> bool {
 }
 
 impl ReadableChoices<'_> {
+  // A call or lookup tested once can run directly in the guard.
+  // Both exits must be final. Another call or a lookup in a return can
+  // still observe the reference held in the original local.
+  pub(super) fn forward_test(&self, body: &mut Vec<Stmt>, following: &[Stmt]) {
+    let [prefix @ .., first, branch] = body.as_mut_slice() else {
+      return;
+    };
+    let Stmt::If(test, yes, no) = &*branch else {
+      return;
+    };
+    let Some(ScalarWrite { slot, value, .. }) = scalar_write(first) else {
+      return;
+    };
+    let returns = |arm: &[Stmt]| {
+      let exits = if arm.is_empty() { following } else { arm };
+      let [Stmt::Return { values, .. }] = exits else {
+        return false;
+      };
+      values.iter().all(|v| {
+        !v.reads().contains(slot)
+          && (v.callback_free() || matches!(v, Spread(inner) if matches!(**inner, Varargs)))
+      })
+    };
+    if !(matches!(value, Call(.., base) | Method(.., base) if *base == slot)
+      || matches!(value, Field(..)))
+      || !super::guards::direct(test)
+      || !test.callback_free()
+      || (self.reserved | self.observable).contains(slot)
+      || self.observed_stack_limit().is_some()
+      || value.reads().contains(slot)
+      || !returns(yes)
+      || !returns(no)
+      || prefix.iter().any(|s| s.free_registers().contains(slot))
+      || !compact_result(value, &self.function.constants)
+      || !self.readability.allows_inline(branch, slot, value)
+      || !substitute_single_read(branch, slot, value, self.observable)
+    {
+      return;
+    }
+    branch.absorb_write(first);
+    body.remove(body.len() - 2);
+  }
+
   // A fresh binding can use its first update as the initializer. Keep
   // the first write's declaration site. A callback could see the old
   // value of a captured binding while the update is evaluated.

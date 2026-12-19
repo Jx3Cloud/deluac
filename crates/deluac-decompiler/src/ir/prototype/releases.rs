@@ -396,6 +396,36 @@ fn observed_after(step: &GraphInstruction<'_>, observed: &[Registers]) -> Regist
     })
 }
 
+// A call keeps the caller's slots below its callee. Even a tail call
+// to a native function can collect before the caller's frame is gone.
+// Propagate the slots back to each test as reads. An intervening write
+// hides the old reference only along the edge where it occurs.
+fn guard_references(lift: &Lift<'_>, frames: &mut [crate::ir::ReferenceFrame]) {
+  let visible = lift.graph.live_registers(|pc| {
+    let step = lift.graph.at(pc)?;
+    let mut flow = step.flow;
+    flow.reads =
+      if let Operation::Call { callee, .. } | Operation::TailCall { callee, .. } = step.operation {
+        flow.successors = [None; 2];
+        Registers::below(callee)
+      } else {
+        Registers::EMPTY
+      };
+    Some(flow)
+  });
+  for (pc, step) in lift.graph.iter() {
+    if matches!(step.operation, Operation::Test(_)) {
+      for (item, r) in frames[pc]
+        .guard_references
+        .iter_mut()
+        .zip((step.flow.reads & visible[pc]).iter())
+      {
+        *item = Some(r as u8);
+      }
+    }
+  }
+}
+
 fn inverting(step: &GraphInstruction<'_>) -> bool {
   matches!(
     step.operation,
@@ -665,13 +695,20 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
     let mut last = 0;
     let mut has_literal = false;
     let mut tested_operand = false;
+    let mut has_guard = false;
+    let mut has_call = false;
     let mut track_overwrites = false;
     let mut sites = vec![Site::default(); lift.f.code.len() + 1];
     let mut written = Registers::EMPTY;
     for (pc, step) in graph.iter() {
+      has_call |= matches!(
+        step.operation,
+        Operation::Call { .. } | Operation::TailCall { .. }
+      );
       // A literal jump can skip the only arm that sets the frame's
       // high point. Recover the arm before simplifying its condition.
       if let Operation::Test(_) = step.operation {
+        has_guard = true;
         tested_operand = tested_operand || tested_writes(graph, pc, step) != Registers::EMPTY;
         if lift.skipped_test_frame(pc) {
           plan.preserve = true;
@@ -779,6 +816,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         exposes_temporary: site.reaches_callback
           && state.is_some_and(|r| r.first_temporary == top + 1),
         reserves_operand: false,
+        guard_references: [None; 2],
         top: match state {
           Some(r) if r.first_temporary <= top => lift.f.signature.stack,
           Some(r) => r
@@ -790,6 +828,9 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         },
       })
       .collect();
+    if has_guard && has_call {
+      guard_references(lift, &mut plan.reference_frames);
+    }
     plan.choice_frame = choice_frame(lift, &before, top, &sites);
     plan.preserve |= plan
       .choice_frame

@@ -131,6 +131,8 @@ mod table_names;
 mod tails;
 #[path = "readable/temporaries.rs"]
 mod temporaries;
+#[path = "readable/terminal_guards.rs"]
+mod terminal_guards;
 #[path = "readable/text_assembly.rs"]
 mod text_assembly;
 #[path = "readable/updates.rs"]
@@ -217,6 +219,7 @@ pub const CASES: &[Case] = &[
   text_assembly::CASE,
   tails::CASE,
   temporaries::CASE,
+  terminal_guards::CASE,
   updates::CASE,
   wrappers::CASE,
 ];
