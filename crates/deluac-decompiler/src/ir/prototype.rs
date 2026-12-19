@@ -731,6 +731,42 @@ fn entry_closure_base(lift: &Lift<'_>) -> Option<usize> {
   }
 }
 
+// In a function without captures, a standalone jump out of a loop
+// can still belong to an enclosing loop. The compiler must allow
+// an ordinary goto or have marked the jump with a reserved close.
+// Both headers and blocks are visited in instruction order, so a
+// single scan finds the farthest enclosing latch for each jump.
+fn allow_loop_transfers(lift: &Lift<'_>, blocks: ControlFlowGraph) -> ControlFlowGraph {
+  if !lift.f.language.goto_keyword {
+    return blocks;
+  }
+  if lift.all_captures != Registers::EMPTY {
+    return blocks.with_loop_transfers(|_| true);
+  }
+  let mut headers = lift.loop_headers().iter().peekable();
+  let mut end = 0;
+  blocks.with_loop_transfers(|pc| {
+    if !lift.f.compiler.gotos.can_omit_close()
+      && lift.f.code[pc].origin != crate::bytecode::WordOrigin::ReservedClose
+    {
+      return false;
+    }
+    let Some(target) = lift.plain_jump_target(pc) else {
+      return false;
+    };
+    if target <= pc {
+      return lift
+        .loop_headers()
+        .get(&target)
+        .is_some_and(|&last| last > pc);
+    }
+    while let Some((_, &last)) = headers.next_if(|&(&head, _)| head <= pc) {
+      end = end.max(last);
+    }
+    target <= end
+  })
+}
+
 fn recover_function_body(
   lift: &mut Lift<'_>,
   layout: &PrototypeLayout,
@@ -766,8 +802,7 @@ fn recover_function_body(
     return None;
   }
   if let Some(blocks) = ControlFlowGraph::for_regions(&lift.graph) {
-    let blocks = blocks
-      .with_loop_transfers(lift.f.language.goto_keyword && lift.all_captures != Registers::EMPTY);
+    let blocks = allow_loop_transfers(lift, blocks);
     lift.loop_regions = AnalyzeLoopRegions.analyze(&blocks);
     lift.blocks = Some(blocks);
   }
@@ -828,7 +863,17 @@ fn lower_body(lift: &mut Lift<'_>, possible_cells: Registers) -> Option<Function
       .filter(|body| labels::resolved(&body.statements))
   };
   for targets in candidates {
-    if let Some(body) = labeled(lift, FlowRecovery::Direct, LabelPlan::new(targets)) {
+    let plan = LabelPlan::new(targets);
+    // An iterator can identify a transfer to the enclosing while
+    // header. Give that loop a chance to supply its own label first.
+    if needs_sharing && !lift.options.prefer_labels {
+      if let Some(nested) = labels::keep_loops(lift, &plan) {
+        if let Some(body) = labeled(lift, FlowRecovery::Direct, nested) {
+          return Some(body);
+        }
+      }
+    }
+    if let Some(body) = labeled(lift, FlowRecovery::Direct, plan) {
       return Some(body);
     }
   }

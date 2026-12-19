@@ -117,10 +117,7 @@ fn has_structured_exits(graph: &ControlFlowGraph, span: LoopSpan, back_edges: &[
     single_entry
       && block.successors.into_iter().flatten().all(|next| {
         next == continuation
-          || graph.allow_loop_transfers
-            && !region.contains(&next)
-            && block.plain_jump
-            && !graph.is_test_jump(id)
+          || block.loop_transfer && !region.contains(&next) && !graph.is_test_jump(id)
           || (Some(next) == span.after_break_close && graph.is_test_jump(id))
           || (region.contains(&next) && (next != header || back_edges.binary_search(&id).is_ok()))
       })

@@ -24,6 +24,7 @@ pub(super) struct Block {
   pub terminator: usize,
   pub exit: Exit,
   pub plain_jump: bool,
+  pub loop_transfer: bool,
   pub exit_writes: Registers,
   value: Option<BlockValue>,
   pub close_before_jump: Option<usize>,
@@ -52,13 +53,14 @@ impl Block {
 
 pub(crate) struct ControlFlowGraph {
   pub(super) blocks: Vec<Block>,
-  pub(super) allow_loop_transfers: bool,
   starts: Vec<Option<BlockId>>,
 }
 
 impl ControlFlowGraph {
-  pub fn with_loop_transfers(mut self, allow: bool) -> Self {
-    self.allow_loop_transfers = allow;
+  pub fn with_loop_transfers(mut self, mut allow: impl FnMut(usize) -> bool) -> Self {
+    for block in &mut self.blocks {
+      block.loop_transfer = block.plain_jump && allow(block.terminator);
+    }
     self
   }
 
@@ -115,6 +117,7 @@ impl ControlFlowGraph {
         _ => None,
       };
       blocks.push(Block {
+        loop_transfer: false,
         single_close: matches!(terminator.operation, Operation::Close(_))
           && terminator.pc == words.start,
         words,
@@ -146,11 +149,7 @@ impl ControlFlowGraph {
         blocks[next].predecessors.push(id);
       }
     }
-    Some(Self {
-      blocks,
-      starts,
-      allow_loop_transfers: false,
-    })
+    Some(Self { blocks, starts })
   }
 
   pub(super) fn block_at(&self, pc: usize) -> Option<BlockId> {

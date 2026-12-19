@@ -1,4 +1,5 @@
 //! Raise recovered loop regions into statements.
+mod labels;
 mod single_pass;
 
 use super::condition::InlinedTest;
@@ -11,7 +12,6 @@ use super::{
   IterationCaptures, IterationLabel, Lift, OptimizationLevel, Stmt,
 };
 use crate::bytecode::{Op, Operation};
-use crate::dialect::GotoMode;
 
 use crate::pass::Transform;
 use crate::registers::{range, Registers};
@@ -197,119 +197,6 @@ impl Lift<'_> {
     *inputs = vec![Expr::Spread(Box::new(value.clone()))];
     setup.pop();
     Some(())
-  }
-
-  // A goto to a terminal label in a while body has been threaded
-  // through the latch to the next condition. When an else arm follows,
-  // both the goto and the jump over the else lead to that same head.
-  pub(super) fn doubled_back_edge(&self, pc: usize, head: usize) -> bool {
-    self.unconditional_back_edge(pc) == Some(head)
-      && self.unconditional_back_edge(pc + 1) == Some(head)
-  }
-
-  // Generic for closes its own control frame after TFORLOOP. That
-  // CLOSE belongs to the iterator even if a jump immediately follows.
-  pub(super) fn transfer_close(&self, pc: usize) -> Option<usize> {
-    let (Op::Close, base, ..) = self.ins(pc.checked_sub(1)?)? else {
-      return None;
-    };
-    (pc < 3 || self.f.code[pc - 3].op != Op::TForLoop).then_some(base)
-  }
-
-  // A transfer to the next iteration can leave a second jump over
-  // the else arm. Its destination is the arm join inside this loop.
-  fn arm_join_after(&self, pc: usize, end: usize) -> Option<usize> {
-    if pc == 0 || self.f.code[pc - 1].op.is_test() {
-      return None;
-    }
-    self
-      .plain_jump_target(pc + 1)
-      .filter(|&join| join > pc + 2 && join < end)
-  }
-
-  pub(super) fn with_while_label(
-    &mut self,
-    head: usize,
-    latch: usize,
-    lift: impl FnOnce(&mut Self) -> Option<Stmt>,
-  ) -> Option<Stmt> {
-    if self.optimization != OptimizationLevel::Roundtrip || !self.f.language.goto_keyword {
-      return lift(self);
-    }
-    // An early back edge that closes a register range without captures
-    // crosses declarations on its way to a label before the loop test.
-    // A forward goto to the foot of the loop would omit that close.
-    let mut label = IterationLabel::new(head, self.live_at(head) & !self.attempt.hidden_slots);
-    let mut backward = false;
-    let mut has_transfer = false;
-    for pc in head..latch {
-      if self.plain_jump_target(pc) != Some(head) {
-        continue;
-      }
-      if self
-        .transfer_close(pc)
-        .is_some_and(|base| self.captured_at(pc - 1) & !Registers::below(base) == Registers::EMPTY)
-      {
-        backward = true;
-        break;
-      }
-      if self.f.compiler.gotos == GotoMode::SeparateJump
-        && pc > head
-        && self.plain_jump_target(pc - 1) == Some(pc + 1)
-      {
-        label.last_guarded_jump = Some(pc);
-      }
-      label.arm_join = label.arm_join.max(self.arm_join_after(pc, latch));
-      has_transfer |= self.scope_exit(pc).is_some()
-        || label.arm_join.is_some()
-        || self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
-        || self.attempt.labels.is_some()
-        || pc + 1 < latch && self.doubled_back_edge(pc, head);
-    }
-    // A goto can land at the loop's lexical CLOSE. Its implicit
-    // reads belong to this iteration, not the next. Lua 5.5 can
-    // additionally replace its reserved close with a physical one.
-    if !backward && head < latch && matches!(self.ins(latch - 1), Some((Op::Close, ..))) {
-      let mut target = latch - 1;
-      while target > head && matches!(self.ins(target - 1), Some((Op::Close, ..))) {
-        target -= 1;
-      }
-      if let Some((Op::Close, base, ..)) = self.ins(target) {
-        if (head..target).any(|pc| {
-          self.plain_jump_target(pc) == Some(target)
-            && (self.scope_exit(pc).is_some()
-              || self.arm_join_after(pc, target).is_some()
-              || self.skips_capture(pc, target)
-              || self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
-              || self.f.compiler.gotos == GotoMode::ReservedClose
-                && self.transfer_close(pc) == Some(base))
-        }) {
-          label = IterationLabel::new(
-            target,
-            self.live_at(target) & Registers::below(base) & !self.attempt.hidden_slots,
-          );
-          has_transfer = true;
-        }
-      }
-    }
-    if !backward && !has_transfer && label.last_guarded_jump.is_none() {
-      return lift(self);
-    }
-    self.attempt.iteration_labels.push(label);
-    let result = lift(self);
-    self.attempt.iteration_labels.pop();
-    let mut statement = result?;
-    let Stmt::While(setup, _, body, _) = &mut statement else {
-      return None;
-    };
-    if backward {
-      setup.insert(0, Stmt::Label(head));
-    } else if Self::uses_iteration_label(body, label.target)
-      || Self::uses_iteration_label(setup, label.target)
-    {
-      body.push(Stmt::Label(label.target));
-    }
-    Some(statement)
   }
 
   fn lift_while_latch(&mut self, head: usize, latch: usize, depth: usize) -> Option<Stmt> {
@@ -692,7 +579,7 @@ impl Lift<'_> {
     (self.unconditional_back_edge(latch) == Some(head)).then_some(latch)
   }
 
-  fn retained_while_latch(&self, head: usize, end: usize) -> Option<usize> {
+  pub(super) fn retained_while_latch(&self, head: usize, end: usize) -> Option<usize> {
     let latch = self.loop_latch(head, end)?;
     // A literal false disjunct can leave a separate exit immediately
     // after the last test. Even after RETURN, the backward jump still
@@ -718,177 +605,6 @@ impl Lift<'_> {
         LoopRegion::Iterator(iterator) => Some(iterator.continuation),
         _ => None,
       })
-  }
-
-  fn labeled_loop_block(
-    &mut self,
-    body: Range<usize>,
-    depth: usize,
-    exit: usize,
-  ) -> Option<Vec<Stmt>> {
-    if self.optimization != OptimizationLevel::Roundtrip || self.all_captures == Registers::EMPTY {
-      return None;
-    }
-    let (target, mut after, base, at_join) = self
-      .capture_flow()
-      .transfers_in(body.clone(), exit)
-      .find_map(|(pc, scope)| {
-      let target = self.plain_jump_target(pc)?;
-      // Keep the real CLOSE on fallthrough whenever a heap cell
-      // could need rebinding before the next iteration.
-      let closes = !matches!(self.ins(target), Some((Op::Close, base, ..))
-            if self.attempt.possible_cells & !Registers::below(base) != Registers::EMPTY)
-        && (scope.physical_pc == target
-          || self
-            .transfer_close(pc)
-            .is_some_and(|base| self.closes_at_terminal_label(pc, base)));
-      let after = target + usize::from(closes);
-      (target > pc
-        && after <= body.end
-        && self.active_iteration_label(target).is_none()
-        && !self.has_label(target))
-      .then_some((
-        target,
-        after,
-        scope.base,
-        target == scope.lexical_pc + 1 && self.transfer_close(pc) == Some(scope.base),
-      ))
-    })?;
-    // A terminal label can have one CLOSE for its jump and a
-    // second for the enclosing block immediately before until.
-    // Keep them together if no path enters between the two.
-    let mut boundary = match self.ins(target) {
-      Some((Op::Close, first, ..)) => Some(first),
-      _ => None,
-    };
-    if !at_join && after > target && after + 1 == body.end {
-      if let Some((Op::Close, first, ..)) = self.ins(after) {
-        if !self.has_external_entry(target, body.end)
-          && self.attempt.possible_cells & !Registers::below(first) == Registers::EMPTY
-          && self.captured_at(body.start) & !Registers::below(first) == Registers::EMPTY
-        {
-          boundary = boundary.map(|level| level.min(first));
-          after += 1;
-        }
-      }
-    }
-    let live = self.live_at(after) & Registers::below(base) & !self.attempt.hidden_slots;
-    self
-      .attempt
-      .iteration_labels
-      .push(IterationLabel::new(target, live));
-    let prefix = self.region(body.start, target, depth, Some(exit));
-    self.attempt.iteration_labels.pop();
-    let mut result = prefix?;
-    let transfer = result.iter().position(|stmt| {
-      Stmt::any_in(
-        std::slice::from_ref(stmt),
-        |stmt| matches!(stmt, Stmt::Goto { label, .. } if *label == target),
-      )
-    })?;
-    if at_join {
-      // Both paths close the same bindings immediately before the join.
-      result.push(Stmt::Label(target));
-    } else {
-      // A terminal label ends its block. Initializers whose values survive
-      // the label must stay in the surrounding loop, before the block.
-      let start = result[..transfer]
-        .iter()
-        .rposition(|stmt| {
-          stmt
-            .local_initializer()
-            .is_some_and(|slots| slots & live != Registers::EMPTY)
-        })
-        .map_or(0, |index| index + 1);
-      let mut block = result.split_off(start);
-      // The terminal label consumes the physical CLOSE. Retain the
-      // boundary for locals first captured in this block.
-      if let Some(close_base) = boundary {
-        let slots = crate::simplify::captures(&block)
-          & !Registers::below(close_base)
-          & !self.captured_at(body.start);
-        if slots != Registers::EMPTY {
-          block.push(Stmt::Close {
-            slots: Registers::EMPTY,
-            pc: target,
-            base: close_base,
-            live_after: live,
-            kind: super::CloseKind::Scope(slots),
-          });
-        }
-      }
-      result.push(Stmt::Locals(
-        Registers::EMPTY,
-        block,
-        super::LocalScopeEnd::Label(target),
-      ));
-    }
-    result.extend(self.region(after, body.end, depth, Some(exit))?);
-    Some(result)
-  }
-
-  // A nested loop's break can share this label's destination. Only
-  // emit a label when an actual goto survived lowering that loop.
-  fn uses_iteration_label(body: &[Stmt], target: usize) -> bool {
-    Stmt::any_in(
-      body,
-      |s| matches!(s, Stmt::Goto { label, .. } if *label == target),
-    )
-  }
-
-  fn iteration_label(&self, region: &IteratorRegion, locals: usize) -> Option<usize> {
-    if self.optimization != OptimizationLevel::Roundtrip || !self.f.language.goto_keyword {
-      return None;
-    }
-    let end = region.body.end;
-    region.body.clone().find_map(|pc| {
-      let target = self.transfer_target(pc)?;
-      // Locals in the body and the iterator variables can each
-      // require a close at the terminal label.
-      if target > end || target <= pc || !(target..end).all(|at| self.f.code[at].op == Op::Close) {
-        return None;
-      }
-      // A captured repeat-until-true nested inside the loop has an
-      // unreachable latch. Its breaks are not iterator transfers.
-      if let Some(head) = target
-        .checked_sub(1)
-        .and_then(|pc| self.unconditional_back_edge(pc))
-      {
-        if head >= region.body.start && self.literal_repeat_latch(head, target) == Some(target - 1)
-        {
-          return None;
-        }
-      }
-      // A jump over this jump distinguishes a conditional goto from
-      // a branch that merely finishes at the loop's lexical close.
-      let separate = self.f.compiler.gotos == GotoMode::SeparateJump
-        && pc > region.body.start
-        && !matches!(self.ins(pc + 1), Some((Op::LoadBool, _, _, 1, _)))
-        && self.plain_jump_target(pc - 1).is_some_and(|to| {
-          to == pc + 1 || to == pc + 2 && self.plain_jump_target(pc + 1).is_some()
-            // The last test in an arm can skip the goto and the else.
-            // Its failed edge is threaded through the else separator.
-            || to > pc + 2 && self.plain_jump_target(pc + 1) == Some(to)
-        });
-      let skips_close = pc >= region.body.start + 2
-        && matches!(self.ins(pc - 1), Some((Op::Close, ..)))
-        && self.plain_jump_target(pc - 2) == Some(pc + 1);
-      (self.scope_exit(pc).is_some()
-        || self.arm_join_after(pc, target).is_some()
-        || self.skips_capture(pc, target)
-          && matches!(self.ins(target), Some((Op::Close, base, ..)) if base == locals)
-        || self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
-        || self
-          .transfer_close(pc)
-          .is_some_and(|base| self.closes_at_terminal_label(pc, base))
-        || self.f.language.closing_variables
-          && (separate && self.transfer_close(target).is_none() || skips_close)
-        || self.attempt.labels.is_some()
-          && target > pc + 1
-          && (self.f.compiler.gotos.can_omit_close()
-            || pc > region.body.start && matches!(self.ins(pc - 1), Some((Op::Close, ..)))))
-      .then_some(target)
-    })
   }
 
   // The first test of a disjunction can jump directly to a terminal
@@ -961,10 +677,12 @@ impl Lift<'_> {
     let outer = self.attempt.hidden_slots;
     self.attempt.hidden_slots |= range(region.base, first);
     if let Some(target) = region.external_label {
-      if !self.has_label(target) {
+      if !self.has_label(target) && self.active_iteration_label(target).is_none() {
         self.attempt.hidden_slots = outer;
         return None;
       }
+      // An enclosing loop can already supply the target. Recompute
+      // liveness here to exclude this iterator's control registers.
       self.attempt.iteration_labels.push(IterationLabel::new(
         target,
         self.live_at(target) & !self.attempt.hidden_slots,

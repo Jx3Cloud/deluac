@@ -67,6 +67,16 @@ pub(super) fn candidates(
     return vec![labels];
   }
   let Some(body) = structured else {
+    // A jump out of the inner loop can share its target with a
+    // second guard. Try their common label before giving every
+    // jump over an else arm a label of its own.
+    if lift.f.compiler.gotos.can_omit_close() && !lift.loop_regions.is_empty() {
+      let mut shared = labels.clone();
+      shared.extend(forward_labels(lift));
+      if shared != labels {
+        return vec![labels, shared];
+      }
+    }
     return vec![labels];
   };
   // A close without a captured binding or a new call frame at the
@@ -491,16 +501,14 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
 // lowering. Prefer the actual loop while resolving transfers out of it,
 // so each iteration still owns its captured locals.
 pub(super) fn keep_loops(lift: &Lift<'_>, expanded: &LabelPlan) -> Option<LabelPlan> {
-  if lift.all_captures == Registers::EMPTY
-    || !expanded
-      .targets
-      .iter()
-      .any(|pc| lift.loop_regions.contains_key(pc))
-  {
+  let mut targets = expanded.targets.clone();
+  targets.retain(|pc| {
+    !lift.loop_regions.contains_key(pc)
+      && lift.retained_while_latch(*pc, lift.f.code.len()).is_none()
+  });
+  if targets.len() == expanded.targets.len() {
     return None;
   }
-  let mut targets = expanded.targets.clone();
-  targets.retain(|pc| !lift.loop_regions.contains_key(pc));
   Some(LabelPlan {
     targets,
     transfers: expanded.transfers.clone(),
