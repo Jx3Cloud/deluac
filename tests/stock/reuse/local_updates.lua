@@ -69,6 +69,11 @@ local function select_value(spill, src, flag)
   item = flag and 1 or 2
   return item
 end
+local function negated(spill, src, flag)
+  spill()
+  local item = not flag and 1 or 2
+  return src.next
+end
 local function update_flag(flag)
   local item = false
   item = item and flag
@@ -82,4 +87,6 @@ exit(spill, src, true)
 exit(spill, src, false)
 lookup(spill, src, false)
 select_value(spill, src, false)
+negated(spill, src, true)
+negated(spill, src, false)
 assert(update_flag(true) == false)

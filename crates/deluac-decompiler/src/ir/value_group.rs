@@ -735,7 +735,7 @@ impl ValueGroup {
   ) -> Option<Self> {
     let mut groups = Vec::new();
     for (operand, term) in operands.into_iter().zip(terms) {
-      operand.merge(&mut groups);
+      operand.merge(&mut groups, term.literal_on_jump.is_none());
       let Some(instructions) = term.true_operand.clone() else {
         continue;
       };
@@ -748,9 +748,9 @@ impl ValueGroup {
         value: Expr::Bool(true),
         live_hidden_writes: Registers::EMPTY,
       }
-      .merge(&mut groups);
+      .merge(&mut groups, true);
     }
-    fallback.merge(&mut groups);
+    fallback.merge(&mut groups, true);
     let group = groups.pop()?;
     (groups.is_empty()
       && group.yes == join
@@ -759,21 +759,28 @@ impl ValueGroup {
       .then_some(group)
   }
 
-  fn merge(mut self, groups: &mut Vec<Self>) {
+  fn merge(mut self, groups: &mut Vec<Self>, selects_operand: bool) {
     while let Some(left) = groups.last() {
       // A branch to the end of this test can select the next
       // operand without supplying the result. Restore its polarity
       // before grouping the guard with a short-circuit fallback.
-      let flip = left.no == self.yes
-        && self.yes == self.instructions.end
-        && left.yes == self.instructions.start
-        && self.no != self.yes;
-      let op = if flip {
-        "or"
-      } else if left.yes == self.instructions.start && left.no == self.no {
-        "and"
-      } else if left.no == self.instructions.start && left.yes == self.yes {
-        "or"
+      let start = self.instructions.start;
+      let end = self.instructions.end;
+      let (op, flip) = if left.yes == start && left.no == self.no {
+        ("and", false)
+      } else if left.no == start && left.yes == self.yes {
+        ("or", false)
+      } else if left.yes == start && left.no == end && self.yes == end && self.no != end {
+        ("or", true)
+      } else if selects_operand
+        && left.no == start
+        && left.yes == end
+        && self.no == end
+        && self.yes != end
+      {
+        // In "not a and b or c" the test of b supplies b itself.
+        // A jump to LOADTRUE can instead negate the whole group.
+        ("and", true)
       } else {
         break;
       };

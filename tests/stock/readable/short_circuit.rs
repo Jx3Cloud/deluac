@@ -52,6 +52,11 @@ pub(super) const CASE: Case = Case {
     end
     return send(kind,kind,kind,kind)
   end
+  function SelectTarget(target, config, lookup, use)
+    target = target or config.default or not config.disabled and lookup(config) or {}
+    use(target)
+    return target
+  end
   function Dynamic(x, y, z)
     return x == y and z or x == y and "seen"
   end
@@ -103,6 +108,33 @@ pub(super) const CASE: Case = Case {
   local n = 0
   local t = setmetatable({}, {__index = function() n = n + 1 return n == 1 end})
   assert(Lookup(t, false, 9) == false and n == 2)
+  local events, seen = "", nil
+  local function lookup(config)
+    events = events .. "L"
+    return config.value, "extra"
+  end
+  local function use(value)
+    events = events .. "U"
+    seen = value
+  end
+  local config = setmetatable({value=0}, {
+    __index = function(_, k)
+      events = events .. k
+      return false
+    end,
+  })
+  assert(SelectTarget("", config, lookup, use) == "" and events == "U")
+  events = ""
+  assert(SelectTarget(false, config, lookup, use) == 0 and seen == 0)
+  assert(events == "defaultdisabledLU")
+  config.disabled, events = true, ""
+  local empty = SelectTarget(nil, config, lookup, use)
+  assert(events == "defaultU" and type(empty) == "table" and seen == empty)
+  config.disabled, config.value, events = false, false, ""
+  local fallback = SelectTarget(nil, config, lookup, use)
+  assert(events == "defaultLU" and seen == fallback and fallback ~= empty)
+  config.default, events = 7, ""
+  assert(SelectTarget(nil, config, lookup, use) == 7 and events == "U")
   assert(Mutated(true, 9) == nil)
   return n
 "##,
@@ -146,6 +178,11 @@ pub(super) const CASE: Case = Case {
         "{body}"
       );
     }
+    let target = function(source, "SelectTarget");
+    assert!(
+      !target.contains("if ") && target.contains(".default or not ") && target.contains(" or {}"),
+      "{target}"
+    );
     let fallback = function(source, "Fallback");
     assert!(
       !fallback.contains(" and ") && fallback.matches(" or ").count() == 1,
