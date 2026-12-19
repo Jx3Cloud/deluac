@@ -4573,6 +4573,36 @@ print(t.one(2),t.sum(3))"#,
   return f
 end
 print(type(pick()()))"#,
+  r#"-- Both paths join at the final test. Only a break reserves a CLOSE
+-- after its jump on Lua 5.5.
+local function plain(n, report)
+  for i = 1, n do
+    local keep = false
+    if i == 2 then
+      keep = true
+    else
+      report(keep)
+      keep = true
+    end
+    if not keep then break end
+  end
+end
+local function skip(n, report)
+  for i = 1, n do
+    local keep = false
+    repeat
+      if i == 2 then
+        keep = true
+        break
+      end
+      report(keep)
+      keep = true
+    until true
+    if not keep then break end
+  end
+end
+plain(3, print)
+skip(3, print)"#,
   // Every path skips the final flag update in the one-pass repeat.
   r#"local function visit(items)
   for i,v in ipairs(items) do

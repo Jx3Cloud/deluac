@@ -2,8 +2,8 @@
 use super::{
   has_free_break, negate, Condition, Expr, IteratorRegion, Lift, OptimizationLevel, Registers, Stmt,
 };
-use crate::bytecode::Op;
-use crate::dialect::{BreakMode, CloseMode};
+use crate::bytecode::{Op, WordOrigin};
+use crate::dialect::{BreakMode, CloseMode, GotoMode};
 use crate::pass::Transform;
 use std::ops::Range;
 
@@ -106,7 +106,14 @@ impl Lift<'_> {
       _ => return None,
     };
     if self.graph.lift(test - 1).ok()?.boolean_load(true, false) != Some(flag)
-      || !(start + 1..test - 1).any(|pc| self.plain_jump_target(pc) == Some(test))
+      // A normal if/else can join at the flag test as well. When
+      // break reserves a CLOSE, only a jump with that reservation
+      // can identify the exit of a one-pass repeat.
+      || !(start + 1..test - 1).any(|pc| {
+        self.plain_jump_target(pc) == Some(test)
+          && (self.f.compiler.gotos != GotoMode::ReservedClose
+            || self.f.code[pc].origin == WordOrigin::ReservedClose)
+      })
       || self.has_external_entry(start, end)
       || self.has_edge(start + 1..test, 0..start + 1)
       || self.has_edge(start + 1..test, (test + 1)..self.f.code.len())
