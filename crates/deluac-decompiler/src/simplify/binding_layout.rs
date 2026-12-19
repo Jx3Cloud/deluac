@@ -85,18 +85,23 @@ fn keeps_reassignment(r: usize, value: &Expr, prefix: &[Stmt], next: &Stmt) -> b
       (*dst, operand)
     }
   };
-  let consumes = if dst < r {
-    matches!(operand, Reg(s) | RetainedLocal(s) if *s == r)
-  } else {
-    dst == r
-      && match operand {
-        Unary(UnaryOp::Not | UnaryOp::MaterializedNot, input) => {
-          matches!(input.as_ref(), Reg(s) | RetainedLocal(s) if *s == r)
-        }
-        Binary("and" | "or", ..) => choice_tests_register(operand, r),
-        _ => false,
+  // The right operand can be skipped. An unconditional store above
+  // the destination cannot be moved into that operand.
+  if dst < r
+    && matches!(operand, Binary("and" | "or", ..))
+    && !choice_tests_register(operand, r)
+    && direct_choice_read(operand, r)
+  {
+    return true;
+  }
+  let consumes = dst <= r
+    && match operand {
+      Reg(s) | RetainedLocal(s) => dst < r && *s == r,
+      Unary(UnaryOp::Not | UnaryOp::MaterializedNot, _) | Binary("and" | "or", ..) => {
+        choice_tests_register(operand, r)
       }
-  };
+      _ => false,
+    };
   if !consumes
     || !(value.callback_free()
       || dst < r && matches!(value, Field(..))
@@ -106,7 +111,11 @@ fn keeps_reassignment(r: usize, value: &Expr, prefix: &[Stmt], next: &Stmt) -> b
   }
   for stmt in prefix.iter().rev() {
     if let Stmt::Call { base, .. } = stmt {
-      return *base == r + 1;
+      // A call at r + 1 can be the last use of a shorter scope.
+      // A later test can reuse r for its own operands. A higher
+      // call also leaves a neighboring local above the update.
+      let copy = matches!(operand, Reg(_) | RetainedLocal(_));
+      return *base == r + 1 && (copy || dst == r) || dst < r && *base > r + 1;
     }
     let Some((Reg(prior), _)) = single_store(stmt) else {
       return false;

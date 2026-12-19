@@ -11,14 +11,19 @@ use Expr::*;
 
 // A slot used only to prepare an instruction is free after that
 // instruction. A stored local can instead be returned in place.
-fn stored_local(prefix: &[Stmt], slot: usize) -> bool {
+fn stored_local(prefix: &[Stmt], slot: usize, before_lookup: bool) -> bool {
   for stmt in prefix.iter().rev() {
     match stmt {
       Stmt::Set(to, values) => {
         if matches!(to.as_slice(), [Reg(dst) | RetainedLocal(dst)] if *dst == slot) {
-          // A fresh frame can belong to a shorter scope. Its result
-          // is free to die before another expression reuses the slot.
-          return matches!(values.as_slice(), [value] if value.frame_base() != Some(slot));
+          // A call result may belong to a shorter scope that ends
+          // before a lookup reuses the slot. A scalar update has no
+          // such operand to take over that slot.
+          return matches!(values.as_slice(), [v] if !before_lookup || v.frame_base() != Some(slot));
+        }
+        if matches!(values.as_slice(), [expr @ Binary("and" | "or", ..)] if super::allocation::direct_choice_read(expr, slot))
+        {
+          return true;
         }
         if values.iter().any(|v| v.reads().contains(slot))
           && !matches!(values.as_slice(), [v] if local(v, slot))
@@ -26,7 +31,21 @@ fn stored_local(prefix: &[Stmt], slot: usize) -> bool {
           return false;
         }
       }
-      Stmt::If(test, ..) if !test.reads().contains(slot) => continue,
+      // An assignment or a read in one arm keeps the binding
+      // outside the guard. Nested declarations are excluded.
+      Stmt::If(test, yes, no) => {
+        if yes
+          .iter()
+          .chain(no)
+          .any(|arm| arm.free_registers().contains(slot))
+        {
+          return true;
+        }
+        // The condition alone can consume a short-lived temporary.
+        if test.reads().contains(slot) {
+          return false;
+        }
+      }
       _ => return false,
     }
   }
@@ -110,12 +129,41 @@ pub(super) fn keeps_evaluation(
     }
   }
   let occupied = usize::from(entry.top) > slot;
+  // A previous fold can turn a pair of returns into a short
+  // circuit. Its fallback still starts above the tested local.
+  if let Stmt::Return {
+    site: None,
+    values: result,
+  } = consumer
+  {
+    if (entry.observed || entry.observes_slot(slot + 1))
+      && matches!(result.as_slice(), [expr] if choice_tests_register(expr, slot) && fallback_call_at(expr, slot + 1))
+    {
+      return true;
+    }
+  }
   if let Stmt::Return {
     site: Some(site),
     values: result,
   } = consumer
   {
-    if entry.observed && occupied {
+    // Moving a lookup out of an assignment can make it run one
+    // slot higher. The lookup itself can be the first observer of
+    // a temporary left by the preceding callee.
+    let lookup = (matches!(value, Field(..))
+      || matches!(value, Binary("and" | "or", left, right, _)
+        if matches!(left.as_ref(), Reg(_) | RetainedLocal(_)) && matches!(right.as_ref(), Field(..))))
+      && !value.reads().contains(slot)
+      && to.temporary_base(values).is_none();
+    if entry.exposes_temporary
+      && lookup
+      && site.base == slot
+      && matches!(result.as_slice(), [r] if local(r, slot))
+      && stored_local(prefix, slot, true)
+    {
+      return true;
+    }
+    if (entry.observed || entry.holds_temporary && entry.reaches_callback && lookup) && occupied {
       if site.base == slot && matches!(result.as_slice(), [r] if local(r, slot)) {
         if matches!(value, Reg(_) | RetainedLocal(_)) {
           return true;
@@ -125,12 +173,7 @@ pub(super) fn keeps_evaluation(
         // temporary used by a short-circuit update. An earlier lookup
         // can observe that change in the size of the frame.
         let changes_frame = match usize::from(entry.top) - slot {
-          1 => {
-            value.callback_free()
-              || matches!(value, Field(..))
-                && !value.reads().contains(slot)
-                && to.temporary_base(values).is_none()
-          }
+          1 => value.callback_free() || lookup,
           2 => {
             matches!(value, Binary("and" | "or", ..))
               && value.callback_free()
@@ -138,7 +181,7 @@ pub(super) fn keeps_evaluation(
           }
           _ => false,
         };
-        if changes_frame && stored_local(prefix, slot) {
+        if changes_frame && stored_local(prefix, slot, lookup) {
           return true;
         }
       }

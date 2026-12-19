@@ -20,6 +20,7 @@ pub const WEAK_REFERENCES: &[&str] = &[
   include_str!("reuse/guard_returns.lua"),
   include_str!("reuse/call_observers.lua"),
   include_str!("reuse/local_updates.lua"),
+  include_str!("reuse/assignment_frames.lua"),
   // A shorter group replaces the results of a call or a sequence of
   // copies. A later call can observe which locals the branch released.
   r#"collectgarbage("stop")

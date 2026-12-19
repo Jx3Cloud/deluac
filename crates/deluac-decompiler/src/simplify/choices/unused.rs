@@ -332,7 +332,14 @@ pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>, end: BlockEnd) {
 }
 
 fn same_return(yes: &[Stmt], no: &[Stmt]) -> bool {
-  matches!((yes, no), ([Stmt::Return { values: a, .. }], [Stmt::Return { values: b, .. }]) if a == b)
+  let ([Stmt::Return { values: a, .. }], [Stmt::Return { values: b, .. }]) = (yes, no) else {
+    return false;
+  };
+  // Retention records where a local was evaluated. Both forms
+  // return exactly the same value from the same binding.
+  a == b
+    || matches!((a.as_slice(), b.as_slice()),
+    ([Reg(r) | RetainedLocal(r)], [Reg(s) | RetainedLocal(s)]) if r == s)
 }
 
 // Reuse the original return, including its result count. In an elseif

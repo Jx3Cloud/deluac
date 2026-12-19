@@ -13,6 +13,7 @@ pub(super) fn simplify_value(
   protected: Registers,
   known: &Known,
   statement: &mut Stmt,
+  following: Option<&Stmt>,
 ) -> Option<()> {
   let (value, pc, returned, destination) = match statement {
     Stmt::Set(to, values) if to.attributes.is_empty() && !to.declares_globals => {
@@ -56,8 +57,15 @@ pub(super) fn simplify_value(
   };
   let step = lift.graph.at(pc)?;
   // Keep an in-place update together with its initializer. A later
-  // pass can combine both into one declaration.
+  // pass can combine both into one declaration. A test followed
+  // by another write to the same slot also ties the two uses
+  // together. Removing it can end the scope of higher locals.
   if destination == Some(r)
+    || destination.is_some_and(|dst| dst < r)
+      && r >= lift.f.argument_slots()
+      && following
+        .and_then(Stmt::local_initializer)
+        .is_some_and(|slots| slots.contains(r))
     || protected.contains(r)
     || !matches!(step.operation, Operation::Test(_) | Operation::TestSet(_))
     || !step.flow.reads.contains(r)

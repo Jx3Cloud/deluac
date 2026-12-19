@@ -504,7 +504,13 @@ impl Updates<'_, '_> {
     let mut remaining = body.as_mut_slice();
     while let Some((stmt, rest)) = remaining.split_first_mut() {
       remaining = rest;
-      super::local_tests::simplify_value(self.lift, self.protected, &known, stmt);
+      super::local_tests::simplify_value(
+        self.lift,
+        self.protected,
+        &known,
+        stmt,
+        remaining.first(),
+      );
       match stmt {
         Stmt::If(test, yes, no) => {
           let (success, failure) = self.paths(test, &known);
