@@ -68,6 +68,22 @@ pub(super) fn keeps_evaluation(
   {
     return true;
   }
+  // A guard can be the last read of a local. Its result still
+  // holds the slot below the next binding, even when one branch exits.
+  // Inlining it would shift subsequent operands and the temporaries
+  // they overwrite before a callback.
+  if !value.callback_free()
+    && !value.is_boolean()
+    && matches!(consumer, Stmt::If(test, ..) if choice_tests_register(test, slot))
+    && reference_frames
+      .get(span.end)
+      .is_some_and(|frame| frame.reaches_callback)
+    && following
+      .and_then(Stmt::local_initializer)
+      .is_some_and(|writes| writes.iter().next() == Some(slot + 1))
+  {
+    return true;
+  }
   if !occupied {
     return false;
   }

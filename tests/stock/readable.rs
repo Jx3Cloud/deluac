@@ -67,6 +67,8 @@ mod literals;
 mod local_values;
 #[path = "readable/loop_guards.rs"]
 mod loop_guards;
+#[path = "readable/loop_setup.rs"]
+mod loop_setup;
 #[path = "readable/loops.rs"]
 mod loops;
 #[path = "readable/names.rs"]
@@ -177,6 +179,7 @@ pub const CASES: &[Case] = &[
   adjacent::CASE,
   loops::CASE,
   loop_guards::CASE,
+  loop_setup::CASE,
   names::CASE,
   negative_guards::CASE,
   nested_guards::CASE,

@@ -99,7 +99,9 @@ pub(super) fn through(stmt: &Stmt, after: Live, on_break: Live) -> Live {
       }
     }
     Stmt::While(setup, cond, body, ..) => {
-      let mut head = after;
+      // Both the first test and every back edge run the setup. Even
+      // on the zero-iteration path it can replace a value needed at exit.
+      let mut head = Live::EMPTY;
       loop {
         let next = head
           | before(
@@ -154,4 +156,31 @@ pub(super) fn live_in(stmt: &Stmt, after: Live, on_break: Live) -> Live {
       | Stmt::While(..)
       | Stmt::Repeat(..) => Live::EMPTY,
     }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::ir::Condition;
+
+  #[test]
+  fn setup_precedes_the_first_test_and_every_back_edge() {
+    let assign = || Stmt::assign(vec![Reg(3)], vec![Reg(2)]);
+    let test = || Condition::synthetic(Reg(0));
+    let entry = |setup| {
+      let body = vec![Stmt::assign(vec![Reg(2)], vec![Reg(4)])];
+      let stmt = Stmt::While(setup, Condition::synthetic(Reg(3)), body, None);
+      live_in(&stmt, bit(3), Live::EMPTY)
+    };
+    // The exit reads the last value of r3. The first setup defines it
+    // from r2, and later iterations need r4 via the loop body.
+    assert_eq!(entry(vec![assign()]), bit(2) | bit(4));
+    let conditional = Stmt::If(test(), vec![assign()], vec![]);
+    assert_eq!(entry(vec![conditional]), bit(0) | bit(2) | bit(3) | bit(4));
+    let early = Stmt::If(test(), vec![Stmt::Break], vec![]);
+    assert_eq!(
+      entry(vec![early, assign()]),
+      bit(0) | bit(2) | bit(3) | bit(4)
+    );
+  }
 }

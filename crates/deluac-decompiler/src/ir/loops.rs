@@ -53,7 +53,7 @@ impl Transform<LoopEntryInput<'_, '_>> for LiftLoopEntry {
     // The compiler may send a branch straight to the enclosing while
     // header. Keep the remaining arms in the same iteration and scope.
     let threaded =
-      lift.recover_threaded_headers() && head == bounds.start && bounds.target(head) == end;
+      head == bounds.start && bounds.target(head) == end && lift.recover_threaded_headers(end);
     if !waiting_for_open_values {
       if let Some((statement, continuation)) = lift.raise_loop_at(head, end, depth + 1, threaded) {
         return Some(LoopEntry::Lifted {
@@ -207,8 +207,24 @@ impl Lift<'_> {
       // If the return consumes fresh iteration locals, keep it inside
       // the guard where those declarations are still in scope.
       if matches!(tail.last(), Some(Stmt::Return { .. })) && !has_free_break(repeated) {
-        let live =
-          crate::simplify::before(tail, Registers::EMPTY, Registers::EMPTY) & !self.live_at(head);
+        let mut needed = crate::simplify::before(tail, Registers::EMPTY, Registers::EMPTY);
+        // The return need not read the last local. Computing its first
+        // operand in the next slot still proves the binding spans the
+        // test. A separate repeat would free that slot too early.
+        let first = &tail[0];
+        if let Some(Stmt::Return {
+          site: Some(site), ..
+        }) = tail.last()
+        {
+          let base = first
+            .local_initializer()
+            .and_then(|slots| slots.iter().next())
+            .or_else(|| crate::simplify::operand_frame_base(first));
+          if site.base > 0 && base == Some(site.base) {
+            needed |= crate::registers::slot(site.base - 1);
+          }
+        }
+        let live = needed & !self.live_at(head);
         if repeated
           .iter()
           .filter_map(Stmt::local_initializer)
@@ -522,27 +538,28 @@ impl Lift<'_> {
   }
 
   fn ends_in_return(&self, end: usize) -> bool {
-    self.optimization == OptimizationLevel::Roundtrip
-      && end.checked_sub(1).is_some_and(|pc| {
-        self
-          .graph
-          .lift(pc)
-          .is_ok_and(|i| matches!(i.operation, Operation::Return(_)))
-      })
+    end.checked_sub(1).is_some_and(|pc| {
+      self
+        .graph
+        .lift(pc)
+        .is_ok_and(|i| matches!(i.operation, Operation::Return(_)))
+    })
   }
 
-  // In readable mode prefer a direct loop, especially a repeat-until.
-  // If that fails, the bounded retry can use the outer back edge to
-  // recover branches that jump straight to the shared loop header.
-  fn recover_threaded_headers(&self) -> bool {
-    self.optimization == OptimizationLevel::Roundtrip || self.attempt.threaded_loops
+  // Keep a terminal return inside the iteration. Taking the first
+  // back edge as the latch would move the return out of scope. That
+  // changes where Lua allocates both locals and return operands.
+  fn recover_threaded_headers(&self, latch: usize) -> bool {
+    self.optimization == OptimizationLevel::Roundtrip
+      || self.attempt.threaded_loops
+      || self.ends_in_return(latch)
   }
 
   // A loop with multiple back edges can be planned as a smaller loop
   // ending at the first arm. Prefer a complete pre-test loop when the
   // graph has one, unless it drops a terminal break or return.
   pub(super) fn threaded_latch(&self, head: usize, latch: usize) -> bool {
-    if !self.recover_threaded_headers() || latch <= head + 1 {
+    if latch <= head + 1 || !self.recover_threaded_headers(latch) {
       return false;
     }
     let exit = latch + 1;

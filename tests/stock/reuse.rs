@@ -15,6 +15,7 @@ pub const WEAK_REFERENCES: &[&str] = &[
   include_str!("reuse/guard_temporaries.lua"),
   include_str!("reuse/copy_slots.lua"),
   include_str!("reuse/iteration_flags.lua"),
+  include_str!("reuse/loop_results.lua"),
   // A shorter group replaces the results of a call or a sequence of
   // copies. A later call can observe which locals the branch released.
   r#"collectgarbage("stop")
@@ -4775,6 +4776,29 @@ end
 local found = index({1,2,3}, 1)
 local _, n = found()
 print(n)"#,
+  // The two returns differ by the slots reserved for the iteration.
+  // The local belongs to the condition in the first loop and to a
+  // separate repeat block in the second.
+  r#"local function guarded(src, ...)
+  local n = 0
+  while true do
+    local v = src.item
+    n = n + 1
+    if not v or n == 2 then return ... end
+  end
+end
+local function separate(src, ...)
+  local n = 0
+  while true do
+    repeat
+      local v = src.item
+      n = n + 1
+    until not v or n == 2
+    return ...
+  end
+end
+print(guarded({item=true}, 4, nil, false))
+print(separate({}, 4, nil, false))"#,
   // An early break separates two loops that share a header.
   r#"local function read(next_item, emit)
   local item
