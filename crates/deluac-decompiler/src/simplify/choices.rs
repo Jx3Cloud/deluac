@@ -17,6 +17,7 @@ mod loops;
 mod nil_fallback;
 pub(super) use nil_fallback::FoldNilFallbackGuard;
 mod results;
+mod search;
 mod transfers;
 mod unused;
 mod values;
@@ -596,11 +597,12 @@ impl ReadableChoices<'_> {
 }
 
 pub(crate) fn simplify_choices(body: &mut Vec<Stmt>, settings: Option<ReadableChoices<'_>>) {
-  simplify_choice_block(body, settings, BlockEnd::Ordinary);
+  simplify_choice_block(body, settings, BlockEnd::Function);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BlockEnd {
+  Function,
   Ordinary,
   Alternative,
   BeforeLoopTest,
@@ -621,7 +623,12 @@ fn simplify_choice_block(
   settings: Option<ReadableChoices<'_>>,
   end: BlockEnd,
 ) {
-  if settings.is_some() && matches!(end, BlockEnd::Ordinary | BlockEnd::Alternative) {
+  if settings.is_some()
+    && matches!(
+      end,
+      BlockEnd::Function | BlockEnd::Ordinary | BlockEnd::Alternative
+    )
+  {
     transfers::simplify_labels(body, &[]);
   }
   if let Some(options) = settings {
@@ -700,13 +707,13 @@ fn simplify_choice_block(
     }
     match stmt {
       Stmt::If(_, yes, no) => {
-        simplify_choices(yes, nested);
+        simplify_choice_block(yes, nested, BlockEnd::Ordinary);
         simplify_choice_block(no, nested, BlockEnd::Alternative);
       }
       Stmt::ElseIf(arms, tail) => {
         for (test, arm) in &mut *arms {
           normalize(test);
-          simplify_choices(arm, nested);
+          simplify_choice_block(arm, nested, BlockEnd::Ordinary);
         }
         simplify_choice_block(tail, nested, BlockEnd::Alternative);
         if let Some(opts) = settings {
@@ -740,18 +747,24 @@ fn simplify_choice_block(
       }
       Stmt::Repeat(b, test, ..) => {
         normalize(test);
-        simplify_choices(b, nested);
+        simplify_choice_block(b, nested, BlockEnd::Ordinary);
       }
-      Stmt::For(i, _, b, _) => simplify_choices(b, nested.map(|opts| opts.reserve(bit(*i)))),
-      Stmt::Each(i, count, _, b, _) => {
-        simplify_choices(b, nested.map(|opts| opts.reserve(range(*i, *i + *count))))
-      }
+      Stmt::For(i, _, b, _) => simplify_choice_block(
+        b,
+        nested.map(|opts| opts.reserve(bit(*i))),
+        BlockEnd::Ordinary,
+      ),
+      Stmt::Each(i, count, _, b, _) => simplify_choice_block(
+        b,
+        nested.map(|opts| opts.reserve(range(*i, *i + *count))),
+        BlockEnd::Ordinary,
+      ),
       Stmt::Locals(slots, b, end) => {
         let initializer = match b.as_slice() {
           [write, Stmt::Return { .. }] => write.local_initializer().unwrap_or_default(),
           _ => Live::EMPTY,
         };
-        simplify_choices(b, nested);
+        simplify_choice_block(b, nested, BlockEnd::Ordinary);
         // A terminal block can lose its sole initializer when a return
         // consumes the value. Keep every binding used by the return.
         if let (Some(opts), [ret @ Stmt::Return { .. }]) = (nested, b.as_slice()) {
@@ -836,6 +849,10 @@ fn simplify_choice_block(
     if end != BlockEnd::BeforeLoopTest
       && guards::trim_unreachable(body, options.observed_stack_limit())
     {
+      // A return from inside another loop can also close its iterator.
+      if end == BlockEnd::Function {
+        search::simplify(body, options);
+      }
       FoldTerminalReturns {
         options,
         keep_chain: end == BlockEnd::Alternative && body.len() == 1,

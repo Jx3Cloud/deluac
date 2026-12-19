@@ -144,3 +144,39 @@ local function compared(spill, src, flag)
 end
 assert(repeated(spill_group, src, false) == false)
 assert(compared(spill_group, src, true) == true)
+-- Materializing a literal at the top of the loop frame can make a
+-- temporary from spill visible to the earlier __index callback.
+local function search(spill, src, flag)
+  local result = nil
+  for i = 1, 2 do
+    spill()
+    local old = src.first
+    if flag then result = false break end
+  end
+  return result
+end
+assert(search(spill, src, true) == false)
+assert(search(spill, src, false) == nil)
+-- A generic iterator's closing method can observe the lifetime
+-- of the values it yielded, including the unused second result.
+local function cursor()
+  local function next_row(_, previous)
+    if previous == nil then return 1, make(5) end
+  end
+  local close = setmetatable({}, {
+    __close = function()
+      collectgarbage()
+      print("close", held[5] ~= nil)
+    end,
+  })
+  return next_row, nil, nil, close
+end
+local function first_key(begin, accept)
+  local found
+  for key, value in begin() do
+    if accept then found = key break end
+  end
+  return found
+end
+assert(first_key(cursor, true) == 1)
+assert(first_key(cursor, false) == nil)

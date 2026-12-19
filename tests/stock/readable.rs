@@ -119,6 +119,8 @@ mod roles;
 mod scoped_exits;
 #[path = "readable/scopes.rs"]
 mod scopes;
+#[path = "readable/search.rs"]
+mod search;
 #[path = "readable/sequences.rs"]
 mod sequences;
 #[path = "readable/shared_stores.rs"]
@@ -191,6 +193,7 @@ pub const CASES: &[Case] = &[
   local_values::CASE,
   overwritten::CASE,
   return_copies::CASE,
+  search::CASE,
   list_entries::CASE,
   known_tests::CASE,
   adjacent::CASE,
