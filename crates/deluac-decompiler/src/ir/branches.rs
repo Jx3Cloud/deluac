@@ -338,7 +338,7 @@ impl Lift<'_> {
     }
     if self.optimization == OptimizationLevel::Roundtrip {
       if let Some((statement, continuation)) = self
-        .literal_jump_value(pc, bounds.end)
+        .literal_jump_value(pc, bounds)
         .or_else(|| self.lift_true_disjunction(pc, bounds))
         .or_else(|| self.lift_skipped_literal_elseif(pc, bounds))
         .or_else(|| self.lift_threaded_arm(pc, bounds, body, offsets))

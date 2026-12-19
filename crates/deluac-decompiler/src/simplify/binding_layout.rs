@@ -1,8 +1,8 @@
 //! Evidence that a local's position in the register frame should be retained.
 use super::allocation::{
   branch_allocates_at, branch_updates_outer_local_before_call_results, choice_tests_register,
-  field_store_before_guarded_call, first_arm_frame, first_choice_operand, first_test,
-  following_call_at, following_open_call_at, lower_rk, operand_frame_base,
+  direct_choice_read, field_store_before_guarded_call, first_arm_frame, first_choice_operand,
+  first_test, following_call_at, following_open_call_at, lower_rk, operand_frame_base,
   uses_only_lower_registers,
 };
 use super::assignments::single_store;
@@ -130,6 +130,17 @@ pub(super) fn keeps_consumed_binding(
     return true;
   }
   if settings.optimization == OptimizationLevel::Roundtrip {
+    // An explicit test between the copy and a boolean load must still
+    // read the copied slot during roundtrip. When a callback can see
+    // this frame, use the recorded operand positions instead.
+    if settings.evaluation.frames.is_empty()
+      && (matches!(value, Reg(src) | RetainedLocal(src) if src < r) || matches!(value, Nil))
+      && matches!(next, Stmt::If(test, ..) if choice_tests_register(test, *r))
+      && matches!(following.last().and_then(|(stmt, _)| single_store(stmt)),
+        Some((Reg(dst), Bool(_) | RetainedInitializer(_))) if dst == r)
+    {
+      return true;
+    }
     // NOT after the join reads the selected operand in its own slot.
     // In "not (x and y)" the compiler can instead invert the test
     // and assign a boolean on the edge that skipped y.
@@ -212,6 +223,20 @@ pub(super) fn keeps_consumed_binding(
       }
     }
     if let Some((Reg(dst), consumer)) = single_store(next) {
+      // A simple copy (or nil) followed by a self-test cannot be
+      // reconstructed as a single selection. Lua can test the source
+      // directly or skip a known nil without allocating the copy.
+      if dst == r
+        && (matches!(value, Reg(src) | RetainedLocal(src) if src < r) || matches!(value, Nil))
+        && matches!(consumer, Binary("and" | "or" | "==" | "~=", ..))
+        && (direct_choice_read(consumer, *r)
+          || choice_tests_register(consumer, *r)
+            && (settings.dual_rk
+              || !matches!(value, Nil)
+              || !matches!(first_test(consumer), Binary("==" | "~=", _, other, _) if matches!(**other, K(_)))))
+      {
+        return true;
+      }
       // Substituting a numeric literal would let the compiler fold
       // an explicit negation, including the sign change of zero.
       if dst == r

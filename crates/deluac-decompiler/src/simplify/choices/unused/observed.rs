@@ -146,7 +146,8 @@ fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableCho
     && test.temporary_base().is_some()
     && test.test_positions().any(|pc| {
       options
-        .reference_frames
+        .evaluation
+        .frames
         .get(pc)
         .is_some_and(|f| f.holds_temporary && f.reaches_callback)
     })
@@ -160,7 +161,7 @@ fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableCho
     && test.reads().contains(top.saturating_sub(1))
     && test
       .last_test()
-      .and_then(|pc| options.reference_frames.get(pc))
+      .and_then(|pc| options.evaluation.frames.get(pc))
       .is_some_and(|frame| frame.observed)
   {
     return true;
@@ -202,7 +203,8 @@ fn keep_layout(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableCho
   let exposed = test.setup().is_none()
     || test.test_positions().any(|pc| {
       options
-        .reference_frames
+        .evaluation
+        .frames
         .get(pc)
         .is_none_or(|frame| usize::from(frame.top) >= top)
     });
@@ -296,7 +298,7 @@ fn keep_arms(test: &Condition, yes: &[Stmt], no: &[Stmt], options: ReadableChoic
   };
   if test.retains_write()
     || !test.test_positions().any(|pc| {
-      options.reference_frames.get(pc).is_some_and(|f| {
+      options.evaluation.frames.get(pc).is_some_and(|f| {
         f.holds_temporary
           && (f.observed
             || options
@@ -395,7 +397,7 @@ pub(in crate::simplify::choices) fn preserve_frame(stmt: &mut Stmt, options: Rea
     let keep_operand = !(test.retains_write() && matches!(test.expr, Nil | Bool(_)))
       && assignment(yes).is_some_and(|(dst, _)| {
         assignment(no).is_some_and(|(r, _)| r == dst)
-          && observed_operand(test, dst, options.reference_frames)
+          && observed_operand(test, dst, options.evaluation.frames)
       });
     // A direct lookup or call writes a single temporary on every
     // path. A scoped discard can preserve it ahead of a shared write.

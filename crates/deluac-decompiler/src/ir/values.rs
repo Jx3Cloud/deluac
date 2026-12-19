@@ -1,6 +1,7 @@
 //! Reconstruct short-circuit expressions that return the selected Lua value.
 use super::branches::BranchStep;
 use super::guards::invert_guard;
+use super::lowering::RegionBounds;
 use super::{
   binary, boolean, negate, regs, retain_local_operand, Expr, Lift, LocalScopeEnd,
   OptimizationLevel, Stmt, UnaryOp,
@@ -384,7 +385,12 @@ impl Lift<'_> {
   // short-circuit expressions. A jump to the final pair determines
   // both the constant term and the operator. A jump to the value
   // instead joins the first two terms before evaluating the last.
-  pub(super) fn literal_jump_value(&self, pc: usize, end: usize) -> Option<(Stmt, usize)> {
+  pub(super) fn literal_jump_value(
+    &self,
+    pc: usize,
+    bounds: &RegionBounds,
+  ) -> Option<(Stmt, usize)> {
+    let end = bounds.end;
     if !self.f.compiler.may_jump_on_true_literal {
       return None;
     }
@@ -408,7 +414,27 @@ impl Lift<'_> {
       (Op::LoadBool, r, b @ 0..=1, 0, _) if r == dst => Expr::Bool(b == 1),
       (Op::LoadK, r, _, _, k) if r == dst && k < self.f.constants.len() => Expr::K(k),
       (Op::LoadNil, r, last, ..) if r == dst && last == dst => Expr::Nil,
-      _ => return None,
+      // A skipped operand can still contribute to the constant pool
+      // and to the frame height. Only fold a single self-contained
+      // producer into this arm, keeping all of its inputs below it.
+      _ => {
+        let step = self.graph.at(fall)?;
+        let Operation::Load { destination, value } = step.operation else {
+          return None;
+        };
+        if step.value_destination() != Some(dst)
+          || step.end != fall + 1
+          || step.flow.reads & !Registers::below(dst) != Registers::EMPTY
+        {
+          return None;
+        }
+        let Stmt::Set(_, mut values) =
+          self.lift_register_load(destination, value, &[], fall, bounds)?
+        else {
+          return None;
+        };
+        values.pop()?
+      }
     };
     let condition = |target| match target {
       t if t == join - 1 => Some(true),
@@ -467,11 +493,17 @@ impl Lift<'_> {
     if result != dst || temp != reg {
       return None;
     }
-    let (operand, written) = self.inline_operand(fall, join - 5, Expr::Reg(input), depth)?;
+    let (operand, written) = if reg == dst + 1 && fall == join - 5 && input <= dst {
+      // NOT stages its result above the destination, so the last
+      // operand must already be bound, including the old destination.
+      (Expr::RetainedLocal(input), Registers::EMPTY)
+    } else {
+      self.inline_operand(fall, join - 5, Expr::Reg(input), depth)?
+    };
     // Keep simple operands on the existing register-preserving path.
     // Pulling a named slot into this expression can erase its declaration.
     if self.optimization == OptimizationLevel::Roundtrip
-      && (written == Registers::EMPTY
+      && (written == Registers::EMPTY && !matches!(operand, Expr::RetainedLocal(_))
         || operand.is_boolean()
         || matches!(operand, Expr::Closure { .. }))
     {
@@ -483,7 +515,7 @@ impl Lift<'_> {
       return None;
     }
     let cond = if first + 2 == fall {
-      self.predicate_with_base(first, dst)?
+      self.predicate_with_base(first, dst.max(reg))?
     } else {
       guard.clone()
     };
@@ -494,7 +526,8 @@ impl Lift<'_> {
     };
     Some((
       join,
-      Stmt::assign(vec![Expr::Reg(dst)], vec![boolean(value)]),
+      Stmt::assign(vec![Expr::Reg(dst)], vec![boolean(value)])
+        .with_write_origin(self.write_origin(first..join, slot(reg), Some(dst))),
     ))
   }
 

@@ -488,12 +488,26 @@ pub(crate) struct ReadableChoices<'a> {
   // Captured or cell-backed writes, or the whole frame when preserving layout.
   pub observable: Live,
   pub implicit_nil: Live,
-  pub reference_frames: &'a [crate::ir::ReferenceFrame],
+  pub evaluation: crate::ir::EvaluationLayout<'a>,
   pub choice_frame: Option<crate::ir::ChoiceFrame>,
   pub readability: &'a crate::source::ReadabilityOptions,
 }
 
 impl ReadableChoices<'_> {
+  // A literal already tested above the destination can clear a
+  // temporary on just one path. Replacing it with NOT loses that
+  // distinction even on a Lua 5.1 compiler that can jump past literals.
+  fn tests_literal(&self, stmt: &Stmt) -> bool {
+    let Stmt::Set(to, values) = stmt else {
+      return false;
+    };
+    matches!(values.as_slice(), [Binary("and" | "or", ..)])
+      && to
+        .range()
+        .and_then(|span| self.evaluation.frames.get(span.clone()))
+        .is_some_and(|frames| frames.iter().any(|frame| frame.tests_literal))
+  }
+
   fn stack_limit(&self) -> Option<usize> {
     self
       .choice_frame
@@ -547,7 +561,7 @@ impl ReadableChoices<'_> {
     let [Stmt::Return { site: Some(b), .. }] = no else {
       return None;
     };
-    if !a.after_observer(self.reference_frames) && !b.after_observer(self.reference_frames) {
+    if !a.after_observer(self.evaluation.frames) && !b.after_observer(self.evaluation.frames) {
       return None;
     }
     let (local, result) = (a.base.min(b.base), a.base.max(b.base));
@@ -753,13 +767,15 @@ fn simplify_choice_block(
     }
     // A write in a nested arm may refer to an existing outer local.
     if let Some(opts) = &mut nested {
-      super::predicates::simplify(
-        stmt,
-        &opts.function.constants,
-        opts.reserved & opts.observable,
-        opts.operand_limit(stmt),
-        !opts.observable,
-      );
+      if !opts.tests_literal(stmt) {
+        super::predicates::simplify(
+          stmt,
+          &opts.function.constants,
+          opts.reserved & opts.observable,
+          opts.operand_limit(stmt),
+          !opts.observable,
+        );
+      }
       super::assignments::simplify_padding(stmt, opts.function, opts.operand_limit(stmt).is_some());
       transfers::fold_guards(stmt);
       loops::simplify(stmt, *opts);
@@ -829,7 +845,9 @@ fn simplify_choice_block(
     // Forwarding a final local can introduce a new short-circuit prefix.
     if options.function.compiler.may_jump_on_true_literal {
       for stmt in body {
-        super::predicates::literal_jumps::preserve(stmt, &options.function.constants);
+        if !options.tests_literal(stmt) {
+          super::predicates::literal_jumps::preserve(stmt, &options.function.constants);
+        }
       }
     }
   }

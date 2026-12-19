@@ -5,7 +5,7 @@ use super::allocation::{
   choice_tests_register, direct_guard_frame, first_choice_operand, first_test, guard_call_at,
   operand_frame_base,
 };
-use crate::ir::{Expr, ReferenceFrame, Stmt, UnaryOp};
+use crate::ir::{EvaluationLayout, Expr, Stmt, UnaryOp};
 use crate::source::OptimizationLevel;
 use Expr::*;
 
@@ -33,6 +33,44 @@ fn stored_local(prefix: &[Stmt], slot: usize) -> bool {
   false
 }
 
+// An update that tests a local before preparing a second operand in
+// the next slot can leave that slot untouched on one path. Moving the
+// initializer into the test can change which slot the operand clears.
+fn staged_update(stmt: &Stmt, slot: usize, layout: EvaluationLayout<'_>) -> bool {
+  let frames = layout.frames;
+  let Stmt::Set(to, values) = stmt else {
+    return false;
+  };
+  let ([Reg(dst)], [expr]) = (to.as_slice(), values.as_slice()) else {
+    return false;
+  };
+  if *dst != slot || !expr.reads().contains(slot) {
+    return false;
+  }
+  match expr {
+    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, _) => {}
+    // The outer call or concatenation owns its entire frame. Its
+    // nested operands can start higher even without a separate local.
+    Binary("and" | "or", _, right, _) if right.frame_base() != Some(slot) => {}
+    _ => return false,
+  }
+  // A constant outside the RK range needs a register even in a
+  // comparison with the result itself.
+  let simple = |v: &Expr| v.as_rk().is_some() || matches!(v, Nil | Bool(_));
+  let direct = match first_test(expr) {
+    Reg(_) | RetainedLocal(_) => true,
+    Binary("==" | "~=", x, y, _) => simple(x) && simple(y),
+    _ => false,
+  };
+  direct
+    && to.first_operand_slot(layout) == Some(slot + 1)
+    && (frames.is_empty()
+      || to
+        .range()
+        .and_then(|s| frames.get(s.start))
+        .is_some_and(|frame| frame.observes_slot(slot + 1)))
+}
+
 // Moving a lookup into `return report(1, key)` writes the function
 // and the first argument before evaluating the lookup. A metamethod
 // can observe an object that those writes would otherwise release.
@@ -42,19 +80,35 @@ pub(super) fn keeps_evaluation(
   consumer: &Stmt,
   live_out: crate::registers::Registers,
   following: Option<&Stmt>,
-  reference_frames: &[ReferenceFrame],
+  layout: EvaluationLayout<'_>,
   prefix: &[Stmt],
 ) -> bool {
+  let reference_frames = layout.frames;
   let Stmt::Set(to, values) = stmt else {
     return false;
   };
   let ([value], Some(span)) = (values.as_slice(), to.range()) else {
     return false;
   };
+  if staged_update(consumer, slot, layout) {
+    return true;
+  }
   // Only the readable target computes this information.
   let Some(&entry) = reference_frames.get(span.start) else {
     return false;
   };
+  // An alias read in a later test can clear the previous occupant
+  // before the first test even runs. Keep it on the skipped path too.
+  if let Stmt::Set(to, values) = consumer {
+    if matches!(value, Nil | Reg(_) | RetainedLocal(_))
+      && entry.observes_slot(slot)
+      && matches!(to.as_slice(), [Reg(dst)] if *dst == slot)
+      && matches!(values.as_slice(), [expr @ Binary("and" | "or", ..)]
+        if !choice_tests_register(expr, slot) && super::allocation::direct_choice_read(expr, slot))
+    {
+      return true;
+    }
+  }
   let occupied = usize::from(entry.top) > slot;
   if let Stmt::Return {
     site: Some(site),
@@ -140,7 +194,7 @@ pub(super) fn keeps_evaluation(
       slot,
       consumer,
       following,
-      reference_frames,
+      layout,
       span,
       value.is_boolean()
         && (value.reads().contains(slot) || to.temporary_base(values) == Some(slot)),
@@ -203,8 +257,15 @@ pub(super) fn keeps_evaluation(
       return true;
     }
     if let ([Reg(r)], [Binary("and" | "or", first, second, _)]) = (dst.as_slice(), rhs.as_slice()) {
+      // A comparison can reuse the literal's slot to stage an operand.
+      // An explicit local would move that operand up by one slot.
+      let reuses_literal = matches!(value, Nil | Bool(_))
+        && dst.first_operand_slot(layout) == Some(slot)
+        && (matches!(first_test(first), Binary("==" | "~=", _, other, _) if matches!(**other, K(_)))
+          || matches!(&**second, Binary("==" | "~=", ..)) && !second.callback_free());
       if *r == slot
         && choice_tests_register(first, slot)
+        && !reuses_literal
         && (tested_nil && !second.inert() || !second.callback_free())
         // An explicit NOT followed by a negated test already writes
         // this slot. Splitting the pair can grow the frame instead.
@@ -224,6 +285,9 @@ pub(super) fn keeps_evaluation(
 fn staged_callee(test: &Expr, slot: usize) -> bool {
   match test {
     Call(f, _, base) => *base == slot && local(f, slot),
+    // SELF stores its receiver beside the method. That copy is an
+    // argument to the call, even if its slot becomes a local in an arm.
+    Method(receiver, _, _, base) => *base + 1 == slot && local(receiver, slot),
     Field(left, right) | Binary(_, left, right, _) => {
       staged_callee(left, slot) || staged_callee(right, slot)
     }
@@ -240,14 +304,29 @@ fn keeps_test_slot(
   slot: usize,
   consumer: &Stmt,
   following: Option<&Stmt>,
-  frames: &[ReferenceFrame],
+  layout: EvaluationLayout<'_>,
   span: &std::ops::Range<usize>,
   releases_input: bool,
 ) -> bool {
+  let frames = layout.frames;
   let Stmt::If(test, yes, no) = consumer else {
     return false;
   };
   if !choice_tests_register(test, slot) {
+    // A later test can still control an assignment to the alias. Its
+    // first operand is prepared above the local even if it dies here.
+    if matches!(value, Reg(_) | RetainedLocal(_) | Nil)
+      && test.reads().contains(slot)
+      && !staged_callee(test, slot)
+      && frames[span.start].observes_slot(slot + 1)
+      && yes.iter().chain(no).any(|arm| {
+        matches!(arm,
+        Stmt::Set(to, _) if to.first_operand_slot(layout) == Some(slot + 1)
+          && matches!(to.as_slice(), [Reg(r)] if *r == slot))
+      })
+    {
+      return true;
+    }
     // A later term can read the alias after a lookup in the first.
     // Removing it would move that lookup down into the callee slot.
     return matches!(value, Reg(_) | RetainedLocal(_))

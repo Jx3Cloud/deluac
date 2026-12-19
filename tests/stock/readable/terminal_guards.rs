@@ -28,6 +28,14 @@ pub(super) const CASE: Case = Case {
     if present then return ... end
     return false
   end
+  function Measure(rows, stats, limit, begin)
+    begin()
+    if rows:open() and limit > stats:total() then
+      local size = rows:size()
+      local delta = stats:total() - stats.old:total()
+      return size, delta
+    end
+  end
   function ReadAgain(lookup, key)
     local value = lookup(key)
     if value then return value, key end
@@ -67,6 +75,21 @@ pub(super) const CASE: Case = Case {
   assert(value == obj and reason == obj)
   assert(Required(lookup, true, false) == false)
   assert(calls == 13)
+  local steps = {}
+  local function step(name)
+    steps[#steps + 1] = name
+  end
+  local rows = {
+    open = function() step("open") return true end,
+    size = function() step("size") return 50 end
+  }
+  local stats = {
+    total = function() step("total") return 17 end,
+    old = { total = function() step("old") return 12 end }
+  }
+  local size, delta = Measure(rows, stats, 20, function() step("begin") end)
+  assert(size == 50 and delta == 5)
+  assert(table.concat(steps, ",") == "begin,open,total,size,total,old")
   return tostring(calls)
   "##,
   inspect: |source, _| {
@@ -74,6 +97,14 @@ pub(super) const CASE: Case = Case {
       let part = function(source, name);
       assert!(part.contains("if ") && !part.contains("local "), "{part}");
     }
+    // A method's SELF instruction supplies the receiver. Its slot
+    // is free for the second local after the test.
+    let measure = function(source, "Measure");
+    let (setup, body) = measure.split_once("if ").unwrap();
+    assert!(
+      !setup.contains("local ") && body.contains(":open()"),
+      "{measure}"
+    );
     for name in ["ReadAgain", "Required"] {
       let part = function(source, name);
       assert!(part.contains("local "), "{part}");

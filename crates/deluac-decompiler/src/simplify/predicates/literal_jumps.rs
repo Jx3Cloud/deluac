@@ -76,6 +76,13 @@ fn visit(expr: &mut Expr, selected: Option<bool>, constants: &[Constant]) -> boo
       return true;
     }
     if selected == Some(pass) && identity && matches!(**first, Binary("and" | "or", ..)) {
+      // "a and b and true" still has to test b before selecting true.
+      // The early true edge of "a or b" can bypass the literal.
+      if matches!(&**first, Binary(inner, _, tail, _) if inner == op
+        && matches!(**tail, Reg(_) | RetainedLocal(_) | Field(..) | Call(..) | Method(..)))
+      {
+        return false;
+      }
       *expr = boolean_test(take(first), false, constants);
       return true;
     }

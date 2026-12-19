@@ -107,7 +107,7 @@ pub(super) fn simplify(stmt: &mut Stmt, options: ReadableChoices<'_>) {
   };
   let tracked = to
     .range()
-    .and_then(|site| options.reference_frames.get(site.start))
+    .and_then(|site| options.evaluation.frames.get(site.start))
     .is_some_and(|frame| frame.reserves_operand || usize::from(frame.top) > slot);
   if tracked || options.choice_frame.is_some() {
     // Retain the original write site for the release verifier.

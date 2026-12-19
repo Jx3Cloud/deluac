@@ -426,6 +426,86 @@ fn guard_references(lift: &Lift<'_>, frames: &mut [crate::ir::ReferenceFrame]) {
   }
 }
 
+// With "v = x and true or false", removing the literal can leave the
+// tested operand above v. With "v = not not v", removing either NOT
+// can leave an older reference above v. Retain the original layout if
+// an implicit callback can see that slot.
+fn observed_boolean(
+  lift: &Lift<'_>,
+  pc: usize,
+  step: &GraphInstruction<'_>,
+  frame: &mut crate::ir::ReferenceFrame,
+) -> bool {
+  if !frame.reaches_callback {
+    return false;
+  }
+  let previous = || pc.checked_sub(1).and_then(|p| lift.graph.at(p));
+  let literal = |pc, truth: bool| lift.graph.lift(pc).ok()?.boolean_load(truth, !truth);
+  match step.operation {
+    // A constant true edge can jump over the only use of a local.
+    // The skipped expression and the literal pair still reserve it.
+    Operation::Jump if lift.f.compiler.may_jump_on_true_literal && frame.holds_temporary => {
+      step.exit.jump().is_some_and(|jump| {
+        jump > pc + 2
+          && !matches!(
+            previous().map(|p| p.operation),
+            Some(Operation::Test(_) | Operation::TestSet(_))
+          )
+          && matches!((literal(jump - 1, false), literal(jump,true)),
+            (Some(a), Some(b)) if a == b)
+      })
+    }
+    Operation::TestSet(test) => {
+      let copy = test.copy;
+      frame.tests_literal = copy.source == copy.destination + 1
+        && frame.observes_slot(copy.source)
+        && matches!(previous().map(|p| p.operation), Some(Operation::Load {
+          destination, value: RegisterValue::Boolean(_),
+        }) if destination == copy.source);
+      frame.tests_literal
+    }
+    Operation::Load {
+      destination,
+      value: RegisterValue::Unary {
+        operator: Unary::Not,
+        register,
+      },
+    } => {
+      register == destination + 1
+        && frame.observes_slot(register)
+        && previous().is_some_and(|p| inverting(p) && p.possible_writes().contains(register))
+    }
+    Operation::Test(test) => {
+      // Early Lua 5.1 compilers can jump directly to the false load.
+      // The arm skipped by that jump can still reserve a slot.
+      if frame.holds_temporary
+        && lift.f.compiler.may_jump_on_true_literal
+        && lift.plain_jump_target(pc + 1) == Some(pc + 3)
+        && lift
+          .plain_jump_target(pc + 2)
+          .is_some_and(|jump| jump > pc + 3 && literal(jump, false).is_some())
+      {
+        return true;
+      }
+      let crate::bytecode::Test::Truth { register, .. } = test else {
+        return false;
+      };
+      let Some((dst, _)) = crate::func::boolean::literal_boolean_tail(&lift.f.code, pc) else {
+        return false;
+      };
+      // A test of a higher register leaves that value intact. A shared
+      // false edge or a write just below the next slot instead proves
+      // that a double negation would have to borrow that slot.
+      dst < register
+        || lift.f.compiler.may_jump_on_true_literal
+          && frame.observes_slot(dst + 1)
+          && (dst == register && pc > 0 && lift.plain_jump_target(pc - 1) == Some(pc + 3)
+            || dst > register && previous().is_some_and(|p| p.possible_writes().contains(dst)))
+    }
+    _ => false,
+  }
+}
+
 fn inverting(step: &GraphInstruction<'_>) -> bool {
   matches!(
     step.operation,
@@ -760,13 +840,6 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
           if tested_operand && sites[pc].reaches_callback {
             sites[pc].lowest_write = lowest_write_before_callback(pc, step, &sites);
           }
-          // In "v = x and true or false" the literal writes can
-          // leave the tested operand above v. A double negation
-          // would overwrite that slot before the next callback.
-          if let Operation::Test(crate::bytecode::Test::Truth { register, .. }) = step.operation {
-            plan.preserve |= crate::func::boolean::literal_boolean_tail(&lift.f.code, pc)
-              .is_some_and(|(dst, join)| dst < register && sites[join].reaches_callback);
-          }
           if let Operation::Call { callee, .. } = step.operation {
             if sites[pc].reaches_callback
               && lift.all_captures & !Registers::below(callee) != Registers::EMPTY
@@ -816,6 +889,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         exposes_temporary: site.reaches_callback
           && state.is_some_and(|r| r.first_temporary == top + 1),
         reserves_operand: false,
+        tests_literal: false,
         guard_references: [None; 2],
         top: match state {
           Some(r) if r.first_temporary <= top => lift.f.signature.stack,
@@ -828,6 +902,12 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         },
       })
       .collect();
+    for (pc, step) in graph
+      .iter()
+      .take_while(|(pc, _)| *pc < plan.implicit_call_end)
+    {
+      plan.preserve |= observed_boolean(lift, pc, step, &mut plan.reference_frames[pc]);
+    }
     if has_guard && has_call {
       guard_references(lift, &mut plan.reference_frames);
     }

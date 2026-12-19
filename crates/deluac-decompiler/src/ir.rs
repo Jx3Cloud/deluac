@@ -24,7 +24,7 @@ mod value_group;
 mod values;
 mod write;
 pub(crate) use values::{logical_terms, shared_choice};
-pub(crate) use write::LocalAttribute;
+pub(crate) use write::{EvaluationLayout, LocalAttribute};
 
 pub(crate) use crate::bytecode::Capture;
 pub(crate) use assignments::{AssignmentWindowRecovery, UnchangedTarget};

@@ -520,8 +520,11 @@ impl ValueGroupContext<'_> {
       && value.frame_base() != Some(dst)
       // A TESTSET from an earlier alternative proves the result slot
       // belongs to this expression. A later test can keep the old value
-      // in place, with the final constructor or call copied back to it.
-      && !(value.frame_base() == Some(dst + 1)
+      // in place. The final NOT can likewise read the operand staged
+      // just above the result. Losing the TESTSET also loses its write.
+      && !((value.frame_base() == Some(dst + 1)
+        || matches!(value, Expr::Unary(super::UnaryOp::Not | super::UnaryOp::MaterializedNot, _))
+          && writes.contains(dst + 1))
         && self.terms.iter().any(|term| term.taken == join && matches!(term.test,
           ValueTest::Register { on_jump_copy: Some(copy), .. } if copy.destination == dst)))
     {

@@ -359,7 +359,7 @@ pub(super) fn simplify_children(
             if super::allocation::choice_tests_register(test, *dst)));
       if !exits_loop {
         if let Some(mut choice) = (PlanAssignedChoice {
-          reference_frames: settings.reference_frames,
+          reference_frames: settings.evaluation.frames,
           literals,
           pins,
           parameters,
@@ -487,7 +487,7 @@ fn preserve_updated_local(preceding: &[Stmt], consumer: &mut Stmt, settings: &Si
   if settings.optimization == OptimizationLevel::Roundtrip
     || to
       .range()
-      .and_then(|span| settings.reference_frames.get(span.start))
+      .and_then(|span| settings.evaluation.frames.get(span.start))
       .is_some_and(|frame| usize::from(frame.top) > dst)
   {
     *input = RetainedLocal(dst);
@@ -545,7 +545,7 @@ fn preserve_tested_copy(
   if settings.optimization != OptimizationLevel::Roundtrip
     && !to
       .range()
-      .and_then(|span| settings.reference_frames.get(span.start))
+      .and_then(|span| settings.evaluation.frames.get(span.start))
       .is_some_and(|frame| frame.holds_temporary)
   {
     return;

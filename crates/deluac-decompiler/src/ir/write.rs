@@ -1,8 +1,29 @@
 //! Preserve the instruction range and operand slots of a write through substitution.
-use super::{Condition, Expr, Lift, Stmt};
-use crate::bytecode::Word;
+use super::{Condition, Expr, Lift, ReferenceFrame, Stmt};
+use crate::bytecode::{InstructionGraph, Word};
 use crate::registers::{slot, Registers};
 use std::ops::{Deref, Range};
+
+// Standalone expression probes have no instruction layout. In a
+// full function both targets can inspect the original operands, and
+// readable output also tracks references visible through callbacks.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct EvaluationLayout<'a> {
+  instructions: Option<(&'a InstructionGraph<'a>, &'a [Word])>,
+  pub frames: &'a [ReferenceFrame],
+}
+
+impl Lift<'_> {
+  pub(super) fn evaluation_layout<'a>(
+    &'a self,
+    frames: &'a [ReferenceFrame],
+  ) -> EvaluationLayout<'a> {
+    EvaluationLayout {
+      instructions: Some((&self.graph, &self.f.code)),
+      frames,
+    }
+  }
+}
 
 #[cfg(all(test, feature = "lua51"))]
 mod tests;
@@ -93,6 +114,29 @@ impl AssignmentTargets {
 
   pub(crate) fn range(&self) -> Option<&Range<usize>> {
     Some(&self.origin.as_ref()?.instructions)
+  }
+
+  // Both operands of a comparison can use temporaries. A later
+  // operand above the result does not establish where setup began.
+  pub(crate) fn first_operand_slot(&self, layout: EvaluationLayout<'_>) -> Option<usize> {
+    let (graph, code) = layout.instructions?;
+    let range = self.range()?;
+    let (pc, r) = range
+      .clone()
+      .find_map(|pc| graph.value_destination(pc).map(|r| (pc, r)))?;
+    // A normalized GETTABUP can hide a receiver loaded before
+    // its key. That receiver can occupy the result slot itself.
+    if pc + 2 == range.end {
+      if let Some(receiver) = code.get(pc + 1)?.upvalue_receiver() {
+        if graph.at(pc + 1)?.flow.reads.contains(r) {
+          return Some(receiver);
+        }
+      }
+    }
+    (range.len() == 1
+      || !matches!(self.as_slice(), [Expr::Reg(dst)] if *dst == r)
+      || (pc + 1..range.end).any(|later| graph.at(later).is_some_and(|s| s.flow.reads.contains(r))))
+    .then_some(r)
   }
 
   pub fn instructions<'a>(&self, code: &'a [Word]) -> Option<&'a [Word]> {

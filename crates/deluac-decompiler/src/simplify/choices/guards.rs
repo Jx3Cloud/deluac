@@ -93,7 +93,7 @@ fn refine_path(mut guard: Guard<'_>, mut body: &mut [Stmt], options: super::Read
           && values.len() == 1
           && !to
             .range()
-            .and_then(|span| options.reference_frames.get(span.start))
+            .and_then(|span| options.evaluation.frames.get(span.start))
             .is_some_and(|frame| frame.observable_temporary())
         {
           guard.apply(&mut values[0], false, frame);

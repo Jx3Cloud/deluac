@@ -47,12 +47,22 @@ pub(crate) struct ReferenceFrame {
   pub reaches_callback: bool,
   // An unread initializer can fix the base of a call or test operand.
   pub reserves_operand: bool,
+  // A boolean literal is tested above its destination and can
+  // overwrite a temporary before a later callback.
+  pub tests_literal: bool,
   // Test operands left in the caller's frame until the next explicit
   // call. A comparison may leave both operands there.
   pub guard_references: [Option<u8>; 2],
 }
 
 impl ReferenceFrame {
+  // A later implicit call can observe a different value at this
+  // slot, or a different frame size exposing a callee's temporary.
+  pub(crate) fn observes_slot(self, slot: usize) -> bool {
+    self.reaches_callback
+      && (self.holds_temporary || self.exposes_temporary || usize::from(self.top) > slot)
+  }
+
   // Adding a temporary can overwrite a reference before a lookup.
   // Removing one can shrink the frame seen by an earlier callback.
   pub(crate) fn observable_temporary(self) -> bool {

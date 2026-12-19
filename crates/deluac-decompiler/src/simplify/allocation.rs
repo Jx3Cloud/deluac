@@ -345,6 +345,18 @@ pub(super) fn first_test(expression: &Expr) -> &Expr {
   operand
 }
 
+// Check direct uses throughout a short circuit. A comparison or a
+// computed operand can use its input slot for a different purpose.
+pub(super) fn direct_choice_read(expr: &Expr, slot: usize) -> bool {
+  match expr {
+    Binary("and" | "or", left, right, _) => {
+      direct_choice_read(left, slot) || direct_choice_read(right, slot)
+    }
+    Unary(UnaryOp::Not | UnaryOp::MaterializedNot, operand) => direct_choice_read(operand, slot),
+    _ => matches!(expr, Reg(r) | RetainedLocal(r) if *r == slot),
+  }
+}
+
 // Look for the register in the first test of the choice. A register used
 // inside an operand's computation does not get its own slot for the test.
 pub(super) fn choice_tests_register(expression: &Expr, register: usize) -> bool {

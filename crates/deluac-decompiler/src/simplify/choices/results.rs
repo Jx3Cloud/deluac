@@ -133,15 +133,7 @@ impl ReadableChoices<'_> {
       return false;
     };
     if update.slot != slot
-      || keeps_evaluation(
-        first,
-        slot,
-        next,
-        Live::EMPTY,
-        None,
-        self.reference_frames,
-        &[],
-      )
+      || keeps_evaluation(first, slot, next, Live::EMPTY, None, self.evaluation, &[])
       || !update.value.reads().contains(slot)
       || needs_reference(value) && !retains_value(update.value, slot, false, false)
     {
@@ -404,7 +396,7 @@ impl ReadableChoices<'_> {
         ret,
         Live::EMPTY,
         None,
-        self.reference_frames,
+        self.evaluation,
         prefix,
       ) || !self.inline_write(write, ret)
       {
@@ -444,7 +436,7 @@ impl ReadableChoices<'_> {
     // its register, even when the copied value is itself stable.
     if explicit
       && matches!(following.as_ref(), Some(Stmt::Return { site: Some(site), .. })
-      if site.after_observer(self.reference_frames))
+      if site.after_observer(self.evaluation.frames))
     {
       return;
     }

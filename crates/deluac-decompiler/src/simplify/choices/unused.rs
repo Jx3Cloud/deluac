@@ -65,6 +65,11 @@ fn effects(test: &Expr) -> Option<Stmt> {
 pub(super) fn discard(test: &Condition) -> Stmt {
   // A constant prefix can make every observed producer unreachable.
   if test.retains_write() && !test.observed_result() && test.comparison_operand().is_none() {
+    // The producer is still a separate local. Evaluating the empty
+    // test as a discarded expression would write the next slot.
+    if matches!(test.tested_value(), Reg(_) | RetainedLocal(_)) {
+      return Stmt::Empty;
+    }
     return Stmt::If(test.clone(), vec![], vec![]);
   }
   if test.retains_write() || test.observed_result() && !discardable(test) {

@@ -143,6 +143,25 @@ pub(crate) fn fixed_truth(value: &Expr, constants: &[Constant]) -> Option<bool> 
   }
 }
 
+// On the false edge, "x or false" already supplies the exact
+// boolean. Dropping its literal instead can introduce a NOT that
+// clears the slot above an existing local.
+fn supplies_false(left: &mut Expr) -> bool {
+  let Unary(UnaryOp::Not, inner) = left else {
+    return false;
+  };
+  let Unary(UnaryOp::Not, value) = &mut **inner else {
+    return false;
+  };
+  if !matches!(&**value, Binary("or", x, f, _)
+    if matches!(**x, Reg(_) | RetainedLocal(_)) && matches!(**f, Bool(false)))
+  {
+    return false;
+  }
+  *left = std::mem::replace(&mut **value, Nil);
+  true
+}
+
 pub(super) fn simplify(
   stmt: &mut Stmt,
   constants: &[Constant],
@@ -165,7 +184,9 @@ pub(super) fn simplify(
     {
       super::expressions::preserve_literal_test(&mut values[0]);
       if let Binary(op @ ("and" | "or"), left, right, _) = &mut values[0] {
-        value.left_use(*op == "and").fold(left, constants);
+        if !(frame.is_some() && *op == "and" && supplies_false(left)) {
+          value.left_use(*op == "and").fold(left, constants);
+        }
         operand(right);
         if value.skips(*op == "and", left, right, constants) {
           values[0] = std::mem::replace(left, Nil);

@@ -28,7 +28,7 @@ impl ReadableChoices<'_> {
     self.choice_frame.is_none()
       && test
         .term_instructions(0, 1)
-        .and_then(|span| self.reference_frames.get(span.start))
+        .and_then(|span| self.evaluation.frames.get(span.start))
         .is_some_and(|frame| usize::from(frame.top) <= slot)
       && prefix.iter().all(|v| self.stable(v))
   }
@@ -136,7 +136,7 @@ impl ReadableChoices<'_> {
           && (test.observed_result()
             || to
               .range()
-              .and_then(|span| self.reference_frames.get(span.start))
+              .and_then(|span| self.evaluation.frames.get(span.start))
               .is_some_and(|frame| {
                 frame.observed
                   || self.choice_frame.is_some()

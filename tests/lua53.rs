@@ -436,6 +436,13 @@ local function publish(send)
   print(4)
 end
 publish(print)
+local function supported(report)
+  local padding = {{{constants}}}
+  report(Ready and Level == 750 and Mode == 800)
+  return padding[1]
+end
+Ready, Level, Mode = true, 750, 800
+supported(print)
 "#
     ));
   }

@@ -106,6 +106,29 @@ fn only_adjacent_operands_extend_the_instruction_range() {
 }
 
 #[test]
+fn operand_setup_uses_the_first_write_even_when_a_comparison_needs_two_slots() -> TestResult {
+  let bytes = Lua::new()
+    .load("return function(x, y) return x.value == y.value end")
+    .into_function()?
+    .dump(true);
+  let chunk = Chunk::decode(&bytes)?;
+  let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
+  let lift = Lift::new(&main.children[0], OptimizationLevel::Roundtrip);
+  let layout = lift.evaluation_layout(&[]);
+  let mut comparison = set(2, 3, 2..3);
+  comparison.absorb_write(&set(3, 1, 1..2));
+  comparison.absorb_write(&set(2, 0, 0..1));
+  let Stmt::Set(mut to, _) = comparison else {
+    unreachable!()
+  };
+  assert_eq!(to.first_operand_slot(layout), Some(2));
+  assert_eq!(to.first_operand_slot(EvaluationLayout::default()), None);
+  to.regroup();
+  assert_eq!(to.first_operand_slot(layout), None);
+  Ok(())
+}
+
+#[test]
 fn exits_only_absorb_their_own_producers() {
   use crate::ir::ReturnSite;
   let returned = |site| Stmt::Return {
