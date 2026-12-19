@@ -797,7 +797,9 @@ fn simplify_choice_block(
     if end == BlockEnd::BeforeLoopTest {
       return;
     }
-    guards::trim_unreachable(body);
+    if !guards::trim_unreachable(body, options.stack_limit()) {
+      return;
+    }
     FoldTerminalReturns {
       options,
       keep_chain: end == BlockEnd::Alternative && body.len() == 1,

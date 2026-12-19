@@ -112,7 +112,12 @@ impl Analyze<(&Lift<'_>, &PlanLoopBreakGuard<'_>)> for AnalyzeBreakEdges {
           }
         })
         .flatten();
-      let continuation = continuation + usize::from(else_end.is_some());
+      let (continuation, else_end) =
+        if let Some(join) = lift.skipped_clause_join(continuation, raw_jump, bounds) {
+          (raw_jump, Some(join))
+        } else {
+          (continuation + usize::from(else_end.is_some()), else_end)
+        };
       let skips_break = bounds.target(raw_jump) == continuation;
       if exits_early
         && (skips_break || threaded_head.is_some())
@@ -171,12 +176,19 @@ impl Plan<&mut Lift<'_>> for PlanLoopBreakGuard<'_> {
     );
     if let Some((_, condition)) = condition.filter(|(last, _)| *last == edges.last_test) {
       let (join, otherwise) = if let Some(end) = edges.else_end {
-        let Some(arm) = lift.region(
-          edges.continuation,
-          end,
-          self.bounds.depth + 1,
-          self.bounds.loop_exit,
-        ) else {
+        let arm = if edges.break_jump + 2 < edges.continuation {
+          lift
+            .skipped_clauses(edges.break_jump + 2, edges.continuation, end, self.bounds)
+            .map(|stmt| vec![stmt])
+        } else {
+          lift.region(
+            edges.continuation,
+            end,
+            self.bounds.depth + 1,
+            self.bounds.loop_exit,
+          )
+        };
+        let Some(arm) = arm else {
           lift.attempt.restore(saved);
           return None;
         };

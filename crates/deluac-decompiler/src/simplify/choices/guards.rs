@@ -278,9 +278,14 @@ fn leaves_block(stmt: &Stmt) -> bool {
 
 // Lua allows another statement after a conditional even when all
 // alternatives exit. A label in that suffix can still have predecessors.
-pub(super) fn trim_unreachable(body: &mut Vec<Stmt>) {
+// Return false if a skipped path still determines the frame size.
+// Folding its return into a reachable arm can drop the same slots.
+pub(super) fn trim_unreachable(body: &mut Vec<Stmt>, frame: Option<usize>) -> bool {
   if let Some(index) = body.iter().position(leaves_block) {
     let tail = &body[index + 1..];
+    if frame.is_some_and(|top| super::unused::reserves_top(tail, top)) {
+      return false;
+    }
     if !super::unused::has_label(tail) {
       body.truncate(index + 1);
     }
@@ -297,6 +302,7 @@ pub(super) fn trim_unreachable(body: &mut Vec<Stmt>) {
       }
     }
   }
+  true
 }
 
 // No new declarations may reach a continuation. A terminal return can

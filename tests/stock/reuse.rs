@@ -3,6 +3,43 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  // Even a return after two unconditional exits can reserve the last
+  // slot in the frame where a lookup observes the preceding call.
+  r#"collectgarbage("stop")
+local held = setmetatable({}, { __mode = "v" })
+local function spill()
+  local t = {}
+  held[1] = t
+end
+local function choose(spill, src, ready)
+  local value = ready
+  spill()
+  if value then
+    return src.first
+  else
+    return src.second
+  end
+  return src.last, value
+end
+local function filter(spill, src, kind, report)
+  local value = kind
+  spill()
+  if value ~= 37 then
+    return src.first
+  elseif value == 3 then
+    report(src.other)
+  else
+    return src.first
+  end
+  return src.last, value
+end
+local src = setmetatable({}, { __index = function(_, key)
+  collectgarbage()
+  print(key, held[1] ~= nil)
+end })
+choose(spill, src, true)
+choose(spill, src, false)
+filter(spill, src, 37, error)"#,
   // The previous value stays in its slot until the assignment has
   // finished evaluating both the comparison and the computed key.
   r#"collectgarbage("stop")
@@ -2434,6 +2471,56 @@ assert(amount == 0 and status == "E")"#,
 ];
 
 pub const CASES: &[&str] = &[
+  // A failed test can bypass several false clauses. Recover the jump
+  // that separates each arm, even when a closure or break ends it.
+  r#"local function dispatch(a, b, emit)
+  if a then emit(1)
+  elseif false then emit(2)
+  elseif false then emit(3)
+  elseif b then emit(4)
+  else emit(5) end
+end
+-- Both Lua 5.1 compilers can leave a bare jump over a nonempty
+-- fallback. Only the older compiler also uses it for literal false.
+local function skipped(a, b, emit)
+  if a then emit(10)
+  elseif true then
+  elseif b then emit(11)
+  else emit(12) end
+end
+local function stopped(a, b, emit)
+  for i = 1, 3 do
+    if a or b then break
+    elseif false then emit(6)
+    else emit(i) end
+    emit(7)
+  end
+end
+local function choose(a, save)
+  if a then
+    local x = 1
+    save(function() return x end)
+    x = 2
+  elseif false then
+  else
+  end
+end
+local function final(a, emit)
+  if a then emit(8)
+  elseif true then emit(9)
+  else end
+end
+local f
+choose(true, function(v) f = v end)
+print(f())
+for _, a in ipairs({false, true}) do
+  final(a, print)
+  for _, b in ipairs({false, true}) do
+    dispatch(a, b, print)
+    skipped(a, b, print)
+    stopped(a, b, print)
+  end
+end"#,
   // In Lua 5.1.2, exposing "true or value" at the start of the arm
   // can turn the earlier test into a copy of value instead of true.
   r#"local function nested(value, probe, emit, row, ...)

@@ -845,7 +845,11 @@ impl<'a> Lift<'a> {
       depth,
       loop_exit,
     })?;
-    let skips_suffix = self.skipped_arm_end(next, join, |target| target) == Some(join);
+    // Lua can omit the test of an always-true elseif. A jump to the
+    // very next instruction is the only trace of its empty else.
+    let empty_else = next + 1 == join && self.plain_jump_target(next) == Some(join);
+    let skips_suffix =
+      empty_else || self.skipped_arm_end(next, join, |target| target) == Some(join);
     if !skips_suffix && next < join {
       // A returning else arm can still have a lexical CLOSE or
       // retained statements before the enclosing branch joins.
@@ -863,7 +867,12 @@ impl<'a> Lift<'a> {
       // An elseif with an always-true condition still ends with a jump
       // over the subsequent arms, which Lua keeps in the prototype.
       let saved = self.attempt.checkpoint();
-      if let Some(tail) = self.else_region(next + 1, join, depth + 1, loop_exit) {
+      let tail = if empty_else {
+        Some(vec![Stmt::Empty])
+      } else {
+        self.else_region(next + 1, join, depth + 1, loop_exit)
+      };
+      if let Some(tail) = tail {
         return Some(vec![Stmt::If(
           Condition::synthetic(literal.unwrap_or(Expr::Bool(true))),
           body,

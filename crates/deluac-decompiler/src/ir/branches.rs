@@ -2,6 +2,7 @@
 mod jump_guard;
 mod literal_return;
 mod rejoined;
+mod skipped;
 
 use super::guards::loop_break::PlanLoopBreakGuard;
 use super::lowering::{LowerRegion, LowerRetainedRange, RegionBounds, RegionInput, RegionOutput};
@@ -431,65 +432,6 @@ impl Lift<'_> {
       self.attempt.restore(saved);
     }
     lifted
-  }
-
-  fn lift_skipped_literal_elseif(
-    &mut self,
-    pc: usize,
-    bounds: &RegionBounds,
-  ) -> Option<(Stmt, usize)> {
-    let otherwise = self.plain_jump_target(pc)?;
-    if otherwise <= pc + 2 || otherwise >= bounds.end {
-      return None;
-    }
-    let join = self.plain_jump_target(otherwise - 1)?;
-    if join <= otherwise
-      || join > bounds.end
-      || self.cuts_loop(pc, join)
-      || self.has_external_entry(pc, join)
-    {
-      return None;
-    }
-    // Lua threads each constant-false test directly to the else arm.
-    // The skipped bodies still end in jumps to the common continuation.
-    let mut heads = vec![pc];
-    heads.extend((pc + 2..otherwise - 1).filter(|&head| {
-      self.plain_jump_target(head) == Some(otherwise)
-        && self.plain_jump_target(head - 1) == Some(join)
-    }));
-    // Lua 5.1.2 can emit a plain jump for a single false guard.
-    if heads.len() < 2 && !self.f.compiler.may_jump_on_true_literal {
-      return None;
-    }
-    heads.push(otherwise);
-    let saved = self.attempt.checkpoint();
-    let depth = bounds.depth + 1;
-    let loop_exit = bounds.loop_exit;
-    let result = (|| {
-      let mut arms = heads
-        .windows(2)
-        .map(|pair| {
-          let statements = LowerRetainedRange.apply(RegionInput {
-            lift: self,
-            start: pair[0] + 1,
-            end: pair[1] - 1,
-            depth,
-            loop_exit,
-          })?;
-          Some((Condition::synthetic(Expr::Bool(false)), statements))
-        })
-        .collect::<Option<Vec<_>>>()?;
-      let tail = self.else_region(otherwise, join, depth, loop_exit)?;
-      if arms.len() == 1 {
-        let (test, yes) = arms.pop()?;
-        return Some((Stmt::If(test, yes, tail), join));
-      }
-      Some((Stmt::ElseIf(arms, tail), join))
-    })();
-    if result.is_none() {
-      self.attempt.restore(saved);
-    }
-    result
   }
 
   fn lift_threaded_arm(
@@ -1074,7 +1016,13 @@ impl Lift<'_> {
     self.try_lower(|lift| {
       let depth = bounds.depth + 1;
       let (after, yes) = lift.terminal_else_break(fall, exit, exit, depth, |target| target)?;
+      // Three jumps to the same continuation can encode an empty
+      // false clause and its empty else. There is no loop body left
+      // after the two apparent branches in that case.
       if after >= exit
+        || after + 1 == exit
+          && lift.f.compiler.may_jump_on_true_literal
+          && lift.plain_jump_target(after) == Some(exit)
         || lift.has_external_entry(test.first, exit)
         || lift.cuts_loop(test.first, exit)
       {
@@ -1285,6 +1233,9 @@ impl Lift<'_> {
       .is_none()
     {
       self.attempt.restore(saved);
+    }
+    if let Some(branch) = self.skipped_after_test(&test, bounds) {
+      return Some(branch);
     }
     // A jump over an else can be threaded through the arm's final
     // break or goto. The reserved CLOSE belongs only to the latter.
