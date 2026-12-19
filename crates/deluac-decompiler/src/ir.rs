@@ -239,6 +239,9 @@ struct IterationLabel {
   // An earlier unconditional edge can be threaded through the latch.
   // A later conditional goto to the same label establishes its identity.
   last_guarded_jump: Option<usize>,
+  // The jump over an else arm identifies the continuation shared by
+  // its siblings. Only jumps before this join can belong to that chain.
+  arm_join: Option<usize>,
 }
 
 impl IterationLabel {
@@ -247,6 +250,7 @@ impl IterationLabel {
       target,
       live,
       last_guarded_jump: None,
+      arm_join: None,
     }
   }
 
@@ -677,10 +681,20 @@ impl<'a> Lift<'a> {
       let closing_jump = self.f.code.get(pc + 1).is_some_and(|word| {
         word.origin == crate::bytecode::WordOrigin::ClosingJump { shared: false }
       });
-      (first == base || iterator_close || local_exit || closing_jump)
+      let Some(target) = self.plain_jump_target(pc + 1) else {
+        return false;
+      };
+      // A jump to the next outer iteration also ends the inner
+      // iterator bindings. The close cannot affect a later use of
+      // those bindings in the current iteration.
+      if (target >= exit || target < start)
         && self
-          .plain_jump_target(pc + 1)
-          .is_some_and(|target| targets.contains(&target))
+          .scope_exit(pc + 1)
+          .is_some_and(|scope| scope.physical_pc == pc)
+      {
+        return true;
+      }
+      (first == base || iterator_close || local_exit || closing_jump) && targets.contains(&target)
     };
     for (pc, word) in self.f.code.iter().enumerate().take(latch - 1).skip(start) {
       let (op, a, _, _, _) = fields(*word);

@@ -256,8 +256,12 @@ impl Stmt {
       return false;
     };
     Self::any_in(inner, |stmt| {
+      // When the label is the lexical close, the binding must reach
+      // the label itself. A do block would move that close earlier.
       matches!(stmt, Self::Goto {label, site, ..}
-      if *label == target && site.scope.is_some_and(|s| s.bindings() & *slots != Registers::EMPTY))
+      if *label == target && site.scope.is_some_and(|s| {
+        s.lexical_pc != target && s.bindings() & *slots != Registers::EMPTY
+      }))
     })
   }
 

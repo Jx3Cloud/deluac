@@ -65,7 +65,14 @@ fn loop_spans(graph: &ControlFlowGraph, dominators: &Dominators) -> Vec<LoopSpan
       // the latch. Keep both destinations and only accept a bypass
       // when every entry to the close comes from this loop.
       let exit = &graph.blocks[continuation];
-      let after_break_close = if exit.single_close
+      // When the inner loop ends an enclosing while body, that
+      // CLOSE can share its block with the outer back edge. A failed
+      // header jumps through both instructions to the outer header.
+      let closes_before_latch = exit.close_before_jump.is_some()
+        && exit.plain_jump
+        && exit.successors[0]
+          .is_some_and(|outer| outer < header && dominators.dominates(outer, header));
+      let after_break_close = if (exit.single_close || closes_before_latch)
         && graph.blocks[latch].plain_jump
         && !graph.is_test_jump(latch)
         && !exit.predecessors.is_empty()

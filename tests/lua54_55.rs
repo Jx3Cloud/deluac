@@ -633,6 +633,44 @@ end
 print(f[1](), f[2]())"#,
     true,
   ),
+  // Jumping to the first of two CLOSEs still ends the lower
+  // binding. Each closure must keep its own iteration's value.
+  (
+    r#"local function walk(skip, next_step, stop, save, open, a, b, c)
+  local i = 0
+  while i < 3 do
+    i = i + 1
+    if skip then goto step end
+    local x = i
+    local f <close> = open(i)
+    save(function() return x end)
+    local j = 0
+    while j < 2 do
+      j = j + 1
+      local y <close> = open(j + 10)
+      if j == 1 and next_step.x then
+        print(j)
+        goto step
+      end
+      if stop then break end
+    end
+    ::step::
+  end
+  print(9)
+  return a, b, c
+end
+local function open(i)
+  return setmetatable({i}, {__close = function(t) print(t[1]) end})
+end
+for _, flag in ipairs({true, false}) do
+  local saved = {}
+  local function save(f) saved[#saved + 1] = f end
+  walk(false, {x = flag}, false, save, open)
+  assert(#saved == 3)
+  for i, f in ipairs(saved) do assert(f() == i) end
+end"#,
+    true,
+  ),
   // A captured local can stay open when the goto bypasses the arm's
   // CLOSE. Escaping closures observe writes by subsequent iterations.
   // Compare with each release's own VM because their close edges differ.

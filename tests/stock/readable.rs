@@ -568,7 +568,7 @@ const EXERCISE: &str = r##"
   return log
 "##;
 
-fn function<'a>(source: &'a str, name: &str) -> &'a str {
+pub(super) fn function<'a>(source: &'a str, name: &str) -> &'a str {
   let part = source
     .strip_prefix("function ")
     .unwrap_or(source)

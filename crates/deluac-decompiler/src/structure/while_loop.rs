@@ -66,14 +66,18 @@ fn while_region(graph: &ControlFlowGraph, span: LoopSpan) -> Option<WhileRegion>
     }
     current = next;
   }
-  let (condition, last_test, body, continuation) = last_guard?;
+  let (condition, last_test, body, exit) = last_guard?;
+  // Resume immediately after a bypassed CLOSE. Its block may
+  // include a jump that belongs to the enclosing loop.
+  let continuation =
+    graph.blocks[span.continuation].words.start + usize::from(exit != span.continuation);
   let after_entry_break = shared_break_continuation(graph, span, last_test, body);
   Some(WhileRegion {
     entry: graph.blocks[header].words.start,
     condition,
     body: graph.blocks[body].words.start,
     latch: back_edge.terminator,
-    continuation: graph.blocks[continuation].words.start,
+    continuation,
     threaded_back_edges: back_edges > 1,
     after_entry_break,
   })
@@ -137,8 +141,7 @@ fn guard_edges(
 ) -> Option<(BlockId, BlockId)> {
   let (_, next, target) = graph.test_pair(test)?;
   if next > span.latch
-    || target <= next
-    || target > span.continuation && !span.is_guard_exit(target)
+    || (target <= next || target > span.continuation) && !span.is_guard_exit(target)
     // Operand preparation can only be entered from earlier terms.
     || test != span.header
       && graph.blocks[test].predecessors.iter().any(|&pred| !(span.header..test).contains(&pred))

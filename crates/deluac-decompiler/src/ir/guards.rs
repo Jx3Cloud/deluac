@@ -221,7 +221,9 @@ impl Lift<'_> {
       Some((next, this.target(next - 1)?))
     };
     let (_, join) = next_arm(self, first)?;
-    if join > end {
+    // A nested loop can also jump to a terminal label. Keep the
+    // label available until every branch that uses it has lifted.
+    if join > end || self.active_iteration_label(join).is_some() {
       return None;
     }
     let mut clauses = Vec::new();

@@ -127,9 +127,16 @@ impl Lift<'_> {
     if !transfer || target <= pc + 1 {
       return false;
     }
-    let Some((Op::Close, base, ..)) = self.ins(target) else {
+    let Some((Op::Close, mut base, ..)) = self.ins(target) else {
       return false;
     };
+    // A terminal label can close nested blocks consecutively. A jump
+    // over both declarations skips bindings down to the lowest CLOSE.
+    let mut next = target + 1;
+    while let Some((Op::Close, first, ..)) = self.ins(next) {
+      base = base.min(first);
+      next += 1;
+    }
     let existing = self.captured_at(pc) | self.live_at(pc + 1) | Registers::below(base);
     let skipped = self.captured_at(target) & !existing;
     match self.transfer_close(target) {
@@ -217,7 +224,8 @@ impl Lift<'_> {
       && !skips_else
       && pc > 0
       && !self.f.code[pc - 1].op.is_test()
-      && (matches!(self.ins(target), Some((Op::Close, ..)))
+      && (label.arm_join.is_some_and(|join| pc < join) && self.f.code[pc - 1].op != Op::Jmp
+        || matches!(self.ins(target), Some((Op::Close, ..)))
         || self.plain_jump_target(pc - 1).is_some_and(|to| {
           to == pc + 1
             || to == pc + 2
@@ -242,7 +250,16 @@ impl Lift<'_> {
       && self.f.code[pc - 1].op != Op::Jmp
       && self.plain_jump_target(pc + 1).is_none()
       && self.transfer_close(pc).is_none();
-    if marked || closes || separate || unmarked || threaded || self.doubled_back_edge(pc, target) {
+    let direct =
+      self.f.compiler.gotos == GotoMode::DirectBranch && pc > 0 && self.f.code[pc - 1].op.is_test();
+    if marked
+      || closes
+      || separate
+      || unmarked
+      || threaded
+      || direct
+      || self.doubled_back_edge(pc, target)
+    {
       return Some(label.transfer(site));
     }
     None

@@ -100,14 +100,18 @@ impl CaptureSites {
     if let Some((&close, &test)) = self.arm_closes.range(pc + 1..limit).next() {
       return Some((close, head.max(test + 1)..pc));
     }
-    // Skip a break's own CLOSE and jump. Its lexical CLOSE follows
-    // the jump even when no path can reach it.
-    let skip_break = lift.f.compiler.gotos == GotoMode::ReservedClose
-      && matches!(lift.ins(pc + 1), Some((Op::Close, ..)))
-      && lift.plain_jump_target(pc + 2).is_some_and(|to| to > limit);
-    let start = if skip_break { pc + 3 } else { pc + 1 };
-    let index = self.closes.partition_point(|&at| at < start);
-    let close = *self.closes.get(index).filter(|&&close| close < limit)?;
+    // A break can have its own CLOSE anywhere after the goto. It
+    // only runs on the path out of the loop, so keep looking for the
+    // lexical boundary that the goto bypasses.
+    let index = self.closes.partition_point(|&at| at <= pc);
+    let close = self.closes[index..]
+      .iter()
+      .copied()
+      .take_while(|&at| at < limit)
+      .find(|&at| {
+        lift.f.compiler.gotos != GotoMode::ReservedClose
+          || lift.plain_jump_target(at + 1).is_none_or(|to| to <= limit)
+      })?;
     // An unconditional transfer to the iterator can directly precede
     // the CLOSE, possibly separated by a jump over an else arm.
     if iterator && close == lift.plain_jump_target(pc + 1).unwrap_or(pc + 1) {
@@ -301,7 +305,7 @@ impl Lift<'_> {
       (Op::Close, base, ..) => Some(base),
       _ => None,
     };
-    let (physical_pc, mut level, mut step) = match self.f.compiler.gotos {
+    let (physical_pc, physical_base, mut step) = match self.f.compiler.gotos {
       GotoMode::SeparateJump => (target, close_at(target)?, target + 1),
       GotoMode::ReservedClose => (pc - 1, self.transfer_close(pc)?, target),
       GotoMode::DirectBranch => match self.f.code[pc].origin {
@@ -314,16 +318,50 @@ impl Lift<'_> {
     // A label may sit before several distinct closes for the arm,
     // loop body and iterator variables. A binding only escapes if it
     // survives the entire sequence on the way to the next iteration.
+    let mut level = physical_base;
     while let Some(next) = close_at(step) {
       level = level.min(next);
       step += 1;
     }
     let at = physical_pc.min(pc);
-    let (&head, &latch) = self
+    let mut enclosing = self
       .loop_headers()
       .range(..at)
       .rev()
-      .find(|&(_, &latch)| latch >= limit)?;
+      .filter(|&(_, &latch)| latch >= at);
+    let (&inner, &last) = enclosing.next()?;
+    // A break exits the innermost loop. Lua 5.5 can thread it
+    // through an enclosing latch, but it still closes the same
+    // registers as falling through the inner body.
+    let threaded_break = self.f.compiler.gotos == GotoMode::ReservedClose
+      && target < pc
+      && self.plain_jump_target(last + 1) == Some(target)
+      && close_at(last - 1) == Some(level);
+    // An outer terminal label may itself be at the first word
+    // after the inner latch. The goto can use its closing level.
+    if target == last + 1 {
+      let at_label = match self.f.compiler.gotos {
+        GotoMode::SeparateJump => sites.skips.contains_key(&last),
+        GotoMode::ReservedClose => {
+          !matches!(self.ins(last - 1), Some((Op::TForLoop, ..)))
+            && self.closes_at_terminal_label(pc, physical_base)
+            || matches!(self.ins(last), Some((Op::Jmp, ..)))
+              && close_at(last - 1).is_some_and(|base| physical_base < base)
+        }
+        _ => false,
+      };
+      if !at_label {
+        return None;
+      }
+    } else if threaded_break {
+      return None;
+    }
+    let (head, latch) = if last >= limit {
+      (inner, last)
+    } else {
+      let (&head, &latch) = enclosing.find(|&(_, &latch)| latch >= limit)?;
+      (head, latch)
+    };
     if target < pc && head != target {
       return None;
     }
@@ -339,7 +377,25 @@ impl Lift<'_> {
       self.graph.at(step)?.operation,
       Operation::IteratorStep { .. } | Operation::ForStep(_)
     );
-    let (lexical_pc, created) = sites.lexical_close(self, pc, limit, head, iterator)?;
+    let (lexical_pc, created) = sites
+      .lexical_close(self, pc, limit, head, iterator)
+      .or_else(|| {
+        // A goto across an inner loop can bypass its body's lexical
+        // close even when the enclosing label is just before until.
+        if last >= limit {
+          return None;
+        }
+        let generic = matches!(self.ins(last - 1), Some((Op::TForLoop, ..)));
+        let close = last.checked_sub(1 + usize::from(generic))?;
+        if pc < close
+          && close_at(close)
+            .is_some_and(|base| target > pc || last + 1 < limit || physical_base < base)
+        {
+          return Some((close, inner..pc));
+        }
+        (target == last + 1 && self.closes_at_terminal_label(pc, physical_base))
+          .then_some((target, head..pc))
+      })?;
     let base = close_at(lexical_pc)?;
     let captures = open[at] & !Registers::below(base);
     if captures == Registers::EMPTY {

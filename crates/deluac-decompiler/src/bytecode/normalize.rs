@@ -18,11 +18,23 @@ fn jump_forward(skip: usize) -> Word {
 // On failure the closing JMP goes back to the loop head. On success
 // another closing JMP falls through to the next statement.
 fn repeat_closes(words: &[Word], pc: usize, base: usize, target: usize) -> bool {
-  base > 0
-    && target < pc
-    && words[pc - 1].op.is_plain_test()
-    && matches!(words.get(pc + 1).copied().map(fields), Some((Op::JmpClose, level, ..)) if level == base)
-    && jump_target(words, pc + 1) == Some(pc + 2)
+  if base == 0 || target >= pc || !words[pc - 1].op.is_plain_test() {
+    return false;
+  }
+  let Some((Op::JmpClose, level, ..)) = words.get(pc + 1).copied().map(fields) else {
+    return false;
+  };
+  if level == base && jump_target(words, pc + 1) == Some(pc + 2) {
+    return true;
+  }
+  // At the end of an outer loop, the success edge can be threaded
+  // through the outer closing jump. The duplicated target and level
+  // prove that falling through to that jump closes the same locals.
+  level > 0
+    && level <= base
+    && matches!(words.get(pc + 2).copied().map(fields), Some((Op::JmpClose, other, ..)) if other == level)
+    && jump_target(words, pc + 1)
+      .is_some_and(|to| to < target && jump_target(words, pc + 2) == Some(to))
 }
 
 // Every false edge of a compound until can close the same locals and
@@ -391,6 +403,16 @@ fn skipped_close(words: &[Word], pc: usize, close: usize) -> bool {
     && jump_target(words, pc + 1).is_some_and(|target| target > close + 1)
 }
 
+// Jump threading can leave an ordinary jump over an else arm
+// immediately after two exits to the same iteration.
+fn skips_else(words: &[Word], arms: &BTreeMap<usize, usize>, jump: usize, end: usize) -> bool {
+  matches!(
+    words.get(jump).copied().map(fields),
+    Some((Op::JmpClose, 0, ..))
+  ) && arms.contains_key(&(jump + 1))
+    && jump_target(words, jump).is_some_and(|join| join > jump + 1 && join < end)
+}
+
 fn arm_closes(
   f: &Function,
   words: &[Word],
@@ -473,15 +495,20 @@ fn arm_closes(
       // A local do block can fall through to a goto at the end of a
       // then arm. After threading both closing jumps to the iterator,
       // the ordinary jump over the else arm is still present.
-      let skip_else = matches!(
-        words.get(pc + 2).copied().map(fields),
-        Some((Op::JmpClose, 0, ..))
-      ) && jump_target(words, pc + 2)
-        .is_some_and(|join| join > pc + 3 && join < end)
-        && arms.contains_key(&(pc + 3));
-      let next = pc + 2 + usize::from(skip_else);
+      let next = pc + 2 + usize::from(skips_else(words, &arms, pc + 2, end));
       let sibling = words.get(next..end).map(|arm| (f, arm));
-      arms.get(&next).and_then(|first| scope(first, sibling))
+      arms.get(&next).and_then(|first| {
+        scope(first, sibling).or_else(|| {
+          // A fresh arm local can reuse the loop's first free
+          // register when both jumps lead back to the header.
+          let base = level - 1;
+          (target < pc
+            && *first < pc
+            && captures[base].is_some_and(|at| at >= *first)
+            && initializer_base(words[*first]) == Some(base))
+          .then_some((*first, base))
+        })
+      })
     } else {
       None
     };
@@ -541,7 +568,7 @@ fn arm_closes(
       Some((Op::JmpClose, 0, ..)) if target < pc => {
         // A close immediately before the jump over an else arm
         // belongs to that arm, even if the other arm closes the same slots.
-        if arms.contains_key(&(pc + 2)) {
+        if arms.contains_key(&(pc + 2)) || skips_else(words, &arms, pc + 2, words.len()) {
           shared.remove(&pc);
         }
         // Exits threaded to a while loop's head still pass through the
