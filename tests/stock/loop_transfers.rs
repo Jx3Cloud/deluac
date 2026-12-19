@@ -343,7 +343,14 @@ check({1, 11, 2, 11, 12, 3, 11, 12})
     );
     let inner = function(source, "InnerBreak");
     assert_eq!(inner.matches("while ").count(), 2, "{inner}");
-    for name in ["Dispatch", "InnerBreak", "StopInside", "EarlyExit"] {
+    for name in [
+      "Dispatch",
+      "InnerBreak",
+      "StopInside",
+      "EarlyExit",
+      "SaveSteps",
+      "SkipToSave",
+    ] {
       let body = function(source, name);
       assert!(!body.contains("goto ") && !body.contains("::"), "{body}");
     }

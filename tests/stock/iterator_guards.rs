@@ -1,7 +1,7 @@
 //! A terminal goto can skip the declaration of a later captured value.
 //! The earlier captures still need a fresh binding on each iteration.
 
-use super::readable::Case;
+use super::readable::{function, Case};
 
 pub(super) const CASE: Case = Case {
   program: r#"
@@ -70,6 +70,87 @@ function SkipTwice(first, second, use)
     ::step::
   end
 end
+
+function Classify(save, emit, map)
+  for i = 1, 4 do
+    local current = i
+    save(function() return current end)
+    if i == 1 then
+      emit(i)
+      goto step
+    end
+    if i == 2 then
+      emit(i + 1)
+      goto step
+    end
+    if i == 3 then
+      emit(i + 2)
+      goto step
+    end
+    emit(0)
+    local later = map(i)
+    save(function() return later end)
+    ::step::
+  end
+end
+
+function Choose(save, emit, map)
+  for i = 1, 4 do
+    local current = i
+    save(function() return current end)
+    if i == 1 then
+      emit(i)
+      goto step
+    elseif i == 2 then
+      emit(i + 1)
+      goto step
+    end
+    emit(0)
+    local later = map(i)
+    save(function() return later end)
+    ::step::
+  end
+end
+
+function Order(save, emit, map)
+  for i = 1, 4 do
+    local current = i
+    save(function() return current end)
+    if i == 1 then
+      emit(i)
+      goto step
+    elseif i == 2 then
+      emit(i + 1)
+      goto step
+    end
+    if map(i) then goto step end
+    emit(9)
+    local later = i + 10
+    save(function() return later end)
+    ::step::
+  end
+end
+
+function Conditional(save, emit, enabled)
+  for i = 1, 4 do
+    if i == 1 then
+      if enabled then emit(i) end
+      goto step
+    end
+    if i == 2 then
+      if enabled then emit(i + 10) end
+      goto step
+    end
+    if i == 3 then
+      if enabled then emit(i + 20) end
+      goto step
+    end
+    local final = i + 100
+    save(function() return final end)
+    final = final + 1
+    ::step::
+  end
+end
 "#,
   exercise: r#"
 local saved = {}
@@ -100,6 +181,25 @@ end, function(j)
   trace = trace .. j
 end)
 assert(trace == "11332040")
+saved = {}
+local sequence = ""
+local function emit(n) sequence = sequence .. n end
+local function map(n) emit(n + 1) return n * 10 end
+Classify(save, emit, map)
+assert(sequence == "13505" and #saved == 5 and saved[5]() == 40)
+for i = 1, 4 do assert(saved[i]() == i) end
+saved, sequence = {}, ""
+Choose(save, emit, map)
+assert(sequence == "130405" and #saved == 6)
+assert(saved[4]() == 30 and saved[5]() == 4 and saved[6]() == 40)
+saved, sequence = {}, ""
+Order(save, emit, function(i) emit(i) return i == 3 end)
+assert(sequence == "13349" and #saved == 5 and saved[5]() == 14)
+saved, sequence = {}, ""
+Conditional(save, emit, false)
+assert(sequence == "" and #saved == 1 and saved[1]() == 105)
+Conditional(save, emit, true)
+assert(sequence == "11223" and #saved == 2 and saved[2]() == 105)
 "#,
   inspect: |source, stripped| {
     if !stripped {
@@ -107,6 +207,15 @@ assert(trace == "11332040")
       assert!(source.contains("local n = v + 10"), "{source}");
       assert_eq!(source.matches("local x = v + 1").count(), 2, "{source}");
       assert!(source.contains("local y = check(4, m)"), "{source}");
+    }
+    for (name, count) in [
+      ("Classify", 2),
+      ("Choose", 1),
+      ("Order", 2),
+      ("Conditional", 2),
+    ] {
+      let body = function(source, name);
+      assert_eq!(body.matches("elseif ").count(), count, "{body}");
     }
     assert!(source.contains("break"), "{source}");
     assert!(!source.contains("Cell[1]"), "{source}");
