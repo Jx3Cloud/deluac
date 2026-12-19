@@ -303,6 +303,13 @@ pub(super) fn trim_unreachable(body: &mut Vec<Stmt>) {
 // keep its straight-line setup, since those locals end at the same exit.
 // Nested conditionals and loops retain their own scopes.
 pub(super) fn can_move(arm: &[Stmt], at_end: bool) -> bool {
+  can_move_into(arm, at_end, None)
+}
+
+// While lifting an alternative, a parameter, a tested local, or a
+// slot read by the assignment itself must already have a binding.
+// Use live-in to exclude a closure capturing its own destination.
+fn can_move_into(arm: &[Stmt], at_end: bool, bound: Option<Registers>) -> bool {
   let returning = at_end && matches!(arm.last(), Some(Stmt::Return { .. }));
   arm.iter().all(|stmt| match stmt {
     Stmt::Call { .. }
@@ -313,12 +320,17 @@ pub(super) fn can_move(arm: &[Stmt], at_end: bool) -> bool {
     | Stmt::While(..)
     | Stmt::Repeat(..) => true,
     Stmt::Set(to, _) => {
+      let visible = bound.map_or(Registers::EMPTY, |outer| {
+        outer | super::super::live_in(stmt, Registers::EMPTY, Registers::EMPTY)
+      });
       to.attributes.is_empty()
         && !to.declares_globals
         && (returning
-          || to
-            .iter()
-            .all(|t| matches!(t, Expr::Field(..) | Expr::Up(_) | Expr::Global(_))))
+          || to.iter().all(|t| match t {
+            Expr::Field(..) | Expr::Up(_) | Expr::Global(_) => true,
+            Expr::Reg(r) | Expr::RetainedLocal(r) => visible.contains(*r),
+            _ => false,
+          }))
     }
     Stmt::Return { .. } | Stmt::Break => at_end,
     _ => false,
@@ -343,16 +355,16 @@ fn supplies_next(action: &[Stmt], next: Option<&Stmt>) -> bool {
 // An arm's last inferred scope can share the enclosing block's close.
 // Keep labels inside their original branch, and don't lengthen a local's
 // lifetime if a live continuation could follow it.
-fn can_lift(arm: &[Stmt], at_end: bool, next: Option<&Stmt>) -> bool {
+fn can_lift(arm: &[Stmt], at_end: bool, next: Option<&Stmt>, bound: Registers) -> bool {
   if let [prefix @ .., Stmt::Locals(_, inner, LocalScopeEnd::Inferred | LocalScopeEnd::Shared)] =
     arm
   {
     return at_end
       && (exits(inner) || matches!(next, Some(Stmt::Return { values, .. }) if values.is_empty()))
       && !super::unused::has_label(arm)
-      && can_move(prefix, false);
+      && can_move_into(prefix, false, Some(bound));
   }
-  can_move(arm, at_end)
+  can_move_into(arm, at_end, Some(bound))
 }
 
 // Keep the order of function definitions and global lookups when
@@ -383,13 +395,18 @@ fn moves_lookup_before_closure(body: &[Stmt], exit: &[Stmt]) -> bool {
     )
 }
 
-fn take_continuation(stmt: &mut Stmt, at_end: bool, next: Option<&Stmt>) -> Option<Vec<Stmt>> {
+fn take_continuation(
+  stmt: &mut Stmt,
+  at_end: bool,
+  next: Option<&Stmt>,
+  bound: Registers,
+) -> Option<Vec<Stmt>> {
   if let Stmt::ElseIf(arms, tail) = stmt {
     // Falling through even one earlier arm still skips the fallback.
     return (!tail.is_empty()
       && !matches!(tail.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)])
       && arms.iter().all(|(_, arm)| exits(arm))
-      && can_lift(tail, at_end, next))
+      && can_lift(tail, at_end, next, bound))
     .then(|| std::mem::take(tail));
   }
   let Stmt::If(test, yes, no) = stmt else {
@@ -409,16 +426,20 @@ fn take_continuation(stmt: &mut Stmt, at_end: bool, next: Option<&Stmt>) -> Opti
   if yes.is_empty() || no.is_empty() || matches!(no.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)]) {
     return None;
   }
+  let bound = bound | test.reads();
   if !test.retains_write()
+    && !test.retains_negation()
+    && !super::unused::keeps_skipped_arm(test)
     && no.len() == 1
     && exits(no)
     && (yes.len() > 1 || !exits(yes))
     && !moves_lookup_before_closure(yes, no)
-    && (can_move(yes, at_end) || simple_exit(no) && can_lift(yes, at_end, next))
+    && (can_move_into(yes, at_end, Some(bound))
+      || simple_exit(no) && can_lift(yes, at_end, next, bound))
   {
     test.expr = std::mem::replace(&mut test.expr, Expr::Nil).inverted_test();
     std::mem::swap(yes, no);
-  } else if !exits(yes) || !can_lift(no, at_end, next) {
+  } else if !exits(yes) || !can_lift(no, at_end, next, bound) {
     return None;
   }
   Some(std::mem::take(no))
@@ -514,7 +535,12 @@ pub(super) fn share_tails(body: &mut Vec<Stmt>) {
 
 // Keep the optional following return separate. Both alternatives can
 // bypass it, even when the compiler appended it to the function.
-pub(super) fn lift_exits(body: &mut Vec<Stmt>, following: &mut Option<Stmt>, preserve_last: bool) {
+pub(super) fn lift_exits(
+  body: &mut Vec<Stmt>,
+  following: &mut Option<Stmt>,
+  preserve_last: bool,
+  incoming: Registers,
+) {
   let mut edits = Vec::new();
   let end = body.len();
   for i in 0..end {
@@ -523,7 +549,7 @@ pub(super) fn lift_exits(body: &mut Vec<Stmt>, following: &mut Option<Stmt>, pre
     }
     let (stmt, rest) = body[i..].split_first_mut().unwrap();
     let next = rest.first().or(following.as_ref());
-    if let Some(tail) = take_continuation(stmt, i + 1 == end, next) {
+    if let Some(tail) = take_continuation(stmt, i + 1 == end, next, incoming) {
       if exits(&tail) {
         *following = None;
       }

@@ -3,6 +3,47 @@ use super::{function, Case};
 
 pub(super) const CASE: Case = Case {
   program: r#"
+  function Update(skip, value, transform, send)
+    if skip then
+      return value
+    else
+      value = transform(value)
+    end
+    send(value)
+    return value
+  end
+  function Advance(read, check)
+    local index = read()
+    while index > 0 do
+      if check(index) then
+        return index
+      else
+        index = index - 1
+      end
+    end
+    return nil
+  end
+  function Restore(mode, value, read, use)
+    if mode == 0 then
+      return value
+    elseif mode == 1 then
+      return false
+    else
+      value = read()
+    end
+    use(value)
+    return value
+  end
+  function FallThrough(mode, value, use)
+    if mode == 0 then
+      return false
+    elseif mode == 1 then
+      use(value)
+    else
+      value = value + 1
+    end
+    return value
+  end
   function KnownCall(run, x)
     if run() or true then
       return x
@@ -107,6 +148,22 @@ pub(super) const CASE: Case = Case {
   end
 "#,
   exercise: r#"
+  do
+    local events = ""
+    local function use(v) events = events .. tostring(v) end
+    local function transform(v) use(v) return v + 1, "extra" end
+    local function read() use("R") return 3 end
+    local function check(v) use(v) return v == 2 end
+    assert(Update(true, 1, transform, use) == 1 and events == "")
+    assert(Update(false, 2, transform, use) == 3 and events == "23")
+    assert(Advance(read, check) == 2 and events == "23R32")
+    assert(Restore(0, 4, read, use) == 4)
+    assert(Restore(1, 4, read, use) == false)
+    assert(Restore(2, 4, read, use) == 3 and events == "23R32R3")
+    assert(FallThrough(0, 7, use) == false)
+    assert(FallThrough(1, 7, use) == 7 and events == "23R32R37")
+    assert(FallThrough(2, 7, use) == 8 and events == "23R32R37")
+  end
   local seen = {}
   for key in pairs(_G) do seen[key] = true end
   local checks = 0
@@ -154,6 +211,15 @@ pub(super) const CASE: Case = Case {
   return stored()
 "#,
   inspect: |source, _| {
+    for name in ["Update", "Advance", "Restore"] {
+      let body = function(source, name);
+      assert!(!body.lines().any(|line| line.trim() == "else"), "{body}");
+    }
+    let fallback = function(source, "FallThrough");
+    assert!(
+      fallback.lines().any(|line| line.trim() == "else"),
+      "{fallback}"
+    );
     let known = function(source, "KnownCall");
     assert!(
       known.contains("()\n  return ") && !known.contains("if "),

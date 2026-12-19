@@ -197,7 +197,12 @@ fn combine_actions(body: &mut Vec<Stmt>) -> bool {
   }
   let mut tail = cleanup(stmt);
   // Identical arms can now share an action, retaining test effects.
-  guards::lift_exits(&mut tail, &mut None, false);
+  guards::lift_exits(
+    &mut tail,
+    &mut None,
+    false,
+    crate::registers::Registers::EMPTY,
+  );
   body.append(&mut tail);
   true
 }

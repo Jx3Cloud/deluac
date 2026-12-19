@@ -855,7 +855,8 @@ impl Transform<&mut Vec<Stmt>> for FoldTerminalReturns<'_> {
         break;
       }
     }
-    guards::lift_exits(body, &mut following, preserve_last);
+    let incoming = Live::below(self.options.function.incoming_registers());
+    guards::lift_exits(body, &mut following, preserve_last, incoming);
     body.extend(following);
   }
 }
