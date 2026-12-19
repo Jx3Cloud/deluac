@@ -366,7 +366,7 @@ pub(crate) fn assigned_initializer(
   {
     return None;
   }
-  fn scalar(arm: &[Stmt], slot: usize) -> Option<&Expr> {
+  fn scalar<'a>(arm: &'a [Stmt], slot: usize, constants: &[Constant]) -> Option<&'a Expr> {
     let [Stmt::Set(to, values)] = arm else {
       return None;
     };
@@ -377,11 +377,17 @@ pub(crate) fn assigned_initializer(
       && to.attributes.is_empty()
       && !to.declares_globals
       && to.declaration.is_none()
-      && value.inert())
+      && (value.inert() || values::defaulted_local(value, constants)))
     .then_some(value)
   }
-  let a = scalar(yes, slot)?;
-  let b = scalar(no, slot)?;
+  let a = scalar(yes, slot, constants)?;
+  // This slot is a fresh local. Skipping its only write leaves nil,
+  // which is distinct from a failed test that evaluated to false.
+  let b = if no.is_empty() {
+    &Nil
+  } else {
+    scalar(no, slot, constants)?
+  };
   let value = retained_value(test, a, b, OptimizationLevel::Readable)
     .or_else(|| readable_choice(test, a, b, constants, ChoiceSite::Assignment))?;
   super::readability::compact_result(&value, constants).then_some(value)
@@ -811,17 +817,21 @@ fn simplify_choice_block(
     options.combine_updates(body);
     // Loop setup falls through to a test in the same Lua block. A
     // top-level return or break here would make that test illegal.
-    if end == BlockEnd::BeforeLoopTest {
-      return;
+    if end != BlockEnd::BeforeLoopTest
+      && guards::trim_unreachable(body, options.observed_stack_limit())
+    {
+      FoldTerminalReturns {
+        options,
+        keep_chain: end == BlockEnd::Alternative && body.len() == 1,
+      }
+      .apply(body);
     }
-    if !guards::trim_unreachable(body, options.observed_stack_limit()) {
-      return;
+    // Forwarding a final local can introduce a new short-circuit prefix.
+    if options.function.compiler.may_jump_on_true_literal {
+      for stmt in body {
+        super::predicates::literal_jumps::preserve(stmt, &options.function.constants);
+      }
     }
-    FoldTerminalReturns {
-      options,
-      keep_chain: end == BlockEnd::Alternative && body.len() == 1,
-    }
-    .apply(body);
   }
 }
 

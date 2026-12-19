@@ -63,6 +63,8 @@ mod lifetimes;
 mod list_entries;
 #[path = "readable/literal_guards.rs"]
 mod literal_guards;
+#[path = "readable/literal_jumps.rs"]
+mod literal_jumps;
 #[path = "readable/literals.rs"]
 mod literals;
 #[path = "readable/local_values.rs"]
@@ -83,6 +85,8 @@ mod nested_guards;
 mod numeric_loops;
 #[path = "readable/operands.rs"]
 mod operands;
+#[path = "readable/optional_values.rs"]
+mod optional_values;
 #[path = "readable/padding.rs"]
 mod padding;
 #[path = "readable/parameter_defaults.rs"]
@@ -158,6 +162,8 @@ pub const CASES: &[Case] = &[
   choices::CASE,
   collections::CASE,
   conditional_initializers::CASE,
+  optional_values::CASE,
+  literal_jumps::CASE,
   counters::CASE,
   declarations::CASE,
   defaults::CASE,

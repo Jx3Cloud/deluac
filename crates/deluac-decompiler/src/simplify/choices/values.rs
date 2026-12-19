@@ -149,6 +149,14 @@ pub(super) fn boolean_choice(test: &Expr, yes: &Expr, no: &Expr, site: ChoiceSit
   Some(binary(op, boolean(guard), value.clone()))
 }
 
+// A defaulted local always yields a truthy value if its fallback is
+// truthy. Reading the local does not need a new operand above the slot.
+pub(super) fn defaulted_local(value: &Expr, constants: &[Constant]) -> bool {
+  matches!(value, Binary("or", first, last, None)
+    if matches!(**first, Reg(_) | RetainedLocal(_))
+      && last.inert() && last.truth(constants) == Some(true))
+}
+
 // Only make a two-way selection when the chosen value cannot fall
 // through to the fallback. In Lua, zero and the empty string are truthy.
 fn literal_choice(test: &Expr, yes: &Expr, no: &Expr, constants: &[Constant]) -> Option<Expr> {
@@ -158,17 +166,26 @@ fn literal_choice(test: &Expr, yes: &Expr, no: &Expr, constants: &[Constant]) ->
       .is_some_and(|k| !matches!(k, Constant::Nil | Constant::Bool(_))),
     _ => false,
   };
-  // Keep calls, lookups and nested selections in explicit arms.
-  let fallback =
-    |v: &Expr| literal(v) || matches!(v, Reg(_) | RetainedLocal(_) | Up(_) | Bool(false));
+  // A missing result needs an explicit nil fallback. The test may
+  // have evaluated to false.
+  let selects = |value: &Expr, other: &Expr| {
+    if matches!((value, other), (Bool(true), Nil)) {
+      return true;
+    }
+    (literal(value) || defaulted_local(value, constants))
+      && (literal(other) || matches!(other, Reg(_) | RetainedLocal(_) | Up(_) | Bool(false) | Nil))
+  };
   let (test, value, other) = match test {
-    Unary(UnaryOp::Not, inner) if literal(no) && fallback(yes) => (&**inner, no, yes),
-    _ if literal(yes) && fallback(no) => (test, yes, no),
+    Unary(UnaryOp::Not, inner) if selects(no, yes) => (&**inner, no, yes),
+    _ if selects(yes, no) => (test, yes, no),
     _ => return None,
   };
-  Some(binary(
-    "or",
-    binary("and", test.clone(), value.clone()),
-    other.clone(),
-  ))
+  let selected = if matches!(value, Bool(true)) {
+    // Lua 5.1.2 can jump past the true literal in (a or b) and true
+    // or nil, returning a itself. Convert the entire test first.
+    boolean(test.clone())
+  } else {
+    binary("and", test.clone(), value.clone())
+  };
+  Some(binary("or", selected, other.clone()))
 }

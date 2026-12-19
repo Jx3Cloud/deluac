@@ -7,6 +7,7 @@ use crate::registers::Registers;
 use Expr::*;
 
 mod factoring;
+pub(super) mod literal_jumps;
 
 #[derive(Clone, Copy)]
 struct Needed {
