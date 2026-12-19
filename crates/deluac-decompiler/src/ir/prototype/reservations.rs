@@ -465,6 +465,26 @@ pub(super) fn captured_initializer(
 }
 
 impl AnalyzeNilReservations<'_, '_> {
+  // The highest nil in a group can be live even though a lower
+  // sibling is unread. Trimming it would shift the next call down
+  // and change which of its temporaries a later lookup can see.
+  fn call_above_clear(&self, pc: usize, base: usize) -> Option<bool> {
+    let load = self.lift.graph.at(pc)?;
+    let receiver = match load.operation {
+      Operation::Load { destination, .. } if destination == base => 0,
+      Operation::Method { destination, .. } if destination == base => 1,
+      _ => return None,
+    };
+    let (end, _) = super::super::frames::call_with_fixed_arguments(
+      self.lift,
+      load.end,
+      self.lift.f.code.len(),
+      base,
+      receiver,
+    )?;
+    Some(self.reference_frames.get(end)?.reaches_callback)
+  }
+
   // A lookup above a clear can use a temporary even if the initial
   // nil is never read. A later callback can observe what it overwrites.
   fn allows_replacement(&self, pc: usize, end: usize, first: usize, last: usize) -> bool {
@@ -472,7 +492,11 @@ impl AnalyzeNilReservations<'_, '_> {
     let Some(frame) = self.reference_frames.get(pc) else {
       return readable;
     };
-    if frame.reserves_operand {
+    if frame.reserves_operand
+      || first < last
+        && frame.reaches_callback
+        && self.call_above_clear(end, last + 1) == Some(true)
+    {
       return false;
     }
     let Some((next, dst)) = self

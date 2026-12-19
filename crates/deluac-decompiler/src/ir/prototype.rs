@@ -365,11 +365,8 @@ impl<'a> Node<'a> {
       // The implicit return still identifies equal exits at function end.
       if target == OptimizationLevel::Readable {
         snapshot("readable", true, body);
-        if optimization == OptimizationLevel::Roundtrip
-          && !has_closing_local
-          && !has_checked_globals
-        {
-          releases::discard_scalar_updates(&lift, body, cells);
+        if !has_closing_local && !has_checked_globals {
+          releases::discard_redundant_updates(&lift, body, cells);
         }
         let observable = if optimization == OptimizationLevel::Readable {
           cells | lift.all_captures

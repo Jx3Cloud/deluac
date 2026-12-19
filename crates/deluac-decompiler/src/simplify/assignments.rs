@@ -1457,13 +1457,19 @@ fn use_assignment_padding(values: &mut Vec<Expr>, count: usize) {
 pub(super) fn simplify_padding(
   stmt: &mut Stmt,
   function: &crate::bytecode::NormalizedPrototype<'_>,
+  preserve_frame: bool,
 ) {
   let constants = &function.constants;
   match stmt {
     // In a full assignment the last expression can write an existing
     // destination directly. Implicit padding instead clears a temporary.
+    // Reg can also denote an existing outer local, including an
+    // implicit nil in Lua 5.1. A regrouped assignment has no single
+    // original write to establish the padding's destination.
     Stmt::Set(targets, values)
-      if values.len() < targets.len() || targets.iter().all(|target| matches!(target, Reg(_))) =>
+      if values.len() < targets.len()
+        || (!preserve_frame || targets.range().is_some())
+          && targets.iter().all(|target| matches!(target, Reg(_))) =>
     {
       simplify_assignment_padding(values, targets.len(), constants);
     }

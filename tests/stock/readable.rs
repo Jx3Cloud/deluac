@@ -59,6 +59,8 @@ mod lifetimes;
 mod literal_guards;
 #[path = "readable/literals.rs"]
 mod literals;
+#[path = "readable/local_values.rs"]
+mod local_values;
 #[path = "readable/loops.rs"]
 mod loops;
 #[path = "readable/names.rs"]
@@ -164,6 +166,7 @@ pub const CASES: &[Case] = &[
   lifetimes::CASE,
   literal_guards::CASE,
   literals::CASE,
+  local_values::CASE,
   loops::CASE,
   names::CASE,
   negative_guards::CASE,

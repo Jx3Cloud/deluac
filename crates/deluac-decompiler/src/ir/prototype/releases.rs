@@ -14,7 +14,8 @@ use std::collections::VecDeque;
 mod guards;
 mod layout;
 mod updates;
-pub(super) use updates::{discard_scalar_updates, fold_register_copies};
+mod values;
+pub(super) use updates::{discard_redundant_updates, fold_register_copies};
 
 pub(super) struct AnalyzeReleases {
   pub has_closing_local: bool,

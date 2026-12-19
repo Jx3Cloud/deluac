@@ -858,7 +858,7 @@ fn simplify_choice_block(
         opts.operand_limit(stmt),
         !opts.observable,
       );
-      super::assignments::simplify_padding(stmt, opts.function);
+      super::assignments::simplify_padding(stmt, opts.function, opts.operand_limit(stmt).is_some());
       transfers::fold_guards(stmt);
       loops::simplify(stmt);
       opts.reserved |= stmt.free_registers();

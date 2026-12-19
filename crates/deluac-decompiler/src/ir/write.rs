@@ -17,8 +17,8 @@ pub(crate) enum LocalAttribute {
 pub(crate) struct AssignmentTargets {
   expressions: Vec<Expr>,
   origin: Option<WriteOrigin>,
-  // Sites of equal scalar stores on mutually exclusive paths. They
-  // are not an instruction range, since other tests can lie between.
+  // Sites of equal scalar stores combined across alternatives or
+  // covered by a dominating write. Other tests can lie between them.
   pub(super) shared_stores: Vec<usize>,
   // An unread nil declaration replaced by this write can precede the
   // instructions that compute its value. Keep both positions distinct.

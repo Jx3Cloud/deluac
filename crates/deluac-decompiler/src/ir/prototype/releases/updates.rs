@@ -1,9 +1,11 @@
 //! Simplify writes to existing locals without changing their lifetimes.
+use super::values::{Known, Value};
 use crate::bytecode::{Arity, Operand, Operation, RegisterValue, Store};
-use crate::ir::{Expr, Lift, Stmt};
+use crate::func::Constant;
+use crate::ir::{Condition, Expr, Lift, Stmt};
 use crate::registers::{slot, Registers};
 
-pub(in crate::ir::prototype) fn discard_scalar_updates(
+pub(in crate::ir::prototype) fn discard_redundant_updates(
   lift: &Lift<'_>,
   body: &mut Vec<Stmt>,
   cells: Registers,
@@ -14,7 +16,13 @@ pub(in crate::ir::prototype) fn discard_scalar_updates(
     return;
   }
   let protected = cells | lift.all_captures;
-  Updates { lift, protected }.block(body, Scalars::default());
+  Updates {
+    lift,
+    protected,
+    discard_dead: lift.optimization == crate::source::OptimizationLevel::Roundtrip,
+    shared: Default::default(),
+  }
+  .block(body, Known::default());
 }
 
 // If the next operand reuses this slot, it did not remain a local.
@@ -240,42 +248,19 @@ fn can_forward(
 struct Updates<'a, 'code> {
   lift: &'a Lift<'code>,
   protected: Registers,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Scalars {
-  slots: Registers,
-  next: usize,
-}
-
-impl Scalars {
-  // An intervening operand can re-use a local's slot even when it
-  // no longer appears in the reconstructed statements.
-  fn advance(&mut self, lift: &Lift<'_>, end: usize) {
-    if self.next > end {
-      self.slots = Registers::EMPTY;
-    }
-    while self.next < end && self.slots != Registers::EMPTY {
-      let Some(step) = lift.graph.at(self.next) else {
-        self.slots = Registers::EMPTY;
-        break;
-      };
-      self.slots &= !step.possible_writes();
-      match step.operation {
-        Operation::Call { callee: base, .. }
-        | Operation::IteratorStep { base, .. }
-        | Operation::Close(base) => self.slots &= Registers::below(base),
-        _ => {}
-      }
-      self.next = step.end;
-    }
-  }
+  discard_dead: bool,
+  // A dominating literal can cover writes in several nested arms.
+  shared: std::collections::BTreeMap<(usize, usize), Vec<usize>>,
 }
 
 impl Updates<'_, '_> {
-  // Require one surviving literal write to exactly this register. A
-  // folded expression or an omitted operand can have different effects.
-  fn literal(&self, stmt: &Stmt) -> Option<(usize, usize)> {
+  // Accept only a single store that still has the original operands.
+  // An inferred declaration or a folded expression is not a copy.
+  fn direct(&self, stmt: &Stmt) -> Option<(usize, usize, Value)> {
+    if let Some(copy) = RegisterCopy::read(self.lift, stmt) {
+      return (!self.protected.contains(copy.source) && !self.protected.contains(copy.destination))
+        .then_some((copy.destination, copy.pc, Value::Copy(copy.source)));
+    }
     let Stmt::Set(to, values) = stmt else {
       return None;
     };
@@ -287,50 +272,321 @@ impl Updates<'_, '_> {
     }
     let span = to.range()?;
     let step = self.lift.graph.at(span.start)?;
-    (span.len() == 1
-      && step.fallthrough_writes() == Some(slot(*r))
-      && super::layout::same_literal(step.operation, value))
-    .then_some((*r, span.start))
+    if span.len() != 1
+      || step.fallthrough_writes() != Some(slot(*r))
+      || !super::layout::same_literal(step.operation, value)
+    {
+      return None;
+    }
+    let value = match *value {
+      Expr::Nil => Value::Nil,
+      Expr::Bool(b) => Value::Bool(b),
+      Expr::K(i) => Value::Constant(i),
+      _ => return None,
+    };
+    Some((*r, span.start, value))
   }
 
-  // Only the bindings of the enclosing block can dominate an arm.
-  // A loop can arrive with a different value on each iteration.
-  fn block(&self, body: &mut Vec<Stmt>, mut known: Scalars) {
-    body.retain_mut(|stmt| {
+  // A logical update such as a = a or b is redundant when both
+  // operands already denote exactly the value in a. Accept only tests
+  // and values that never read a table or invoke a callback.
+  fn same_value(&self, known: &Known, expr: &Expr, value: Value) -> bool {
+    match expr {
+      Expr::Nil => value == Value::Nil,
+      Expr::Bool(b) => value == Value::Bool(*b),
+      Expr::K(k) => value == Value::Constant(*k),
+      Expr::Reg(r) | Expr::RetainedLocal(r) => {
+        !self.protected.contains(*r) && known.value(*r) == value
+      }
+      Expr::Binary("and" | "or", a, b, None) => {
+        self.same_value(known, a, value) && self.same_value(known, b, value)
+      }
+      _ => false,
+    }
+  }
+
+  fn unchanged_group(&self, known: &mut Known, stmt: &Stmt, next: Option<&Stmt>) -> Option<()> {
+    let Stmt::Set(to, values) = stmt else {
+      return None;
+    };
+    if to.len() != values.len()
+      || to.is_empty()
+      || to.declaration.is_some()
+      || to.declares_globals
+      || !to.attributes.is_empty()
+    {
+      return None;
+    }
+    let span = to.range()?;
+    let logical = matches!(values.as_slice(), [Expr::Binary("and" | "or", ..)]);
+    if !logical && to.len() < 2 {
+      return None;
+    }
+    known.advance(self.lift, span.start);
+    let mut dest = Registers::EMPTY;
+    for (target, source) in to.iter().zip(values) {
+      let r = match target {
+        Expr::RetainedLocal(r) => *r,
+        Expr::Reg(r) if logical => *r,
+        _ => return None,
+      };
+      if (dest | self.protected).contains(r) || !self.same_value(known, source, known.value(r)) {
+        return None;
+      }
+      dest |= slot(r);
+    }
+    if self.lift.has_external_entry(span.start, span.end) {
+      return None;
+    }
+    let written = self.lift.graph.possible_writes(span.clone())?;
+    if written & dest != dest {
+      return None;
+    }
+    let extra = written & !dest;
+    if extra != Registers::EMPTY {
+      // Staging several right-hand sides can release a weak reference.
+      // Require the next call to overwrite the same slots with its
+      // callee and direct arguments before any user code can run.
+      let Stmt::Call {
+        base,
+        expression: Expr::Call(callee, args, _),
+      } = next?
+      else {
+        return None;
+      };
+      let occupies = crate::registers::range(*base, *base + 1 + args.len());
+      if self.discard_dead
+        || !matches!(**callee, Expr::Reg(_) | Expr::RetainedLocal(_))
+        || !args.iter().all(|arg| {
+          matches!(
+            arg,
+            Expr::Reg(_) | Expr::RetainedLocal(_) | Expr::K(_) | Expr::Nil | Expr::Bool(_)
+          )
+        })
+        || dest & !Registers::below(*base) != Registers::EMPTY
+        || extra & !occupies != Registers::EMPTY
+      {
+        return None;
+      }
+    }
+    Some(())
+  }
+
+  // Lua can stage a parallel assignment as MOVE temp, a; MOVE a, temp.
+  // The copy back cannot change a. A following frame at temp proves
+  // that the scratch slot is not an enclosing local. End it here so
+  // the next lookup does not run with an extra live slot.
+  fn scratch_copy(&self, first: &Stmt, rest: &[Stmt]) -> Option<(usize, bool)> {
+    let [second, later @ ..] = rest else {
+      return None;
+    };
+    let a = RegisterCopy::read(self.lift, first)?;
+    let b = RegisterCopy::read(self.lift, second)?;
+    let temp = a.destination;
+    if temp <= a.source
+      || b.source != temp
+      || b.destination != a.source
+      || a.pc + 1 != b.pc
+      || self.protected.contains(a.source)
+      || self.protected.contains(temp)
+      || self.lift.live_at(b.pc + 1).contains(temp)
+      || self.lift.has_external_entry(a.pc, b.pc + 1)
+    {
+      return None;
+    }
+    let base = later.iter().find_map(crate::simplify::local_limit)?;
+    if base != temp {
+      return None;
+    }
+    let next = self.lift.graph.at(b.pc + 1)?;
+    let overwritten = matches!(next.operation,
+      Operation::Load {destination, value: RegisterValue::Copy(_) | RegisterValue::Constant(_) | RegisterValue::Boolean(_)} if destination == temp);
+    Some((temp, overwritten))
+  }
+
+  fn redundant(&mut self, known: &mut Known, stmt: &Stmt, next: Option<&Stmt>) -> bool {
+    let Stmt::Set(to, _) = stmt else {
+      return false;
+    };
+    let Some((dst, pc, incoming)) = self.direct(stmt) else {
+      if self.unchanged_group(known, stmt, next).is_some() {
+        return true;
+      }
+      for target in to.iter() {
+        if let Expr::Reg(r) | Expr::RetainedLocal(r) = target {
+          known.forget(slot(*r));
+        }
+      }
+      return false;
+    };
+    known.before_store(self.lift, pc);
+    let value = known.resolve(incoming);
+    let literal = !matches!(incoming, Value::Copy(_));
+    let earlier = known.literal_site(dst);
+    if to.declaration.is_none() && incoming != Value::Copy(dst) && known.value(dst) == value {
+      if let Some(first) = earlier.filter(|_| literal && !self.discard_dead) {
+        self.shared.entry((first, dst)).or_default().push(pc);
+      }
+      return true;
+    }
+    if self.discard_dead && literal && earlier.is_some() && !self.lift.live_at(pc + 1).contains(dst)
+    {
+      return true;
+    }
+    known.store(dst, value, literal.then_some(pc));
+    false
+  }
+
+  // Erasing both arms turns the test into a discarded value. Even
+  // if a local is unchanged, a call or lookup can leave a temporary
+  // whose lifetime depends on the test still being a branch.
+  fn enter(&self, test: &Condition, taken: bool, known: &Known) -> Known {
+    if !test.can_use_arm_frame()
+      || !test.callback_free()
+      || test.observed_result()
+      || test.retains_write()
+      || test.jump_literal()
+    {
+      return if self.discard_dead {
+        known.literal_sites()
+      } else {
+        Known::default()
+      };
+    }
+    let mut entry = known.clone();
+    // Advance at the first test. A short circuit can skip later terms.
+    if let Some(first) = test.test_positions().next() {
+      entry.advance(self.lift, first);
+      if let Some((r, value)) = self.equality(test, taken) {
+        entry.assume(r, value);
+      }
+    }
+    entry
+  }
+
+  // Equality identifies nil, a boolean or a string. A number equal to
+  // the literal can have a different subtype or a different sign bit.
+  fn equality(&self, test: &Condition, taken: bool) -> Option<(usize, Value)> {
+    let Expr::Binary(op @ ("==" | "~="), left, right, None) = &test.expr else {
+      return None;
+    };
+    if (*op == "==") != taken || test.test_positions().count() != 1 {
+      return None;
+    }
+    let (r, literal) = match (&**left, &**right) {
+      (Expr::Reg(r) | Expr::RetainedLocal(r), literal)
+      | (literal, Expr::Reg(r) | Expr::RetainedLocal(r)) => (*r, literal),
+      _ => return None,
+    };
+    if self.protected.contains(r) {
+      return None;
+    }
+    let value = match literal {
+      Expr::Nil => Value::Nil,
+      Expr::Bool(v) => Value::Bool(*v),
+      Expr::K(k) => match self.lift.f.constants.get(*k)? {
+        Constant::Nil => Value::Nil,
+        Constant::Bool(v) => Value::Bool(*v),
+        Constant::String(_) | Constant::LongString(_) => Value::Constant(*k),
+        _ => return None,
+      },
+      _ => return None,
+    };
+    Some((r, value))
+  }
+
+  // Removing every action in front of further alternatives would
+  // turn the rest of a flat elseif chain into a nested conditional.
+  fn arm(&mut self, arm: &mut Vec<Stmt>, entry: Known, more_tests: bool) {
+    if more_tests
+      && arm.iter().all(|s| {
+        self
+          .direct(s)
+          .is_some_and(|(dst, _, value)| entry.value(dst) == entry.resolve(value))
+      })
+    {
+      return;
+    }
+    self.block(arm, entry);
+  }
+
+  // Only an enclosing write can dominate a conditional arm. At a join
+  // advance from before the branch, so a write on either path invalidates
+  // the fact. A back edge starts a new iteration with unknown values.
+  fn block(&mut self, body: &mut Vec<Stmt>, mut known: Known) {
+    let mut remaining = body.as_mut_slice();
+    while let Some((stmt, rest)) = remaining.split_first_mut() {
+      remaining = rest;
       match stmt {
-        Stmt::If(_, yes, no) => {
-          self.block(yes, known);
-          self.block(no, known);
+        Stmt::If(test, yes, no) => {
+          self.arm(
+            yes,
+            self.enter(test, true, &known),
+            matches!(no.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)]),
+          );
+          self.block(no, self.enter(test, false, &known));
+          continue;
         }
         Stmt::ElseIf(arms, tail) => {
-          for (_, arm) in arms {
-            self.block(arm, known);
+          let count = arms.len();
+          let mut remaining = known.clone();
+          for (i, (test, arm)) in arms.iter_mut().enumerate() {
+            self.arm(arm, self.enter(test, true, &remaining), i + 1 < count);
+            remaining = self.enter(test, false, &remaining);
           }
-          self.block(tail, known);
+          self.block(tail, remaining);
+          continue;
         }
-        Stmt::Locals(_, inner, _)
-        | Stmt::For(_, _, inner, _)
-        | Stmt::Each(_, _, _, inner, _)
-        | Stmt::Repeat(inner, ..) => self.block(inner, Scalars::default()),
+        Stmt::Locals(slots, inner, _) => {
+          known.forget(*slots);
+          self.block(inner, std::mem::take(&mut known));
+        }
+        Stmt::For(_, _, inner, _) | Stmt::Each(_, _, _, inner, _) | Stmt::Repeat(inner, ..) => {
+          self.block(inner, Known::default());
+        }
         Stmt::While(setup, _, inner, ..) => {
-          self.block(setup, Scalars::default());
-          self.block(inner, Scalars::default());
+          self.block(setup, Known::default());
+          self.block(inner, Known::default());
         }
         Stmt::Set(..) => {
-          if let Some((r, pc)) = self.literal(stmt) {
-            known.advance(self.lift, pc);
-            let redundant = known.slots.contains(r) && !self.lift.live_at(pc + 1).contains(r);
-            known.slots |= slot(r);
-            known.next = pc + 1;
-            return !redundant;
+          if let Some((temp, overwritten)) = self.scratch_copy(stmt, remaining) {
+            let scratch = std::mem::replace(stmt, Stmt::Empty);
+            if !overwritten {
+              *stmt = Stmt::Locals(
+                slot(temp),
+                vec![scratch],
+                crate::ir::LocalScopeEnd::BeforeReuse,
+              );
+            }
+            known.forget(slot(temp));
+            remaining[0] = Stmt::Empty;
+            remaining = &mut remaining[1..];
+          } else if self.redundant(&mut known, stmt, remaining.first()) {
+            *stmt = Stmt::Empty;
           }
-          return true;
+          continue;
         }
-        Stmt::Call { .. } => return true,
+        Stmt::Call { base, .. } => {
+          known.forget(!Registers::below(*base));
+          continue;
+        }
         _ => {}
       }
-      known = Scalars::default();
-      true
-    });
+      known = Known::default();
+    }
+    body.retain(|stmt| !matches!(stmt, Stmt::Empty));
+    // Keep the release proof attached to the actual surviving store.
+    // The final layout check will revalidate its destination and value.
+    if !self.shared.is_empty() {
+      for stmt in body {
+        if let Stmt::Set(to, _) = stmt {
+          if let ([Expr::Reg(dst)], Some(site)) = (to.as_slice(), to.range()) {
+            if let Some(mut sites) = self.shared.remove(&(site.start, *dst)) {
+              to.shared_stores.append(&mut sites);
+            }
+          }
+        }
+      }
+    }
   }
 }
