@@ -71,6 +71,15 @@ impl CaptureSites {
         self.arm_closes.insert(last, pc);
       } else if matches!(lift.ins(last), Some((Op::Jmp, ..))) {
         self.skips.insert(last, pc);
+        // A then arm also jumps over the following else or elseif.
+        // Its lexical CLOSE precedes that jump, even if a goto to
+        // the end of the loop makes both instructions unreachable.
+        if last > pc + 1
+          && self.closes.binary_search(&(last - 1)).is_ok()
+          && lift.plain_jump_target(last).is_some_and(|join| join > end)
+        {
+          self.arm_closes.insert(last - 1, pc);
+        }
       }
     }
   }

@@ -48,6 +48,29 @@ function Again(save, probe, emit, skip)
   emit(9)
 end
 
+function SaveSteps(save, stop, ...)
+  local i = 0
+  while i < 3 do
+    i = i + 1
+    local value = i
+    save(function() return value end)
+    if i == 1 then
+      local item = i + 1
+      save(function() return item end)
+      item = item + 1
+      goto step
+    elseif i == 2 then
+      local item = i + 2
+      save(function() return item end)
+      item = item + 1
+      goto step
+    end
+    if stop then return 7, i, ... end
+    ::step::
+  end
+  return 8
+end
+
 function SkipWork(skip, equal, use)
   for i = 1, 3 do
     if skip(i) then goto step end
@@ -81,6 +104,11 @@ Again(save, probe, print, false)
 check({1,1,2,2,1,2,3,1,2})
 Again(save, probe, print, true)
 check({1,1,2,1,3,1})
+assert(SaveSteps(save, false) == 8)
+check({1,3,2,5,3})
+local result, index, extra = SaveSteps(save, true, "done")
+assert(result == 7 and index == 3 and extra == "done")
+check({1,3,2,5,3})
 local trace = ""
 SkipWork(function(i) return i == 2 end, function(i, j) return i == 1 and j == 2 end, function(i, j)
   trace = trace .. i .. (j or "-")

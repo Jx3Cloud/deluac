@@ -470,8 +470,18 @@ fn arm_closes(
         .and_then(|starts| starts.iter().rev().find_map(|first| scope(first, None)))
     } else if target < pc || target > pc + 3 {
       let end = if target < pc { words.len() } else { target };
-      let sibling = words.get(pc + 2..end).map(|arm| (f, arm));
-      arms.get(&(pc + 2)).and_then(|first| scope(first, sibling))
+      // A local do block can fall through to a goto at the end of a
+      // then arm. After threading both closing jumps to the iterator,
+      // the ordinary jump over the else arm is still present.
+      let skip_else = matches!(
+        words.get(pc + 2).copied().map(fields),
+        Some((Op::JmpClose, 0, ..))
+      ) && jump_target(words, pc + 2)
+        .is_some_and(|join| join > pc + 3 && join < end)
+        && arms.contains_key(&(pc + 3));
+      let next = pc + 2 + usize::from(skip_else);
+      let sibling = words.get(next..end).map(|arm| (f, arm));
+      arms.get(&next).and_then(|first| scope(first, sibling))
     } else {
       None
     };

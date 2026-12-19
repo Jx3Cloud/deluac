@@ -1,6 +1,6 @@
 //! Recover source blocks preserved by the compiler after a terminal statement.
 
-use super::super::{CloseKind, Expr, Lift, Stmt};
+use super::super::{CloseKind, Expr, JumpSite, Lift, Stmt};
 use super::{LowerRegion, RegionInput, RegionOutput};
 use crate::bytecode::Op;
 use crate::pass::Transform;
@@ -15,21 +15,23 @@ pub(in crate::ir) struct RetainDeadBlock {
 }
 
 impl RetainDeadBlock {
-  // An unconditional goto can skip the lexical CLOSE for this arm.
-  // A jump from a different arm may still use that same CLOSE as its
-  // iteration label. Retain the boundary without executing it twice.
+  // A goto or return can skip a CLOSE that other arms still reach
+  // through the iteration label. Keep its lexical boundary even when
+  // it does not belong to an unreachable suffix.
   fn skipped_close(&self, lift: &Lift<'_>, body: &[Stmt]) -> Option<Stmt> {
     let pc = self.next;
     if pc + 1 != self.end {
       return None;
     }
-    let Stmt::Goto { site, live, .. } = body.last()? else {
-      return None;
-    };
-    let (base, affected, live_after) =
-      if let Some(scope) = site.scope.filter(|s| s.lexical_pc == pc) {
-        (scope.base, scope.bindings(), *live & !scope.closed)
-      } else {
+    let (base, affected, live_after) = match body.last()? {
+      Stmt::Goto {
+        site: JumpSite {
+          scope: Some(scope), ..
+        },
+        live,
+        ..
+      } if scope.lexical_pc == pc => (scope.base, scope.bindings(), *live & !scope.closed),
+      Stmt::Goto { .. } | Stmt::Return { .. } => {
         lift.active_iteration_label(pc)?;
         let (Op::Close, base, ..) = lift.ins(pc)? else {
           return None;
@@ -39,7 +41,9 @@ impl RetainDeadBlock {
           lift.captured_at(pc) & !Registers::below(base),
           lift.live_after_close(pc, self.end, base),
         )
-      };
+      }
+      _ => return None,
+    };
     let slots = crate::simplify::captures(body) & affected;
     (slots != Registers::EMPTY).then_some(Stmt::Close {
       slots: Registers::EMPTY,
@@ -117,10 +121,8 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
       depth,
       loop_exit,
     } = *self;
-    if matches!(body.last(), Some(Stmt::Goto { .. })) {
-      if let Some(close) = self.skipped_close(lift, body) {
-        body.push(close);
-      }
+    if let Some(close) = self.skipped_close(lift, body) {
+      body.push(close);
       return;
     }
     // Even an unreachable CLOSE records the lifetime of captured

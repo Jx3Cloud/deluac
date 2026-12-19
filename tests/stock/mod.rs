@@ -95,6 +95,42 @@ end
 print(f[1](), f[2]())"#
       .into(),
   );
+  // The first goto leaves a nested block and skips the jump over
+  // the else arm. Later calls can reuse both captured slots.
+  for header in ["for i = 1, 4 do", "for _, i in ipairs({1, 2, 3, 4}) do"] {
+    cases.push(format!(
+      r#"local saved = {{}}
+local function save(f) saved[#saved + 1] = f end
+local function walk(save, stop)
+  {header}
+    local x = i
+    save(function() return x end)
+    if i == 1 then
+      do
+        local h = 1
+        save(function() return h, i end)
+      end
+      goto step
+    else
+      print(i)
+    end
+    if i == 3 then
+      do
+        local h = 3
+        save(function() return h, i end)
+      end
+      goto step
+    end
+    if stop then return 7 end
+    ::step::
+  end
+  return 8
+end
+print(walk(save, false))
+print(walk(save, true))
+for _, f in ipairs(saved) do print(f()) end"#
+    ));
+  }
   // Two closures capture different bindings allocated to the same slot.
   cases.push(
     r#"local f = {}

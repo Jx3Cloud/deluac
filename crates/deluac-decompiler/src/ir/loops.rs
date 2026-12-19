@@ -817,7 +817,16 @@ impl Lift<'_> {
       let skips_close = pc >= region.body.start + 2
         && matches!(self.ins(pc - 1), Some((Op::Close, ..)))
         && self.plain_jump_target(pc - 2) == Some(pc + 1);
+      // A jump from an inner scope can leave a second, unreachable
+      // jump over the else arm. The first transfer skips the remainder
+      // of the iteration, including the join of those arms.
+      let before_else = pc > region.body.start
+        && self.transfer_close(pc).is_some_and(|base| base >= locals)
+        && self
+          .plain_jump_target(pc + 1)
+          .is_some_and(|join| join > pc + 2 && join < target);
       (self.scope_exit(pc).is_some()
+        || before_else
         || self.skips_capture(pc, target)
           && matches!(self.ins(target), Some((Op::Close, base, ..)) if base == locals)
         || self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
