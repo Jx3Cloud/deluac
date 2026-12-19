@@ -92,6 +92,19 @@ impl Expr {
     }
   }
 
+  // These tests cannot invoke Lua, and a callback cannot overwrite
+  // the locals in `stable`. A field, global or upvalue can change.
+  pub(super) fn stable_with(&self, stable: Live) -> bool {
+    match self {
+      Reg(r) | RetainedLocal(r) => stable.contains(*r),
+      K(_) | Bool(_) | Nil => true,
+      Unary(UnaryOp::Not, v) => v.stable_with(stable),
+      _ => self
+        .comparison_operand()
+        .is_some_and(|v| v.stable_with(stable)),
+    }
+  }
+
   pub(super) fn inert(&self) -> bool {
     matches!(
       self,

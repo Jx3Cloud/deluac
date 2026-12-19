@@ -103,6 +103,8 @@ mod scopes;
 mod sequences;
 #[path = "readable/shared_stores.rs"]
 mod shared_stores;
+#[path = "readable/short_circuit.rs"]
+mod short_circuit;
 #[path = "readable/string_methods.rs"]
 mod string_methods;
 #[path = "readable/strings.rs"]
@@ -184,6 +186,7 @@ pub const CASES: &[Case] = &[
   scopes::CASE,
   sequences::CASE,
   shared_stores::CASE,
+  short_circuit::CASE,
   string_methods::CASE,
   table_names::CASE,
   strings::CASE,

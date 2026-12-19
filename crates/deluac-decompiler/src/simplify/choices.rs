@@ -738,6 +738,7 @@ fn simplify_choice_block(
         &mut test.expr,
         &options.function.constants,
         options.stack_limit(),
+        !options.observable,
       );
     }
   };
@@ -830,6 +831,7 @@ fn simplify_choice_block(
         &opts.function.constants,
         opts.reserved & opts.observable,
         opts.operand_limit(stmt),
+        !opts.observable,
       );
       super::assignments::simplify_padding(stmt, opts.function);
       transfers::fold_guards(stmt);
@@ -848,7 +850,12 @@ fn simplify_choice_block(
     let mut selected = false;
     let mut finish_test = |test: &mut Condition| {
       if !test.observed_result() && !test.retains_write() {
-        if let Some(expr) = super::predicates::joined_test(test, &options.function.constants) {
+        if let Some(expr) = super::predicates::joined_test(
+          test,
+          &options.function.constants,
+          options.stack_limit(),
+          !options.observable,
+        ) {
           // A constant produced by joining guards can make an arm
           // disappear after the frame checks on the original tests.
           let constant = matches!(expr, Bool(_));

@@ -238,7 +238,20 @@ pub(super) fn remove_empty_branches(body: &mut Vec<Stmt>, end: BlockEnd) {
           no.clear();
         }
         if keeps_skipped_arm(test) {
-          return true;
+          // A literal true with no alternative emits no test and
+          // skips no stack reservation. Keep explicit writes and
+          // exits whose continuation still contributes to the frame.
+          if !matches!(test.expr, Bool(true))
+            || !no.is_empty()
+            || test.retains_arms()
+            || test.retains_write()
+            || test.jump_literal()
+            || Stmt::any_in(yes, |s| {
+              matches!(s, Stmt::Return { .. } | Stmt::Break | Stmt::Goto { .. })
+            })
+          {
+            return true;
+          }
         }
         split_effect(test, yes, no);
         if let Some(selected) = select_arm(test, yes, no, end) {

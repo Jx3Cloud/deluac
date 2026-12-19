@@ -18,14 +18,7 @@ impl ReadableChoices<'_> {
   // before it. Either the test or every operand it crosses must be stable
   // even in the presence of callbacks (including __index and __eq).
   fn stable(&self, e: &Expr) -> bool {
-    match e {
-      Reg(r) | RetainedLocal(r) => !self.observable.contains(*r),
-      K(_) | Bool(_) | Nil => true,
-      Unary(UnaryOp::Not, v) => self.stable(v),
-      Binary("==" | "~=", a, b, _) if matches!(**a, K(_) | Bool(_) | Nil) => self.stable(b),
-      Binary("==" | "~=", a, b, _) if matches!(**b, K(_) | Bool(_) | Nil) => self.stable(a),
-      _ => false,
-    }
+    e.stable_with(!self.observable)
   }
 
   // Moving a test past the callee, earlier arguments or earlier results

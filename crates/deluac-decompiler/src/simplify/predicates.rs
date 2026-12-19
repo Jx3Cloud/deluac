@@ -6,26 +6,41 @@ use crate::ir::{boolean, invert_guard, negate, Expr, Stmt, UnaryOp};
 use crate::registers::Registers;
 use Expr::*;
 
+mod factoring;
+
 #[derive(Clone, Copy)]
 struct Needed {
   truthy: bool,
   falsy: bool,
   frame: Option<usize>,
+  stable: Registers,
 }
 
 const VALUE: Needed = Needed {
   truthy: true,
   falsy: true,
   frame: None,
+  stable: Registers::EMPTY,
 };
 const TEST: Needed = Needed {
   truthy: false,
   falsy: false,
   frame: None,
+  stable: Registers::EMPTY,
 };
 
-pub(super) fn simplify_test(expr: &mut Expr, constants: &[Constant], frame: Option<usize>) {
-  Needed { frame, ..TEST }.fold(expr, constants);
+pub(super) fn simplify_test(
+  expr: &mut Expr,
+  constants: &[Constant],
+  frame: Option<usize>,
+  stable: Registers,
+) {
+  Needed {
+    frame,
+    stable,
+    ..TEST
+  }
+  .fold(expr, constants);
   if super::choices::discardable(expr) {
     if let Some(v) = fixed_truth(expr, constants) {
       *expr = Bool(v)
@@ -35,11 +50,27 @@ pub(super) fn simplify_test(expr: &mut Expr, constants: &[Constant], frame: Opti
 
 // After two branches become one condition, both operands have already
 // been simplified. Only compare their outcomes at the new join.
-pub(super) fn joined_test(expr: &Expr, constants: &[Constant]) -> Option<Expr> {
+pub(super) fn joined_test(
+  expr: &Expr,
+  constants: &[Constant],
+  frame: Option<usize>,
+  stable: Registers,
+) -> Option<Expr> {
   let Binary(op @ ("and" | "or"), left, right, _) = expr else {
     return None;
   };
-  TEST.combine(*op == "and", left, right, constants)
+  let and = *op == "and";
+  if frame.is_none()
+    && Guard::new(left, and, constants).known(right, GuardUse::Rewrite) == Some(and)
+  {
+    return Some((**left).clone());
+  }
+  Needed {
+    frame,
+    stable,
+    ..TEST
+  }
+  .combine(and, left, right, constants)
 }
 
 // Even a call in an unreachable operand can reserve the highest slot.
@@ -116,8 +147,13 @@ pub(super) fn simplify(
   constants: &[Constant],
   retained: Registers,
   frame: Option<usize>,
+  stable: Registers,
 ) {
-  let value = Needed { frame, ..VALUE };
+  let value = Needed {
+    frame,
+    stable,
+    ..VALUE
+  };
   let operand = |e: &mut Expr| value.fold_operand(e, constants);
   match stmt {
     // Assigning a double negation to an existing local can use an extra
@@ -183,7 +219,7 @@ impl Needed {
     Self {
       truthy: self.truthy && !and,
       falsy: self.falsy && and,
-      frame: self.frame,
+      ..self
     }
   }
 
@@ -217,12 +253,30 @@ impl Needed {
         self.left_use(and).fold(left, constants);
         if matches!(**right, Binary("and" | "or", ..))
           || !self.observes(and) && matches!(**right, Reg(_) | RetainedLocal(_) | Up(_))
+          || self.frame.is_none()
+            && right.is_boolean()
+            && matches!(**left, Binary("and" | "or", ..))
         {
-          Guard::new(left, and, constants).refine(right, self);
+          let mut guard = Guard::new(left, and, constants);
+          if self.frame.is_none() {
+            guard.stable = self.stable;
+          }
+          guard.refine(right, self);
         }
         self.fold(right, constants);
         if self.skips(and, left, right, constants) {
           *expr = std::mem::replace(left, Nil);
+          return;
+        }
+        // The short-circuit path cannot supply an observable value
+        // when this entire operand only determines the next branch.
+        if self.frame.is_none()
+          && !self.observes(!and)
+          && right.truth(constants) == Some(!and)
+          && right.inert()
+          && left.callback_free()
+        {
+          *expr = Bool(!and);
           return;
         }
         if left.inert() && left.truth(constants) == Some(and) && !matches!(**right, Spread(_)) {
@@ -270,7 +324,7 @@ impl Needed {
         }
       }
       Unary(UnaryOp::Not | UnaryOp::MaterializedNot, value) => {
-        simplify_test(value, constants, self.frame);
+        simplify_test(value, constants, self.frame, self.stable);
         match &mut **value {
           Nil | Bool(_) => *expr = Bool(!matches!(**value, Bool(true))),
           Binary("==" | "~=", ..) => *expr = negate(std::mem::replace(value, Nil)),
@@ -297,6 +351,7 @@ impl Needed {
       _ => {
         let operand = Needed {
           frame: self.frame,
+          stable: self.stable,
           ..VALUE
         };
         expr.for_each_operand(|child| operand.fold_operand(child, constants));
@@ -314,17 +369,26 @@ impl Needed {
     if self.retains_negation(left) || self.retains_negation(right) {
       return None;
     }
-    let mut inputs = Inputs::new(constants);
-    let (a, first) = inputs.outcomes(left)?;
-    let (b, next) = inputs.outcomes(right)?;
-    let binding = a.common_binding(b)?;
-    let results: Outcomes = std::array::from_fn(|i| {
-      if first[i].truth() == and {
-        next[i]
-      } else {
-        first[i]
+    if let Some(mut value) = self.factor(and, left, right) {
+      // Factoring consumes at least one operand. The remaining pair
+      // may now be a tautology or two reads of the same binding.
+      if self.frame.is_none() && matches!(value, Binary("and" | "or", ..)) {
+        self.fold(&mut value, constants);
       }
-    });
+      return crate::render::fits_expression(&value).then_some(value);
+    }
+    let mut inputs = Inputs::new(constants);
+    let mut outcomes = |e| {
+      if self.frame.is_none() {
+        inputs.alternatives(e)
+      } else {
+        inputs.outcomes(e)
+      }
+    };
+    let (a, first) = outcomes(left)?;
+    let (b, next) = outcomes(right)?;
+    let binding = a.common_binding(b)?;
+    let results = select(and, first, next);
     let matches = |candidate: Outcomes| {
       results.into_iter().zip(candidate).all(|(a, b)| {
         let exact = self.observes(a.truth());
@@ -403,28 +467,40 @@ pub(super) fn choice<'a>(
 }
 
 // Primitive literal comparisons cannot dispatch __eq. Distinguish
-// nil, both booleans, up to two distinct numbers or strings and all
+// nil, both booleans, a bounded set of numbers or strings and all
 // other values. Each case still means the original input, including
 // its numeric subtype and sign.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TestValue {
   Nil,
   Bool(bool),
-  First,
-  Second,
+  Literal(u8),
   Other,
 }
 
-type Outcomes = [TestValue; 6];
+const CLASS_LIMIT: usize = 4;
+type Outcomes = [TestValue; 4 + CLASS_LIMIT];
 
 const INPUTS: Outcomes = [
   TestValue::Nil,
   TestValue::Bool(false),
   TestValue::Bool(true),
-  TestValue::First,
-  TestValue::Second,
+  TestValue::Literal(0),
+  TestValue::Literal(1),
+  TestValue::Literal(2),
+  TestValue::Literal(3),
   TestValue::Other,
 ];
+
+fn select(and: bool, first: Outcomes, next: Outcomes) -> Outcomes {
+  std::array::from_fn(|i| {
+    if first[i].truth() == and {
+      next[i]
+    } else {
+      first[i]
+    }
+  })
+}
 
 impl TestValue {
   fn truth(self) -> bool {
@@ -467,16 +543,14 @@ fn same_class(a: &Constant, b: &Constant) -> Option<bool> {
 #[derive(Clone, Copy)]
 struct Inputs<'a> {
   constants: &'a [Constant],
-  first: Option<&'a Constant>,
-  second: Option<&'a Constant>,
+  classes: [Option<&'a Constant>; CLASS_LIMIT],
 }
 
 impl<'a> Inputs<'a> {
   fn new(constants: &'a [Constant]) -> Self {
     Self {
       constants,
-      first: None,
-      second: None,
+      classes: [None; CLASS_LIMIT],
     }
   }
 
@@ -484,13 +558,27 @@ impl<'a> Inputs<'a> {
     if let K(i) = expr {
       let k = self.constants.get(*i)?;
       if k.is_truthy_literal() {
-        if same_class(self.first.get_or_insert(k), k)? {
-          return Some(TestValue::First);
+        for (i, slot) in self.classes.iter_mut().enumerate() {
+          if same_class(slot.get_or_insert(k), k)? {
+            return Some(TestValue::Literal(i as u8));
+          }
         }
-        return same_class(self.second.get_or_insert(k), k)?.then_some(TestValue::Second);
+        return None;
       }
     }
     TestValue::literal(expr, self.constants)
+  }
+
+  // Both terms must describe the very same input. Preserve the
+  // stronger binding if only one occurrence requires an existing local.
+  fn alternatives<'e>(&mut self, expr: &'e Expr) -> Option<(&'e Expr, Outcomes)> {
+    let Binary(op @ ("and" | "or"), left, right, None) = expr else {
+      return self.outcomes(expr);
+    };
+    let (a, first) = self.alternatives(left)?;
+    let (b, next) = self.alternatives(right)?;
+    let binding = if a.common_binding(b)? == *a { a } else { b };
+    Some((binding, select(*op == "and", first, next)))
   }
 
   fn outcomes<'e>(&mut self, expr: &'e Expr) -> Option<(&'e Expr, Outcomes)> {
@@ -634,7 +722,11 @@ impl<'a> Guard<'a> {
         return None;
       }
       let Some(truth) = self.refine(left, needed.left_use(pass)) else {
-        if let Some(guard) = self.after_effect() {
+        // A local test or comparison against a literal cannot
+        // invalidate facts about an upvalue or captured local.
+        if needed.frame.is_none() && left.callback_free() {
+          self.refine(right, needed);
+        } else if let Some(guard) = self.after_effect() {
           guard.refine(right, needed);
         }
         return None;
