@@ -1,6 +1,8 @@
 //! Source expectations shared by the embedded and stock VM tests.
 #[path = "readable/access.rs"]
 mod access;
+#[path = "readable/accessors.rs"]
+mod accessors;
 #[path = "readable/actions.rs"]
 mod actions;
 #[path = "readable/arm_slots.rs"]
@@ -17,8 +19,12 @@ mod captured_initializers;
 mod captures;
 #[path = "readable/choices.rs"]
 mod choices;
+#[path = "readable/collections.rs"]
+mod collections;
 #[path = "readable/conditional_initializers.rs"]
 mod conditional_initializers;
+#[path = "readable/counters.rs"]
+mod counters;
 #[path = "readable/declarations.rs"]
 mod declarations;
 #[path = "readable/defaults.rs"]
@@ -31,12 +37,16 @@ mod exits;
 mod fallbacks;
 #[path = "readable/field_inputs.rs"]
 mod field_inputs;
+#[path = "readable/global_aliases.rs"]
+mod global_aliases;
 #[path = "readable/imports.rs"]
 mod imports;
 #[path = "readable/in_place.rs"]
 mod in_place;
 #[path = "readable/initializers.rs"]
 mod initializers;
+#[path = "readable/iterators.rs"]
+mod iterators;
 #[path = "readable/layout.rs"]
 mod layout;
 #[path = "readable/library.rs"]
@@ -123,6 +133,7 @@ pub const CASES: &[Case] = &[
     inspect,
   },
   access::CASE,
+  accessors::CASE,
   actions::CASE,
   arm_slots::CASE,
   bindings::CASE,
@@ -131,14 +142,18 @@ pub const CASES: &[Case] = &[
   captured_initializers::CASE,
   captures::CASE,
   choices::CASE,
+  collections::CASE,
   conditional_initializers::CASE,
+  counters::CASE,
   declarations::CASE,
   defaults::CASE,
   distinct_literals::CASE,
   exits::CASE,
   fallbacks::CASE,
   field_inputs::CASE,
+  global_aliases::CASE,
   imports::CASE,
+  iterators::CASE,
   in_place::CASE,
   initializers::CASE,
   layout::CASE,

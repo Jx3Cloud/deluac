@@ -30,11 +30,23 @@ fn a_reassigned_loop_index_does_not_identify_a_sequence() -> Result<()> {
         if x then return x end
       end
     end
+    function Reassign(data, alt)
+      local t = {}
+      for k, v in pairs(data) do
+        k = alt
+        t[k] = v
+      end
+      return t
+    end
     "#,
-    r#"return Find({"skip", "found"})"#,
+    r#"
+    assert(Reassign({x = 7}, "y").y == 7)
+    return Find({"skip", "found"})
+    "#,
     |source, stripped| {
       if stripped {
         assert!(!source.contains("item"), "{source}");
+        assert!(!source.contains("entries"), "{source}");
       }
     },
   )

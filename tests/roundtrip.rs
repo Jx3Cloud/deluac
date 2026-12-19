@@ -8988,6 +8988,13 @@ fn retains_a_copy_from_a_visible_iterator_to_an_outer_local() -> Result<()> {
 #[test]
 fn preserves_locals_used_as_table_assignment_operands() -> Result<()> {
   let sample = r#"
+    function SetCopied(target, index, value)
+      local key = index
+      target[key] = value
+    end
+    function SetDirect(target, index, value)
+      target[index] = value
+    end
     function SetCached(readKey, readValue)
       local key = readKey()
       local value = readValue()
@@ -9015,6 +9022,10 @@ fn preserves_locals_used_as_table_assignment_operands() -> Result<()> {
     local calls = {}
     local function key() calls[#calls + 1] = 'key'; return 'selected' end
     local function value() calls[#calls + 1] = 'value'; return 7 end
+    local target = {}
+    SetCopied(target, 'a', 1)
+    SetDirect(target, 'b', 2)
+    assert(target.a == 1 and target.b == 2)
     for _, build in ipairs({SetCached, SetInline, CreateCached, CreateInline}) do
       local result = build(key, value)
       assert(result.stable == 5 and result.selected == 7)

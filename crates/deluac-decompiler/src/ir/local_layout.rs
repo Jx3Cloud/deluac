@@ -405,7 +405,27 @@ impl Analyze<(&Lift<'_>, &[Stmt], Store)> for AnalyzeStoredFieldKey {
   type Facts = bool;
 
   fn analyze(&self, (lift, prefix, store): (&Lift<'_>, &[Stmt], Store)) -> bool {
-    if lift.optimization != OptimizationLevel::Roundtrip || self.pc + 1 >= self.end {
+    if lift.optimization != OptimizationLevel::Roundtrip {
+      return false;
+    }
+    // SETTABLE can read its key directly from a lower register. With
+    // both other operands already available, a separate MOVE above
+    // them is a binding, even at the end of a loop body.
+    if let Store::Field {
+      table,
+      key: Operand::Register(key),
+      value,
+    } = store
+    {
+      if table < key
+        && !matches!(value, Operand::Register(v) if v >= key)
+        && matches!(prefix.last().and_then(|stmt| AnalyzeRegisterResult.analyze(stmt)),
+          Some((dst, Expr::Reg(src) | Expr::RetainedLocal(src))) if dst == key && *src < key)
+      {
+        return true;
+      }
+    }
+    if self.pc + 1 >= self.end {
       return false;
     }
     let key = match store {

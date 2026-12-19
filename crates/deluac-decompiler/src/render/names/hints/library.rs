@@ -54,6 +54,7 @@ pub(super) fn signature(hints: &Hints, callee: &Expr, args: &[Expr]) -> Signatur
     ("table", "sort") => roles(&["items", "compare"], &[]),
     ("" | "table", "unpack") => roles(&["items", "start", "finish"], &[]),
     ("string", name) => string_signature(node, name, args.split_first()),
+    ("utf8", "codes") => roles(&["text"], &[]),
     ("coroutine", "create") => roles(&[], &["thread"]),
     ("coroutine", "resume") => roles(&[], &["ok", "result"]),
     ("coroutine", "status") => roles(&[], &["status"]),

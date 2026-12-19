@@ -25,14 +25,29 @@ fn assignments(body: &[Stmt], mut record: impl FnMut(usize, Option<&Expr>)) {
   });
 }
 
-type Symbol = (Rc<str>, Rc<str>);
+// A field of an arbitrary receiver can supply an accessor name.
+// Only a known owner can supply a library signature.
+#[derive(Clone)]
+struct Alias {
+  // The empty name identifies a global. None means the table is unknown.
+  table: Option<Rc<str>>,
+  name: Rc<str>,
+}
 
 #[derive(Default)]
 pub(in crate::render) struct Aliases {
-  locals: HashMap<usize, Symbol>,
-  upvalues: HashMap<usize, Symbol>,
+  locals: HashMap<usize, Alias>,
+  upvalues: HashMap<usize, Alias>,
   strings: Registers,
   captured_strings: Registers,
+  // Initially direct global aliases, narrowed before entering the scope.
+  pub(in crate::render) global_aliases: Registers,
+}
+
+impl Alias {
+  fn global(&self) -> Option<&str> {
+    self.table.as_deref()?.is_empty().then_some(&self.name)
+  }
 }
 
 impl Aliases {
@@ -71,9 +86,11 @@ impl Aliases {
       if unstable.contains(r) {
         return;
       }
-      if let Some((table, name)) = source.and_then(|e| aliases.symbol(node, e)) {
-        let symbol = (Rc::from(table), Rc::from(name));
-        aliases.locals.insert(r, symbol);
+      if let Some(alias) = source.and_then(|e| aliases.definition(node, e)) {
+        if matches!(source, Some(Global(_))) && !node.has_checked_globals {
+          aliases.global_aliases |= slot(r);
+        }
+        aliases.locals.insert(r, alias);
       } else if source.is_some_and(|e| aliases.is_text(node, e)) {
         aliases.strings |= slot(r);
       }
@@ -81,12 +98,48 @@ impl Aliases {
     aliases
   }
 
-  pub(super) fn for_children(mut self, node: &Node) -> Option<Rc<Self>> {
-    if node.children.is_empty() {
-      return None;
+  // Admit only a single global reference in the lexical subtree.
+  // A more specific field, import or library role still takes priority.
+  pub(super) fn declaration_aliases(
+    &self,
+    node: &Node,
+    singles: &HashMap<&str, bool>,
+    names: &super::Inferred,
+  ) -> Registers {
+    let mut result = Registers::EMPTY;
+    for r in self.global_aliases.iter() {
+      let name = self.locals[&r].name.as_ref();
+      if singles.get(name) == Some(&true)
+        && !node
+          .children
+          .iter()
+          .any(|child| child.globals.contains(name))
+        && names.defaults.get(&r).is_none_or(|likely| likely == name)
+        && !names.locals.keys().any(|&(_, slot)| slot == r)
+      {
+        result |= slot(r);
+      }
     }
-    self.locals.retain(|r, _| node.captured.contains(*r));
-    self.strings &= node.captured;
+    result
+  }
+
+  // A loop header or an inline declaration can use an uncaptured alias.
+  pub(super) fn for_scope(
+    mut self,
+    node: &Node,
+    has_iterators: bool,
+    globals: Registers,
+  ) -> Option<Rc<Self>> {
+    self.global_aliases = globals;
+    if !has_iterators {
+      if node.children.is_empty() && globals == Registers::EMPTY {
+        return None;
+      }
+      self
+        .locals
+        .retain(|r, _| (globals | node.captured).contains(*r));
+      self.strings &= node.captured;
+    }
     (!self.locals.is_empty()
       || !self.upvalues.is_empty()
       || self.strings != Registers::EMPTY
@@ -122,16 +175,12 @@ impl Aliases {
     }
   }
 
-  pub(super) fn callee_name(&self, slot: usize) -> Option<&str> {
-    self.locals.get(&slot).map(|(_, name)| name.as_ref())
+  pub(super) fn callee_name(&self, callee: &Expr) -> Option<&str> {
+    Some(&self.alias(callee)?.name)
   }
 
   pub(super) fn library_name(&self, slot: usize) -> Option<&'static str> {
-    let (table, name) = self.locals.get(&slot)?;
-    if !table.is_empty() {
-      return None;
-    }
-    match name.as_ref() {
+    match self.locals.get(&slot)?.global()? {
       "string" => Some("stringLib"),
       "table" => Some("tableLib"),
       "math" => Some("mathLib"),
@@ -146,31 +195,41 @@ impl Aliases {
     }
   }
 
-  fn alias(&self, expr: &Expr) -> Option<(&str, &str)> {
+  fn alias(&self, expr: &Expr) -> Option<&Alias> {
+    match expr {
+      Reg(r) | RetainedLocal(r) => self.locals.get(r),
+      Up(r) | TableUpvalue(r) => self.upvalues.get(r),
+      _ => None,
+    }
+  }
+
+  fn definition(&self, node: &Node, expr: &Expr) -> Option<Alias> {
     let (table, name) = match expr {
-      Reg(r) | RetainedLocal(r) => self.locals.get(r)?,
-      Up(r) | TableUpvalue(r) => self.upvalues.get(r)?,
-      _ => return None,
+      Global(k) => (Some(""), global_name(node.f, *k)?),
+      Field(owner, k) => (self.table_name(node, owner), key(node, k)?),
+      _ => return self.alias(expr).cloned(),
     };
-    Some((table, name))
+    Some(Alias {
+      table: table.map(Rc::from),
+      name: Rc::from(name),
+    })
+  }
+
+  fn table_name<'a>(&'a self, node: &'a Node, owner: &Expr) -> Option<&'a str> {
+    match owner {
+      Global(k) => global_name(node.f, *k),
+      _ => self.alias(owner)?.global(),
+    }
   }
 
   pub(super) fn symbol<'a>(&'a self, node: &'a Node, expr: &Expr) -> Option<(&'a str, &'a str)> {
     match expr {
       Global(k) => Some(("", global_name(node.f, *k)?)),
-      Field(owner, k) => {
-        let table = match owner.as_ref() {
-          Global(k) => global_name(node.f, *k)?,
-          e => {
-            let ("", name) = self.alias(e)? else {
-              return None;
-            };
-            name
-          }
-        };
-        Some((table, key(node, k)?))
+      Field(owner, k) => Some((self.table_name(node, owner)?, key(node, k)?)),
+      _ => {
+        let alias = self.alias(expr)?;
+        Some((alias.table.as_deref()?, &alias.name))
       }
-      _ => self.alias(expr),
     }
   }
 }

@@ -48,8 +48,7 @@ impl Hints<'_, '_> {
         names.insert(r, name.to_owned());
       }
     }
-    let callback = uses.callback().map(|r| (r, "callback"));
-    for (r, name) in callback.into_iter().chain(uses.field_roles()) {
+    for (r, name) in uses.call_roles().chain(uses.field_roles()) {
       if available(name) && !names.values().any(|other| other == name) {
         names.entry(r).or_insert_with(|| name.to_owned());
       }

@@ -349,6 +349,9 @@ impl Render<'_> {
       let mut values = Vec::new();
       for step in steps {
         inner.name_declarations(step.slots, step.body);
+        if let Some(stmt) = step.body.first() {
+          inner.name_global_aliases(n, step.slots, stmt);
+        }
         slots |= step.slots;
         values.push(step.value.as_ref().clone());
       }

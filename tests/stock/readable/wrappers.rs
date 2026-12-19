@@ -3,6 +3,37 @@ use super::{function, Case};
 
 pub(super) const CASE: Case = Case {
   program: r#"
+  function Cell(row)
+    local read, write
+    local saved = row.ready and row.base
+    read = function() return saved end
+    write = function(v) saved = v end
+    return read, write
+  end
+  function Access(row)
+    local function a(x) row.title = x end
+    local function b(t,v) t.label = v end
+    local function c(t) return nil ~= t.label end
+    local function d(v) return v end
+    local function e() end
+    return a, b, c, d, e
+  end
+  function Predicates()
+    local function a(v) return type(v) == "string" end
+    local function b(v) return "number" == type(v) end
+    local function c(v) return v == nil end
+    local function d(v) return v == true end
+    local function e(v) return false == v end
+    return a, b, c, d, e
+  end
+  function Similar(row, type)
+    local function a(v) row.title = v .. "!" end
+    local function b(v) return type(v) == "string" end
+    local function c(v) return row.label ~= nil end
+    local function d(v) return v, nil end
+    local function e(v) row.label = v return v end
+    return a, b, c, d, e
+  end
   function Wrapper(row, output)
     local function original(v) return v.userID end
     local function project(v) return v:Render() end
@@ -37,7 +68,26 @@ pub(super) const CASE: Case = Case {
     return extra, multiple, byKey
   end
 "#,
-  exercise: r#"
+  exercise: r##"
+  do
+    local get, put = Cell({ready = true, base = 1})
+    assert(get() == 1)
+    put(false)
+    assert(get() == false)
+    local record = {}
+    local title, label, has, echo, skip = Access(record)
+    title("item")
+    assert(record.title == "item" and not has(record))
+    label(record, false)
+    assert(has(record) and echo(record) == record and select("#", skip()) == 0)
+    local s, n, missing, yes, no = Predicates()
+    assert(s("a") and n(4) and missing(nil) and not missing(false))
+    assert(yes(true) and not yes(1) and no(false) and not no(nil))
+    local edit, check, present, pair, save = Similar(record, function() return "string" end)
+    edit("old")
+    assert(record.title == "old!" and check(2) and present(false))
+    assert(select("#", pair(8)) == 2 and save(12) == 12 and record.label == 12)
+  end
   local sent
   local out = { send = function(v) sent = v end }
   local row = {
@@ -61,7 +111,7 @@ pub(super) const CASE: Case = Case {
   local x, y = multiple(2)
   assert(x == 3 and y == 2 and byKey(row) == 17)
   return a, b, c, x, y, sent
-"#,
+"##,
   inspect,
 };
 
@@ -82,12 +132,31 @@ fn inspect(source: &str, stripped: bool) {
     return;
   }
   for (owner, name) in [
+    ("Cell", "getValue"),
+    ("Cell", "setValue"),
+    ("Access", "setTitle"),
+    ("Access", "setLabel"),
+    ("Access", "hasLabel"),
+    ("Access", "identity"),
+    ("Access", "noop"),
+    ("Predicates", "isString"),
+    ("Predicates", "isNumber"),
+    ("Predicates", "isNil"),
+    ("Predicates", "isTrue"),
+    ("Predicates", "isFalse"),
     ("Lazy", "loadClient"),
     ("Export", "label"),
     ("Collide", "format_2"),
   ] {
     let body = function(source, owner);
     assert!(body.contains(&format!("local function {name}(")), "{body}");
+  }
+  let similar = function(source, "Similar");
+  for name in ["setTitle", "isString", "hasLabel", "identity", "setLabel"] {
+    assert!(
+      !similar.contains(&format!("local function {name}(")),
+      "{similar}"
+    );
   }
   for owner in ["Mutable", "Opaque"] {
     let body = function(source, owner);

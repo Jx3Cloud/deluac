@@ -3,6 +3,24 @@ use super::Case;
 
 pub(super) const CASE: Case = Case {
   program: r#"
+  function Filter(rows, accept, emit)
+    for i = 1, #rows do
+      if accept(rows[i]) then emit(rows[i]) end
+    end
+  end
+  function Checked(value, check, enabled)
+    if enabled and not check(value) then return "rejected" end
+    return "ok"
+  end
+  function Either(first, second)
+    if first() or second() then return "ok" end
+  end
+  function Twice(read)
+    if read() then return read() end
+  end
+  function WithGlobal(check)
+    if check() then return predicate end
+  end
   function Visit(rows, emit)
     for i = 1, #rows do emit(rows[i]) end
   end
@@ -30,6 +48,17 @@ pub(super) const CASE: Case = Case {
 "#,
   exercise: r#"
   callback = "global"
+  predicate = "global predicate"
+  local picked = {}
+  local function even(i) return i % 2 == 0 end
+  Filter({1, 2, 3, 4}, even, function(x) picked[#picked+1] = x end)
+  assert(#picked == 2 and picked[1] == 2 and picked[2] == 4)
+  assert(Checked(3, even, true) == "rejected")
+  assert(Checked(3, error, false) == "ok")
+  local function yes() return 0, false end
+  assert(Either(yes, error) == "ok")
+  assert(select('#', Twice(yes)) == 2)
+  assert(WithGlobal(yes) == "global predicate")
   local log = {}
   local function collect(v) log[#log+1] = v end
   Visit({"one", "two"}, collect)
@@ -50,6 +79,12 @@ pub(super) const CASE: Case = Case {
   inspect: |source, stripped| {
     let check = |part: &str| assert!(source.contains(part), "missing {part}\n{source}");
     if stripped {
+      check("Filter(items, predicate, callback)");
+      check("predicate(items[index])");
+      check("Checked(arg1, predicate, arg3)");
+      check("Either(arg1, arg2)");
+      check("Twice(arg1)");
+      check("WithGlobal(arg1)");
       check("Visit(items, callback)");
       check("callback(items[index])");
       check("Maybe(callback)");
@@ -60,6 +95,8 @@ pub(super) const CASE: Case = Case {
       check("arg1(callback)");
       check("Count(arg1)");
     } else {
+      check("Filter(rows, accept, emit)");
+      check("Checked(value, check, enabled)");
       check("Visit(rows, emit)");
       check("Maybe(notify)");
       check("Install(target, send)");

@@ -1,7 +1,10 @@
 //! Naming evidence from how a binding is used in the simplified body.
-use super::{library, Assignments, Binding, Hints};
-use crate::func::Constant;
-use crate::ir::{Expr, Node, Stmt, UnaryOp};
+use super::{
+  library,
+  tables::{iteration_keys, Keys},
+  Assignments, Binding, Hints, Updates,
+};
+use crate::ir::{global_name, Expr, Node, Stmt, UnaryOp};
 use crate::registers::{slot, Registers};
 use crate::render::key;
 use std::collections::{HashMap, HashSet};
@@ -12,17 +15,27 @@ pub(super) struct Uses<'a> {
   field_inputs: HashMap<usize, Option<&'a str>>,
   inputs: HashMap<Binding, Option<&'static str>>,
   joined: HashSet<Binding>,
+  indexed_parameters: Vec<(Binding, usize)>,
   pub called: HashSet<Binding>,
+  pub single_globals: HashMap<&'a str, bool>,
   callbacks: Registers,
+  tested: Registers,
+  used_results: Registers,
   pub fields: HashMap<Binding, Option<String>>,
   pub parameters: HashMap<usize, Option<&'static str>>,
 }
 
 impl Uses<'_> {
-  // Name a single callback only when there are no competing roles.
-  pub(super) fn callback(&self) -> Option<usize> {
-    let r = self.callbacks.iter().next()?;
-    (self.callbacks.count() == 1 && !self.parameters.contains_key(&r)).then_some(r)
+  // Discarding a result identifies a callback. A predicate must
+  // be tested on every call, with no competing use as a value.
+  pub(super) fn call_roles(&self) -> impl Iterator<Item = (usize, &str)> {
+    let predicates = self.tested & !(self.callbacks | self.used_results);
+    [(self.callbacks, "callback"), (predicates, "predicate")]
+      .into_iter()
+      .filter_map(|(slots, name)| {
+        let r = slots.iter().next()?;
+        (slots.count() == 1 && !self.parameters.contains_key(&r)).then_some((r, name))
+      })
   }
 
   // Check all fields for conflicts before filtering unhelpful names.
@@ -63,6 +76,28 @@ fn suggest<K: Eq + std::hash::Hash, V: Eq>(roles: &mut HashMap<K, Option<V>>, k:
     .or_insert(Some(role));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallResult {
+  Discarded,
+  Tested,
+  Value,
+}
+
+pub(super) struct Traversal {
+  pub index: Binding,
+  pub keys: Keys,
+  // Only the bounds of a numeric loop identify a measured sequence.
+  list: Option<Binding>,
+}
+
+fn unchanged(node: &Node, body: &[Stmt], slots: Registers) -> bool {
+  (node.written_captures | node.cells) & slots == Registers::EMPTY
+    && !Stmt::any_in(body, |stmt| {
+      matches!(stmt, Stmt::Set(to, _) if to.iter().any(|dst|
+        matches!(dst, Reg(r) | RetainedLocal(r) if slots.contains(*r))))
+    })
+}
+
 impl<'a> Assignments<'a> {
   // The loop bound alone could be the length of a string or a
   // different sequence. Require a use of this very index on that
@@ -73,7 +108,7 @@ impl<'a> Assignments<'a> {
     index: usize,
     bounds: &[Expr],
     body: &[Stmt],
-  ) -> Option<(Binding, Binding)> {
+  ) -> Option<Traversal> {
     let owner = match bounds {
       [Unary(UnaryOp::Length, _), Unary(UnaryOp::Length, _), ..] => return None,
       [_, Unary(UnaryOp::Length, owner), ..] | [Unary(UnaryOp::Length, owner), _, ..] => owner,
@@ -82,19 +117,26 @@ impl<'a> Assignments<'a> {
     let (Reg(list) | RetainedLocal(list)) = **owner else {
       return None;
     };
-    let pair = slot(list) | slot(index);
-    let reassigned = |stmt: &Stmt| match stmt {
-      Stmt::Set(to, _) => to
-        .iter()
-        .any(|dst| matches!(dst, Reg(r) | RetainedLocal(r) if pair.contains(*r))),
-      _ => false,
-    };
-    if (node.written_captures | node.cells) & pair != Registers::EMPTY
-      || Stmt::any_in(body, reassigned)
-    {
-      return None;
-    }
-    Some((self.binding(list), self.binding(index)))
+    unchanged(node, body, slot(list) | slot(index)).then(|| Traversal {
+      index: self.binding(index),
+      list: Some(self.binding(list)),
+      keys: Keys::Sequence,
+    })
+  }
+
+  pub(super) fn iteration(
+    &self,
+    names: &Hints<'_, '_>,
+    index: usize,
+    iter: &[Expr],
+    body: &[Stmt],
+  ) -> Option<Traversal> {
+    let keys = iteration_keys(names.node, names.aliases, iter)?;
+    unchanged(names.node, body, slot(index)).then(|| Traversal {
+      index: self.binding(index),
+      list: None,
+      keys,
+    })
   }
 
   pub(super) fn indexed_item(&self, owner: &Expr, key: &Expr) -> bool {
@@ -104,9 +146,39 @@ impl<'a> Assignments<'a> {
     let (Reg(list) | RetainedLocal(list), Reg(index) | RetainedLocal(index)) = (owner, key) else {
       return false;
     };
+    let list = self.binding(*list);
+    let index = self.binding(*index);
     self
       .traversals
-      .contains(&(self.binding(*list), self.binding(*index)))
+      .iter()
+      .any(|t| t.list == Some(list) && t.index == index)
+  }
+
+  fn observe_index(&mut self, hints: &Hints, owner: &Expr, key: &Expr) {
+    let (Reg(slot) | RetainedLocal(slot)) = *key else {
+      return;
+    };
+    let binding = self.binding(slot);
+    let Some(writes) = self.bindings.get_mut(&binding) else {
+      return;
+    };
+    writes.updates = writes.updates.and_then(Updates::indexed);
+    if matches!(writes.updates, Some(Updates::Index)) {
+      if let Some(input) = parameter(hints.node, owner) {
+        if input != 0 || !hints.receiver {
+          self.uses.indexed_parameters.push((binding, input));
+        }
+      }
+    }
+  }
+
+  // Finish checking the index before naming the sequence it selects.
+  pub(super) fn sequence_inputs(&mut self) {
+    for (key, r) in self.uses.indexed_parameters.drain(..) {
+      if self.bindings.get(&key).is_some_and(|w| w.is_index()) {
+        suggest(&mut self.uses.parameters, r, "items");
+      }
+    }
   }
 
   pub(super) fn inspect_reads(&mut self, hints: &Hints<'a, '_>, stmt: &Stmt) {
@@ -117,6 +189,7 @@ impl<'a> Assignments<'a> {
             let value = values.get(i);
             if hints.readable {
               self.member(hints, owner, field, value);
+              self.indexed_store(hints.node, owner, field, value);
               if appends(hints.node, owner, field) {
                 self.input_role(owner, "items");
               }
@@ -129,24 +202,17 @@ impl<'a> Assignments<'a> {
         }
         self.expressions(hints, values);
       }
-      Stmt::Call { expression, .. } => {
-        // A statement discards the result. A call inside an expression
-        // could instead be a factory, a predicate or an iterator.
-        if let (true, Call(callee, ..)) = (hints.readable, expression) {
-          if let Some(r) = parameter(hints.node, callee) {
-            self.uses.callbacks |= slot(r);
-          }
-        }
-        self.expression(hints, expression);
-      }
+      Stmt::Call { expression, .. } => self.inspect_value(hints, expression, CallResult::Discarded),
       Stmt::Return { values, .. }
       | Stmt::List(_, _, values)
       | Stmt::For(_, values, ..)
       | Stmt::Each(_, _, values, ..) => self.expressions(hints, values),
-      Stmt::If(c, ..) | Stmt::While(_, c, ..) | Stmt::Repeat(_, c, ..) => self.expression(hints, c),
+      Stmt::If(c, ..) | Stmt::While(_, c, ..) | Stmt::Repeat(_, c, ..) => {
+        self.inspect_value(hints, c, CallResult::Tested)
+      }
       Stmt::ElseIf(arms, _) => {
         for (c, _) in arms {
-          self.expression(hints, c);
+          self.inspect_value(hints, c, CallResult::Tested);
         }
       }
       _ => {}
@@ -160,12 +226,35 @@ impl<'a> Assignments<'a> {
   }
 
   fn expression(&mut self, hints: &Hints<'a, '_>, e: &Expr) {
+    self.inspect_value(hints, e, CallResult::Value);
+  }
+
+  fn inspect_value(&mut self, hints: &Hints<'a, '_>, e: &Expr, usage: CallResult) {
     match e {
+      // Count stores as well as loads. A later write must still reach the
+      // environment after we introduce a local initialized from this global.
+      Global(k) if hints.aliases.global_aliases != Registers::EMPTY => {
+        if let Some(name) = global_name(hints.node.f, *k) {
+          self
+            .uses
+            .single_globals
+            .entry(name)
+            .and_modify(|once| *once = false)
+            .or_insert(true);
+        }
+      }
       Call(f, args, _) => {
         if let Reg(slot) | RetainedLocal(slot) = **f {
           self.uses.called.insert(self.binding(slot));
         }
         if hints.readable {
+          if let Some(r) = parameter(hints.node, f) {
+            match usage {
+              CallResult::Discarded => self.uses.callbacks |= slot(r),
+              CallResult::Tested => self.uses.tested |= slot(r),
+              CallResult::Value => self.uses.used_results |= slot(r),
+            }
+          }
           let roles = library::signature(hints, f, args).inputs;
           self.arguments(hints.node, args.iter(), roles);
         }
@@ -186,6 +275,9 @@ impl<'a> Assignments<'a> {
         self.expressions(hints, args);
       }
       Field(owner, field) => {
+        if hints.readable {
+          self.observe_index(hints, owner, field);
+        }
         if self.indexed_item(owner, field) {
           if !hints.receiver || !matches!(**owner, Reg(0) | RetainedLocal(0)) {
             self.argument(hints.node, owner, "items");
@@ -201,6 +293,16 @@ impl<'a> Assignments<'a> {
         self.expression(hints, owner);
         self.expression(hints, field);
       }
+      // In a condition both sides of a short-circuit operation are
+      // tested. In a value context either side can supply the result.
+      Binary("and" | "or", left, right, _) if usage == CallResult::Tested => {
+        self.inspect_value(hints, left, usage);
+        self.inspect_value(hints, right, usage);
+      }
+      Unary(UnaryOp::Not | UnaryOp::MaterializedNot, arg) => {
+        self.inspect_value(hints, arg, CallResult::Tested)
+      }
+      SingleResult(arg) => self.inspect_value(hints, arg, usage),
       Binary(op, left, right, _) => {
         if hints.readable && matches!(*op, "==" | "~=") {
           self.comparison(hints.node, left, right);
@@ -209,9 +311,7 @@ impl<'a> Assignments<'a> {
         self.expression(hints, left);
         self.expression(hints, right);
       }
-      Unary(_, arg) | Spread(arg) | SingleResult(arg) | RetainedInitializer(arg) => {
-        self.expression(hints, arg)
-      }
+      Unary(_, arg) | Spread(arg) | RetainedInitializer(arg) => self.expression(hints, arg),
       Table { fields, .. } => {
         for (k, v) in fields {
           if let Some(k) = k {
@@ -344,16 +444,5 @@ fn appends(node: &Node, owner: &Expr, index: &Expr) -> bool {
   {
     return false;
   }
-  match node.f.constants.get(*k) {
-    Some(Constant::Integer(1)) => true,
-    Some(Constant::Number(bits)) => {
-      *bits
-        == if node.f.number == 4 {
-          u64::from(1.0_f32.to_bits())
-        } else {
-          1.0_f64.to_bits()
-        }
-    }
-    _ => false,
-  }
+  super::updates::number(node, *k, 1)
 }

@@ -299,7 +299,7 @@ impl Scope {
       let used = body
         .iter()
         .fold(Registers::EMPTY, |r, stmt| r | stmt.free_registers());
-      let roles = names::iterator_roles(n, iter, slots.len());
+      let roles = names::iterator_roles(n, self.aliases.as_deref(), iter, slots.len());
       for (i, (slot, name)) in slots.zip(&mut names).enumerate() {
         if n.environments.contains(&Capture::Local(slot)) {
           continue;
@@ -1073,7 +1073,9 @@ impl<'selection> Render<'selection> {
       let inline = n.can_initialize(stmt, plan.slots);
       scope.name_unread_locals(n, plan.slots, read);
       scope.name_declarations(plan.slots, &body[index..]);
-      if !inline {
+      if inline {
+        scope.name_global_aliases(n, plan.slots, stmt);
+      } else {
         let clear = self.mixed_clear(n, &scope, stmt, plan.slots, level)?;
         self.declare_locals(&scope, plan.slots, level);
         scope.locals |= plan.slots;

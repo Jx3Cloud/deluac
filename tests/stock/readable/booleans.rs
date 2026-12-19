@@ -120,7 +120,7 @@ pub(super) const CASE: Case = Case {
 fn inspect(source: &str, stripped: bool) {
   let body = |name| function(source, name);
   let (a, b, t, check) = if stripped {
-    ("arg1", "arg2", "arg1", "arg1")
+    ("arg1", "arg2", "arg1", "predicate")
   } else {
     ("a", "b", "t", "check")
   };

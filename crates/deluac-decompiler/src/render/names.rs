@@ -262,6 +262,39 @@ impl DeclarationNames {
 }
 
 impl Scope {
+  // Lua resolves the entire initializer before bringing a local into
+  // scope. Never reuse a global for a separate declaration and assignment.
+  pub(super) fn name_global_aliases(&mut self, node: &Node, slots: Registers, stmt: &Stmt) {
+    let Some(aliases) = self.aliases.as_ref() else {
+      return;
+    };
+    let fresh = aliases.global_aliases & slots;
+    if fresh == Registers::EMPTY {
+      return;
+    }
+    let Stmt::Set(to, from) = stmt else { return };
+    for (target, value) in to.iter().zip(from) {
+      let (Expr::Reg(r), Expr::Global(k)) = (target, value) else {
+        continue;
+      };
+      if !fresh.contains(*r) {
+        continue;
+      }
+      let Some(name) = crate::ir::global_name(node.f, *k) else {
+        continue;
+      };
+      if self.unread_names[*r].as_ref() != Some(&self.regs[*r])
+        && name != "_ENV"
+        && name != "_"
+        && !super::RESERVED.contains(&name)
+        && !self.regs.iter().any(|used| used == name)
+        && !self.up.iter().any(|up| up.name() == name)
+      {
+        self.regs[*r] = name.to_owned();
+      }
+    }
+  }
+
   pub(super) fn name_index(&mut self, n: &Node, r: usize, body_start: usize, mode: NamingMode) {
     self.name_loop_bindings(slot(r), body_start);
     // A numeric loop can reuse an unrelated slot. Its index has a

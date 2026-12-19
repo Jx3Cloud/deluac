@@ -5,6 +5,8 @@ mod functions;
 mod library;
 mod parameters;
 mod receivers;
+mod tables;
+mod updates;
 mod usage;
 
 pub(in crate::render) use aliases::Aliases;
@@ -16,7 +18,8 @@ use crate::registers::Registers;
 use crate::render::key;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use usage::Uses;
+use updates::Updates;
+use usage::{Traversal, Uses};
 use Expr::*;
 
 #[derive(PartialEq)]
@@ -82,7 +85,13 @@ struct Assignment {
   hint: Option<Hint>,
   requires_call: bool,
   single_value: bool,
-  builds_text: bool,
+  updates: Option<Updates>,
+}
+
+impl Assignment {
+  fn is_index(&self) -> bool {
+    !self.single_value && matches!(self.updates, Some(Updates::Index))
+  }
 }
 
 #[derive(Default)]
@@ -92,8 +101,9 @@ struct Assignments<'a> {
   bindings: HashMap<Binding, Assignment>,
   uses: Uses<'a>,
   owners: receivers::Owners<'a>,
-  // The measured sequence and the numeric index of each active loop.
-  traversals: Vec<(Binding, Binding)>,
+  tables: HashMap<Binding, tables::Contents<'a>>,
+  traversals: Vec<Traversal>,
+  has_iterators: bool,
 }
 
 impl<'a> Assignments<'a> {
@@ -116,14 +126,22 @@ impl<'a> Assignments<'a> {
   ) {
     let binding = self.binding(r);
     let requires_call = matches!(source, Some(Global(_)));
+    // A closure can change a table's contents without assigning its slot.
+    if names.readable
+      && matches!(source, Some(Table {fields, ..}) if fields.is_empty())
+      && !(names.node.captured | names.node.cells).contains(r)
+    {
+      self.tables.insert(binding, tables::Contents::Empty);
+    }
     self
       .bindings
       .entry(binding)
       .and_modify(|writes| {
         writes.requires_call |= requires_call;
         writes.single_value = false;
-        writes.builds_text =
-          writes.builds_text && source.is_some_and(|value| extends_text(value, r));
+        writes.updates = writes
+          .updates
+          .and_then(|prior| prior.update(names.node, r, source?));
         let update = names.readable
           && !names.node.written_captures.contains(r)
           && matches!(writes.hint, Some(Hint::Name(_)))
@@ -138,9 +156,7 @@ impl<'a> Assignments<'a> {
         hint,
         requires_call,
         single_value: source.is_some(),
-        builds_text: names.readable
-          && !names.node.written_captures.contains(r)
-          && source.is_some_and(|value| names.aliases.is_text(names.node, value)),
+        updates: source.and_then(|value| Updates::initial(names, r, value)),
       });
   }
 
@@ -191,11 +207,19 @@ impl<'a> Assignments<'a> {
           self.collect(names, block);
           self.traversals.truncate(depth);
         }
-        Stmt::Each(r, count, _, block, _) => {
+        Stmt::Each(r, count, iter, block, _) => {
+          self.has_iterators = true;
           for i in *r..r + count {
             self.record(names, stmt, i, None, None);
           }
+          let depth = self.traversals.len();
+          if names.readable {
+            self
+              .traversals
+              .extend(self.iteration(names, *r, iter, block));
+          }
           self.collect(names, block);
+          self.traversals.truncate(depth);
         }
         Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => {
           self.collect(names, a);
@@ -260,18 +284,6 @@ fn optional_field<'a>(node: &'a Node, value: &Expr) -> Option<&'a str> {
   key(node, field)
 }
 
-// Concatenating a value with itself or another operand is evidence
-// for a name only. A __concat metamethod can return any Lua value.
-fn extends_text(value: &Expr, slot: usize) -> bool {
-  let Binary("..", left, right, _) = value else {
-    return false;
-  };
-  [left, right].iter().any(|operand| {
-    matches!(operand.as_ref(), Reg(r) | RetainedLocal(r) if *r == slot)
-      || extends_text(operand, slot)
-  })
-}
-
 pub(in crate::render) fn infer(
   node: &Node,
   body: &[Stmt],
@@ -298,6 +310,7 @@ pub(in crate::render) fn infer(
     },
   };
   assignments.collect(&names, body);
+  assignments.sequence_inputs();
   let receivers = assignments.receivers(node);
   let mut bindings = assignments.bindings;
   let mut uses = assignments.uses;
@@ -305,11 +318,15 @@ pub(in crate::render) fn infer(
     if uses.called.contains(binding) {
       if writes.single_value && writes.hint.is_none() {
         writes.hint = aliases
-          .callee_name(binding.slot)
+          .callee_name(&Reg(binding.slot))
           .map(|name| Hint::Name(lower_initial_word(name)));
       }
-    } else if writes.builds_text && !writes.single_value {
-      writes.hint = Some(Hint::Result("text"));
+    } else if let Some(role) = writes
+      .updates
+      .filter(|_| !writes.single_value)
+      .and_then(Updates::name)
+    {
+      writes.hint = Some(Hint::Result(role));
     } else if writes.requires_call {
       writes.hint = aliases.library_name(binding.slot).map(Hint::Result);
     }
@@ -372,7 +389,13 @@ pub(in crate::render) fn infer(
         }
         _ => None,
       };
-      let Some(name) = wrapper.or_else(|| role.map(str::to_owned)) else {
+      let Some(name) = wrapper.or_else(|| role.map(str::to_owned)).or_else(|| {
+        assignments
+          .tables
+          .get(binding)
+          .filter(|_| writes.single_value)?
+          .name(&bindings)
+      }) else {
         continue;
       };
       if seen.contains(name.as_str()) {
@@ -407,7 +430,9 @@ pub(in crate::render) fn infer(
   if !names.priority.roles.is_empty() {
     names.priority.claimed = seen.into_iter().map(str::to_owned).collect();
   }
-  names.aliases = aliases.for_children(node);
+  let has_iterators = assignments.has_iterators;
+  let globals = aliases.declaration_aliases(node, &uses.single_globals, &names);
+  names.aliases = aliases.for_scope(node, has_iterators, globals);
   names
 }
 
@@ -462,6 +487,7 @@ impl Hints<'_, '_> {
       Call(f, _, _) => match f.as_ref() {
         Global(k) => getter(global_name(node.f, *k)?),
         Field(_, k) => getter(key(node, k)?),
+        _ if self.readable => getter(self.aliases.callee_name(f)?),
         _ => None,
       },
       Method(_, name, _, _) => getter(name),
@@ -565,34 +591,34 @@ fn exported_table(node: &Node, mut body: &[Stmt]) -> Option<usize> {
 
 pub(in crate::render) fn iterator_roles(
   n: &Node,
+  aliases: Option<&Aliases>,
   iter: &[Expr],
   count: usize,
 ) -> &'static [&'static str] {
+  let direct = Aliases::default();
+  let names = aliases.unwrap_or(&direct);
+  let readable = n.readable_syntax();
+  if let Some(keys) = tables::iteration_keys(n, names, iter) {
+    return match keys {
+      tables::Keys::Sequence => &["index", "item"],
+      tables::Keys::Map => &["key", "value"],
+    };
+  }
   match iter {
-    [Global(k), _, ..] if n.readable_syntax() && global_name(n.f, *k) == Some("next") => {
-      &["key", "value"]
-    }
     [Spread(call)] => match call.as_ref() {
-      Call(func, args, _) => match func.as_ref() {
-        Global(k) => match global_name(n.f, *k) {
-          Some("ipairs") => &["index", "item"],
-          Some("pairs") => &["key", "value"],
-          _ => &[],
-        },
-        Field(owner, k) if n.readable_syntax() && count == 1 => {
-          let Global(table) = **owner else { return &[] };
-          match (global_name(n.f, table), key(n, k)) {
-            (Some("io"), Some("lines")) if args.len() <= 1 => &["line"],
-            (Some("string"), Some("gmatch")) => &["match"],
-            _ => &[],
-          }
-        }
+      Call(f, args, _) => match names.symbol(n, f) {
+        Some(("utf8", "codes")) if readable => &["offset", "codepoint"],
+        Some(("io", "lines")) if readable && count == 1 && args.len() <= 1 => &["line"],
+        Some(("string", "gmatch")) if readable && count == 1 => &["match"],
         _ => &[],
       },
-      Method(_, name, args, _)
-        if n.readable_syntax() && count == 1 && name == "lines" && args.is_empty() =>
-      {
+      Method(_, name, args, _) if readable && count == 1 && name == "lines" && args.is_empty() => {
         &["line"]
+      }
+      Method(receiver, name, _, _)
+        if readable && count == 1 && name == "gmatch" && names.is_text(n, receiver) =>
+      {
+        &["match"]
       }
       _ => &[],
     },
@@ -600,26 +626,50 @@ pub(in crate::render) fn iterator_roles(
   }
 }
 
-fn accessor(name: &str) -> Option<String> {
-  if let Some(suffix) = name.strip_prefix("get_") {
-    return Some(suffix.to_owned());
-  }
-  if let Some(suffix) = name.strip_prefix("get") {
-    return suffix
-      .as_bytes()
-      .first()
-      .is_some_and(u8::is_ascii_uppercase)
-      .then(|| lower_initial_word(suffix));
-  }
-  ["is", "has", "can"]
-    .iter()
-    .any(|verb| {
+fn prefixed(prefix: &str, field: &str) -> Option<String> {
+  let first = field.as_bytes().first()?;
+  first.is_ascii_alphabetic().then(|| {
+    format!(
+      "{prefix}{}{}",
+      first.to_ascii_uppercase() as char,
+      &field[1..]
+    )
+  })
+}
+
+// A flat API can prefix an accessor with several scope names.
+// Only accept a verb at a word boundary, skipping names like target_id.
+fn accessor(mut name: &str) -> Option<String> {
+  loop {
+    if let Some(suffix) = name.strip_prefix("get_") {
+      return Some(suffix.to_owned());
+    }
+    if let Some(suffix) = name
+      .strip_prefix("get")
+      .or_else(|| name.strip_prefix("Get"))
+    {
+      if suffix
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_uppercase)
+      {
+        return Some(lower_initial_word(suffix));
+      }
+    }
+    if ["is", "has", "can"].iter().any(|verb| {
       name
         .strip_prefix(verb)
         .and_then(|s| s.as_bytes().first())
         .is_some_and(|c| *c == b'_' || c.is_ascii_uppercase())
-    })
-    .then(|| name.to_owned())
+    }) {
+      return Some(name.to_owned());
+    }
+    let (scope, tail) = name.split_once('_')?;
+    if scope.is_empty() || !scope.bytes().all(|c| c.is_ascii_alphanumeric()) {
+      return None;
+    }
+    name = tail;
+  }
 }
 
 fn call_result_name(name: &str, readable: bool) -> Option<String> {
