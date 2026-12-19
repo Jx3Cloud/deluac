@@ -9,6 +9,7 @@ use crate::source::OptimizationLevel;
 use Expr::*;
 
 mod actions;
+mod adjacent;
 mod exits;
 pub(crate) use exits::trim_final_returns;
 mod guards;
@@ -804,8 +805,20 @@ fn simplify_choice_block(
           simplify_choices(arm, nested);
         }
         simplify_choice_block(tail, nested, BlockEnd::Alternative);
-        if let Some(top) = settings.and_then(|opts| opts.stack_limit()) {
-          unused::preserve_alternatives(arms, tail, top);
+        if let Some(opts) = settings {
+          if let Some(top) = opts.stack_limit() {
+            unused::preserve_alternatives(arms, tail, top);
+          } else if arms.len() >= 3 {
+            // A single preceding test was handled by refine_tests.
+            super::predicates::refine_alternatives(
+              arms
+                .iter_mut()
+                .filter(|(test, _)| adjacent::direct(test))
+                .map(|(test, _)| &mut test.expr),
+              &opts.function.constants,
+              !opts.observable,
+            );
+          }
         }
       }
       Stmt::While(setup, test, b, ..) => {
@@ -871,6 +884,7 @@ fn simplify_choice_block(
     }
     unused::remove_empty_branches(body, end);
     unused::remove_call_clears(body, options);
+    adjacent::join(body, options);
     guards::combine_tests(body);
     let mut selected = false;
     let mut finish_test = |test: &mut Condition| {

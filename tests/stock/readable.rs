@@ -5,6 +5,8 @@ mod access;
 mod accessors;
 #[path = "readable/actions.rs"]
 mod actions;
+#[path = "readable/adjacent.rs"]
+mod adjacent;
 #[path = "readable/arm_slots.rs"]
 mod arm_slots;
 #[path = "readable/bindings.rs"]
@@ -170,6 +172,7 @@ pub const CASES: &[Case] = &[
   literals::CASE,
   local_values::CASE,
   known_tests::CASE,
+  adjacent::CASE,
   loops::CASE,
   names::CASE,
   negative_guards::CASE,

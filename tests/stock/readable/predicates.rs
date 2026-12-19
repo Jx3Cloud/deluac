@@ -214,8 +214,14 @@ fn inspect(source: &str, stripped: bool) {
     ("x", "other")
   };
   let check = body("Check");
-  assert_eq!(check.matches(&format!("if {x} then")).count(), 2, "{check}");
-  assert!(check.contains(&format!("if not {x} then")), "{check}");
+  let log = if stripped { "callback" } else { "log" };
+  assert_eq!(check.matches(&format!("if {x} then")).count(), 1, "{check}");
+  assert!(
+    check.contains(&format!(
+      "if {x} then\n    {log}(\"t\")\n    {log}(\"a\")\n  else\n    {log}(\"f\")\n  end"
+    )),
+    "{check}"
+  );
   assert!(check.contains(&format!("if {x} == false then")), "{check}");
   let defaults = body("Defaults");
   assert!(

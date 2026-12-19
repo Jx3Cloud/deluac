@@ -460,7 +460,7 @@ pub(super) fn can_move(arm: &[Stmt], at_end: bool) -> bool {
 // While lifting an alternative, a parameter, a tested local, or a
 // slot read by the assignment itself must already have a binding.
 // Use live-in to exclude a closure capturing its own destination.
-fn can_move_into(arm: &[Stmt], at_end: bool, bound: Option<Registers>) -> bool {
+pub(super) fn can_move_into(arm: &[Stmt], at_end: bool, bound: Option<Registers>) -> bool {
   let returning = at_end && matches!(arm.last(), Some(Stmt::Return { .. }));
   arm.iter().all(|stmt| match stmt {
     Stmt::Call { .. }

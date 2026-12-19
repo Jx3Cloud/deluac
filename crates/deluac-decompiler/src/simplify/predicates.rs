@@ -605,6 +605,78 @@ impl<'a> Inputs<'a> {
   }
 }
 
+// Track which inputs can still reach each elseif after the previous
+// tests failed. Each stable local has its own set of possible values.
+// An untracked comparison leaves a conservative superset.
+pub(super) fn refine_alternatives<'e>(
+  tests: impl Iterator<Item = &'e mut Expr>,
+  constants: &[Constant],
+  stable: Registers,
+) {
+  let mut remaining = std::collections::BTreeMap::new();
+  for test in tests {
+    let reads = test.reads();
+    if reads.count() != 1 || reads & stable != reads {
+      continue;
+    }
+    let Some(slot) = reads.iter().next() else {
+      continue;
+    };
+    let (inputs, possible) = remaining
+      .entry(slot)
+      .or_insert_with(|| (Inputs::new(constants), [true; INPUTS.len()]));
+    let mut next = *inputs;
+    let Some((Reg(_) | RetainedLocal(_), values)) = next.alternatives(test) else {
+      continue;
+    };
+    *inputs = next;
+    let mut taken = false;
+    let mut skipped = false;
+    for (active, value) in possible.iter_mut().zip(values) {
+      taken |= *active && value.truth();
+      *active &= !value.truth();
+      skipped |= *active;
+    }
+    if !taken || !skipped {
+      *test = Bool(taken);
+    }
+    if !skipped {
+      break;
+    }
+  }
+}
+
+// Compare direct predicates over the same local. A positive relation
+// means they select the same arm for every input. A negative relation
+// means that one always selects the opposite arm. Testing x and testing
+// x == true differ for a truthy value such as 0.
+pub(super) fn test_relation(a: &Expr, b: &Expr, constants: &[Constant]) -> Option<bool> {
+  match (a, b) {
+    (Unary(UnaryOp::Not, x), y) | (y, Unary(UnaryOp::Not, x)) => {
+      Some(!test_relation(x, y, constants)?)
+    }
+    (Binary(op @ ("and" | "or"), x, y, None), Binary(other @ ("and" | "or"), p, q, None)) => {
+      let same = op == other;
+      (test_relation(x, p, constants)? == same && test_relation(y, q, constants)? == same)
+        .then_some(same)
+    }
+    _ => {
+      let mut inputs = Inputs::new(constants);
+      let (x, left) = inputs.outcomes(a)?;
+      let (y, right) = inputs.outcomes(b)?;
+      if !matches!(x.common_binding(y)?, Reg(_) | RetainedLocal(_)) {
+        return None;
+      }
+      let same = left[0].truth() == right[0].truth();
+      left
+        .into_iter()
+        .zip(right)
+        .all(|(a, b)| (a.truth() == b.truth()) == same)
+        .then_some(same)
+    }
+  }
+}
+
 #[derive(Clone, Copy)]
 enum GuardUse {
   Outcome,
