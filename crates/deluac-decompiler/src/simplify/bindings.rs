@@ -171,7 +171,7 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
         register,
         consumer,
         live_out,
-        later.last().map(|(stmt, _)| stmt),
+        super::allocation::following_evaluation(later),
         window.settings.reference_frames,
       )
       || keeps_consumed_binding(

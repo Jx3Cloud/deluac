@@ -84,6 +84,23 @@ pub(super) fn keeps_evaluation(
   {
     return true;
   }
+  // The initializer can itself make the slot observable. In particular,
+  // a call into an empty frame can leave references above its result.
+  if matches!(consumer, Stmt::If(..))
+    && (occupied || !value.inert())
+    && keeps_test_slot(
+      value,
+      slot,
+      consumer,
+      following,
+      reference_frames,
+      span,
+      value.is_boolean()
+        && (value.reads().contains(slot) || to.temporary_base(values) == Some(slot)),
+    )
+  {
+    return true;
+  }
   if !occupied {
     return false;
   }
@@ -119,9 +136,6 @@ pub(super) fn keeps_evaluation(
     {
       return true;
     }
-  }
-  if keeps_test_slot(value, slot, consumer, following, reference_frames, span) {
-    return true;
   }
   // A literal, register or comparison can be tested without writing
   // the destination. A lookup or call already puts its value there.
@@ -181,6 +195,7 @@ fn keeps_test_slot(
   following: Option<&Stmt>,
   frames: &[ReferenceFrame],
   span: &std::ops::Range<usize>,
+  releases_input: bool,
 ) -> bool {
   let Stmt::If(test, yes, no) = consumer else {
     return false;
@@ -198,12 +213,14 @@ fn keeps_test_slot(
         .is_some_and(|frame| frame.observed && frame.holds_temporary);
   }
 
+  let base =
+    |stmt: &Stmt| operand_frame_base(stmt).or_else(|| super::allocation::branch_frame(stmt));
   let reused = || {
     test.later_term_reuses(slot)
       || [yes.first(), no.first(), following]
         .into_iter()
         .flatten()
-        .any(|arm| operand_frame_base(arm) == Some(slot))
+        .any(|arm| base(arm) == Some(slot))
   };
   // A comparison needs a value on both paths. Giving its boolean
   // operand a name can lift the next call above its original slot.
@@ -256,6 +273,17 @@ fn keeps_test_slot(
       };
       site.as_ref()
     });
+  let above_test = || {
+    [yes.first(), no.first(), following]
+      .into_iter()
+      .flatten()
+      .any(|next| {
+        base(next) == Some(slot + 1)
+          || next
+            .local_initializer()
+            .is_some_and(|slots| slots.iter().next() == Some(slot + 1))
+      })
+  };
   // In "not not x" the first NOT can share a temporary with a
   // return. Naming that temporary would shift the return up.
   if matches!(value, Unary(UnaryOp::MaterializedNot, _))
@@ -265,9 +293,26 @@ fn keeps_test_slot(
       || test.retains_write()
         && test.prepared_inputs().contains(slot)
         && matches!(first_choice_operand(test), Unary(UnaryOp::Not, _))
-        && !returns.clone().any(|site| site.base > slot))
+        && !returns.clone().any(|site| site.base > slot)
+        && !above_test())
   {
     return false;
+  }
+  // Folding the comparison can keep its input alive. Its write still
+  // replaces that value after the producer has been folded into it.
+  if releases_input && direct && !reused() && frames[span.start].reaches_callback {
+    return true;
+  }
+  // Both an earlier observer of the peak and a later lookup above the
+  // result can see a change in the first free register after the guard.
+  if test
+    .last_test()
+    .and_then(|pc| frames.get(pc))
+    .is_some_and(|f| f.observable_temporary() || f.reaches_callback && usize::from(f.top) > slot)
+    && !reused()
+    && above_test()
+  {
+    return true;
   }
   // An empty test can supply the only reservation at the top. A
   // temporary entirely above the frame cannot be lost by shrinking it.
@@ -275,9 +320,12 @@ fn keeps_test_slot(
     return false;
   }
   let mut above = returns.filter(|site| site.base == slot + 1);
+  // A call also occupies the tested slot. Moving it into the condition
+  // can lower the peak set by a later return. Even an earlier lookup in
+  // the call arguments can see that change in the function's frame.
   if matches!(
     value,
-    Reg(_) | RetainedLocal(_) | Field(..) | Binary("and" | "or", ..)
+    Reg(_) | RetainedLocal(_) | Field(..) | Binary("and" | "or", ..) | Call(..) | Method(..)
   ) && above.clone().any(|site| site.after_observer(frames))
   {
     return true;

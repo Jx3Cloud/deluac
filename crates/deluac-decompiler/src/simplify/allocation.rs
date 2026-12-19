@@ -454,6 +454,28 @@ fn staged_method(value: &Expr, receiver: usize) -> bool {
       && matches!(args.first(), Some(Reg(saved)) if *saved == receiver))
 }
 
+// SELF saves a receiver and looks up a method in a single instruction.
+// When the backward sweep has folded just the lookup, its call already
+// determines the frame. Do not count the pending copy as a new local.
+pub(super) fn following_evaluation(later: &[(Stmt, Live)]) -> Option<&Stmt> {
+  let ((first, _), rest) = later.split_last()?;
+  if let (Stmt::Set(to, _), Some((next, _))) = (first, rest.last()) {
+    let call = match next {
+      Stmt::Call { expression, .. } => Some(expression),
+      Stmt::Set(_, values) | Stmt::Return { values, .. } => match values.as_slice() {
+        [Spread(call) | SingleResult(call)] => Some(call.as_ref()),
+        [call] => Some(call),
+        _ => None,
+      },
+      _ => None,
+    };
+    if matches!((to.as_slice(), call), ([Reg(r)], Some(call)) if staged_method(call, *r)) {
+      return Some(next);
+    }
+  }
+  Some(first)
+}
+
 pub(super) fn following_call_at(following: &[(Stmt, Live)], slot: usize) -> bool {
   match following {
     [.., (Stmt::Set(to, from), _), (Stmt::Set(copy, _), _)]
