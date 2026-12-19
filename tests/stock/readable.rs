@@ -73,6 +73,8 @@ mod releases;
 mod results;
 #[path = "readable/retention.rs"]
 mod retention;
+#[path = "readable/reused_slots.rs"]
+mod reused_slots;
 #[path = "readable/roles.rs"]
 mod roles;
 #[path = "readable/scoped_exits.rs"]
@@ -147,6 +149,7 @@ pub const CASES: &[Case] = &[
   references::CASE,
   results::CASE,
   retention::CASE,
+  reused_slots::CASE,
   roles::CASE,
   scoped_exits::CASE,
   scopes::CASE,

@@ -75,24 +75,29 @@ impl<'a> PlanDeclaration<'a> {
   // can initialize the new local. Neither statement can invoke Lua,
   // and both forms write the same slot. A call or lookup can depend
   // on the extra slot occupied by the declaration.
-  fn overwritten_nil(&self, n: &Node, s: &Scope) -> Option<Declaration<'a>> {
+  fn first_writes(&self, n: &Node, s: &Scope) -> Option<Declaration<'a>> {
     let bound = match self.site {
       Site::Function { .. } => None,
       Site::Scoped { slots, .. } => Some(slots),
       Site::Branch => return None,
     };
     let body = self.body;
-    let [Stmt::Set(to, initial), updates @ ..] = body else {
-      return None;
+    let (slots, updates) = match body {
+      [Stmt::Set(to, initial), updates @ ..]
+        if matches!(initial.as_slice(), [Nil])
+          && !to.declares_globals
+          && to.attributes.is_empty() =>
+      {
+        (body[0].local_initializer()?, updates)
+      }
+      // Lua 5.1 can omit the leading nil write at function entry.
+      [Stmt::If(_, yes, _), ..] => (yes.first()?.local_initializer()?, body),
+      _ => return None,
     };
-    let slots = body[0].local_initializer()?;
-    if !matches!(initial.as_slice(), [Nil])
-      || slots.count() > MAX_BINDINGS
+    if slots.count() > MAX_BINDINGS
       || slots & (s.locals | n.cells) != Registers::EMPTY
       || bound.is_some_and(|active| active != slots)
       || n.local_environments(body) & slots != Registers::EMPTY
-      || to.declares_globals
-      || !to.attributes.is_empty()
       || n
         .environments
         .iter()
@@ -100,9 +105,13 @@ impl<'a> PlanDeclaration<'a> {
     {
       return None;
     }
-    if let ([Reg(dst)], [branch @ Stmt::If(..), rest @ ..]) = (to.as_slice(), updates) {
-      let value = crate::simplify::assigned_initializer(branch, *dst, &n.f.constants)?;
-      if *dst >= s.regs.len() || value.reads() & !s.locals != Registers::EMPTY {
+    if let [branch @ Stmt::If(test, _, _), rest @ ..] = updates {
+      if slots.count() != 1 || test.reads() & !s.locals != Registers::EMPTY {
+        return None;
+      }
+      let dst = slots.iter().next()?;
+      let value = crate::simplify::assigned_initializer(branch, dst, &n.f.constants)?;
+      if dst >= s.regs.len() || value.reads() & !s.locals != Registers::EMPTY {
         return None;
       }
       return Some(Declaration {
@@ -117,6 +126,9 @@ impl<'a> PlanDeclaration<'a> {
     }
     // Each update can see earlier values. A direct copy from a slot that
     // still contains its initial nil needs no reference to an outer name.
+    let Stmt::Set(to, initial) = &body[0] else {
+      return None;
+    };
     let mut visible = s.locals;
     let mut cleared = slots;
     let mut rest = updates;
@@ -169,7 +181,7 @@ impl<'a> Plan<(&Node<'_>, &Scope)> for PlanDeclaration<'a> {
   type Output = Option<Declaration<'a>>;
 
   fn plan(&self, (n, s): (&Node, &Scope)) -> Self::Output {
-    let merged = self.overwritten_nil(n, s);
+    let merged = self.first_writes(n, s);
     if merged.is_some() || matches!(self.site, Site::Scoped { .. }) {
       return merged;
     }

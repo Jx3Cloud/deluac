@@ -126,7 +126,7 @@ impl<'stmt, Choose: FnMut(&Stmt, LayoutChoice) -> bool> Plan<Option<Choose>>
     // Shortening the block also closes locals placed here by the enclosing
     // declaration plan. Check their uses before moving the end of the block.
     for step in &mut steps {
-      if let Some(stmt) = step.statement.filter(|stmt| scope.initializes_here(stmt)) {
+      if let Some(stmt) = step.statement().filter(|stmt| scope.initializes_here(stmt)) {
         step.bindings |= stmt.local_initializer().unwrap_or_default();
       }
     }
@@ -257,9 +257,9 @@ fn select_exits<'a>(
   let mut bound = outer;
   let stack = Registers::below(usize::from(n.f.signature.stack));
   for end in 0..steps.len() {
-    if let Some(anchor) = steps[end].statement {
+    if let Some(anchor) = steps[end].statement() {
       let available = bound & !outer & stack;
-      let next = steps.get(end + 1).and_then(|step| step.statement);
+      let next = steps.get(end + 1).and_then(Step::statement);
       let Allocation {
         mut candidates,
         mut confirmed,
@@ -293,13 +293,13 @@ fn select_exits<'a>(
           let keep = steps[start].bindings & !released;
           if keep != Registers::EMPTY {
             steps[start].bindings &= released;
-            steps[start].statement = None;
+            steps[start].source = &[];
             split.push((start, keep));
           }
           // A goto from before this new scope must still see the
           // label. A terminal label does not use any of its bindings.
           let mut exit = end;
-          while exit > start && matches!(steps[exit - 1].statement, Some(Stmt::Label(_))) {
+          while exit > start && matches!(steps[exit - 1].statement(), Some(Stmt::Label(_))) {
             exit -= 1;
           }
           exits.push(start + split.len()..exit + split.len());
@@ -324,7 +324,7 @@ fn select_exits<'a>(
       start,
       Step {
         bindings,
-        statement: None,
+        source: &[],
         initializers: Vec::new(),
       },
     );
@@ -377,9 +377,36 @@ pub(super) enum ScopeStep<'a> {
   },
 }
 
-impl Step<'_> {
+impl<'a> Step<'a> {
+  fn statement(&self) -> Option<&'a Stmt> {
+    self.source.first()
+  }
+
+  // A group can use only statements that stayed in this scope. A
+  // split declaration or a nested binding needs its own rendering step.
+  pub fn initializer_body(&self, following: &[Self]) -> Option<&'a [Stmt]> {
+    let count = match self.statement()? {
+      Stmt::If(..) if self.initializers.is_empty() && self.bindings.count() == 1 => 0,
+      Stmt::Set(..) if self.nil_declaration() => self.bindings.count(),
+      _ => return None,
+    };
+    let body = self.source.get(..=count)?;
+    let adjacent = following
+      .get(..count)?
+      .iter()
+      .zip(&body[1..])
+      .all(|(step, stmt)| {
+        step.bindings == Registers::EMPTY
+          && step.initializers.is_empty()
+          && step
+            .statement()
+            .is_some_and(|next| std::ptr::eq(next, stmt))
+      });
+    adjacent.then_some(body)
+  }
+
   fn introduces_locals(&self, released: Registers, anchor: &Stmt) -> bool {
-    match self.statement {
+    match self.statement() {
       Some(Stmt::Set(..)) => true,
       // Lua 5.1 can omit nil initialization at function entry.
       None => {
@@ -398,20 +425,20 @@ impl Step<'_> {
 
   fn nil_declaration(&self) -> bool {
     self.initializers.is_empty()
-      && self.statement.is_none_or(|stmt| {
+      && self.statement().is_none_or(|stmt| {
         stmt.local_initializer() == Some(self.bindings)
           && matches!(stmt, Stmt::Set(_, values) if matches!(values.as_slice(), [Expr::Nil]))
       })
   }
 
-  pub fn plan<'a>(
-    &'a self,
+  pub fn plan(
+    &self,
     n: &Node,
     frame: &RegisterFrame,
     mut choose: impl FnMut(&Stmt, LayoutChoice) -> bool,
   ) -> ScopeStep<'a> {
     let bindings = self.bindings;
-    if let Some(stmt) = self.statement {
+    if let Some(stmt) = self.statement() {
       if let Some(guard) =
         block::initialized_guard(stmt, bindings, n, frame, |choice| choose(stmt, choice))
       {
@@ -419,10 +446,10 @@ impl Step<'_> {
       }
     }
     let inline = self
-      .statement
+      .statement()
       .is_some_and(|stmt| n.can_initialize(stmt, bindings));
     ScopeStep::Statement {
-      statement: self.statement,
+      statement: self.statement(),
       inline,
     }
   }
@@ -698,7 +725,9 @@ fn scoped_initializers<'a>(
 
 pub(super) struct Step<'a> {
   pub bindings: Registers,
-  pub statement: Option<&'a Stmt>,
+  // Retain the source suffix so the declaration planner can inspect a
+  // whole initializer. An empty slice reserves slots without a write.
+  source: &'a [Stmt],
   pub initializers: Vec<*const Stmt>,
 }
 
@@ -761,7 +790,7 @@ fn prototype_steps(
   let mut bound = outer | entry;
   let entry = (entry != Registers::EMPTY).then_some(Step {
     bindings: entry,
-    statement: None,
+    source: &[],
     initializers: Vec::new(),
   });
   entry
@@ -771,7 +800,7 @@ fn prototype_steps(
       bound |= declaration.slots;
       Step {
         bindings: declaration.slots,
-        statement: Some(stmt),
+        source: &body[index..],
         initializers: declaration.initializers,
       }
     }))
@@ -814,22 +843,22 @@ fn block_steps(
   let mut steps = Vec::new();
   for (slots, mut body) in scope_layers(body, bindings, outer, captured) {
     if slots != Registers::EMPTY {
-      let mut statement = None;
-      if let Some((first, rest)) = body.split_first() {
-        if first.local_initializer() == Some(slots) {
-          statement = Some(first);
-          body = rest;
-        }
-      }
+      let source = if body.first().and_then(Stmt::local_initializer) == Some(slots) {
+        let group = body;
+        body = &body[1..];
+        group
+      } else {
+        &[]
+      };
       steps.push(Step {
         bindings: slots,
-        statement,
+        source,
         initializers: Vec::new(),
       });
     }
-    steps.extend(body.iter().map(|stmt| Step {
+    steps.extend((0..body.len()).map(|index| Step {
       bindings: Registers::EMPTY,
-      statement: Some(stmt),
+      source: &body[index..],
       initializers: Vec::new(),
     }));
   }
@@ -1122,7 +1151,9 @@ fn plan_rebindings(
     if released == Registers::EMPTY {
       break;
     }
-    let Some(stmt) = step.statement else { continue };
+    let Some(stmt) = step.statement() else {
+      continue;
+    };
     let used = stmt.free_registers() & released;
     if used == Registers::EMPTY {
       continue;
@@ -1200,7 +1231,7 @@ fn replaced_result_group(
   following: &[Step<'_>],
   available: Registers,
 ) -> Option<usize> {
-  let statement = following.first()?.statement?;
+  let statement = following.first()?.statement()?;
   let initial = statement.local_initializer()?;
   let first = initial.iter().next()?;
   if !available.contains(first) || !available.contains(first + 1) {
@@ -1210,7 +1241,7 @@ fn replaced_result_group(
   let results = if group.nil_declaration() {
     group.bindings
   } else {
-    group.statement?.call_initializer()?
+    group.statement()?.call_initializer()?
   };
   if results.iter().next() != Some(first) || group.bindings != results || results.count() < 2 {
     return None;
@@ -1222,7 +1253,7 @@ fn replaced_result_group(
   }
   let mut base = first;
   for step in following {
-    let s = step.statement?;
+    let s = step.statement()?;
     if base > first {
       // A bare return on 5.4+ records the exact number of active locals.
       // Consecutive initializers ending inside the old group replace it.
@@ -1271,7 +1302,7 @@ fn scope_start(body: &[Step<'_>], released: Registers) -> Option<usize> {
     && (!body[start].nil_declaration()
       || !body[start + 1..].iter().any(|step| {
         step
-          .statement
+          .statement()
           .is_some_and(|stmt| stmt.free_registers() & released != Registers::EMPTY)
       }))
   {
@@ -1281,8 +1312,8 @@ fn scope_start(body: &[Step<'_>], released: Registers) -> Option<usize> {
     index != 0 && step.bindings & !released != Registers::EMPTY
       // Closing a captured outer local also introduces a fresh binding.
       // That binding must remain visible after this scope.
-      || matches!(step.statement, Some(Stmt::Close { slots, .. }) if *slots & !released != Registers::EMPTY)
-      || step.statement.is_some_and(|stmt| {
+      || matches!(step.statement(), Some(Stmt::Close { slots, .. }) if *slots & !released != Registers::EMPTY)
+      || step.statement().is_some_and(|stmt| {
         // A new binding may reuse a slot that a later closure captures.
         // Only captures made during this binding's lifetime keep it live.
         crate::simplify::captures(std::slice::from_ref(stmt)) & released != Registers::EMPTY

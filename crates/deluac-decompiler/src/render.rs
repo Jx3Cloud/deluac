@@ -1444,8 +1444,25 @@ impl<'selection> Render<'selection> {
     level: usize,
     following: bool,
   ) -> Result<()> {
-    for (index, step) in steps.iter().enumerate() {
+    let mut remaining = steps.iter().enumerate();
+    while let Some((index, step)) = remaining.next() {
       let bindings = step.bindings;
+      if n.readable_syntax() && self.choices.is_none() && !n.has_checked_globals {
+        if let Some(body) = step.initializer_body(&steps[index + 1..]) {
+          // The binding can be read after this run of steps.
+          let site = declarations::Site::Scoped {
+            slots: bindings,
+            continuation_reads: Registers::ALL,
+          };
+          if let Some((inner, rest)) = self.local_group(body, n, s, id, level, site)? {
+            *s = inner;
+            for _ in 1..body.len() - rest.len() {
+              remaining.next();
+            }
+            continue;
+          }
+        }
+      }
       let plan = step.plan(n, &s.register_frame(), |stmt, choice| {
         self.choose(stmt, choice).is_some()
       });
