@@ -31,6 +31,7 @@ pub(super) fn lost(
     return false;
   }
   Stmt::visit(body, |stmt| {
+    list_writes(lift, stmt, &mut pending);
     // A literal inside a short-circuit return can jump straight to
     // RETURN. A comparison on the other edge cannot observe the write.
     if let Stmt::Return {
@@ -110,6 +111,146 @@ pub(super) fn lost(
     }
   });
   pending.iter().any(|&(_, slots)| slots != Registers::EMPTY)
+}
+
+// Positional fields are evaluated in fixed registers above the table.
+// A fallback such as f(x) or 0 still releases that register on the
+// false path, even when the entire constructor becomes a return value.
+fn list_writes(lift: &Lift<'_>, stmt: &Stmt, pending: &mut [(usize, Registers)]) {
+  let (site, target, values) = match stmt {
+    Stmt::Return {
+      site: Some(site),
+      values,
+    } => (site.range().start, Some(site.base), values),
+    Stmt::Set(to, values) if matches!(values.as_slice(), [Expr::Table { .. }]) => {
+      let Some(span) = to.range() else { return };
+      let target = match to.as_slice() {
+        [Expr::Reg(slot)] => Some(*slot),
+        [_] => to.temporary_base(values),
+        _ => None,
+      };
+      (span.start, target, values)
+    }
+    _ => return,
+  };
+  let [Expr::Table {
+    base,
+    fields,
+    batch_size,
+    copied_to: None,
+    ..
+  }] = values.as_slice()
+  else {
+    return;
+  };
+  let owner = *base;
+  if target != Some(owner) {
+    return;
+  }
+  let items = fields
+    .iter()
+    .filter_map(|(key, value)| key.is_none().then_some(value));
+  let open = matches!(fields.last(), Some((None, Expr::Spread(_))));
+  let total = items.clone().count();
+  // Only the first batch has a known allocation site. An open final
+  // operation occupies one field here, regardless of its result count.
+  if total <= usize::from(open) || total > *batch_size {
+    return;
+  }
+  let fixed = total - usize::from(open);
+  let count = if open {
+    Arity::Open
+  } else {
+    Arity::Fixed(fixed)
+  };
+  let Some((start, last)) = list_frame(lift, site, owner, count) else {
+    return;
+  };
+  if open
+    && last
+      .checked_sub(1)
+      .and_then(|pc| lift.graph.at(pc))
+      .and_then(|step| step.operation.open_result())
+      != Some(owner + 1 + fixed)
+  {
+    return;
+  }
+  let writes = within(pending, start..last);
+  let Some(&(first, _)) = writes.first() else {
+    return;
+  };
+  let mut unseen = crate::registers::range(owner + 1, owner + 1 + fixed);
+  for pc in (first..last).rev() {
+    let Some(step) = lift.graph.at(pc) else {
+      continue;
+    };
+    let filled = unseen & step.possible_writes();
+    if filled == Registers::EMPTY {
+      continue;
+    }
+    unseen &= !filled;
+    for (_, slots) in within(writes, pc..pc + 1) {
+      for r in (*slots & filled).iter() {
+        let Some(mut item) = items.clone().nth(r - owner - 1) else {
+          continue;
+        };
+        while let Expr::Binary("and" | "or", _, last, None) = item {
+          item = last;
+        }
+        if same_literal(step.operation, item) {
+          *slots &= !slot(r);
+        }
+      }
+    }
+    if unseen == Registers::EMPTY {
+      break;
+    }
+  }
+}
+
+fn list_frame(
+  lift: &Lift<'_>,
+  anchor: usize,
+  owner: usize,
+  count: Arity,
+) -> Option<(usize, usize)> {
+  let allocation =
+    |op: Operation| matches!(op, Operation::NewTable { target, .. } if target == owner);
+  let flush = |op: Operation| matches!(op, Operation::List(batch) if batch.table == owner);
+  let list = |op: Operation| {
+    matches!(op, Operation::List(batch)
+      if batch.table == owner && batch.offset == 0 && batch.values.count == count)
+  };
+  let first = lift.graph.at(anchor)?;
+  if allocation(first.operation) {
+    let mut pc = first.end;
+    loop {
+      let step = lift.graph.at(pc)?;
+      if flush(step.operation) {
+        return list(step.operation).then_some((anchor, pc));
+      }
+      if step.possible_writes().contains(owner) {
+        return None;
+      }
+      pc = step.end;
+    }
+  }
+  let last = anchor.checked_sub(1)?;
+  if !list(lift.graph.at(last)?.operation) {
+    return None;
+  }
+  for pc in (0..last).rev() {
+    let Some(step) = lift.graph.at(pc) else {
+      continue;
+    };
+    if flush(step.operation) {
+      return None;
+    }
+    if step.possible_writes().contains(owner) {
+      return allocation(step.operation).then_some((pc, last));
+    }
+  }
+  None
 }
 
 pub(super) fn same_literal(op: Operation, value: &Expr) -> bool {

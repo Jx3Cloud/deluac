@@ -59,6 +59,8 @@ mod library;
 mod library_aliases;
 #[path = "readable/lifetimes.rs"]
 mod lifetimes;
+#[path = "readable/list_entries.rs"]
+mod list_entries;
 #[path = "readable/literal_guards.rs"]
 mod literal_guards;
 #[path = "readable/literals.rs"]
@@ -175,6 +177,7 @@ pub const CASES: &[Case] = &[
   literal_guards::CASE,
   literals::CASE,
   local_values::CASE,
+  list_entries::CASE,
   known_tests::CASE,
   adjacent::CASE,
   loops::CASE,

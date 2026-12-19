@@ -16,6 +16,7 @@ pub const WEAK_REFERENCES: &[&str] = &[
   include_str!("reuse/copy_slots.lua"),
   include_str!("reuse/iteration_flags.lua"),
   include_str!("reuse/loop_results.lua"),
+  include_str!("reuse/list_entries.lua"),
   // A shorter group replaces the results of a call or a sequence of
   // copies. A later call can observe which locals the branch released.
   r#"collectgarbage("stop")

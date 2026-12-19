@@ -118,8 +118,8 @@ impl Sweep<'_, '_> {
       self.changed = true;
     }
     if (FoldIteratorSetup { pins }).apply((&statement, self.suffix.edit_consumer()))
-      || self.settings.optimization == crate::source::OptimizationLevel::Roundtrip
-        && FoldNilFallbackGuard.apply((&statement, self.suffix.edit_consumer()))
+      || FoldNilFallbackGuard(self.settings.optimization)
+        .apply((&statement, self.suffix.edit_consumer()))
     {
       self.suffix.refresh_entry();
       self.changed = true;
