@@ -215,6 +215,39 @@ until i == 3
 print(f[1](), f[2](), f[3](), f.old(), f.last)"#
       .into(),
   );
+  // The second capture shares a slot with the next numeric loop.
+  // Each arm jumps to the same label after its own work.
+  cases.push(
+    r#"local function run(save, emit, skip)
+  local i = 0
+  while i < 4 do
+    i = i + 1
+    local first = i
+    save(function() return first end)
+    if i == 1 then
+      local second = i + 1
+      save(function() return second end)
+      second = second + 1
+      goto step
+    end
+    if i == 2 then
+      for j = 1, 2 do
+        if skip then goto step end
+        emit(j)
+      end
+      goto step
+    end
+    emit(9)
+    ::step::
+  end
+end
+local saved = {}
+local function save(f) saved[#saved + 1] = f end
+run(save, print, false)
+run(save, print, true)
+for _, get in ipairs(saved) do print(get()) end"#
+      .into(),
+  );
   // An ordinary then arm can also jump over a closing break. There
   // is no goto here and each closure must keep its own iteration.
   for start in [each, pretest] {

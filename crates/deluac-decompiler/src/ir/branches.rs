@@ -162,10 +162,23 @@ impl Lift<'_> {
       .and_then(|m| m.get(&pc).copied())
       .or_else(|| self.transfer_target(pc))?;
     let marked = self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose;
+    // A test in Lua 5.4 can branch straight to a break. A Lua 5.5
+    // break can also share a terminal label, but only a goto there
+    // closes from slot zero when the loop starts above it.
+    let shared_break = Some(target) == loop_exit
+      && match self.f.compiler.gotos {
+        GotoMode::SeparateJump => pc > 0 && self.f.code[pc - 1].op.is_test(),
+        GotoMode::ReservedClose => {
+          target + 1 == self.f.code.len()
+            && (marked || self.transfer_close(pc).is_some_and(|base| base > 0))
+        }
+        _ => false,
+      };
     // A jump immediately following another jump normally skips the
     // else arm. The first can instead skip an explicit transfer, or
     // the second can jump over a block with its own entry label.
-    if self.has_label(target)
+    if !shared_break
+      && self.has_label(target)
       && (target < pc
         || marked
         || self.transfer_close(pc).is_some()
@@ -173,6 +186,8 @@ impl Lift<'_> {
           && (pc == 0
             || self.f.code[pc - 1].op != Op::Jmp
             || self.plain_jump_target(pc - 1) == Some(pc + 1)
+            || self.threaded_exit_test(pc).is_some()
+            || self.threaded_exit_test(pc + 1).is_some()
             || self.has_label(pc + 1)
             || self.skipped_arm(pc).is_some()
             || transfers.is_some()))
@@ -801,7 +816,10 @@ impl Lift<'_> {
     // retains the enclosing block's lexical close.
     let after = if fall + 1 < end
       && self.test_threads_past_goto(fall, raw_jump)
-      && self.scope_exit(fall).is_some()
+      && (self.scope_exit(fall).is_some()
+        || self
+          .plain_jump_target(fall)
+          .is_some_and(|to| self.has_label(to)))
     {
       fall + 1
     } else {
@@ -860,9 +878,16 @@ impl Lift<'_> {
     // then arm. Keep both jumps and any unreachable code between them
     // and their destinations.
     if (self.is_shared_close(last + 1)
+      || self.has_label(raw_jump)
+        && self.plain_jump_target(last + 2) == loop_exit
+        && loop_exit.is_some()
       || self.f.compiler.gotos == GotoMode::DirectBranch && self.explicit_transfers().is_some()
       || jump > end
-      || raw_jump < first && jump != end
+      || raw_jump < first
+        && jump != end
+        && !(self.f.compiler.gotos == GotoMode::SeparateJump
+          && jump + 1 == end
+          && self.plain_jump_target(jump) == Some(raw_jump))
       || self
         .skipped_arm(fall)
         .is_some_and(|(_, exit)| self.has_label(exit)))
@@ -1313,14 +1338,13 @@ impl Lift<'_> {
       }
       self.attempt.restore(saved);
     }
-    // A marked goto in the arm already has its own exit. Duplicating
-    // the following statements in both arms would bypass that label.
+    // A jump to an iteration label already exits the arm. Sharing
+    // the suffix can swallow the skipped close and turn a captured
+    // local into a loop control slot in another arm.
     let allow_shared = self.attempt.graph_budget.is_some()
       && (self.attempt.iteration_labels.is_empty()
-        || !(fall..test.jump).any(|pc| {
-          self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
-            && self.iteration_jump(pc, loop_exit).is_some()
-        }));
+        || !(fall..test.jump)
+          .any(|pc| self.f.code[pc].op == Op::Jmp && self.iteration_jump(pc, loop_exit).is_some()));
     if test.raw_jump == test.jump {
       if let Some(region) = self.analyze_branch(test.first..=test.last, bounds, allow_shared) {
         return LiftBranchRegion

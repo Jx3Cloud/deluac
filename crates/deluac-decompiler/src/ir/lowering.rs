@@ -124,9 +124,12 @@ impl Analyze<(&Lift<'_>, usize, usize, usize, Option<usize>)> for AnalyzeRegionB
       let iteration = lift.active_iteration_label(target).is_some();
       let separate = lift.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
         || !lift.f.code[pc - 1].op.is_test() && (named || lift.f.compiler.gotos.can_omit_close());
+      // Even at a loop exit a Lua 5.4 goto is a separate jump. A
+      // test threaded through it still ends immediately before it.
       (separate
         && (named || iteration)
-        && loop_exit.is_none_or(|exit| !lift.exit_targets(exit).contains(&target)))
+        && (named && lift.f.compiler.gotos == crate::dialect::GotoMode::SeparateJump
+          || loop_exit.is_none_or(|exit| !lift.exit_targets(exit).contains(&target))))
       .then_some(target)
     });
     let forwarded_exit = loop_exit

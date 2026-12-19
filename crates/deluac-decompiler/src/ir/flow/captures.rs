@@ -192,6 +192,29 @@ impl Lift<'_> {
       })
   }
 
+  // A final label lies outside every local in the function. Lua 5.5
+  // closes from slot zero before jumping to its implicit return.
+  pub(in crate::ir) fn terminal_goto(&self, pc: usize) -> Option<usize> {
+    if self.f.compiler.gotos != GotoMode::ReservedClose || self.transfer_close(pc)? != 0 {
+      return None;
+    }
+    let target = self.plain_jump_target(pc)?;
+    // The jump over an ordinary else arm can follow CLOSE 0 and
+    // reach the implicit return too. Require an intervening latch.
+    (target + 1 == self.f.code.len()
+      && matches!(self.ins(target), Some((Op::Return, _, 1, ..)))
+      && self.exits_loop(pc, target))
+    .then_some(target)
+  }
+
+  pub(in crate::ir) fn exits_loop(&self, pc: usize, target: usize) -> bool {
+    self
+      .loop_headers()
+      .range(..=pc)
+      .rev()
+      .any(|(_, &latch)| pc < latch && latch < target)
+  }
+
   pub(in crate::ir) fn capture_flow(&self) -> &CaptureFlow {
     self.captures.get_or_init(|| CaptureFlow::analyze(self))
   }
@@ -245,7 +268,10 @@ impl Lift<'_> {
       return scope.physical_pc == *pc;
     }
 
-    if self.goto_lexical_close(site.pc).is_some() || self.closes_at_terminal_label(site.pc, *base) {
+    if self.terminal_goto(site.pc).is_some()
+      || self.goto_lexical_close(site.pc).is_some()
+      || self.closes_at_terminal_label(site.pc, *base)
+    {
       return true;
     }
 
@@ -263,8 +289,46 @@ impl Lift<'_> {
   pub(in crate::ir) fn jump_site(&self, pc: usize) -> JumpSite {
     JumpSite {
       pc,
-      scope: self.scope_exit(pc),
+      scope: self.scope_exit(pc).or_else(|| self.exit_to_close(pc)),
     }
+  }
+
+  // A goto can leave an arm through a wider close. Its lexical
+  // boundary remains on the skipped path. Lua 5.4 closes on landing,
+  // and 5.5 closes before the jump to a terminal function label.
+  fn exit_to_close(&self, pc: usize) -> Option<ScopeExit> {
+    let (Op::Close, base, ..) = self.ins(pc + 1)? else {
+      return None;
+    };
+    let target = self.plain_jump_target(pc)?;
+    // A jump over just the lexical CLOSE can belong to a skipped
+    // block with its own label. Let that block own its bindings.
+    if target <= pc + 2 {
+      return None;
+    }
+    let physical_pc = match self.f.compiler.gotos {
+      GotoMode::SeparateJump if matches!(self.ins(target), Some((Op::Close, outer, ..)) if outer <= base) => {
+        target
+      }
+      GotoMode::ReservedClose if self.terminal_goto(pc).is_some() => pc - 1,
+      _ => return None,
+    };
+    // A failed test can jump over the goto to the exit's own
+    // destination. The exit jump itself is then unreachable.
+    let start = self.threaded_exit_test(pc).unwrap_or(pc.min(physical_pc));
+    let closed = self.captured_at(start) & !Registers::below(base);
+    // Another arm can still reach the close at a loop latch with
+    // these captures open. The loop owns that boundary in this case.
+    if self.captured_at(pc + 1) & closed != Registers::EMPTY {
+      return None;
+    }
+    (closed != Registers::EMPTY).then_some(ScopeExit {
+      lexical_pc: pc + 1,
+      physical_pc,
+      base,
+      closed,
+      escaped: Registers::EMPTY,
+    })
   }
 
   // A failed test may jump straight to the exit of the break that
@@ -273,6 +337,37 @@ impl Lift<'_> {
     self.f.compiler.gotos == GotoMode::SeparateJump
       && target > fall + 1
       && self.plain_jump_target(fall + 1) == Some(target)
+  }
+
+  // In 'if test then goto step end goto exit' the test can
+  // branch directly to exit. Both jumps remain in the bytecode.
+  // Return the conditional jump that still sees the open locals.
+  pub(in crate::ir) fn threaded_exit_test(&self, exit: usize) -> Option<usize> {
+    if self.f.compiler.gotos != GotoMode::SeparateJump
+      || exit < 3
+      || !self.f.code[exit - 3].op.is_test()
+    {
+      return None;
+    }
+    let test = exit - 2;
+    let skip = exit - 1;
+    if !self.test_threads_past_goto(skip, self.plain_jump_target(test)?) {
+      return None;
+    }
+
+    // The adjacent continuation and a jump through it both occur
+    // in ordinary else arms. Also keep a skipped declaration when
+    // its slot is still open at the continuation.
+    let step = self.plain_jump_target(skip)?;
+    if step == exit + 1
+      || self.plain_jump_target(exit + 1) == Some(step)
+      || self
+        .scope_exit(skip)
+        .is_some_and(|scope| scope.escaped != Registers::EMPTY)
+    {
+      return None;
+    }
+    Some(test)
   }
 
   // A goto at the end of a while body can thread through the latch

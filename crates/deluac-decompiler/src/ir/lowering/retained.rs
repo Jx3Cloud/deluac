@@ -130,7 +130,10 @@ impl Transform<(&mut Lift<'_>, &mut Vec<Stmt>)> for RetainDeadBlock {
     let return_close = next + 1 == end
       && matches!(body.last(), Some(Stmt::Return { .. }))
       && matches!(lift.ins(next), Some((Op::Close, ..)));
-    if (lift.optimization == OptimizationLevel::Roundtrip || return_close)
+    let terminal_break = next > 0
+      && matches!(body.last(), Some(Stmt::Break))
+      && lift.terminal_goto(next - 1).is_some();
+    if (lift.optimization == OptimizationLevel::Roundtrip || return_close || terminal_break)
       && next < end
       && matches!(body.last(), Some(Stmt::Return { .. } | Stmt::Break))
       && !lift.has_edge((0..next).chain(end..lift.f.code.len()), next..end)

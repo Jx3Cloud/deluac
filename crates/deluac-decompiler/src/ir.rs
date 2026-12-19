@@ -694,7 +694,12 @@ impl<'a> Lift<'a> {
       {
         return true;
       }
-      (first == base || iterator_close || local_exit || closing_jump) && targets.contains(&target)
+      (first == base
+        || iterator_close
+        || local_exit
+        || closing_jump
+        || self.terminal_goto(pc + 1).is_some())
+        && targets.contains(&target)
     };
     for (pc, word) in self.f.code.iter().enumerate().take(latch - 1).skip(start) {
       let (op, a, _, _, _) = fields(*word);
@@ -710,6 +715,11 @@ impl<'a> Lift<'a> {
         // captured slot is never open along this particular break path.
         *kind = CloseKind::Break(*slots & private & !bindings);
         *slots &= self.captured_at(pc) & !native;
+        // A terminal jump represented as break is followed only
+        // by the implicit return. It closes the outer bindings too.
+        if self.terminal_goto(pc + 1).is_some() {
+          *slots &= !captures.carried;
+        }
       } else {
         record_scope_close(slots, kind, approaching(pc));
       }

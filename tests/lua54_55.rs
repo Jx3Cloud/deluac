@@ -428,6 +428,172 @@ print(run(true))
 print(run(false))"#,
     true,
   ),
+  // An empty then arm can also jump to the implicit return. The
+  // short-circuit tests enter the same join without leaving a loop.
+  (
+    r#"local function empty(flag, value)
+  if flag and true or false then
+  else
+    return value
+  end
+end
+print(empty(false, 8))
+print(empty(true, 9))"#,
+    true,
+  ),
+  // One goto skips the declaration and the other leaves its scope.
+  // Preserve the intervening block even though neither path enters it.
+  (
+    r#"local function bypass(token)
+  do
+    goto finish
+    local resource <close> = token
+    goto finish
+  end
+  ::finish::
+end
+print(pcall(bypass, 42))"#,
+    true,
+  ),
+  // A close at slot zero can be followed by a jump over an else
+  // arm. The jumps in the loop also skip ordinary else arms.
+  (
+    r#"local flag, saved
+local function choose()
+  if flag then
+    local item = 7
+    saved = function() return item end
+  else
+    print("none")
+  end
+end
+choose()
+flag = true
+choose()
+assert(saved() == 7)
+
+local function count(flags)
+  local n = 0
+  while true do
+    if flags[n + 1] then
+      n = n + 1
+      if flags[n] == 1 then
+        print(n)
+      elseif flags[n] == 2 then
+        if not flags[n + 1] then break end
+      else
+        break
+      end
+    else
+      break
+    end
+  end
+end
+count({1, 2, 1, 3})
+count({1, 2})"#,
+    true,
+  ),
+  // Both gotos skip the loop's CLOSE. The other branch still
+  // reaches it and creates a fresh captured value on each trip.
+  (
+    r#"local saved = {}
+local function run(leave, skip)
+  local i = 0
+  do
+    while i < 2 do
+      i = i + 1
+      local value = i
+      saved[i] = function() return value end
+      if not leave then
+        if skip then goto done end
+        print(0)
+      else
+        print(i)
+        goto done
+      end
+    end
+    print(1)
+    ::done::
+  end
+  print(i + 2)
+end
+run(false, false)
+assert(saved[1]() == 1 and saved[2]() == 2)
+run(true, false)
+run(false, true)"#,
+    true,
+  ),
+  // The two jumps close the same slot at different labels. A
+  // temporary left in scope at the first label delays its finalizer.
+  (
+    r#"local function open(i)
+  return setmetatable({id=i}, {__close=function(t) print("close", t.id) end})
+end
+local function walk(skip, stop)
+  for i = 1, 3 do
+    local resource <close> = open(i)
+    if i == 1 and skip then
+      print(resource.id)
+      goto step
+    end
+    if i == 2 then
+      local nested <close> = open(-i)
+      print(nested.id)
+      if stop then break end
+      goto done
+    end
+    print(i * 10)
+    ::step::
+  end
+  ::done::
+end
+walk(true, false)
+walk(false, true)
+local function select_item(skip)
+  for _, i in ipairs({1, 2, 3}) do
+    if i < 3 then
+      local item <close> = open(i)
+      print(item.id)
+      if skip then goto step end
+      goto done
+    end
+    print(100 + i)
+    ::step::
+  end
+  ::done::
+end
+select_item(true)
+select_item(false)"#,
+    true,
+  ),
+  (
+    r#"local function run(skip, stop, probe, open, ...)
+  for _, i in ipairs({1, 2, 3}) do
+    if probe(1, skip) then
+      local first <close> = open(i)
+      print(first.id)
+      goto step
+    end
+    if probe(2, stop) then
+      local second <close> = open(-i)
+      print(second.id)
+      goto leave
+    end
+    if skip then return 7, i, ... end
+    ::step::
+  end
+  ::leave::
+  return 8
+end
+local function probe(_, value) return value end
+local function open(i)
+  return setmetatable({id = i}, {__close = function(t) print("closed", t.id) end})
+end
+print(run(true, false, probe, open))
+print(run(false, true, probe, open))
+print(run(false, false, probe, open))"#,
+    true,
+  ),
   // Two jumps can reach the same label through different CLOSEs.
   // Observe both the close order and the bindings kept by either arm.
   (
@@ -1725,20 +1891,6 @@ print(early, late, last)"#
   print(box.score, total)
 end
 apply({})"#,
-      true,
-    ),
-    // The first goto skips the declaration. Only the second closes
-    // the binding, and a separate CLOSE marks the end of its scope.
-    (
-      r#"local function bypass(token)
-  do
-    goto finish
-    local resource <close> = token
-    goto finish
-  end
-  ::finish::
-end
-print(pcall(bypass, 42))"#,
       true,
     ),
     (

@@ -9,6 +9,36 @@ use crate::registers::{range, slot, Registers};
 use crate::structure::LoopRegion;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+// An ordinary break closes the loop body on its way out. The
+// failed header skips that CLOSE. If it lands on CLOSE too, a
+// transfer in the body named a label outside the loop.
+fn missing_while_exits(lift: &Lift<'_>, body: Option<&[Stmt]>) -> BTreeSet<usize> {
+  let mut targets = BTreeSet::new();
+  if lift.f.compiler.gotos != GotoMode::SeparateJump || lift.all_captures == Registers::EMPTY {
+    return targets;
+  }
+  for region in lift.loop_regions.values().flatten() {
+    let LoopRegion::While(region) = region else {
+      continue;
+    };
+    let exit = region.break_target();
+    if region.continuation == exit
+      && matches!(lift.ins(exit), Some((Op::Close, ..)))
+      && (region.body..region.latch).any(|pc| lift.plain_jump_target(pc) == Some(exit))
+    {
+      targets.insert(exit);
+    }
+  }
+  // A surrounding block may own the label and the following close.
+  // Relabeling it here would discard the block's scope boundary.
+  if let Some(body) = body.filter(|_| !targets.is_empty()) {
+    for target in jump_targets(body) {
+      targets.remove(&target);
+    }
+  }
+  targets
+}
+
 /// Return label sets in retry order. Even an empty set enables
 /// unmarked transfers to the terminal label of an enclosing loop.
 pub(super) fn candidates(
@@ -18,9 +48,11 @@ pub(super) fn candidates(
   prefer_labels: bool,
 ) -> Vec<BTreeSet<usize>> {
   let uncaptured = lift.all_captures == Registers::EMPTY;
-  if !prefer_labels && !shared {
-    // For captured functions, retry a structured lift only if two
-    // jumps could hide an arm with no incoming edges.
+  let closing_exits = missing_while_exits(lift, structured);
+  if !prefer_labels && !shared && closing_exits.is_empty() {
+    // Two jumps can hide an arm with no incoming edges. Lua 5.4
+    // may emit adjacent lexical and landing closes. Lua 5.5 can
+    // close on the way out, just before the jump.
     let candidate = if uncaptured {
       lift.f.code.iter().any(|i| i.op == Op::Jmp)
     } else {
@@ -28,7 +60,12 @@ pub(super) fn candidates(
         .f
         .code
         .windows(2)
-        .any(|pair| pair[0].op == Op::Jmp && pair[1].op == Op::Jmp)
+        .any(|pair| match (pair[0].op, pair[1].op) {
+          (Op::Jmp, Op::Jmp) => true,
+          (Op::Close, Op::Close) => lift.f.compiler.gotos == GotoMode::SeparateJump,
+          (Op::Close, Op::Jmp) => lift.f.compiler.gotos == GotoMode::ReservedClose,
+          _ => false,
+        })
     };
     if !candidate {
       return Vec::new();
@@ -63,7 +100,8 @@ pub(super) fn candidates(
     return vec![labels];
   }
   // A structured lift can discard a skipped block or turn a goto into a latch.
-  if requires_labels {
+  if requires_labels || !closing_exits.is_empty() {
+    labels.extend(closing_exits);
     return vec![labels];
   }
   let Some(body) = structured else {
@@ -351,6 +389,35 @@ struct ExplicitLabels {
   requires_labels: bool,
 }
 
+// An ordinary fallthrough into 'until' does not need a label.
+// Recover it when an exit immediately follows the jump to the test.
+fn repeat_test_label(lift: &Lift<'_>, pc: usize) -> Option<usize> {
+  let exit = lift.exit_after_skip(pc)?;
+  let test = lift.transfer_target(pc)?;
+  if test <= pc + 1 || test >= exit || !lift.ins(test)?.0.is_test() {
+    return None;
+  }
+  let head = lift.plain_jump_target(test + 1)?;
+  (head < pc && lift.loop_headers().get(&head) == Some(&(test + 1))).then_some(test)
+}
+
+// In Lua 5.4 two gotos can leave the same block before and after a
+// declaration. The second skips the lexical CLOSE to land on the
+// label's CLOSE. Keep the entire skipped block between the gotos.
+fn skipped_block_label(lift: &Lift<'_>, pc: usize) -> Option<usize> {
+  if lift.f.compiler.gotos != GotoMode::SeparateJump || (pc > 0 && lift.f.code[pc - 1].op.is_test())
+  {
+    return None;
+  }
+  let target = lift.plain_jump_target(pc)?;
+  (target > pc + 2
+    && matches!(lift.ins(target), Some((Op::Close, ..)))
+    && matches!(lift.ins(target - 1), Some((Op::Close, ..)))
+    && lift.plain_jump_target(target - 2) == Some(target)
+    && !lift.has_external_entry(pc, target))
+  .then_some(target)
+}
+
 fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
   let mut requires_labels = false;
   let mut marked = BTreeSet::new();
@@ -365,6 +432,27 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
     .collect::<BTreeSet<_>>();
   for (pc, instruction) in lift.graph.iter() {
     if matches!(instruction.operation, Operation::Jump) {
+      if let Some(target) = skipped_block_label(lift, pc) {
+        labels.insert(target);
+        requires_labels = true;
+      }
+      if let Some(test) = repeat_test_label(lift, pc) {
+        labels.insert(test);
+        requires_labels = true;
+      }
+      if let Some(target) = lift.terminal_goto(pc) {
+        labels.insert(target);
+        requires_labels = true;
+        // A guarded goto can skip this close and jump to the
+        // repeat test. Both destinations must then be in scope.
+        if pc >= 2 && lift.f.code[pc - 2].origin == WordOrigin::ReservedClose {
+          labels.extend(
+            lift
+              .plain_jump_target(pc - 2)
+              .filter(|&to| to > pc && to < target),
+          );
+        }
+      }
       // A conditional exit can branch to the CLOSE immediately
       // preceding a return. Keep the fallthrough's nested closes on
       // the other side of the label, including after a backward goto.
@@ -380,13 +468,24 @@ fn explicit_labels(lift: &Lift<'_>, body: Option<&[Stmt]>) -> ExplicitLabels {
         }
         _ => false,
       };
-      if closing_guard {
-        if let Some(exit) = lift.plain_jump_target(pc).filter(|&exit| {
-          exit > pc + 1
-            && matches!(lift.ins(exit), Some((Op::Close, ..)))
-            && matches!(lift.ins(exit + 1), Some((Op::Return, ..)))
-        }) {
-          labels.insert(exit);
+      if closing_guard || lift.threaded_exit_test(pc).is_some() {
+        if let Some(exit) = lift.plain_jump_target(pc).filter(|&to| to > pc + 1) {
+          let closes = matches!(lift.ins(exit), Some((Op::Close, ..)));
+          let next = exit + usize::from(closes);
+          // Lua 5.4 would branch directly to a break. Its separate
+          // jump to the implicit return needs an explicit goto.
+          // Outside the loop, an empty then arm has the same two
+          // jumps. Leave it structured unless a CLOSE distinguishes it.
+          if lift.f.compiler.gotos == GotoMode::SeparateJump
+            && (closes || lift.exits_loop(pc, exit))
+            && next + 1 == lift.f.code.len()
+            && matches!(lift.ins(next), Some((Op::Return, _, 1, ..)))
+          {
+            labels.insert(exit);
+            requires_labels = true;
+          } else if closes && matches!(lift.ins(next), Some((Op::Return, ..))) {
+            labels.insert(exit);
+          }
         }
       }
       if let Some((entry, exit)) = lift.skipped_arm(pc) {

@@ -47,6 +47,53 @@ impl Lift<'_> {
       .filter(|&join| join > pc + 2 && join < end)
   }
 
+  // A jump over this jump distinguishes a conditional goto from
+  // a branch that merely finishes at the loop's lexical close.
+  fn guarded_transfer(&self, pc: usize, start: usize) -> bool {
+    self.f.compiler.gotos == GotoMode::SeparateJump
+      && pc > start
+      && !matches!(self.ins(pc + 1), Some((Op::LoadBool, _, _, 1, _)))
+      && self.plain_jump_target(pc - 1).is_some_and(|to| {
+        to == pc + 1 || to == pc + 2 && self.plain_jump_target(pc + 1).is_some()
+            // The last test in an arm can skip the goto and the else.
+            // Its failed edge is threaded through the else separator.
+            || to > pc + 2 && self.plain_jump_target(pc + 1) == Some(to)
+      })
+  }
+
+  // A guard inside an arm ending in a break can skip the remainder
+  // of the iteration. In 5.2 and 5.3 this is a direct test edge to
+  // the loop step or its final CLOSE. An else following the break
+  // would require another jump that isn't present.
+  fn skip_before_break(&self, body: Range<usize>, step: usize, exit: usize) -> Option<usize> {
+    if self.f.compiler.gotos != GotoMode::DirectBranch {
+      return None;
+    }
+    let end = body.end;
+    let mut arm_end = 0;
+    for pc in body.skip(1) {
+      if !self.f.code[pc - 1].op.is_test() {
+        continue;
+      }
+      let Some(to) = self.transfer_target(pc) else {
+        continue;
+      };
+      if pc < arm_end
+        && (to == step
+          || to < end && to > arm_end && (to..end).all(|at| self.f.code[at].op == Op::Close))
+      {
+        return Some(to);
+      }
+      if to > pc + 3 && to < end {
+        let last = to - 1 - usize::from(matches!(self.ins(to - 1), Some((Op::Close, ..))));
+        if self.transfer_target(last) == Some(exit) && !self.f.code[last - 1].op.is_test() {
+          arm_end = arm_end.max(last);
+        }
+      }
+    }
+    None
+  }
+
   fn exited_iterators(
     &self,
     start: usize,
@@ -68,6 +115,59 @@ impl Lift<'_> {
       })
   }
 
+  // A goto can land at the loop's lexical CLOSE. Its implicit
+  // reads belong to this iteration, not the next. Lua 5.5 can
+  // additionally replace its reserved close with a physical one.
+  fn while_close_label(
+    &self,
+    head: usize,
+    latch: usize,
+    skipped: Option<usize>,
+  ) -> Option<IterationLabel> {
+    let mut target = latch;
+    let mut level = usize::MAX;
+    while target > head {
+      let Some((Op::Close, base, ..)) = self.ins(target - 1) else {
+        break;
+      };
+      target -= 1;
+      level = level.min(base);
+    }
+    if target == latch {
+      return None;
+    }
+    let (_, base, ..) = self.ins(target)?;
+    let transfers = skipped == Some(target)
+      || (head..target).any(|pc| {
+        let Some(to) = self.plain_jump_target(pc) else {
+          return false;
+        };
+        if to != target {
+          // A guarded goto can skip the last arm, whose final jump
+          // takes the other path to the closing label.
+          return to > pc + 1
+            && to < target
+            && self.guarded_transfer(pc, head)
+            && self.plain_jump_target(to - 1) == Some(target);
+        }
+        self.scope_exit(pc).is_some()
+          || self.guarded_transfer(pc, head)
+          || self.arm_join_after(pc, target).is_some()
+          || self.skips_capture(pc, target)
+          || self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
+          || self.f.compiler.gotos == GotoMode::ReservedClose
+            && self.transfer_close(pc) == Some(base)
+      });
+    // Each consecutive close can end more locals. Only those below
+    // every boundary are still available after the label.
+    transfers.then(|| {
+      IterationLabel::new(
+        target,
+        self.live_at(target) & Registers::below(level) & !self.attempt.hidden_slots,
+      )
+    })
+  }
+
   pub(in crate::ir) fn with_while_label(
     &mut self,
     head: usize,
@@ -82,7 +182,8 @@ impl Lift<'_> {
     // A forward goto to the foot of the loop would omit that close.
     let mut label = IterationLabel::new(head, self.live_at(head) & !self.attempt.hidden_slots);
     let mut backward = false;
-    let mut has_transfer = false;
+    let skipped = self.skip_before_break(head..latch, head, latch + 1);
+    let mut has_transfer = skipped == Some(head);
     for pc in head..latch {
       if self.plain_jump_target(pc) != Some(head) {
         continue;
@@ -114,30 +215,10 @@ impl Lift<'_> {
         || self.attempt.labels.is_some()
         || pc + 1 < latch && self.doubled_back_edge(pc, head);
     }
-    // A goto can land at the loop's lexical CLOSE. Its implicit
-    // reads belong to this iteration, not the next. Lua 5.5 can
-    // additionally replace its reserved close with a physical one.
-    if !backward && head < latch && matches!(self.ins(latch - 1), Some((Op::Close, ..))) {
-      let mut target = latch - 1;
-      while target > head && matches!(self.ins(target - 1), Some((Op::Close, ..))) {
-        target -= 1;
-      }
-      if let Some((Op::Close, base, ..)) = self.ins(target) {
-        if (head..target).any(|pc| {
-          self.plain_jump_target(pc) == Some(target)
-            && (self.scope_exit(pc).is_some()
-              || self.arm_join_after(pc, target).is_some()
-              || self.skips_capture(pc, target)
-              || self.f.code[pc].origin == crate::bytecode::WordOrigin::ReservedClose
-              || self.f.compiler.gotos == GotoMode::ReservedClose
-                && self.transfer_close(pc) == Some(base))
-        }) {
-          label = IterationLabel::new(
-            target,
-            self.live_at(target) & Registers::below(base) & !self.attempt.hidden_slots,
-          );
-          has_transfer = true;
-        }
+    if !backward {
+      if let Some(terminal) = self.while_close_label(head, latch, skipped) {
+        label = terminal;
+        has_transfer = true;
       }
     }
     if !backward && !has_transfer && label.last_guarded_jump.is_none() {
@@ -158,6 +239,19 @@ impl Lift<'_> {
       body.push(Stmt::Label(label.target));
     }
     Some(statement)
+  }
+
+  // One edge of a guard can lead to the repeat condition, or
+  // the CLOSE just before it, while the other exits the loop.
+  pub(in crate::ir) fn exit_after_skip(&self, pc: usize) -> Option<usize> {
+    let next = match self.f.compiler.gotos {
+      GotoMode::DirectBranch if pc > 0 && self.f.code[pc - 1].op.is_test() => {
+        pc + 1 + usize::from(matches!(self.ins(pc + 1), Some((Op::Close, ..))))
+      }
+      GotoMode::SeparateJump if self.threaded_exit_test(pc + 1).is_some() => pc + 1,
+      _ => return None,
+    };
+    self.plain_jump_target(next)
   }
 
   // A goto can skip a declaration or leave the control frame of
@@ -188,6 +282,7 @@ impl Lift<'_> {
         return None;
       };
       let terminal = self.skips_capture(pc, target)
+        || self.exit_after_skip(pc).is_some_and(|exit| exit > latch)
         || self
           .transfer_close(pc)
           .is_some_and(|level| self.closes_at_terminal_label(pc, level))
@@ -342,6 +437,9 @@ impl Lift<'_> {
       return None;
     }
     let end = region.body.end;
+    if let Some(target) = self.skip_before_break(region.body.clone(), end, region.continuation) {
+      return Some(target);
+    }
     region.body.clone().find_map(|pc| {
       let target = self.transfer_target(pc)?;
       // Locals in the body and the iterator variables can each
@@ -365,17 +463,7 @@ impl Lift<'_> {
           return None;
         }
       }
-      // A jump over this jump distinguishes a conditional goto from
-      // a branch that merely finishes at the loop's lexical close.
-      let separate = self.f.compiler.gotos == GotoMode::SeparateJump
-        && pc > region.body.start
-        && !matches!(self.ins(pc + 1), Some((Op::LoadBool, _, _, 1, _)))
-        && self.plain_jump_target(pc - 1).is_some_and(|to| {
-          to == pc + 1 || to == pc + 2 && self.plain_jump_target(pc + 1).is_some()
-            // The last test in an arm can skip the goto and the else.
-            // Its failed edge is threaded through the else separator.
-            || to > pc + 2 && self.plain_jump_target(pc + 1) == Some(to)
-        });
+      let separate = self.guarded_transfer(pc, region.body.start);
       let skips_close = pc >= region.body.start + 2
         && matches!(self.ins(pc - 1), Some((Op::Close, ..)))
         && self.plain_jump_target(pc - 2) == Some(pc + 1);
