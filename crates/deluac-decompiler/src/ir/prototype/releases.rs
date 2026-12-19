@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 
 mod guards;
 mod layout;
+mod local_tests;
 mod updates;
 mod values;
 pub(super) use updates::{discard_redundant_updates, fold_register_copies};

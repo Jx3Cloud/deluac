@@ -406,6 +406,28 @@ impl Condition {
     Some(&following.get(term - 1)?.setup)
   }
 
+  // The first direct test always enters the second. Its setup can
+  // include a different local's initializer. Move the origin as well
+  // so later frame checks use the surviving operand's actual slots.
+  pub(super) fn drop_first_test(&mut self, lift: &Lift<'_>) -> Option<()> {
+    if !self.first_test_is_direct() {
+      return None;
+    }
+    let origin = self.origin.as_mut()?;
+    let Expr::Binary("and" | "or", _, right, None) = &mut self.expr else {
+      return None;
+    };
+    if origin.following.is_empty() {
+      return None;
+    }
+    let next = origin.following.remove(0);
+    (origin.defined, origin.dead_inputs) = lift.test_inputs(next.setup.clone());
+    origin.setup = next.setup;
+    origin.operand_start = next.operand_start;
+    self.expr = std::mem::replace(right, Expr::Nil);
+    Some(())
+  }
+
   // Use for rewrites that preserve the order of the original tests.
   pub fn map_expr(mut self, transform: impl FnOnce(Expr) -> Expr) -> Self {
     self.expr = transform(self.expr);

@@ -47,6 +47,8 @@ mod in_place;
 mod initializers;
 #[path = "readable/iterators.rs"]
 mod iterators;
+#[path = "readable/known_tests.rs"]
+mod known_tests;
 #[path = "readable/layout.rs"]
 mod layout;
 #[path = "readable/library.rs"]
@@ -167,6 +169,7 @@ pub const CASES: &[Case] = &[
   literal_guards::CASE,
   literals::CASE,
   local_values::CASE,
+  known_tests::CASE,
   loops::CASE,
   names::CASE,
   negative_guards::CASE,

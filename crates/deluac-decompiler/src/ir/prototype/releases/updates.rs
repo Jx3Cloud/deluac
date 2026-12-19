@@ -1,7 +1,6 @@
 //! Simplify writes to existing locals without changing their lifetimes.
 use super::values::{Known, Value};
 use crate::bytecode::{Arity, Operand, Operation, RegisterValue, Store};
-use crate::func::Constant;
 use crate::ir::{Condition, Expr, Lift, Stmt};
 use crate::registers::{slot, Registers};
 
@@ -278,12 +277,7 @@ impl Updates<'_, '_> {
     {
       return None;
     }
-    let value = match *value {
-      Expr::Nil => Value::Nil,
-      Expr::Bool(b) => Value::Bool(b),
-      Expr::K(i) => Value::Constant(i),
-      _ => return None,
-    };
+    let value = Value::literal(value, &self.lift.f.constants)?;
     Some((*r, span.start, value))
   }
 
@@ -404,6 +398,29 @@ impl Updates<'_, '_> {
     Some((temp, overwritten))
   }
 
+  // A fallback such as opts or {} is always truthy even though its
+  // exact value is unknown. Learn this only after all its effects.
+  fn record_truth(&self, known: &mut Known, stmt: &Stmt) -> Option<()> {
+    let Stmt::Set(to, values) = stmt else {
+      return None;
+    };
+    let ([Expr::Reg(r) | Expr::RetainedLocal(r)], [value]) = (to.as_slice(), values.as_slice())
+    else {
+      return None;
+    };
+    if self.protected.contains(*r) || to.declares_globals || !to.attributes.is_empty() {
+      return None;
+    }
+    let span = to.range()?;
+    let truth = crate::simplify::fixed_truth(value, &self.lift.f.constants)?;
+    if !self.lift.graph.possible_writes(span.clone())?.contains(*r) {
+      return None;
+    }
+    known.advance(self.lift, span.end);
+    known.assume_truth(*r, truth);
+    Some(())
+  }
+
   fn redundant(&mut self, known: &mut Known, stmt: &Stmt, next: Option<&Stmt>) -> bool {
     let Stmt::Set(to, _) = stmt else {
       return false;
@@ -417,6 +434,7 @@ impl Updates<'_, '_> {
           known.forget(slot(*r));
         }
       }
+      self.record_truth(known, stmt);
       return false;
     };
     known.before_store(self.lift, pc);
@@ -437,67 +455,31 @@ impl Updates<'_, '_> {
     false
   }
 
-  // Erasing both arms turns the test into a discarded value. Even
-  // if a local is unchanged, a call or lookup can leave a temporary
-  // whose lifetime depends on the test still being a branch.
-  fn enter(&self, test: &Condition, taken: bool, known: &Known) -> Known {
+  // Removing a whole arm can change the height of an observed
+  // frame, even if the arm was unreachable. Learn from a direct test
+  // on either edge without erasing protected tests or their operands.
+  fn paths(&self, test: &mut Condition, known: &Known) -> (Known, Known) {
+    super::local_tests::skip_prefix(self.lift, self.protected, known, test);
     if !test.can_use_arm_frame()
       || !test.callback_free()
       || test.observed_result()
       || test.retains_write()
       || test.jump_literal()
     {
-      return if self.discard_dead {
+      let sites = if self.discard_dead {
         known.literal_sites()
       } else {
         Known::default()
       };
+      return (sites.clone(), sites);
     }
-    let mut entry = known.clone();
-    // Advance at the first test. A short circuit can skip later terms.
-    if let Some(first) = test.test_positions().next() {
-      entry.advance(self.lift, first);
-      if let Some((r, value)) = self.equality(test, taken) {
-        entry.assume(r, value);
-      }
-    }
-    entry
-  }
-
-  // Equality identifies nil, a boolean or a string. A number equal to
-  // the literal can have a different subtype or a different sign bit.
-  fn equality(&self, test: &Condition, taken: bool) -> Option<(usize, Value)> {
-    let Expr::Binary(op @ ("==" | "~="), left, right, None) = &test.expr else {
-      return None;
-    };
-    if (*op == "==") != taken || test.test_positions().count() != 1 {
-      return None;
-    }
-    let (r, literal) = match (&**left, &**right) {
-      (Expr::Reg(r) | Expr::RetainedLocal(r), literal)
-      | (literal, Expr::Reg(r) | Expr::RetainedLocal(r)) => (*r, literal),
-      _ => return None,
-    };
-    if self.protected.contains(r) {
-      return None;
-    }
-    let value = match literal {
-      Expr::Nil => Value::Nil,
-      Expr::Bool(v) => Value::Bool(*v),
-      Expr::K(k) => match self.lift.f.constants.get(*k)? {
-        Constant::Nil => Value::Nil,
-        Constant::Bool(v) => Value::Bool(*v),
-        Constant::String(_) | Constant::LongString(_) => Value::Constant(*k),
-        _ => return None,
-      },
-      _ => return None,
-    };
-    Some((r, value))
+    super::local_tests::refine(self.lift, self.protected, known, test)
+      .unwrap_or_else(|| (known.clone(), known.clone()))
   }
 
   // Removing every action in front of further alternatives would
   // turn the rest of a flat elseif chain into a nested conditional.
-  fn arm(&mut self, arm: &mut Vec<Stmt>, entry: Known, more_tests: bool) {
+  fn arm(&mut self, arm: &mut Vec<Stmt>, entry: Known, more_tests: bool) -> Known {
     if more_tests
       && arm.iter().all(|s| {
         self
@@ -505,34 +487,62 @@ impl Updates<'_, '_> {
           .is_some_and(|(dst, _, value)| entry.value(dst) == entry.resolve(value))
       })
     {
-      return;
+      return entry;
     }
-    self.block(arm, entry);
+    self.block(arm, entry)
   }
 
-  // Only an enclosing write can dominate a conditional arm. At a join
-  // advance from before the branch, so a write on either path invalidates
-  // the fact. A back edge starts a new iteration with unknown values.
-  fn block(&mut self, body: &mut Vec<Stmt>, mut known: Known) {
+  fn next_use(&self, next: Option<&Stmt>) -> Option<usize> {
+    match next? {
+      Stmt::If(test, ..) => test.test_positions().next(),
+      stmt => Some(self.direct(stmt)?.1),
+    }
+  }
+
+  fn block(&mut self, body: &mut Vec<Stmt>, mut known: Known) -> Known {
+    let mut declared = Registers::below(self.lift.f.argument_slots());
     let mut remaining = body.as_mut_slice();
     while let Some((stmt, rest)) = remaining.split_first_mut() {
       remaining = rest;
+      super::local_tests::simplify_value(self.lift, self.protected, &known, stmt);
       match stmt {
         Stmt::If(test, yes, no) => {
-          self.arm(
+          let (success, failure) = self.paths(test, &known);
+          let then_exit = self.arm(
             yes,
-            self.enter(test, true, &known),
+            success,
             matches!(no.as_slice(), [Stmt::If(..) | Stmt::ElseIf(..)]),
           );
-          self.block(no, self.enter(test, false, &known));
+          let else_exit = self.block(no, failure);
+          // A failure guard leaves one path into the rest of this
+          // block. Retain its facts until a write invalidates them.
+          if no.is_empty() && matches!(yes.last(), Some(Stmt::Return { .. } | Stmt::Break)) {
+            known = else_exit;
+          } else if yes.is_empty() && matches!(no.last(), Some(Stmt::Return { .. } | Stmt::Break)) {
+            known = then_exit;
+          } else if let Some(pc) = self.next_use(remaining.first()) {
+            let (first, other) = match test.expr {
+              Expr::Bool(true) => (then_exit, None),
+              Expr::Bool(false) => (else_exit, None),
+              _ if matches!(yes.last(), Some(Stmt::Return { .. } | Stmt::Break)) => {
+                (else_exit, None)
+              }
+              _ if matches!(no.last(), Some(Stmt::Return { .. } | Stmt::Break)) => {
+                (then_exit, None)
+              }
+              _ => (then_exit, Some(else_exit)),
+            };
+            known.join(self.lift, first, other, pc, declared);
+          }
           continue;
         }
         Stmt::ElseIf(arms, tail) => {
           let count = arms.len();
           let mut remaining = known.clone();
           for (i, (test, arm)) in arms.iter_mut().enumerate() {
-            self.arm(arm, self.enter(test, true, &remaining), i + 1 < count);
-            remaining = self.enter(test, false, &remaining);
+            let (success, failure) = self.paths(test, &remaining);
+            self.arm(arm, success, i + 1 < count);
+            remaining = failure;
           }
           self.block(tail, remaining);
           continue;
@@ -563,6 +573,8 @@ impl Updates<'_, '_> {
             remaining = &mut remaining[1..];
           } else if self.redundant(&mut known, stmt, remaining.first()) {
             *stmt = Stmt::Empty;
+          } else {
+            declared |= stmt.local_initializer().unwrap_or_default();
           }
           continue;
         }
@@ -588,5 +600,6 @@ impl Updates<'_, '_> {
         }
       }
     }
+    known
   }
 }
