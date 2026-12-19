@@ -9,6 +9,30 @@ use crate::ir::{Expr, ReferenceFrame, Stmt, UnaryOp};
 use crate::source::OptimizationLevel;
 use Expr::*;
 
+// A slot used only to prepare an instruction is free after that
+// instruction. A stored local can instead be returned in place.
+fn stored_local(prefix: &[Stmt], slot: usize) -> bool {
+  for stmt in prefix.iter().rev() {
+    match stmt {
+      Stmt::Set(to, values) => {
+        if matches!(to.as_slice(), [Reg(dst) | RetainedLocal(dst)] if *dst == slot) {
+          // A fresh frame can belong to a shorter scope. Its result
+          // is free to die before another expression reuses the slot.
+          return matches!(values.as_slice(), [value] if value.frame_base() != Some(slot));
+        }
+        if values.iter().any(|v| v.reads().contains(slot))
+          && !matches!(values.as_slice(), [v] if local(v, slot))
+        {
+          return false;
+        }
+      }
+      Stmt::If(test, ..) if !test.reads().contains(slot) => continue,
+      _ => return false,
+    }
+  }
+  false
+}
+
 // Moving a lookup into `return report(1, key)` writes the function
 // and the first argument before evaluating the lookup. A metamethod
 // can observe an object that those writes would otherwise release.
@@ -19,6 +43,7 @@ pub(super) fn keeps_evaluation(
   live_out: crate::registers::Registers,
   following: Option<&Stmt>,
   reference_frames: &[ReferenceFrame],
+  prefix: &[Stmt],
 ) -> bool {
   let Stmt::Set(to, values) = stmt else {
     return false;
@@ -36,14 +61,36 @@ pub(super) fn keeps_evaluation(
     values: result,
   } = consumer
   {
-    if entry.observed
-      && occupied
-      && (site.base == slot
-        && matches!(value, Reg(_) | RetainedLocal(_))
-        && matches!(result.as_slice(), [Reg(r) | RetainedLocal(r)] if *r == slot)
-        || site.base == slot + 1 && matches!(result.as_slice(), [Binary("and" | "or", ..)]))
-    {
-      return true;
+    if entry.observed && occupied {
+      if site.base == slot && matches!(result.as_slice(), [r] if local(r, slot)) {
+        if matches!(value, Reg(_) | RetainedLocal(_)) {
+          return true;
+        }
+        // A direct return reads the updated local in place. Returning
+        // the expression can add a slot above the local, or lose the
+        // temporary used by a short-circuit update. An earlier lookup
+        // can observe that change in the size of the frame.
+        let changes_frame = match usize::from(entry.top) - slot {
+          1 => {
+            value.callback_free()
+              || matches!(value, Field(..))
+                && !value.reads().contains(slot)
+                && to.temporary_base(values).is_none()
+          }
+          2 => {
+            matches!(value, Binary("and" | "or", ..))
+              && value.callback_free()
+              && to.temporary_base(values) == Some(slot + 1)
+          }
+          _ => false,
+        };
+        if changes_frame && stored_local(prefix, slot) {
+          return true;
+        }
+      }
+      if site.base == slot + 1 && matches!(result.as_slice(), [Binary("and" | "or", ..)]) {
+        return true;
+      }
     }
     // A call can leave references above its result even if it starts
     // with an empty frame. The return can overwrite one before a lookup.

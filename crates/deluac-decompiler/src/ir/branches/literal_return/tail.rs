@@ -326,6 +326,25 @@ impl Lift<'_> {
       self.attempt.restore(saved);
       return None;
     };
+    // Lua 5.1.2 jumps over the right side of "false and x" and
+    // "true or x". A loaded boolean and a TEST can instead describe
+    // an update of the local. Keep it when the operand needs no frame.
+    if self.retained_tests.is_none()
+      && self.f.compiler.may_jump_on_true_literal
+      && matches!(literal, Expr::Bool(_))
+      && matches!(
+        rhs,
+        Expr::Reg(_) | Expr::RetainedLocal(_) | Expr::Bool(_) | Expr::Nil | Expr::K(_)
+      )
+    {
+      let test = Expr::RetainedLocal(register);
+      let update = binary(if truth { "or" } else { "and" }, test.clone(), rhs);
+      body.push(Stmt::assign(vec![Expr::Reg(register)], vec![update]).at_operands(pc..ret));
+      return Some(BranchStep::plain(
+        ret + 1,
+        scalar_return(register, ret, ret, test),
+      ));
+    }
     let value = if self
       .retained_tests
       .as_ref()

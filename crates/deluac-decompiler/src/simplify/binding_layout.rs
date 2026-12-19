@@ -68,6 +68,56 @@ pub(super) fn keeps_nil_group(slots: &[Expr], next: &Stmt) -> bool {
     .all(|slot| matches!(slot,Reg(r) if !inputs.contains(*r)))
 }
 
+// A MOVE into a lower slot followed by another copy or an in-place
+// operation can be a real assignment. When the slot already held a
+// local, removing the intermediate write releases its value too late
+// and can lower the operand frame of the next call.
+fn keeps_reassignment(r: usize, value: &Expr, prefix: &[Stmt], next: &Stmt) -> bool {
+  let (dst, operand) = match next {
+    Stmt::Return {
+      values,
+      site: Some(site),
+    } if values.len() == 1 && site.base == r => (r, &values[0]),
+    _ => {
+      let Some((Reg(dst), operand)) = single_store(next) else {
+        return false;
+      };
+      (*dst, operand)
+    }
+  };
+  let consumes = if dst < r {
+    matches!(operand, Reg(s) | RetainedLocal(s) if *s == r)
+  } else {
+    dst == r
+      && match operand {
+        Unary(UnaryOp::Not | UnaryOp::MaterializedNot, input) => {
+          matches!(input.as_ref(), Reg(s) | RetainedLocal(s) if *s == r)
+        }
+        Binary("and" | "or", ..) => choice_tests_register(operand, r),
+        _ => false,
+      }
+  };
+  if !consumes
+    || !(value.callback_free()
+      || dst < r && matches!(value, Field(..))
+      || value.frame_base().is_some_and(|base| base > r))
+  {
+    return false;
+  }
+  for stmt in prefix.iter().rev() {
+    if let Stmt::Call { base, .. } = stmt {
+      return *base == r + 1;
+    }
+    let Some((Reg(prior), _)) = single_store(stmt) else {
+      return false;
+    };
+    if *prior <= r {
+      return *prior == r;
+    }
+  }
+  false
+}
+
 pub(super) fn keeps_consumed_binding(
   r: &usize,
   value: &Expr,
@@ -76,6 +126,9 @@ pub(super) fn keeps_consumed_binding(
   following: &[(Stmt, Live)],
   settings: &Simplification<'_>,
 ) -> bool {
+  if keeps_reassignment(*r, value, remaining, next) {
+    return true;
+  }
   if settings.optimization == OptimizationLevel::Roundtrip {
     // NOT after the join reads the selected operand in its own slot.
     // In "not (x and y)" the compiler can instead invert the test

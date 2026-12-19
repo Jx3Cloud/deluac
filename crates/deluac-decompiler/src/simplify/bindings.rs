@@ -173,6 +173,7 @@ impl Transform<(&Stmt, SuffixEdit<'_>)> for RewriteScalar<'_, '_> {
         live_out,
         super::allocation::following_evaluation(later),
         window.settings.reference_frames,
+        window.prefix,
       )
       || keeps_consumed_binding(
         &register,
