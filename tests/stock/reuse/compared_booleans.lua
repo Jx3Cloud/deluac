@@ -79,6 +79,13 @@ local function literal(spill, src, enabled, report, ...)
   value = (enabled or false) and nil
   return not value and src.last
 end
+-- A boolean guard can branch to a literal without allocating
+-- a temporary above saved before the second lookup.
+local function selected(spill, src, enabled, report, ...)
+  spill()
+  local saved = src.x
+  return (not enabled or not src.x) and false and report(enabled)
+end
 -- Both comparisons read two temporary operands. Only the second
 -- function needs the old value to stay bound during the comparison.
 local function fresh(spill, src, enabled, report, ...)
@@ -159,7 +166,7 @@ for _, flag in ipairs({ false, true }) do
   print(checked(spill, src, flag, report, true))
   for _, run in ipairs({
     compare, choose, joined, convert, double, pair, both, either,
-    negative, negate, literal, fresh, update, skipped, clear, alias,
+    negative, negate, literal, selected, fresh, update, skipped, clear, alias,
     empty, constant, skip, unused
   }) do
     print(run(spill, src, flag, print, true))

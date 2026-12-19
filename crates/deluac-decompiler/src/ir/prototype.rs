@@ -408,6 +408,8 @@ impl<'a> Node<'a> {
           crate::simplify::trim_final_returns(body);
         }
         snapshot("readable", false, body);
+      } else {
+        crate::simplify::preserve_tested_literals(body, &f.constants);
       }
     }
     if let Some(body) = &node.body {

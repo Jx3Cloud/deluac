@@ -49,6 +49,7 @@ pub(super) use initializers::{
 pub(super) use liveness::before;
 use liveness::{closure_destination, live_in, reads, through};
 pub(super) use predicates::fixed_truth;
+pub(super) use predicates::literal_jumps::preserve_tested_literals;
 use propagation::{operands, substitute};
 pub(super) use propagation::{substitute_operand, substitute_with_cells};
 pub(super) use scopes::{restore_retained_initializers, RecoverCloseScopes, ScopeTerminalCaptures};
