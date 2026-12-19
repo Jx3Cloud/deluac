@@ -4,7 +4,7 @@ default-members = [".", "crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Jx3Cloud/deluac"
@@ -12,9 +12,9 @@ repository = "https://github.com/Jx3Cloud/deluac"
 [workspace.dependencies]
 encoding_rs = "0.8"
 thiserror = "2"
-deluac-core = { path = "crates/deluac-core", version = "=0.6.0", default-features = false }
-deluac-decompiler = { path = "crates/deluac-decompiler", version = "=0.6.0", default-features = false }
-deluac-vm = { path = "crates/deluac-vm", version = "=0.6.0", default-features = false }
+deluac-core = { path = "crates/deluac-core", version = "=0.6.1", default-features = false }
+deluac-decompiler = { path = "crates/deluac-decompiler", version = "=0.6.1", default-features = false }
+deluac-vm = { path = "crates/deluac-vm", version = "=0.6.1", default-features = false }
 
 [package]
 name = "deluac-cli"

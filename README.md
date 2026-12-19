@@ -320,6 +320,13 @@ cargo run --release -- --roundtrip --roundtrip-details \
 
 The export preserves each original chunk's serialized layout and copies accompanying files byte for byte. If the compiler uses a different Lua number model or a chunk cannot fit its original layout, the export reports the error and removes the partial tree.
 
+## What's new in 0.6.1
+
+- [Readable output](#optimization-and-verification) (`-O3`) combines branches with common actions, folds first assignments into local declarations and recovers more loop headers and method calls. It keeps separate locals when a closure or callback can observe their lifetime.
+- Stripped chunks get names inferred from how the code uses counters, indexes, callbacks, accessors and tables. Debug names can follow distinct bindings that reuse the same slot.
+- The default `-O0` mode preserves more bytecode details, including explicit copies of table keys and the scope of captured locals across loop exits.
+- Inspect the readable pass with `-O3 --dump-pass readable` and review the `readability` fields in `--roundtrip -O3` reports. Rust callers can use `deluac::inspection::Normalized::lift` and `Structured::statistics` to inspect a recovered function tree before rendering.
+
 ## What's new in 0.6.0
 
 **Breaking CLI changes.** Pass a bytecode file directly to recover Lua source. Use `--disassemble` for the instruction listing. The `--source` option now takes Lua text for compilation. Directory output uses `-o/--output`. See the [migration examples](#migrating-from-the-050-cli).

@@ -150,7 +150,7 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "deluac"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "deluac-core",
  "deluac-decompiler",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "deluac-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -174,14 +174,14 @@ dependencies = [
 
 [[package]]
 name = "deluac-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "deluac-decompiler"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "deluac-core",
  "deluac-vm",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "deluac-vm"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "deluac-core",
  "mlua",
