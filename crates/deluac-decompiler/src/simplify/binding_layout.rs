@@ -77,6 +77,23 @@ pub(super) fn keeps_consumed_binding(
   settings: &Simplification<'_>,
 ) -> bool {
   if settings.optimization == OptimizationLevel::Roundtrip {
+    // NOT after the join reads the selected operand in its own slot.
+    // In "not (x and y)" the compiler can instead invert the test
+    // and assign a boolean on the edge that skipped y.
+    if matches!(value, Binary("and" | "or", ..)) {
+      let operand = match next {
+        Stmt::Return {
+          values,
+          site: Some(site),
+        } if values.len() == 1 && site.base == *r => Some(&values[0]),
+        _ => single_store(next).and_then(|(target, value)| (target == &Reg(*r)).then_some(value)),
+      };
+      if matches!(operand, Some(Unary(UnaryOp::MaterializedNot, input))
+        if matches!(input.as_ref(), Reg(src) | RetainedLocal(src) if src == r))
+      {
+        return true;
+      }
+    }
     // Reassigning a flag after its early return establishes a local.
     // Folding the initial literal into the guard can remove the TEST.
     if matches!(value, Bool(_) | Nil)

@@ -24,6 +24,23 @@ pub(super) const CASE: Case = Case {
     local value = (a and f()) or 0
     return not not value or nil
   end
+  function Disabled(x, y, fallback)
+    local a = (x or y) and nil
+    return not a or fallback
+  end
+  function Nested(x, y, flag)
+    local a = x and ((y and flag) or 1)
+    return not a and x
+  end
+  function Inverted(x, y, flag, src)
+    local a = (x or src.value) and ((y and flag) or 1)
+    a = not a
+    return not not a and x
+  end
+  function Observed(enabled, f, fallback)
+    local a = (enabled and f()) or 0
+    return not a and fallback
+  end
   function Standalone(a, b)
     return (a or b) and true
   end
@@ -51,6 +68,14 @@ pub(super) const CASE: Case = Case {
   end
   assert(Side(false, effect) == true and calls == 0)
   assert(Side(true, effect) == true and calls == 1)
+  assert(Disabled(0, false, "fallback") == true)
+  assert(Disabled(false, nil, 7) == true)
+  assert(Nested(0, nil, true) == false)
+  assert(Nested(nil, true, false) == nil)
+  assert(Inverted(3, nil, true, src) == false and reads == 1)
+  assert(Inverted(false, 1, false, src) == false and reads == 2)
+  assert(Observed(false, effect, 8) == false and calls == 1)
+  assert(Observed(true, effect, 9) == false and calls == 2)
   assert(Standalone(37, false) == true)
   assert(Standalone(false, nil) == nil and Standalone(nil, false) == false)
   return tostring(reads) .. "/" .. tostring(calls)

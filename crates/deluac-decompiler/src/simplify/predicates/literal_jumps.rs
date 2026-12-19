@@ -2,9 +2,8 @@
 //! This runs after the last substitution, which can put a compound
 //! expression where a local previously separated two short circuits.
 
-use super::uncast;
 use crate::func::Constant;
-use crate::ir::{binary, boolean, Expr, Stmt};
+use crate::ir::{binary, boolean, Expr, Stmt, UnaryOp};
 use crate::simplify::{
   choices::{discardable, outcome},
   expressions::preserve_literal_test,
@@ -12,26 +11,45 @@ use crate::simplify::{
 };
 use Expr::*;
 
-// NOT on a constant may emit no instruction. A neutral literal such
-// as the zero in "(x or y) and 0" can leave a previous jump pending
-// even under a double negation. Keep the evaluation of an effectful
-// test when a final constant determines the outcome.
-fn as_boolean(mut test: Expr, constants: &[Constant]) -> Expr {
+// A final literal can let Lua 5.1.2 thread an earlier TESTSET past
+// NOT. Under "not ((x or y) and nil) or z" this can yield x instead
+// of true. The last operand of a nested short circuit can end in a
+// literal too. Keep each early exit boolean before joining the paths.
+fn ends_in_literal(mut test: &Expr) -> bool {
+  while let Binary("and" | "or", _, tail, _) = test {
+    test = tail;
+  }
+  matches!(test, Bool(_) | Nil | K(_))
+}
+
+fn boolean_test(mut test: Expr, inverted: bool, constants: &[Constant]) -> Expr {
   if let Binary(op @ ("and" | "or"), first, last, _) = &mut test {
-    if let Some(truth) = last.truth(constants).filter(|_| last.inert()) {
-      if truth == (*op == "and") {
-        return as_boolean(take(first), constants);
+    if ends_in_literal(last) {
+      let op = if (*op == "and") != inverted {
+        "and"
+      } else {
+        "or"
+      };
+      let tail = boolean_test(take(last), inverted, constants);
+      if let Bool(truth) = tail {
+        if truth == (op == "and") {
+          return boolean_test(take(first), inverted, constants);
+        }
+        if discardable(first) {
+          return tail;
+        }
       }
-      if discardable(first) {
-        return Bool(truth);
-      }
-      return binary(op, as_boolean(take(first), constants), Bool(truth));
+      return binary(op, boolean_test(take(first), inverted, constants), tail);
     }
   }
   if let Some(truth) = test.truth(constants).filter(|_| test.inert()) {
-    return Bool(truth);
+    return Bool(truth != inverted);
   }
-  boolean(test)
+  if inverted {
+    Unary(UnaryOp::Not, Box::new(test))
+  } else {
+    boolean(test)
+  }
 }
 
 fn take(value: &mut Expr) -> Expr {
@@ -58,7 +76,7 @@ fn visit(expr: &mut Expr, selected: Option<bool>, constants: &[Constant]) -> boo
       return true;
     }
     if selected == Some(pass) && identity && matches!(**first, Binary("and" | "or", ..)) {
-      *expr = as_boolean(take(first), constants);
+      *expr = boolean_test(take(first), false, constants);
       return true;
     }
   } else {
@@ -66,11 +84,19 @@ fn visit(expr: &mut Expr, selected: Option<bool>, constants: &[Constant]) -> boo
       visit(v, None, constants);
     });
     if selected.is_some() {
-      if let Some(operand) = uncast(expr) {
-        if matches!(operand, Bool(_) | Nil | K(_) | Binary("and" | "or", ..)) {
-          *expr = as_boolean(take(operand), constants);
-          return true;
-        }
+      // A substitution can also place a negated test under "not not".
+      // The parity selects the result while either form yields a boolean.
+      let mut input = &mut *expr;
+      let mut count = 0;
+      while let Unary(UnaryOp::Not | UnaryOp::MaterializedNot, inner) = input {
+        count += 1;
+        input = inner;
+      }
+      if count > 0 && ends_in_literal(input)
+        || count == 2 && matches!(input, Binary("and" | "or", ..))
+      {
+        *expr = boolean_test(take(input), count % 2 == 1, constants);
+        return true;
       }
     }
   }
