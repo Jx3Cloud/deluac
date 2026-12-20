@@ -10,6 +10,7 @@ use std::ops::{Deref, Range};
 #[derive(Clone, Copy, Default)]
 pub(crate) struct EvaluationLayout<'a> {
   instructions: Option<(&'a InstructionGraph<'a>, &'a [Word])>,
+  schedule: Option<&'a super::LoweringSchedule<'a>>,
   pub frames: &'a [ReferenceFrame],
 }
 
@@ -20,6 +21,7 @@ impl Lift<'_> {
   ) -> EvaluationLayout<'a> {
     EvaluationLayout {
       instructions: Some((&self.graph, &self.f.code)),
+      schedule: self.lowering.get().map(AsRef::as_ref),
       frames,
     }
   }
@@ -89,6 +91,27 @@ impl Deref for AssignmentTargets {
 }
 
 impl AssignmentTargets {
+  // A field in a fresh constructor has no __newindex observer.
+  // Use the lowering schedule for long runs and the already lifted
+  // records when a control-flow boundary interrupted the run.
+  pub(crate) fn initializes_record(&self, layout: EvaluationLayout<'_>, prefix: &[Stmt]) -> bool {
+    let [Expr::Field(receiver, _)] = self.as_slice() else {
+      return false;
+    };
+    let (Expr::Reg(table) | Expr::RetainedLocal(table)) = **receiver else {
+      return false;
+    };
+    self
+      .range()
+      .and_then(|span| span.end.checked_sub(1))
+      .is_some_and(|pc| {
+        layout
+          .schedule
+          .is_some_and(|schedule| schedule.may_initialize_record(pc))
+      })
+      || super::constructors::remaining_record_fields(prefix, table).is_some_and(|n| n > 0)
+  }
+
   pub fn closing_slot(&self) -> Option<usize> {
     self
       .attributes

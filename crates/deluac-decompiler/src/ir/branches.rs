@@ -335,11 +335,16 @@ impl Lift<'_> {
           continuation,
         });
       }
+      if let Some((statement, continuation)) = self.literal_jump_value(pc, bounds, None) {
+        return Some(JumpStep::Arm {
+          statement,
+          continuation,
+        });
+      }
     }
     if self.optimization == OptimizationLevel::Roundtrip {
       if let Some((statement, continuation)) = self
-        .literal_jump_value(pc, bounds)
-        .or_else(|| self.lift_true_disjunction(pc, bounds))
+        .lift_true_disjunction(pc, bounds)
         .or_else(|| self.lift_skipped_literal_elseif(pc, bounds))
         .or_else(|| self.lift_threaded_arm(pc, bounds, body, offsets))
       {
@@ -393,6 +398,9 @@ impl Lift<'_> {
     // A literal can leave a jump directly to the next instruction.
     // An empty else emits that jump on both Lua 5.1 compilers.
     if body == pc + 1 {
+      if let Some(arg) = self.literal_argument(pc, bounds) {
+        return Some(arg);
+      }
       return Some((
         Stmt::If(
           Condition::synthetic(Expr::Bool(true)),
@@ -858,6 +866,16 @@ impl Lift<'_> {
     }
     if let Some(repeat) = self.lift_single_pass_break(&test, bounds) {
       return Some(BranchStep::scoped(jump, repeat));
+    }
+    if self.f.compiler.may_jump_on_true_literal
+      && test.raw_jump == jump
+      && self.plain_jump_target(fall) == Some(jump)
+    {
+      if let Some((value, join)) =
+        self.literal_jump_value(fall, bounds, Some((test.first, &test.predicate.expr)))
+      {
+        return Some(BranchStep::value(join, value));
+      }
     }
     if let Some(branch) = self.lift_skipped_literal_guard(&test, bounds) {
       return Some(branch);

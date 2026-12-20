@@ -90,6 +90,22 @@ fn staged_update(stmt: &Stmt, slot: usize, layout: EvaluationLayout<'_>) -> bool
         .is_some_and(|frame| frame.observes_slot(slot + 1)))
 }
 
+// Lua can fold boolean operations on literals into one immediate
+// operand. A boolean update can still refer to its previous slot.
+fn literal_operand(value: &Expr, slot: usize) -> bool {
+  let literal = |v| literal_operand(v, slot);
+  match value {
+    // A constant outside the RK range already needs a register,
+    // including when used directly inside a constructor.
+    K(_) => value.as_rk().is_some(),
+    Nil | Bool(_) => true,
+    Reg(r) | RetainedLocal(r) => *r == slot,
+    RetainedInitializer(v) | Unary(UnaryOp::Not | UnaryOp::MaterializedNot, v) => literal(v),
+    Binary("and" | "or", a, b, _) => literal(a) && literal(b),
+    _ => false,
+  }
+}
+
 // Moving a lookup into `return report(1, key)` writes the function
 // and the first argument before evaluating the lookup. A metamethod
 // can observe an object that those writes would otherwise release.
@@ -124,6 +140,20 @@ pub(super) fn keeps_evaluation(
       && matches!(to.as_slice(), [Reg(dst)] if *dst == slot)
       && matches!(values.as_slice(), [expr @ Binary("and" | "or", ..)]
         if !choice_tests_register(expr, slot) && super::allocation::direct_choice_read(expr, slot))
+    {
+      return true;
+    }
+  }
+  // SETTABLE can consume a literal without storing it in the frame.
+  // The original write may have released a reference before a key
+  // lookup or __newindex, even if a later write reuses the same slot.
+  if let Stmt::Set(targets, values) = consumer {
+    if literal_operand(value, slot)
+      && entry.observes_slot(slot)
+      && matches!(targets.as_slice(), [Field(..)])
+      && matches!(values.as_slice(), [stored] if local(stored, slot))
+      && !entry.requires_register
+      && !targets.initializes_record(layout, prefix)
     {
       return true;
     }

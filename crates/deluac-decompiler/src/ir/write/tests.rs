@@ -261,3 +261,32 @@ fn repeated_stores_preserve_independent_frames_through_folding() -> TestResult {
   }
   Ok(())
 }
+
+#[test]
+fn large_constructors_keep_literals_after_the_rk_window_fills() -> TestResult {
+  let mut fields = String::new();
+  for i in 0..300 {
+    let value = match i % 3 {
+      0 => "nil".to_owned(),
+      1 => "false".to_owned(),
+      _ => format!("'value{i}'"),
+    };
+    fields.push_str(&format!("key{i} = {value}, "));
+  }
+  let bytes = Lua::new()
+    .load(format!(
+      "return function(f, t) f() local item = t.x return {{ {fields} }}, t.y end"
+    ))
+    .into_function()?
+    .dump(true);
+  let chunk = Chunk::decode(&bytes)?;
+  let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
+  let node = Node::lift(&main.children[0], OptimizationLevel::Readable);
+  let Some(Stmt::Return { values, .. }) = node.body.as_deref().and_then(|body| body.last()) else {
+    panic!("expected a direct return");
+  };
+  assert!(
+    matches!(values.as_slice(), [Expr::Table { fields, .. }, Expr::Field(..)] if fields.len() == 300)
+  );
+  Ok(())
+}

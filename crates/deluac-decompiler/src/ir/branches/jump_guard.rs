@@ -292,11 +292,14 @@ impl Plan<&Lift<'_>> for PlanJumpGuard {
       if needs_else && region.else_arm.is_none() {
         return None;
       }
-      // A lone closing jump already has a portable branch spelling.
-      // Unreachable locals can also fix the frame of a later call.
+      // A single closing jump can also select the false load of
+      // a boolean result. The skipped arm is then an operand.
+      let boolean_tail = region.continuation == target + 2
+        && matches!(lift.ins(target), Some((Op::LoadBool, _, 0, 1, _)));
       if bare
         && (jumps == 1 && region.else_arm.is_none()
-          || readable && (target == next || !reaches_body && jumps == 1))
+          || readable && target == next
+          || !reaches_body && jumps == 1 && (readable || boolean_tail))
       {
         return None;
       }

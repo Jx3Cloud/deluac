@@ -80,6 +80,15 @@ fn take(value: &mut Expr) -> Expr {
 // true" must still preserve the difference between nil and false.
 // Return whether this expression now supplies a strict boolean.
 fn visit(expr: &mut Expr, selected: Option<bool>, constants: &[Constant]) -> bool {
+  visit_value(expr, selected, constants, false)
+}
+
+fn visit_value(
+  expr: &mut Expr,
+  selected: Option<bool>,
+  constants: &[Constant],
+  keep_slot: bool,
+) -> bool {
   preserve_literal_test(expr);
   if let Binary(op @ ("and" | "or"), first, last, _) = expr {
     let pass = *op == "and";
@@ -91,7 +100,10 @@ fn visit(expr: &mut Expr, selected: Option<bool>, constants: &[Constant]) -> boo
     let identity = matches!(**last, Bool(b) if b == pass);
     // A newly materialized boolean needs neither a second conversion
     // nor an inert fallback it can no longer reach.
-    if converted && (identity || last.inert() && outcome(first) == Some(!pass)) {
+    if converted
+      && !(keep_slot && matches!(**first, Bool(_)))
+      && (identity || last.inert() && outcome(first) == Some(!pass))
+    {
       *expr = take(first);
       return true;
     }
@@ -188,9 +200,14 @@ pub(crate) fn preserve_tested_literals(body: &mut [Stmt], constants: &[Constant]
   }
 }
 
-pub(in crate::simplify) fn preserve(stmt: &mut Stmt, constants: &[Constant]) {
+pub(in crate::simplify) fn preserve(stmt: &mut Stmt, constants: &[Constant], observed: bool) {
+  // SETTABLE accepts a literal without ever writing a register.
+  // A direct field store could then leave a previous reference in
+  // the value slot when the __newindex callback runs.
+  let keep_slot =
+    observed && matches!(stmt, Stmt::Set(to, _) if matches!(to.as_slice(),[Field(..)]));
   roots(stmt, |expr| {
-    visit(expr, None, constants);
+    visit_value(expr, None, constants, keep_slot);
   });
 }
 

@@ -29,7 +29,6 @@ pub(super) fn assemble(
   // can share the same pair of literal loads. Group the final pair first.
   if start + 1 == terms.len() {
     let (last, prior) = terms.split_last()?;
-    start = prior.iter().rposition(converted)?;
     if last.true_operand.is_some()
       || last.rejoins()
       || prior.iter().any(|t| t.taken == last.skipped)
@@ -47,6 +46,12 @@ pub(super) fn assemble(
     fallback.instructions.start = operand.instructions.start;
     fallback.live_hidden_writes |= operand.live_hidden_writes;
     fallback.value = boolean(binary(op, operand.value, *inner));
+    // A skipped operand can supply its own setup and its only
+    // conversion here. No earlier boolean remains to group.
+    if prior.is_empty() && !last.setup.is_empty() {
+      return ValueGroup::assemble(Vec::new(), &[], fallback, join);
+    }
+    start = prior.iter().rposition(converted)?;
     terms = prior;
   }
 

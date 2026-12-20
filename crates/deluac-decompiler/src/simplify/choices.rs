@@ -863,7 +863,11 @@ fn simplify_choice_block(
     if options.function.compiler.may_jump_on_true_literal {
       for stmt in body {
         if !options.tests_literal(stmt) {
-          super::predicates::literal_jumps::preserve(stmt, &options.function.constants);
+          super::predicates::literal_jumps::preserve(
+            stmt,
+            &options.function.constants,
+            options.stack_limit().is_some(),
+          );
         }
       }
     }

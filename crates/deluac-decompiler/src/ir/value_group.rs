@@ -276,6 +276,27 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
             if destination == dst && first == dst)
         })
     });
+    Self::build(
+      lift,
+      &region,
+      depth,
+      retained,
+      keeps_old_value && !direct_arm_join,
+    )
+  }
+}
+
+impl PlanValueGroup {
+  fn build(
+    lift: &mut Lift<'_>,
+    region: &ValueRegion,
+    depth: usize,
+    retained: Option<usize>,
+    keeps_old_value: bool,
+  ) -> Option<ValueGroupPlan> {
+    let first = region.terms.first()?.setup.start;
+    let dst = region.result;
+    let join = region.continuation;
     let context = ValueGroupContext {
       dst,
       join,
@@ -289,7 +310,7 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
       .iter()
       .map(|term| context.plan_operand(lift, term, retained.filter(|_| term.setup.end == first)))
       .collect::<Option<Vec<_>>>()?;
-    let fallback = context.plan_fallback(lift, keeps_old_value && !direct_arm_join)?;
+    let fallback = context.plan_fallback(lift, keeps_old_value)?;
     // An operand frame starting at the result slot proves that
     // the previous binding there has ended, even if none of the tests
     // needed a temporary. Preserve that evidence before grouping.
@@ -298,7 +319,7 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
       .frame_base()
       .filter(|&base| base == dst)
       .map_or(Registers::EMPTY, slot);
-    let group = guard::assemble(&region, operands, fallback)?;
+    let group = guard::assemble(region, operands, fallback)?;
     for term in &region.terms {
       inputs |= lift.graph.at(term.setup.end)?.flow.reads;
     }
@@ -308,6 +329,41 @@ impl Plan<ValueGroupInput<'_, '_>> for PlanValueGroup {
       origin,
       group,
     })
+  }
+}
+
+impl Lift<'_> {
+  pub(super) fn skipped_boolean_operand(
+    &mut self,
+    start: usize,
+    join: usize,
+    dst: usize,
+    depth: usize,
+  ) -> Option<Expr> {
+    if let Some(region) =
+      AnalyzeValueRegion::new(&self.graph, self.blocks.as_ref()).skipped_operand(start..join)
+    {
+      if region.result != dst || region.continuation != join {
+        return None;
+      }
+      return Some(
+        PlanValueGroup::build(self, &region, depth, None, false)?
+          .group
+          .value,
+      );
+    }
+    // A comparison can use the pair of loads itself. Other values
+    // have a jump over both loads after their final producer.
+    let stop = if self.plain_jump_target(join - 3) == Some(join) {
+      join - 3
+    } else {
+      join
+    };
+    let (value, writes) = self.inline_operand(start, stop, Expr::Reg(dst), depth)?;
+    (writes.contains(dst)
+      && writes & self.captured_at(start) == Registers::EMPTY
+      && writes & !slot(dst) & self.live_at(join) == Registers::EMPTY)
+      .then_some(value)
   }
 }
 

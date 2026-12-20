@@ -50,6 +50,9 @@ pub(crate) struct ReferenceFrame {
   // A boolean literal is tested above its destination and can
   // overwrite a temporary before a later callback.
   pub tests_literal: bool,
+  // A direct nil or boolean operand still needs the original register
+  // after the compiler has exhausted its constant operand range.
+  pub requires_register: bool,
   // Test operands left in the caller's frame until the next explicit
   // call. A comparison may leave both operands there.
   pub guard_references: [Option<u8>; 2],

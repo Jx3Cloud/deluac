@@ -106,10 +106,28 @@ impl Analyze<Range<usize>> for AnalyzeValueRegion<'_, '_> {
   type Facts = Option<ValueRegion>;
 
   fn analyze(&self, requested: Range<usize>) -> Self::Facts {
+    self.scan(requested, false)
+  }
+}
+
+impl AnalyzeValueRegion<'_, '_> {
+  // A leading literal can jump straight to the boolean pair.
+  // The skipped expression may itself select a value before that
+  // pair or jump past both loads with its result intact.
+  pub(crate) fn skipped_operand(&self, requested: Range<usize>) -> Option<ValueRegion> {
+    self.scan(requested, true)
+  }
+
+  fn scan(&self, requested: Range<usize>, literal_prefix: bool) -> Option<ValueRegion> {
     let Range { start: first, end } = requested;
     let mut terms = Vec::new();
+    let mut start = first;
     let mut tail: Option<BooleanTail> = None;
-    let (mut start, mut test_pc, mut join) = (first, first, first);
+    let (mut test_pc, mut join) = if literal_prefix {
+      (self.end_of_setup(first, end)?, end)
+    } else {
+      (first, first)
+    };
     let has_boolean_tail = loop {
       if terms.len() >= 24 {
         return None;
@@ -193,7 +211,9 @@ impl Analyze<Range<usize>> for AnalyzeValueRegion<'_, '_> {
       if join != tail.continuation {
         return None;
       }
-      mark_literal_edges(join, &mut terms).then_some(())?;
+      if !mark_literal_edges(join, &mut terms) && !literal_prefix {
+        return None;
+      }
       (tail.result, tail.fallback_end)
     } else {
       let term = terms.iter().find(|term| term.taken == join)?;

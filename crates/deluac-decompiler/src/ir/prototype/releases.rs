@@ -890,6 +890,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
           && state.is_some_and(|r| r.first_temporary == top + 1),
         reserves_operand: false,
         tests_literal: false,
+        requires_register: false,
         guard_references: [None; 2],
         top: match state {
           Some(r) if r.first_temporary <= top => lift.f.signature.stack,
@@ -906,7 +907,20 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       .iter()
       .take_while(|(pc, _)| *pc < plan.implicit_call_end)
     {
-      plan.preserve |= observed_boolean(lift, pc, step, &mut plan.reference_frames[pc]);
+      // A full RK window can force a register even after moving a
+      // literal into SETTABLE. Preserve no separate local in that case.
+      let frame = &mut plan.reference_frames[pc];
+      if lift.f.constant_pool().len() >= Operand::RK_LIMIT {
+        frame.requires_register = match step.operation {
+          Operation::Clear { .. } => !lift.prefers_staged_literal(step.end, None),
+          Operation::Load {
+            value: RegisterValue::Boolean(value),
+            ..
+          } => !lift.prefers_staged_literal(step.end, Some(value)),
+          _ => false,
+        };
+      }
+      plan.preserve |= observed_boolean(lift, pc, step, frame);
     }
     if has_guard && has_call {
       guard_references(lift, &mut plan.reference_frames);

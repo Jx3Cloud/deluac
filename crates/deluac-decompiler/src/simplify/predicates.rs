@@ -85,6 +85,9 @@ pub(super) fn reaches_top(expr: &Expr, top: usize) -> bool {
     }
     Table { base, fields, .. } => !fields.is_empty() || base + 1 >= top,
     Unary(_, v) | SingleResult(v) | Spread(v) => reaches(v),
+    // The RHS of a comparison can occupy the slot above the LHS.
+    // Both values then stay in the frame until the comparison runs.
+    Binary("==" | "~=" | "<" | ">" | "<=" | ">=", a, b, _) if !a.inert() && !b.inert() => true,
     Field(a, b) | Binary(_, a, b, _) => reaches(a) || reaches(b),
     _ => false,
   }
@@ -212,7 +215,12 @@ impl Needed {
   // A conditional operand can occupy a temporary even when both paths
   // select one local. A bare reference can remove that slot entirely.
   fn fold_operand(self, expr: &mut Expr, constants: &[Constant]) {
-    if self.frame.is_some() && matches!(expr, Binary("and" | "or", ..)) {
+    if self.frame.is_some()
+      && matches!(
+        expr,
+        Binary("and" | "or", ..) | Unary(UnaryOp::Not | UnaryOp::MaterializedNot, _)
+      )
+    {
       let mut folded = expr.clone();
       self.fold(&mut folded, constants);
       if !folded.inert() {
