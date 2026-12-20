@@ -426,6 +426,64 @@ fn guard_references(lift: &Lift<'_>, frames: &mut [crate::ir::ReferenceFrame]) {
   }
 }
 
+// A stored boolean can clear a reference before a lookup or reserve
+// space above a prepared argument. Check how its test delivers a value
+// so that an unrelated constant condition can still be simplified.
+fn tested_boolean_slot(lift: &Lift<'_>, pc: usize, step: &GraphInstruction<'_>) -> Option<usize> {
+  let Operation::Test(crate::bytecode::Test::Truth {
+    register,
+    jump_on_truthy,
+  }) = step.operation
+  else {
+    return None;
+  };
+  let load = pc.checked_sub(1)?;
+  if lift
+    .graph
+    .lift(load)
+    .ok()?
+    .boolean_load(jump_on_truthy, false)?
+    != register
+    || lift.has_external_entry(load, pc + 1)
+  {
+    return None;
+  }
+  let jump = lift.plain_jump_target(pc + 1)?;
+  if jump < pc + 2 {
+    return None;
+  }
+  if jump == pc + 2 {
+    // Either edge reaches the last argument. A separate local would
+    // force the callee into another slot before the arguments run.
+    let prior = lift.graph.at(load.checked_sub(1)?)?.value_destination()?;
+    return (prior + 1 == register
+      && lift
+        .fixed_argument_call(jump, lift.f.code.len(), register)
+        .is_some())
+    .then_some(register);
+  }
+  // In (false and true) or value the first jump reaches the fallback.
+  // Testing true would skip that fallback and deliver the literal.
+  if !jump_on_truthy
+    && jump == pc + 5
+    && lift.graph.lift(pc + 2).ok()?.boolean_load(true, false) == Some(register)
+    && matches!(lift.ins(pc + 3), Some((crate::bytecode::Op::Test, r, _, 1, _)) if r == register)
+    && lift
+      .plain_jump_target(pc + 4)
+      .is_some_and(|exit| exit >= jump)
+  {
+    return Some(register);
+  }
+  // A guarded constant can select either load of the boolean pair
+  // or carry its already materialized result past both.
+  (jump - 2..=jump)
+    .any(|at| {
+      let load = |pc, truth: bool| lift.graph.lift(pc).ok()?.boolean_load(truth, !truth);
+      load(at, false) == Some(register) && load(at + 1, true) == Some(register)
+    })
+    .then_some(register)
+}
+
 // With "v = x and true or false", removing the literal can leave the
 // tested operand above v. With "v = not not v", removing either NOT
 // can leave an older reference above v. Retain the original layout if
@@ -436,11 +494,17 @@ fn observed_boolean(
   step: &GraphInstruction<'_>,
   frame: &mut crate::ir::ReferenceFrame,
 ) -> bool {
+  let previous = || pc.checked_sub(1).and_then(|p| lift.graph.at(p));
+  let literal = |pc, truth: bool| lift.graph.lift(pc).ok()?.boolean_load(truth, !truth);
+  if tested_boolean_slot(lift, pc, step)
+    .is_some_and(|slot| frame.observable_temporary() || frame.observes_slot(slot))
+  {
+    frame.tests_literal = true;
+    return true;
+  }
   if !frame.reaches_callback {
     return false;
   }
-  let previous = || pc.checked_sub(1).and_then(|p| lift.graph.at(p));
-  let literal = |pc, truth: bool| lift.graph.lift(pc).ok()?.boolean_load(truth, !truth);
   match step.operation {
     // A constant true edge can jump over the only use of a local.
     // The skipped expression and the literal pair still reserve it.
@@ -905,7 +969,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       .collect();
     for (pc, step) in graph
       .iter()
-      .take_while(|(pc, _)| *pc < plan.implicit_call_end)
+      .take_while(|(pc, _)| has_guard || *pc < plan.implicit_call_end)
     {
       // A full RK window can force a register even after moving a
       // literal into SETTABLE. Preserve no separate local in that case.

@@ -280,7 +280,21 @@ impl Needed {
     match expr {
       Binary(op @ ("and" | "or"), left, right, _) => {
         let and = *op == "and";
-        self.left_use(and).fold(left, constants);
+        // A tested false before a lookup can release an older
+        // reference. When the fallback is inert the entire choice
+        // can still be folded subject to the consumer's slot rules.
+        let fallback = match &**right {
+          RetainedInitializer(inner) => inner.as_ref(),
+          value => value,
+        };
+        let writes_before_lookup = !and
+          && self.frame.is_some()
+          && !fallback.inert()
+          && matches!(&**left, Binary("and", first, last, _)
+            if matches!(**first, Bool(false)) && matches!(**last, Bool(_)));
+        if !writes_before_lookup {
+          self.left_use(and).fold(left, constants);
+        }
         if matches!(**right, Binary("and" | "or", ..))
           || !self.observes(and) && matches!(**right, Reg(_) | RetainedLocal(_) | Up(_))
           || self.frame.is_none()

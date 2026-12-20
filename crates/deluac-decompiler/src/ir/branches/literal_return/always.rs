@@ -65,6 +65,15 @@ impl Lift<'_> {
     match value {
       Expr::Unary(UnaryOp::MaterializedNot, operand) if !operand.reads().contains(r) => {}
       Expr::Bool(_) if retained.frame.is_some() => {
+        // When the previous operand already occupies the slot below
+        // the test, let the rejoined argument keep the callee in place.
+        if next == pc + 2
+          && span.start > 0
+          && self.graph.at(span.start - 1)?.value_destination() == r.checked_sub(1)
+          && self.fixed_argument_call(next, end, r).is_some()
+        {
+          return None;
+        }
         // A preceding test of the same slot can be the left operand
         // of "value or true". A nested declaration would allocate a
         // second slot instead of reusing the first one.

@@ -1,6 +1,7 @@
 //! Lift verified branch boundaries while preserving lexical arm scopes.
 mod jump_guard;
 mod literal_return;
+mod literals;
 mod rejoined;
 mod skipped;
 
@@ -867,13 +868,8 @@ impl Lift<'_> {
     if let Some(repeat) = self.lift_single_pass_break(&test, bounds) {
       return Some(BranchStep::scoped(jump, repeat));
     }
-    if self.f.compiler.may_jump_on_true_literal
-      && test.raw_jump == jump
-      && self.plain_jump_target(fall) == Some(jump)
-    {
-      if let Some((value, join)) =
-        self.literal_jump_value(fall, bounds, Some((test.first, &test.predicate.expr)))
-      {
+    if test.raw_jump == jump {
+      if let Some((value, join)) = self.literal_jump_value(fall, bounds, Some(&test)) {
         return Some(BranchStep::value(join, value));
       }
     }

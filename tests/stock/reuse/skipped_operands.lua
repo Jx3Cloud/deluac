@@ -61,7 +61,31 @@ local function update(spill, src, enabled, skip, ...)
   value = src.missing
   return src.last
 end
-for _, run in ipairs({store, assign, compare, fallback, constant, update}) do
+local function argument(spill, src, enabled, skip, ...)
+  spill()
+  local saved = src.enabled
+  mark(false and false or enabled)
+  return src.last
+end
+local function observed(spill, src, enabled, skip, ...)
+  spill()
+  local saved = src.enabled
+  return false and true or src.last
+end
+local function choice(spill, src, enabled, skip, ...)
+  spill()
+  mark(not ((enabled or src.enabled) and false) or src.last)
+  return src.last
+end
+local function inverted(spill, src, enabled, skip, ...)
+  spill()
+  local saved = src.enabled
+  mark(not ((not enabled) or true) and enabled)
+  return src.last
+end
+for _, run in ipairs({
+  store, assign, compare, fallback, constant, update, argument, observed, choice, inverted
+}) do
   print(run(spill, data, true, skipped, 3))
   print(run(spill, data, nil, skipped, false))
 end

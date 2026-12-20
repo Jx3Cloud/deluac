@@ -1,12 +1,11 @@
 //! Reconstruct short-circuit expressions that return the selected Lua value.
 use super::branches::BranchStep;
 use super::guards::invert_guard;
-use super::lowering::RegionBounds;
 use super::{
   binary, boolean, negate, regs, retain_local_operand, Expr, Lift, LocalScopeEnd,
   OptimizationLevel, Stmt, UnaryOp,
 };
-use crate::bytecode::{Arity, Op, Operation, Store};
+use crate::bytecode::{Op, Operation, Store};
 use crate::func::boolean::literal_boolean_tail;
 use crate::pass::Plan;
 use crate::registers::{range, slot, Registers};
@@ -379,113 +378,6 @@ impl Lift<'_> {
     };
     let value = binary("or", binary("and", guard, terms), Expr::Bool(false));
     Some((join, Stmt::assign(vec![Expr::Reg(dst)], vec![value])))
-  }
-
-  // A zero-distance jump can be part of an argument. Splitting the
-  // call there introduces a separate callee local and shifts every
-  // argument. Keep the jump inside the final fixed argument instead.
-  pub(super) fn literal_argument(
-    &mut self,
-    pc: usize,
-    bounds: &RegionBounds,
-  ) -> Option<(Stmt, usize)> {
-    let start = pc + 1;
-    let dst = self.graph.at(pc.checked_sub(1)?)?.value_destination()? + 1;
-    let end = bounds.end.min(start + super::guards::MAX_GUARD_SETUP);
-    let call = (start + 1..end).find(|&p| {
-      let Some(step) = self.graph.at(p) else {
-        return false;
-      };
-      let (Operation::Call { arguments, .. } | Operation::TailCall { arguments, .. }) =
-        step.operation
-      else {
-        return false;
-      };
-      matches!(arguments.count, Arity::Fixed(n) if n > 0 && arguments.first + n == dst + 1)
-    })?;
-    if dst >= usize::from(self.f.signature.stack)
-      || self.has_external_entry(pc, call)
-      || self.cuts_loop(pc, call)
-    {
-      return None;
-    }
-    self.try_lower(|lift| {
-      let (value, writes) = lift.inline_operand(start, call, Expr::Reg(dst), bounds.depth)?;
-      if !writes.contains(dst)
-        || writes & (Registers::below(dst) | lift.captured_at(pc)) != Registers::EMPTY
-        || writes & !slot(dst) & lift.live_at(call) != Registers::EMPTY
-      {
-        return None;
-      }
-      let prefix = binary("and", Expr::Bool(false), Expr::Bool(false));
-      let expr = binary("or", prefix, value);
-      Some((Stmt::assign(vec![Expr::Reg(dst)], vec![expr]), call))
-    })
-  }
-
-  // Older Lua 5.1 compilers can jump from a constant directly to
-  // either half of a LOADBOOL pair. The skipped operand can still
-  // determine the constant pool and frame size. The boolean write
-  // can release a reference before a later callback.
-  pub(super) fn literal_jump_value(
-    &mut self,
-    pc: usize,
-    bounds: &RegionBounds,
-    guard: Option<(usize, &Expr)>,
-  ) -> Option<(Stmt, usize)> {
-    let first = self.plain_jump_target(pc)?;
-    let second = self.plain_jump_target(pc + 1);
-    let start = pc + 1 + usize::from(second.is_some());
-    let target = second.unwrap_or(first);
-    let (Op::LoadBool, dst, _, skip, _) = self.ins(target)? else {
-      return None;
-    };
-    let join = target + 1 + usize::from(skip != 0);
-    let entry = guard.map_or(pc, |(at, _)| at);
-    if join > bounds.end
-      || join < start + 3
-      || dst >= usize::from(self.f.signature.stack)
-      || self.graph.lift(join - 2).ok()?.boolean_load(false, true)? != dst
-      || self.graph.lift(join - 1).ok()?.boolean_load(true, false)? != dst
-      || self.has_external_entry(entry, join)
-      || self.cuts_loop(entry, join)
-    {
-      return None;
-    }
-    let combine = |truth, a, b| binary(if truth { "or" } else { "and" }, a, b);
-    let truth = skip == 0;
-    if second.is_some() {
-      // In readable output, follow a jump straight to the last
-      // operand. Its original write still identifies the value slot.
-      if guard.is_some()
-        || first == start && self.optimization != OptimizationLevel::Roundtrip
-        || first != start && !(join - 2..join).contains(&first)
-      {
-        return None;
-      }
-    }
-    let operand =
-      self.try_lower(|lift| lift.skipped_boolean_operand(start, join, dst, bounds.depth))?;
-    let value = if let Some((_, guard)) = guard {
-      // Both the failed test and the literal jump select the same
-      // LOADBOOL. NOT prevents the compiler from forwarding an
-      // arbitrary tested operand through TESTSET on that edge.
-      let test = binary("and", guard.clone(), Expr::Bool(false));
-      let forced = if truth { negate(test) } else { boolean(test) };
-      combine(truth, forced, operand)
-    } else if second.is_some() && first == start {
-      let prefix = combine(!truth, Expr::Bool(!truth), Expr::Bool(truth));
-      combine(truth, prefix, operand)
-    } else {
-      let value = combine(truth, Expr::Bool(truth), operand);
-      if second.is_some() {
-        combine(first == join - 1, Expr::Bool(first == join - 1), value)
-      } else {
-        value
-      }
-    };
-    let assignment = Stmt::assign(vec![Expr::Reg(dst)], vec![value]);
-    Some((self.track_choice(entry..join, assignment), join))
   }
 
   // In a double negation, earlier operands branch directly to a

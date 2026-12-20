@@ -330,6 +330,11 @@ pub(super) fn keeps_evaluation(
       return true;
     }
     if let ([Reg(r)], [Binary("and" | "or", first, second, _)]) = (dst.as_slice(), rhs.as_slice()) {
+      let staged_boolean = matches!(value, Bool(_))
+        && matches!(first_choice_operand(first), Reg(reg) if *reg == slot)
+        && reference_frames
+          .get(span.end)
+          .is_some_and(|f| f.tests_literal);
       // A comparison can reuse the literal's slot to stage an operand.
       // An explicit local would move that operand up by one slot.
       let reuses_literal = matches!(value, Nil | Bool(_))
@@ -338,6 +343,7 @@ pub(super) fn keeps_evaluation(
           || matches!(&**second, Binary("==" | "~=", ..)) && !second.callback_free());
       if *r == slot
         && choice_tests_register(first, slot)
+        && !staged_boolean
         && !reuses_literal
         && (tested_nil && !second.inert() || !second.callback_free())
         // An explicit NOT followed by a negated test already writes
