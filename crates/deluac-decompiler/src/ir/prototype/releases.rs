@@ -42,6 +42,8 @@ pub(super) struct ReleasePlan {
   // One past the highest slot that may hold an earlier reference at
   // each instruction. A callee can leave values up to the frame limit.
   pub reference_frames: Vec<crate::ir::ReferenceFrame>,
+  // Calls whose receiver slot can still be observed during __index.
+  pub observed_receivers: Registers,
   // Metamethods can run above this function's entire frame. An
   // ordinary call puts its arguments at the top of the active stack.
   pub implicit_call_end: usize,
@@ -971,9 +973,22 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       .iter()
       .take_while(|(pc, _)| has_guard || *pc < plan.implicit_call_end)
     {
+      let frame = &mut plan.reference_frames[pc];
+      // SELF saves the receiver one slot above the callee before
+      // __index runs. A dot call prepares that argument afterwards.
+      // After substitution only the call base identifies the lookup,
+      // so every lookup at that base must permit the earlier write.
+      if let Operation::Load {
+        destination,
+        value: RegisterValue::Field { .. },
+      } = step.operation
+      {
+        if usize::from(frame.top) > destination + 1 {
+          plan.observed_receivers |= slot(destination);
+        }
+      }
       // A full RK window can force a register even after moving a
       // literal into SETTABLE. Preserve no separate local in that case.
-      let frame = &mut plan.reference_frames[pc];
       if lift.f.constant_pool().len() >= Operand::RK_LIMIT {
         frame.requires_register = match step.operation {
           Operation::Clear { .. } => !lift.prefers_staged_literal(step.end, None),

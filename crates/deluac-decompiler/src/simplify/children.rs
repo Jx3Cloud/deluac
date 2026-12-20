@@ -1,10 +1,7 @@
 //! Simplify nested control flow using the liveness of its enclosing block.
 use super::allocation::{locals_below_test_call, loop_branch_reserves_guard};
 use super::choices::PlanAssignedChoice;
-use super::{
-  before, captures, live_in, simplify, simplify_capture_scope, simplify_expr, through,
-  Simplification,
-};
+use super::{before, captures, live_in, simplify, simplify_capture_scope, through, Simplification};
 use crate::ir::{Condition, Expr, LocalScopeEnd, Stmt, UnaryOp};
 use crate::pass::Plan;
 use crate::registers::{range, slot as bit, Registers as Live};
@@ -178,7 +175,13 @@ pub(super) fn simplify_children(
           } else {
             optimization
           };
-          simplify_expr(&mut test.expr, pins, literals, target);
+          super::expressions::simplify_operand(
+            &mut test.expr,
+            pins,
+            literals,
+            target,
+            settings.evaluation.method_bases,
+          );
           simplify_arm(b, Some(test));
         }
         simplify_arm(tail, None);

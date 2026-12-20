@@ -150,11 +150,12 @@ impl ReadableChoices<'_> {
     let Stmt::Set(_, mut result) = candidate else {
       unreachable!()
     };
-    crate::simplify::simplify_expr(
+    crate::simplify::expressions::simplify_operand(
       &mut result[0],
       self.observable,
       &self.function.constants,
       OptimizationLevel::Readable,
+      self.evaluation.method_bases,
     );
     if !crate::render::fits_expression(&result[0])
       || !compact_result(&result[0], &self.function.constants)

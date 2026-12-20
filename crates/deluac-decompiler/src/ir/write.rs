@@ -1,6 +1,6 @@
 //! Preserve the instruction range and operand slots of a write through substitution.
 use super::{Condition, Expr, Lift, ReferenceFrame, Stmt};
-use crate::bytecode::{InstructionGraph, Word};
+use crate::bytecode::{InstructionGraph, Operand, Operation, Store, Word};
 use crate::registers::{slot, Registers};
 use std::ops::{Deref, Range};
 
@@ -12,17 +12,22 @@ pub(crate) struct EvaluationLayout<'a> {
   instructions: Option<(&'a InstructionGraph<'a>, &'a [Word])>,
   schedule: Option<&'a super::LoweringSchedule<'a>>,
   pub frames: &'a [ReferenceFrame],
+  // Call bases where saving the receiver before a field lookup
+  // cannot displace an older object visible to __index.
+  pub method_bases: Registers,
 }
 
 impl Lift<'_> {
   pub(super) fn evaluation_layout<'a>(
     &'a self,
     frames: &'a [ReferenceFrame],
+    method_bases: Registers,
   ) -> EvaluationLayout<'a> {
     EvaluationLayout {
       instructions: Some((&self.graph, &self.f.code)),
       schedule: self.lowering.get().map(AsRef::as_ref),
       frames,
+      method_bases,
     }
   }
 }
@@ -137,6 +142,29 @@ impl AssignmentTargets {
 
   pub(crate) fn range(&self) -> Option<&Range<usize>> {
     Some(&self.origin.as_ref()?.instructions)
+  }
+
+  // The compiler prepares the table and its key before the RHS.
+  // A value already below a computed key cannot be a temporary
+  // allocated by the RHS of this field assignment.
+  pub(crate) fn stores_below_key(&self, layout: EvaluationLayout<'_>, source: usize) -> bool {
+    let Some((graph, _)) = layout.instructions else {
+      return false;
+    };
+    let Some(store) = self
+      .range()
+      .and_then(|span| span.end.checked_sub(1))
+      .and_then(|pc| graph.at(pc))
+    else {
+      return false;
+    };
+    let (key, value) = match store.operation {
+      Operation::Store(
+        Store::Field { key, value, .. } | Store::UpvalueField { key, value, .. },
+      ) => (key, value),
+      _ => return false,
+    };
+    value == Operand::Register(source) && matches!(key, Operand::Register(k) if k > source)
   }
 
   // Both operands of a comparison can use temporaries. A later

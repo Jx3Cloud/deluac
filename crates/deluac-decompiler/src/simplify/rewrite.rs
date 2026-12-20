@@ -6,7 +6,7 @@ use super::choices::FoldNilFallbackGuard;
 use super::constructors::{fold_adjacent_fields, fold_list_literals, PlanStagedConstructor};
 use super::iterator_setup::FoldIteratorSetup;
 use super::suffix::AnalyzedSuffix;
-use super::{operands, simplify_expr, Simplification};
+use super::{operands, Simplification};
 use crate::ir::Stmt;
 use crate::pass::{Plan, Transform};
 use crate::registers::Registers as Live;
@@ -104,7 +104,13 @@ impl Sweep<'_, '_> {
       self.settings.optimization
     };
     operands(&mut statement, |expr| {
-      self.changed |= simplify_expr(expr, pins, self.settings.literals, optimization)
+      self.changed |= super::expressions::simplify_operand(
+        expr,
+        pins,
+        self.settings.literals,
+        optimization,
+        self.settings.evaluation.method_bases,
+      )
     });
     let constructor = PlanStagedConstructor {
       pins,

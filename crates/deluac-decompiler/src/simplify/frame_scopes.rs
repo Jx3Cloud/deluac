@@ -397,13 +397,18 @@ fn shorter_declaration(mut tail: &[Stmt], declarations: &[Option<Declaration>]) 
     if matches!(stmt, Stmt::Return { site: Some(site), .. } if site.reserved == Live::below(top)) {
       return Some(base);
     }
-    // A computed key is evaluated before the stored value. Its
-    // allocation can mark the end of the preceding group as well.
-    let key = super::assignments::single_store(stmt).and_then(|(target, _)| match target {
-      Expr::Field(_, key) => key.frame_base(),
-      _ => None,
-    });
-    if let Some(frame) = key.or_else(|| operand_frame_base(stmt)) {
+    // A field store evaluates its receiver before the key and
+    // then the value. A call in the key can start above an already
+    // prepared receiver. Use the first temporary across all three.
+    let address = match super::assignments::single_store(stmt) {
+      Some((Expr::Field(table, key), _)) => [table.frame_base(), key.frame_base()],
+      _ => [None, None],
+    };
+    let frame = operand_frame_base(stmt)
+      .into_iter()
+      .chain(address.into_iter().flatten())
+      .min();
+    if let Some(frame) = frame {
       return (frame == top).then_some(base);
     }
     // A branch or a loop can introduce locals in the old group's

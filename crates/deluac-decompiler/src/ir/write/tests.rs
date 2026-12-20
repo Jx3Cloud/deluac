@@ -114,7 +114,7 @@ fn operand_setup_uses_the_first_write_even_when_a_comparison_needs_two_slots() -
   let chunk = Chunk::decode(&bytes)?;
   let main = crate::bytecode::NormalizedPrototype::from_chunk(&chunk)?;
   let lift = Lift::new(&main.children[0], OptimizationLevel::Roundtrip);
-  let layout = lift.evaluation_layout(&[]);
+  let layout = lift.evaluation_layout(&[], Registers::EMPTY);
   let mut comparison = set(2, 3, 2..3);
   comparison.absorb_write(&set(3, 1, 1..2));
   comparison.absorb_write(&set(2, 0, 0..1));

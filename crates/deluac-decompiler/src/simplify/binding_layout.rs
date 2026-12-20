@@ -341,6 +341,14 @@ pub(super) fn keeps_consumed_binding(
       }
     }
   }
+  if let Stmt::Set(to, from) = next {
+    if matches!(to.as_slice(), [Field(..)])
+      && matches!(from.as_slice(), [Reg(v)] if v == r)
+      && to.stores_below_key(settings.evaluation, *r)
+    {
+      return true;
+    }
+  }
   super::references::keeps_operand(
     *r,
     value,

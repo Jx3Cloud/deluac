@@ -180,8 +180,20 @@ pub(crate) fn simplify_expr(
   constants: &[Constant],
   optimization: OptimizationLevel,
 ) -> bool {
+  simplify_operand(e, pins, constants, optimization, Live::EMPTY)
+}
+
+pub(super) fn simplify_operand(
+  e: &mut Expr,
+  pins: Live,
+  constants: &[Constant],
+  optimization: OptimizationLevel,
+  method_bases: Live,
+) -> bool {
   let mut changed = false;
-  e.for_each_operand(|child| changed |= simplify_expr(child, pins, constants, optimization));
+  e.for_each_operand(|child| {
+    changed |= simplify_operand(child, pins, constants, optimization, method_bases)
+  });
   if optimization == OptimizationLevel::Readable
     && (preserve_literal_test(e) || simplify_boolean(e, constants))
   {
@@ -219,7 +231,8 @@ pub(crate) fn simplify_expr(
   // SELF caches the receiver before lookup. A captured local could
   // be rebound by __index before a dot call loads its first argument.
   if let Call(f, args, call_base) = e {
-    if let Some((receiver, method)) = method_call(f, args.first(), pins, constants, optimization) {
+    let cache = optimization == OptimizationLevel::Readable && method_bases.contains(*call_base);
+    if let Some((receiver, method)) = method_call(f, args.first(), pins, constants, cache) {
       *e = Method(
         Box::new(receiver),
         method.into(),
@@ -331,7 +344,7 @@ fn method_call<'a>(
   first: Option<&Expr>,
   pins: Live,
   constants: &'a [Constant],
-  optimization: OptimizationLevel,
+  allow_cache: bool,
 ) -> Option<(Expr, &'a str)> {
   let Field(base, key) = callee else {
     return None;
@@ -340,7 +353,7 @@ fn method_call<'a>(
   let receiver = base.common_binding(first?)?;
   let slot = match receiver {
     Reg(r) => r,
-    RetainedLocal(r) if optimization == OptimizationLevel::Readable => r,
+    RetainedLocal(r) if allow_cache => r,
     _ => return None,
   };
   if pins.contains(slot) {
