@@ -125,6 +125,17 @@ pub(super) fn keeps_evaluation(
   let ([value], Some(span)) = (values.as_slice(), to.range()) else {
     return false;
   };
+  // A test with a shared successor can still read an update.
+  // Dropping the write leaves the previous local alive until the
+  // next assignment and can move the test above its neighbors.
+  if matches!(value, Bool(_))
+    && matches!(consumer, Stmt::If(test, yes, no) if yes.is_empty() && no.is_empty()
+      && choice_tests_register(test, slot))
+    && matches!(following, Some(Stmt::Set(to, _)) if matches!(to.as_slice(), [Reg(r)] if *r == slot))
+    && stored_local(prefix, slot, true)
+  {
+    return true;
+  }
   if staged_update(consumer, slot, layout) {
     return true;
   }
@@ -330,11 +341,12 @@ pub(super) fn keeps_evaluation(
       return true;
     }
     if let ([Reg(r)], [Binary("and" | "or", first, second, _)]) = (dst.as_slice(), rhs.as_slice()) {
-      let staged_boolean = matches!(value, Bool(_))
-        && matches!(first_choice_operand(first), Reg(reg) if *reg == slot)
-        && reference_frames
+      let staged_literal = matches!(value, Bool(_) | Nil)
+        && matches!(first_test(first), Reg(reg) if *reg == slot)
+        && (reference_frames
           .get(span.end)
-          .is_some_and(|f| f.tests_literal);
+          .is_some_and(|f| f.tests_literal)
+          || dst.first_operand_slot(layout) == Some(slot));
       // A comparison can reuse the literal's slot to stage an operand.
       // An explicit local would move that operand up by one slot.
       let reuses_literal = matches!(value, Nil | Bool(_))
@@ -343,7 +355,7 @@ pub(super) fn keeps_evaluation(
           || matches!(&**second, Binary("==" | "~=", ..)) && !second.callback_free());
       if *r == slot
         && choice_tests_register(first, slot)
-        && !staged_boolean
+        && !staged_literal
         && !reuses_literal
         && (tested_nil && !second.inert() || !second.callback_free())
         // An explicit NOT followed by a negated test already writes

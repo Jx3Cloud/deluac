@@ -315,6 +315,43 @@ impl Plan<&Lift<'_>> for PlanJumpGuard {
 }
 
 impl Lift<'_> {
+  // In "true or condition" the first jump skips the whole guard.
+  // The remaining tests can still determine the caller's stack size.
+  pub(super) fn skipped_condition(
+    &mut self,
+    first: usize,
+    body: usize,
+    join: usize,
+    depth: usize,
+  ) -> Option<crate::ir::Condition> {
+    use crate::ir::guards::join_predicates;
+    let mut terms = GuardReducer::new();
+    let mut following = Vec::new();
+    let mut start = first + 1;
+    for _ in 0..MAX_GUARD_TERMS {
+      let test = self.next_guard_test(start, body)?;
+      let next = test + 2;
+      let target = self.plain_jump_target(test + 1)?;
+      if next > body || target <= next || target > body && target != join {
+        return None;
+      }
+      let (value, written) = self.inline_guard_operand(start, test, depth)?;
+      terms.push(next, target, value, join_predicates);
+      following.push(InlinedTest::new(start..test, written));
+      if next == body {
+        let (_, right) = terms.reduced()?;
+        let expr = crate::ir::binary("or", Expr::Bool(true), right.clone());
+        let mut condition = self.condition_with_terms(first, expr, following);
+        if self.retained_tests.is_some() {
+          condition.retain_frame();
+        }
+        return Some(condition);
+      }
+      start = next;
+    }
+    None
+  }
+
   pub(super) fn lift_jump_guard(
     &mut self,
     first: usize,

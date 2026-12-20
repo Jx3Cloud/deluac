@@ -8,6 +8,28 @@ use crate::registers::{range, slot as bit, Registers as Live};
 use crate::source::OptimizationLevel;
 use Expr::*;
 
+// A leading nil can be the first operand in a short circuit.
+// If the arm prepares and consumes a temporary in the tested slot,
+// pinning the nil as a separate local would shift that temporary.
+fn nil_choice_slot(preceding: &[Stmt], statement: &Stmt) -> Option<usize> {
+  use super::assignments::single_store;
+  let Stmt::If(test, yes, no) = statement else {
+    return None;
+  };
+  let Reg(slot) = test.expr else { return None };
+  let (Reg(initial), Nil) = single_store(preceding.last()?)? else {
+    return None;
+  };
+  let (Reg(dst), result) = single_store(yes.last()?)? else {
+    return None;
+  };
+  let operand = result.frame_base() == Some(slot)
+    || yes.len() > 1
+      && result.reads().contains(slot)
+      && matches!(single_store(&yes[0]), Some((Reg(first), _)) if *first == slot);
+  (no.is_empty() && *initial == slot && *dst == slot && operand).then_some(slot)
+}
+
 pub(super) fn simplify_children(
   body: &mut [Stmt],
   exit: Live,
@@ -41,7 +63,7 @@ pub(super) fn simplify_children(
     // A nil declaration before a branch can be assigned several times
     // in one arm. Combining those writes would put its intermediate
     // result above the locals instead of in the declared slot.
-    let declared_outputs = if keep_unused_initializers && matches!(s, Stmt::If(..)) {
+    let mut declared_outputs = if keep_unused_initializers && matches!(s, Stmt::If(..)) {
       // Lua 5.1 can omit a leading LOADNIL. Both arms must be
       // present here, since a one-sided test can be the short-circuit
       // evaluation of the return operand itself.
@@ -76,6 +98,11 @@ pub(super) fn simplify_children(
     } else {
       Live::EMPTY
     };
+    if declared_outputs != Live::EMPTY {
+      if let Some(slot) = nil_choice_slot(preceding, s) {
+        declared_outputs &= !bit(slot);
+      }
+    }
     preserve_updated_local(preceding, s, settings);
     if let Stmt::If(test, ..) = s {
       preserve_tested_copy(preceding.last_mut(), test, rest.first(), settings);

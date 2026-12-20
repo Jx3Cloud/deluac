@@ -428,10 +428,10 @@ fn guard_references(lift: &Lift<'_>, frames: &mut [crate::ir::ReferenceFrame]) {
   }
 }
 
-// A stored boolean can clear a reference before a lookup or reserve
+// A stored literal can clear a reference before a lookup or reserve
 // space above a prepared argument. Check how its test delivers a value
 // so that an unrelated constant condition can still be simplified.
-fn tested_boolean_slot(lift: &Lift<'_>, pc: usize, step: &GraphInstruction<'_>) -> Option<usize> {
+fn tested_literal_slot(lift: &Lift<'_>, pc: usize, step: &GraphInstruction<'_>) -> Option<usize> {
   let Operation::Test(crate::bytecode::Test::Truth {
     register,
     jump_on_truthy,
@@ -440,21 +440,22 @@ fn tested_boolean_slot(lift: &Lift<'_>, pc: usize, step: &GraphInstruction<'_>) 
     return None;
   };
   let load = pc.checked_sub(1)?;
-  if lift
+  let boolean = lift
     .graph
     .lift(load)
     .ok()?
-    .boolean_load(jump_on_truthy, false)?
-    != register
-    || lift.has_external_entry(load, pc + 1)
-  {
+    .boolean_load(jump_on_truthy, false)
+    == Some(register);
+  let nil = !jump_on_truthy
+    && matches!(lift.graph.at(load)?.operation, Operation::Clear { first, last } if first == register && first == last);
+  if !(boolean || nil) || lift.has_external_entry(load, pc + 1) {
     return None;
   }
   let jump = lift.plain_jump_target(pc + 1)?;
   if jump < pc + 2 {
     return None;
   }
-  if jump == pc + 2 {
+  if boolean && jump == pc + 2 {
     // Either edge reaches the last argument. A separate local would
     // force the callee into another slot before the arguments run.
     let prior = lift.graph.at(load.checked_sub(1)?)?.value_destination()?;
@@ -464,12 +465,35 @@ fn tested_boolean_slot(lift: &Lift<'_>, pc: usize, step: &GraphInstruction<'_>) 
         .is_some())
     .then_some(register);
   }
-  // In (false and true) or value the first jump reaches the fallback.
-  // Testing true would skip that fallback and deliver the literal.
-  if !jump_on_truthy
-    && jump == pc + 5
-    && lift.graph.lift(pc + 2).ok()?.boolean_load(true, false) == Some(register)
-    && matches!(lift.ins(pc + 3), Some((crate::bytecode::Op::Test, r, _, 1, _)) if r == register)
+  // A multi-instruction alternative can reuse the literal's
+  // slot for its call or its own test. A separate binding would
+  // push that setup higher, even if the alternative is skipped.
+  if jump > pc + 3
+    && lift.graph.value_destination(pc + 2) == Some(register)
+    && (lift.graph.value_destination(jump - 1) == Some(register)
+      || jump > pc + 4
+        && matches!(lift.ins(jump - 2), Some((crate::bytecode::Op::Test, r, ..)) if r == register)
+        && lift
+          .plain_jump_target(jump - 1)
+          .is_some_and(|exit| exit >= jump))
+  {
+    return Some(register);
+  }
+  // A nil test next to a boolean pair can belong to the end of
+  // a negated guard, where the final literal must be recovered.
+  if !boolean {
+    return None;
+  }
+  // In (false and true) or value and its dual, the first jump
+  // bypasses the other literal and reaches the final operand.
+  if jump == pc + 5
+    && lift
+      .graph
+      .lift(pc + 2)
+      .ok()?
+      .boolean_load(!jump_on_truthy, false)
+      == Some(register)
+    && matches!(lift.ins(pc + 3), Some((crate::bytecode::Op::Test, r, _, c, _)) if r == register && c == usize::from(!jump_on_truthy))
     && lift
       .plain_jump_target(pc + 4)
       .is_some_and(|exit| exit >= jump)
@@ -498,7 +522,7 @@ fn observed_boolean(
 ) -> bool {
   let previous = || pc.checked_sub(1).and_then(|p| lift.graph.at(p));
   let literal = |pc, truth: bool| lift.graph.lift(pc).ok()?.boolean_load(truth, !truth);
-  if tested_boolean_slot(lift, pc, step)
+  if tested_literal_slot(lift, pc, step)
     .is_some_and(|slot| frame.observable_temporary() || frame.observes_slot(slot))
   {
     frame.tests_literal = true;
@@ -509,7 +533,8 @@ fn observed_boolean(
   }
   match step.operation {
     // A constant true edge can jump over the only use of a local.
-    // The skipped expression and the literal pair still reserve it.
+    // The skipped expression can reserve a slot even when the jump
+    // leads straight to a literal pair or the final fallback.
     Operation::Jump if lift.f.compiler.may_jump_on_true_literal && frame.holds_temporary => {
       step.exit.jump().is_some_and(|jump| {
         jump > pc + 2
@@ -517,17 +542,29 @@ fn observed_boolean(
             previous().map(|p| p.operation),
             Some(Operation::Test(_) | Operation::TestSet(_))
           )
-          && matches!((literal(jump - 1, false), literal(jump,true)),
+          && (matches!((literal(jump - 1, false), literal(jump,true)),
             (Some(a), Some(b)) if a == b)
+            || lift.graph.value_destination(jump).is_some()
+              && lift.ins(jump - 2).is_some_and(|i| i.0.is_test())
+              && lift
+                .plain_jump_target(jump - 1)
+                .is_some_and(|exit| exit > jump))
       })
     }
     Operation::TestSet(test) => {
       let copy = test.copy;
-      frame.tests_literal = copy.source == copy.destination + 1
+      // The destination can be any lower local, including one
+      // separated from the temporary by another live binding.
+      frame.tests_literal = copy.source > copy.destination
         && frame.observes_slot(copy.source)
-        && matches!(previous().map(|p| p.operation), Some(Operation::Load {
-          destination, value: RegisterValue::Boolean(_),
-        }) if destination == copy.source);
+        && previous().is_some_and(|step| match step.operation {
+          Operation::Load {
+            destination,
+            value: RegisterValue::Boolean(_),
+          } => destination == copy.source,
+          Operation::Clear { first, last } => first == copy.source && last == first,
+          _ => false,
+        });
       frame.tests_literal
     }
     Operation::Load {

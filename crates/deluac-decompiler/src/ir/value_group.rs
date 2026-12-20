@@ -311,13 +311,13 @@ impl PlanValueGroup {
       .map(|term| context.plan_operand(lift, term, retained.filter(|_| term.setup.end == first)))
       .collect::<Option<Vec<_>>>()?;
     let fallback = context.plan_fallback(lift, keeps_old_value)?;
-    // An operand frame starting at the result slot proves that
-    // the previous binding there has ended, even if none of the tests
-    // needed a temporary. Preserve that evidence before grouping.
+    // The fallback starts above active locals even when none of
+    // the tests needs a temporary. A frame at the destination ends
+    // its old binding. A higher frame can end a neighboring binding.
     let mut inputs = fallback
       .value
       .frame_base()
-      .filter(|&base| base == dst)
+      .filter(|&base| base >= dst)
       .map_or(Registers::EMPTY, slot);
     let group = guard::assemble(region, operands, fallback)?;
     for term in &region.terms {

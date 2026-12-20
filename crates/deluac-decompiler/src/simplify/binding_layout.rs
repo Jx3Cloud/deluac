@@ -72,7 +72,13 @@ pub(super) fn keeps_nil_group(slots: &[Expr], next: &Stmt) -> bool {
 // operation can be a real assignment. When the slot already held a
 // local, removing the intermediate write releases its value too late
 // and can lower the operand frame of the next call.
-fn keeps_reassignment(r: usize, value: &Expr, prefix: &[Stmt], next: &Stmt) -> bool {
+fn keeps_reassignment(
+  r: usize,
+  value: &Expr,
+  prefix: &[Stmt],
+  next: &Stmt,
+  layout: crate::ir::EvaluationLayout<'_>,
+) -> bool {
   let (dst, operand) = match next {
     Stmt::Return {
       values,
@@ -85,6 +91,17 @@ fn keeps_reassignment(r: usize, value: &Expr, prefix: &[Stmt], next: &Stmt) -> b
       (*dst, operand)
     }
   };
+  // An active local would force a later tested operand into a
+  // higher temporary. If it was prepared in this very slot, the
+  // initial literal and the choice belong to one initializer.
+  if dst == r
+    && matches!(value, Bool(_) | Nil)
+    && matches!(operand, Binary("and" | "or", ..))
+    && matches!(first_test(operand), Reg(s) if *s == r)
+    && matches!(next, Stmt::Set(to, _) if to.first_operand_slot(layout) == Some(r))
+  {
+    return false;
+  }
   // The right operand can be skipped. An unconditional store above
   // the destination cannot be moved into that operand.
   if dst < r
@@ -135,7 +152,7 @@ pub(super) fn keeps_consumed_binding(
   following: &[(Stmt, Live)],
   settings: &Simplification<'_>,
 ) -> bool {
-  if keeps_reassignment(*r, value, remaining, next) {
+  if keeps_reassignment(*r, value, remaining, next, settings.evaluation) {
     return true;
   }
   if settings.optimization == OptimizationLevel::Roundtrip {
@@ -232,12 +249,18 @@ pub(super) fn keeps_consumed_binding(
       }
     }
     if let Some((Reg(dst), consumer)) = single_store(next) {
-      // A simple copy (or nil) followed by a self-test cannot be
-      // reconstructed as a single selection. Lua can test the source
-      // directly or skip a known nil without allocating the copy.
+      // Lua can skip a known nil or test a copied value directly.
+      // A later operand prepared in the tested slot proves that nil
+      // starts a choice. A separate local would displace that setup.
+      let nil_choice = matches!(value, Nil)
+        && matches!(consumer, Binary("and" | "or", ..))
+        && matches!(first_test(consumer), Reg(slot) if slot == r)
+        && (matches!(consumer, Binary("and", _, right, _) if right.frame_base() == Some(*r))
+          || matches!(next, Stmt::Set(to, _) if to.first_operand_slot(settings.evaluation) == Some(*r)));
       if dst == r
         && (matches!(value, Reg(src) | RetainedLocal(src) if src < r) || matches!(value, Nil))
         && matches!(consumer, Binary("and" | "or" | "==" | "~=", ..))
+        && !nil_choice
         && (direct_choice_read(consumer, *r)
           || choice_tests_register(consumer, *r)
             && (settings.dual_rk

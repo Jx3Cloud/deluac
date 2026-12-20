@@ -57,6 +57,64 @@ impl Lift<'_> {
     })
   }
 
+  // Lua 5.1.2 can jump straight to the fallback in "false and f() or v".
+  // A mistaken "if true or not f() then local t = v end" would end t's
+  // lifetime before the next operand. The test and fallback must both
+  // have produced their values in the result slot.
+  pub(super) fn skipped_fallback(
+    &mut self,
+    pc: usize,
+    bounds: &RegionBounds,
+  ) -> Option<(Stmt, usize)> {
+    let fallback = self.plain_jump_target(pc)?;
+    if fallback < pc + 3 || fallback >= bounds.end {
+      return None;
+    }
+    let dst = self.graph.value_destination(fallback)?;
+    let exit = self.plain_jump_target(fallback - 1)?;
+    if exit <= fallback || exit > bounds.end {
+      return None;
+    }
+    // Comparisons select a boolean after the fallback. The fallback
+    // itself can occupy several instructions before jumping over both
+    // loads. An ordinary truth test jumps straight to the join.
+    let join = if exit >= fallback + 3
+      && self.plain_jump_target(exit - 2) == Some(exit + 1)
+      && self.graph.lift(exit).ok()?.boolean_load(true, false) == Some(dst)
+    {
+      exit + 1
+    } else if self.graph.value_destination(exit - 1) == Some(dst) {
+      exit
+    } else {
+      return None;
+    };
+    // A bare local uses TESTSET instead of preparing a temporary.
+    let staged = self.graph.value_destination(pc + 1) == Some(dst)
+      || matches!(self.ins(fallback - 2), Some((Op::Test, r, ..)) if r == dst)
+      || matches!(self.graph.at(pc + 1)?.operation, Operation::TestSet(test) if test.copy.destination == dst);
+    // Reuse immediately after the arm can mark a branch-local
+    // declaration whose scope ended before the next expression.
+    if !staged
+      || join > bounds.end
+      || self.graph.value_destination(join) == Some(dst)
+      || self.has_external_entry(pc, join)
+      || self.cuts_loop(pc, join)
+    {
+      return None;
+    }
+    self.try_lower(|lift| {
+      let Expr::Binary("or", test, value, _) =
+        lift.skipped_boolean_operand(pc + 1, join, dst, bounds.depth)?
+      else {
+        return None;
+      };
+      let prefix = binary("and", Expr::Bool(false), *test);
+      let expr = binary("or", prefix, *value);
+      let assignment = Stmt::assign(vec![Expr::Reg(dst)], vec![expr]);
+      Some((lift.track_choice(pc..join, assignment), join))
+    })
+  }
+
   // Older Lua 5.1 compilers may jump directly to a boolean load.
   // Later compilers can instead load and test that same boolean
   // before jumping over the operand and both final loads.

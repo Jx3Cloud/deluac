@@ -368,16 +368,21 @@ impl Lift<'_> {
       .origin
       .as_ref()
       .map_or(Registers::EMPTY, |site| site.inputs);
+    let mut prepared = Registers::EMPTY;
     for step in self.graph.lift_block(instructions.clone()) {
       let Ok(step) = step else { return statement };
-      if matches!(
-        step.operation,
-        crate::bytecode::Operation::Test(_) | crate::bytecode::Operation::TestSet(_)
-      ) {
-        let Some(test) = self.graph.at(step.pc) else {
-          return statement;
-        };
-        inputs |= test.flow.reads;
+      let Some(node) = self.graph.at(step.pc) else {
+        return statement;
+      };
+      // A literal jump can bypass the only use of an operand slot.
+      // Keep the inputs prepared by the expression itself as well as
+      // the explicit tests and callees.
+      inputs |= node.flow.reads & prepared;
+      prepared |= node.possible_writes();
+      match step.operation {
+        Operation::Call { callee, .. } => inputs |= slot(callee),
+        Operation::Test(_) | Operation::TestSet(_) => inputs |= node.flow.reads,
+        _ => {}
       }
     }
     let origin = self.write_origin(instructions, inputs, result);

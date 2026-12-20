@@ -330,6 +330,14 @@ impl Lift<'_> {
           });
         }
       }
+      if self.optimization == OptimizationLevel::Roundtrip {
+        if let Some((statement, continuation)) = self.skipped_fallback(pc, bounds) {
+          return Some(JumpStep::Arm {
+            statement,
+            continuation,
+          });
+        }
+      }
       if let Some((statement, continuation)) = self.lift_jump_guard(pc, bounds) {
         return Some(JumpStep::Arm {
           statement,
@@ -414,11 +422,7 @@ impl Lift<'_> {
     if body < pc + 3 {
       return None;
     }
-    let test = self.next_guard_test(pc + 1, body)?;
-    if test + 2 != body {
-      return None;
-    }
-    let join = self.plain_jump_target(test + 1)?;
+    let join = self.plain_jump_target(body - 1)?;
     if join <= body
       || join > bounds.end
       || self.has_external_entry(pc, join)
@@ -429,13 +433,9 @@ impl Lift<'_> {
     }
     let saved = self.attempt.checkpoint();
     let lifted = (|| {
-      let (right, _) = self.inline_guard_operand(pc + 1, test, bounds.depth)?;
+      let condition = self.skipped_condition(pc, body, join, bounds.depth)?;
       let arm = self.region(body, join, bounds.depth + 1, bounds.loop_exit)?;
-      let condition = binary("or", Expr::Bool(true), right);
-      Some((
-        Stmt::If(Condition::synthetic(condition), arm, Vec::new()),
-        join,
-      ))
+      Some((Stmt::If(condition, arm, Vec::new()), join))
     })();
     if lifted.is_none() {
       self.attempt.restore(saved);

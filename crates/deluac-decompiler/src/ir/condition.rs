@@ -47,7 +47,7 @@ pub(crate) struct ReferenceFrame {
   pub reaches_callback: bool,
   // An unread initializer can fix the base of a call or test operand.
   pub reserves_operand: bool,
-  // A boolean literal is tested above its destination and can
+  // A nil or boolean literal is tested above its destination and can
   // overwrite a temporary before a later callback.
   pub tests_literal: bool,
   // A direct nil or boolean operand still needs the original register
@@ -143,7 +143,10 @@ struct TestOrigin {
   terminal_break: bool,
   // A literal here clears an older value before a possible callback.
   retains_write: bool,
-  // The trailing false was a jump, with no corresponding LOADBOOL.
+  // A literal at either end can be a jump with no LOADBOOL.
+  // Keep the ends separate since a guard may start with a real
+  // update but finish with a jump, or the other way around.
+  leading_jump: bool,
   jump_literal: bool,
   explicit_skip: Option<usize>,
   // A test can read a named binding or a temporary. Keep liveness
@@ -233,9 +236,20 @@ impl Condition {
       }
     }
     for arm in arms {
-      if let [Stmt::Set(targets, _)] = arm {
+      if let [Stmt::Set(targets, values)] = arm {
         if let Some(range) = targets.range() {
           end = end.max(range.end);
+        }
+        // A skipped arm can reserve a temporary above the updated
+        // local even after the arm becomes a single operand.
+        let frame = targets
+          .temporary_base(values)
+          .or_else(|| match values.as_slice() {
+            [value] => value.frame_base(),
+            _ => None,
+          });
+        if let Some(base) = frame.filter(|&base| base > result) {
+          inputs |= slot(base);
         }
       }
     }
@@ -438,6 +452,7 @@ impl Condition {
     }
     let next = origin.following.remove(0);
     (origin.defined, origin.dead_inputs) = lift.test_inputs(next.setup.clone());
+    origin.leading_jump = matches!(lift.ins(next.setup.end), Some((Op::Jmp, ..)));
     origin.setup = next.setup;
     origin.operand_start = next.operand_start;
     self.expr = std::mem::replace(right, Expr::Nil);
@@ -492,6 +507,9 @@ impl Condition {
         a.as_rk().is_some() && b.as_rk().is_some()
       }
       Expr::Reg(_) | Expr::RetainedLocal(_) => true,
+      // A bare literal jump consumes no temporary. Its skipped
+      // operands and the arm can still locate the first free slot.
+      Expr::Bool(_) => self.origin.as_ref().is_some_and(|site| site.leading_jump),
       _ => false,
     }
   }
@@ -604,6 +622,7 @@ impl Lift<'_> {
         operand_start: pc,
         terminal_break: self.terminal_break_layout(pc, last).is_some(),
         retains_write,
+        leading_jump: matches!(self.ins(pc), Some((Op::Jmp, ..))),
         jump_literal: false,
         explicit_skip: None,
         dead_inputs,
