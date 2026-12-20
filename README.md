@@ -323,6 +323,13 @@ cargo run --release -- --roundtrip --roundtrip-details \
 
 The export preserves each original chunk's serialized layout and copies accompanying files byte for byte. If the compiler uses a different Lua number model or a chunk cannot fit its original layout, the export reports the error and removes the partial tree.
 
+## What's new in 0.6.2
+
+- [Readable output](#optimization-and-verification) (`-O3`) uses earlier assignments to simplify conditions and remove redundant writes. For example, after `opts = opts or {}`, a test of `opts and opts.normalize` can become `opts.normalize`.
+- Consecutive branches that test the same stable local can share one `if`. A loop can move its exit test into a `while` condition or return the first matching value directly.
+- More table constructors replace generated helpers. In `{ f(x) or 0, (f(y)) }`, the parentheses keep exactly one result from the final call.
+- Both `-O0` and `-O3` fix cases where short-circuit expressions changed the result on Lua 5.1.2 or a field lookup changed which objects a callback could observe. Loop reconstruction also distinguishes Lua 5.5 `break` instructions from jumps past a branch.
+
 ## What's new in 0.6.1
 
 - [Readable output](#optimization-and-verification) (`-O3`) combines branches with common actions, folds first assignments into local declarations and recovers more loop headers and method calls. It keeps separate locals when a closure or callback can observe their lifetime.
