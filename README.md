@@ -389,6 +389,13 @@ cargo run --release -- --roundtrip --roundtrip-details \
 
 The export preserves each original chunk's serialized layout and copies accompanying files byte for byte. If the compiler uses a different Lua number model or a chunk cannot fit its original layout, the export reports the error and removes the partial tree.
 
+## What's new in 0.6.3
+
+- At `-O3`, supply [Lua API declarations](#name-values-with-api-declarations) with `--header` to name arguments and results in stripped code. The renderer follows typed receivers through both `reader:seek(start)` and `reader.scan(prefix)`. Rust callers can reuse a parsed `deluac::Header` with `deluac::decompile_with_header`.
+- [Readable output](#optimization-and-verification) distinguishes repeated calls from multiple results. Two calls to `reader:GetEntry()` can produce `entry_a1, entry_a2` and `entry_b1, entry_b2`. Unused parameters can get names like `_arg1` while keeping their position.
+- Early returns reduce nesting, and boolean conversions can use `value and true or false` when Lua preserves the result.
+- The CLI rejects an output path that would overwrite a declaration file.
+
 ## What's new in 0.6.2
 
 - [Readable output](#optimization-and-verification) (`-O3`) uses earlier assignments to simplify conditions and remove redundant writes. For example, after `opts = opts or {}`, a test of `opts and opts.normalize` can become `opts.normalize`.
