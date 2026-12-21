@@ -1,7 +1,7 @@
 //! Choose local names from lexical lifetimes and reads.
 
 mod hints;
-pub(super) use hints::{infer, iterator_roles, Aliases};
+pub(super) use hints::{infer, iterator_roles, Aliases, SignatureNames};
 
 use super::{allocate, choose_name, NamingMode, Scope};
 use crate::bytecode::{fields, Op, Word};

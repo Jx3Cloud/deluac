@@ -67,6 +67,33 @@ fn prepared_bytecode_works_across_the_sdk() -> Result<(), Box<dyn std::error::Er
 
 #[cfg(all(feature = "vm", feature = "decompiler"))]
 #[test]
+fn declarations_can_be_reused_across_chunks() -> Result<(), Box<dyn std::error::Error>> {
+  use deluac::{
+    decompile_with_header, decompile_with_options, Header, OptimizationLevel, SourceOptions,
+  };
+
+  let header: Header = "function publish(message) end".parse()?;
+  let readable = SourceOptions {
+    optimization: OptimizationLevel::Readable,
+    ..Default::default()
+  };
+  let lua = deluac::vm::Lua::new();
+  for program in [
+    "return function(x) publish(x) end",
+    "function run(x) publish(x) end",
+  ] {
+    let mut chunk = Chunk::decode(&lua.load(program).into_function()?.dump(false))?;
+    chunk.strip_debug();
+    let bytes = chunk.encode(chunk.layout)?;
+    let text = String::from_utf8(decompile_with_header(&bytes, &readable, &header)?)?;
+    assert!(text.contains("publish(message)"), "{text}");
+    assert!(!String::from_utf8(decompile_with_options(&bytes, &readable)?)?.contains("message"));
+  }
+  Ok(())
+}
+
+#[cfg(all(feature = "vm", feature = "decompiler"))]
+#[test]
 fn inspection_and_options_share_the_source_pipeline() -> Result<(), Box<dyn std::error::Error>> {
   use deluac::decompiler::inspection::Normalized;
   use deluac::source::{self, GenerateOptions, NumberFormat, QuoteStyle, SourceOptions};

@@ -196,7 +196,7 @@ fn render_selection(
 
 struct Search<'a, Compile> {
   original: &'a Chunk,
-  encoding: RenderOptions,
+  encoding: RenderOptions<'a>,
   compile: Compile,
   // Only verified changes can replace the source and its compiled chunk.
   // A more speculative partial match can still guide the next trial.
@@ -213,7 +213,7 @@ impl<'a, E, Compile: FnMut(&[u8]) -> std::result::Result<Chunk, E>> Search<'a, C
   fn new(
     original: &'a Chunk,
     root: Node<'a>,
-    encoding: RenderOptions,
+    encoding: RenderOptions<'a>,
     compile: Compile,
     result: SolvedSource,
   ) -> Self {

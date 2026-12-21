@@ -228,7 +228,7 @@ pub(crate) fn portable_identifier(bytes: &[u8]) -> Option<&str> {
   identifier_candidate(bytes).filter(|name| *name != "goto")
 }
 
-fn valid_identifier(name: &str) -> bool {
+pub(crate) fn valid_identifier(name: &str) -> bool {
   !(name.is_empty()
     || name.as_bytes()[0].is_ascii_digit()
     || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')

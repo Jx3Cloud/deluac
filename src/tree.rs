@@ -14,7 +14,7 @@ pub struct Counts {
   pub copied: usize,
 }
 
-pub fn reconstruct_tree(args: &Args, settings: Settings, dest: &Path) -> Result<Counts> {
+pub fn reconstruct_tree(args: &Args, settings: &Settings, dest: &Path) -> Result<Counts> {
   let root = args.input();
   let root = root
     .canonicalize()
@@ -125,7 +125,7 @@ fn convert(
   target: &Path,
   counts: &mut Counts,
   args: &Args,
-  settings: Settings,
+  settings: &Settings,
   compilers: &Compilers,
 ) -> Result<()> {
   let mut file = File::open(input)?;

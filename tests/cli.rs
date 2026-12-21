@@ -724,6 +724,58 @@ fn constructor_layout_overrides_presets_and_preserves_non_list_keys() -> Result<
 }
 
 #[test]
+fn headers_merge_before_a_single_input_or_directory_is_rendered() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let globals = dir.path().join("globals.d.lua");
+  let api = dir.path().join("api.d.lua");
+  fs::write(&globals, "---@type Queue\npending = nil")?;
+  fs::write(&api, "function Queue:push(message) end")?;
+  let input = dir.path().join("in");
+  fs::create_dir(&input)?;
+  let chunk = compile("return function(x) pending:push(x) end")?;
+  for name in ["one.lua", "two.lua"] {
+    fs::write(input.join(name), &chunk)?;
+  }
+  let with_headers = || {
+    let mut cmd = command();
+    cmd
+      .args(["-O3", "--comment", "none", "--ignore-debug", "--header"])
+      .arg(&api)
+      .arg("--header")
+      .arg(&globals);
+    cmd
+  };
+  let file = input.join("one.lua");
+  let direct = text(with_headers().arg(&file).output()?)?;
+  assert!(direct.contains("pending:push(message)"), "{direct}");
+  let proto = text(with_headers().args(["--proto", "1"]).arg(&file).output()?)?;
+  assert!(proto.starts_with("function(message)"), "{proto}");
+  let output = dir.path().join("out");
+  text(
+    with_headers()
+      .args(["--jobs", "2", "-o"])
+      .arg(&output)
+      .arg(&input)
+      .output()?,
+  )?;
+  for name in ["one.lua", "two.lua"] {
+    assert_eq!(fs::read_to_string(output.join(name))?, direct);
+  }
+  fs::write(&globals, "---@type Queue\npending = nil\nrun()")?;
+  let out = dir.path().join("existing.lua");
+  fs::write(&out, "keep")?;
+  let error = with_headers().arg("-o").arg(&out).arg(&file).output()?;
+  let message = String::from_utf8(error.stderr)?;
+  assert!(!error.status.success());
+  assert!(
+    message.contains("globals.d.lua") && message.contains("header line 3"),
+    "{message}"
+  );
+  assert_eq!(fs::read_to_string(out)?, "keep");
+  Ok(())
+}
+
+#[test]
 fn readable_argument_names_respect_the_selected_naming_mode() -> Result<()> {
   let script = "function Search(a, b) return string.find(a, b) end";
   let text = source(script, &["-O3", "--comment", "none"])?;

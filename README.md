@@ -127,9 +127,63 @@ With debug information, `-O3` can give separate names to locals that share a reg
 
 At `-O3`, generated names for unread parameters and locals can get an underscore prefix. For example, `function selectSecond(_arg1, arg2) return arg2 end` keeps both argument positions. Reads through closures count as uses. Debug names and the explicit `debug-like` naming mode take precedence.
 
-With heuristic naming, a getter can suggest names for several results. For example, `local anchorPosX, anchorPosY = view:GetAnchorPos()` and `local width, height = view:GetSize()` use the requested result count. A field that receives a result can give it a more specific name. Only the last expression in a list can supply extra results, and parentheses can limit it to one.
+Without more information, a getter such as `reader:GetEntry()` suggests `entry, entry_2`. A later field store or an [API declaration](#name-values-with-api-declarations) can supply more specific names. Only the final expression in a list can supply extra results, and parentheses can limit it to one.
 
 By default, each reconstructed chunk starts with a Lua comment that records the original binary layout and the optimization level. When a compiler is available, the comment names it and reports executable bytecode equality and both indexed and resolved IR equality. Differences name the first affected prototype. Add `--solve` to try alternate layouts before reporting the emitted result.
+
+### Name values with API declarations
+
+For stripped chunks, pass a UTF-8 declaration file to `-O3` with heuristic naming. The renderer reads the declarations once per command and never executes them.
+
+```sh
+deluac -O3 --header streams.d.lua script.luac
+deluac -O3 --header streams.d.lua --header app.d.lua input/ -o recovered/
+```
+
+For example, save these declarations as `streams.d.lua`.
+
+```lua
+---@class Reader
+Reader = {}
+
+---@return string line
+---@return integer offset
+function Reader:GetEntry() end
+
+function Reader:seek(start, count) end
+
+---@return Reader reader
+function files.open(path) end
+
+---@type Reader
+primary = nil
+```
+
+The result type of `files.open` identifies the receiver of `GetEntry`. The parameter names of `seek` can travel back through a wrapper to its caller. For example, recovered Lua can look like this.
+
+```lua
+local function seek(start, count)
+  primary:seek(start, count)
+end
+
+function loadFrom(path)
+  local reader = files.open(path)
+  local line, offset = reader:GetEntry()
+  local start, count = bounds()
+  seek(start, count)
+  return line, offset
+end
+```
+
+Headers support a small LuaLS-style subset.
+
+- Use empty `function` declarations for globals, dotted functions and colon methods. Write the signature on one line. The closing `end` can follow on its own line.
+- Use `---@class Reader` with `Reader = {}` and `---@type Reader` with `primary = nil`. Use `---@param input Reader` to give an argument a type. Types can be simple or dotted names with an optional `?`.
+- Repeat `---@return` in order or use `---@return string line, integer offset`. Omit the name or write `_` to leave a position unnamed. A final `...` leaves additional arguments unspecified.
+- A method name by itself doesn't identify its receiver. For unknown receivers, opt in to a shared signature with `function _:seek(start, count) end`. A known type uses its own declarations.
+- Repeated headers can share identical declarations. Conflicting definitions, unsupported annotations and executable statements produce a file and line error.
+
+Usable debug names take precedence. `--ignore-debug` discards them. The renderer follows stable copies, read-only captures and calls between functions in the chunk. It drops conflicting hints and avoids hiding globals and upvalues. Headers have no effect on `-O0`, `--solve`, `simple` or `debug-like` naming.
 
 ## Rust SDK
 

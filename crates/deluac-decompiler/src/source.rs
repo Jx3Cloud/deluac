@@ -3,6 +3,7 @@
 //! prototypes, including branches which cannot be expressed as a single loop.
 mod blocks;
 mod encoding;
+mod header;
 mod metadata;
 mod options;
 mod solve;
@@ -14,6 +15,8 @@ pub use crate::ir::compare::{compare_ir, IrComparison};
 pub use encoding::{
   legacy_path_alternative, EncodingOptions, OutputEncoding, StringDecoder, StringEncoding,
 };
+pub use header::{Header, HeaderError};
+pub(crate) use header::{Role, Signature};
 pub use metadata::write_verified_source;
 pub use options::{
   FunctionComments, GenerateOptions, NamingMode, NumberFormat, QuoteStyle, ReadabilityOptions,
@@ -167,6 +170,20 @@ pub fn render_prototype(
   crate::inspection::Normalized::new(chunk, id, options)?
     .lift()
     .render(out)
+}
+
+/// Like [render_prototype], with API declarations for readable names. Use ID
+/// zero for the entire chunk. The header has no effect on round-trip output.
+pub fn render_prototype_with_header(
+  chunk: &Chunk,
+  id: usize,
+  out: &mut impl Write,
+  options: &SourceOptions,
+  header: &Header,
+) -> Result<()> {
+  crate::inspection::Normalized::new(chunk, id, options)?
+    .lift()
+    .render_with_header(out, header)
 }
 
 pub(super) fn lua_literal(k: &Constant, layout: Layout, encoding: &RenderOptions) -> String {

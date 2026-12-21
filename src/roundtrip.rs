@@ -114,7 +114,7 @@ fn compare(
   bytes: &[u8],
   export: Option<&Path>,
   args: &Args,
-  settings: Settings,
+  settings: &Settings,
 ) -> Result<Value> {
   let original = input::chunk(bytes, args, settings, compilers).context("read original chunk")?;
   let compiler = compilers
@@ -142,7 +142,7 @@ fn compare(
       let input = Normalized::new(&original, 0, &settings.source).context("normalize Lua chunk")?;
       let structured = input.lift();
       structured
-        .render(&mut source)
+        .render_with_header(&mut source, &settings.header)
         .context("reconstruct Lua source")?;
       if settings.source.optimization == OptimizationLevel::Readable {
         let lines = source.iter().filter(|&&b| b == b'\n').count()
@@ -239,7 +239,7 @@ struct Counts {
   errors: usize,
 }
 
-pub fn run(args: &Args, settings: Settings, out: &mut dyn Write) -> Result<ExitCode> {
+pub fn run(args: &Args, settings: &Settings, out: &mut dyn Write) -> Result<ExitCode> {
   let compiler = Compilers::select(args.luac.as_deref(), args.lua_version)?;
   let input = args.input();
   let stream = input::stdin(input) || args.source.is_some();

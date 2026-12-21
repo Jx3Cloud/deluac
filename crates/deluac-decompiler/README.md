@@ -37,6 +37,12 @@ function, `source::render_prototype` accepts an ID from `Chunk::prototypes`.
 Function zero produces a script. A child produces an expression whose free
 upvalues need bindings in the surrounding Lua scope.
 
+Parse UTF-8 [API declarations](https://github.com/Jx3Cloud/deluac#name-values-with-api-declarations)
+into a `source::Header` and pass it to `source::render_prototype_with_header`
+to name stripped locals and parameters at readable optimization. Use
+`Structured::render_with_header` to try different declarations on the same
+lifted tree. Only heuristic naming uses these hints.
+
 ## Inspect reconstruction
 
 The `inspection` module separates normalization, analysis, lifting and

@@ -214,13 +214,14 @@ impl StringDecoder {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct RenderOptions {
+pub(crate) struct RenderOptions<'a> {
   pub generate: GenerateOptions,
+  pub header: Option<&'a super::Header>,
   decoder: StringDecoder,
   pub output: OutputEncoding,
 }
 
-impl RenderOptions {
+impl RenderOptions<'_> {
   #[cfg(test)]
   pub fn new(f: &Function, options: EncodingOptions) -> Self {
     Self::resolve(f, options, GenerateOptions::default()).unwrap()
@@ -236,6 +237,7 @@ impl RenderOptions {
     }
     Ok(Self {
       generate,
+      header: None,
       decoder: StringDecoder::new(f, options.strings),
       output: options.output,
     })

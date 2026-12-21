@@ -9,11 +9,7 @@ pub(super) const METATABLE: &str = "mt";
 
 type Roles = &'static [&'static str];
 
-#[derive(Default)]
-pub(super) struct Signature {
-  pub inputs: Roles,
-  pub results: Roles,
-}
+type Signature = crate::source::Signature<Roles>;
 
 fn roles(inputs: Roles, results: Roles) -> Signature {
   Signature { inputs, results }

@@ -3,7 +3,9 @@ use crate::compiler::{missing_compiler, Compilers};
 use crate::{input, prototypes};
 use anyhow::{ensure, Context, Result};
 use deluac_core::{Chunk, Function};
-use deluac_decompiler::source::{render_prototype, write_unverified_header, write_verified_source};
+use deluac_decompiler::source::{
+  render_prototype_with_header, write_unverified_header, write_verified_source,
+};
 use serde_json::json;
 use std::{
   io::{self, BufWriter, Write},
@@ -69,13 +71,15 @@ pub fn write(
 
 pub fn source(
   args: &Args,
-  settings: Settings,
+  settings: &Settings,
   chunk: &Chunk,
   path: &Path,
   compilers: &Compilers,
 ) -> Result<Vec<u8>> {
   let options = &settings.source;
   let id = args.proto.unwrap_or(0);
+  let render =
+    |out: &mut Vec<u8>| render_prototype_with_header(chunk, id, out, options, &settings.header);
   let mut out = Vec::new();
   if settings.comment == Comment::Full && id == 0 {
     writeln!(out, "-- {}", prototypes::stats(0, &chunk.main))?;
@@ -83,13 +87,13 @@ pub fn source(
     writeln!(out, "-- proto#{id} Lua {}", chunk.version())?;
   }
   if id != 0 || settings.comment == Comment::None && !args.solve {
-    render_prototype(chunk, id, &mut out, options)?;
+    render(&mut out)?;
     return Ok(out);
   }
   let Some(compiler) = compilers.for_chunk(chunk)? else {
     ensure!(!args.solve, "{}", missing_compiler(chunk.version()));
     write_unverified_header(chunk, options.optimization, &mut out)?;
-    render_prototype(chunk, id, &mut out, options)?;
+    render(&mut out)?;
     return Ok(out);
   };
   let (body, compiled) = if args.solve {
@@ -97,7 +101,7 @@ pub fn source(
     (result.source, Some(result.compiled))
   } else {
     let mut body = Vec::new();
-    render_prototype(chunk, id, &mut body, options)?;
+    render(&mut body)?;
     let compiled = compiler.compile(&body, path).ok();
     (body, compiled)
   };
@@ -117,7 +121,7 @@ pub fn source(
 
 pub fn single(
   args: &Args,
-  settings: Settings,
+  settings: &Settings,
   compilers: &Compilers,
   mut out: &mut dyn Write,
 ) -> Result<ExitCode> {

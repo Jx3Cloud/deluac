@@ -17,7 +17,7 @@ fn main() -> Result<ExitCode> {
   let args = Args::parse();
   let settings = args.settings()?;
   if args.roundtrip {
-    return output::write(&args, |out| roundtrip::run(&args, settings, out));
+    return output::write(&args, |out| roundtrip::run(&args, &settings, out));
   }
   if !input::stdin(args.input()) && args.input().is_dir() {
     let dest = args
@@ -28,7 +28,7 @@ fn main() -> Result<ExitCode> {
       !input::stdin(dest),
       "directory output requires a new directory path"
     );
-    let counts = tree::reconstruct_tree(&args, settings, dest)?;
+    let counts = tree::reconstruct_tree(&args, &settings, dest)?;
     match args.format {
       Format::Text => eprintln!(
         "Reconstructed {} chunks and copied {} other files.",
@@ -48,6 +48,6 @@ fn main() -> Result<ExitCode> {
   }
   let compilers = compiler::Compilers::select(args.luac.as_deref(), args.lua_version)?;
   output::write(&args, |out| {
-    output::single(&args, settings, &compilers, out)
+    output::single(&args, &settings, &compilers, out)
   })
 }

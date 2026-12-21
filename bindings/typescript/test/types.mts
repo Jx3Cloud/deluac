@@ -12,6 +12,10 @@ const protos: Prototype[] = decompileWithMeta(bytes).protos;
 const text: string = decompile(bytes, { quoteStyle: "prefer-single", proto: 1 });
 const options: ByteOptions = { outputEncoding: "gb18030" };
 const encoded: Uint8Array = decompileBytes(bytes, options);
+decompile(bytes, { optLevel: 3, header: "function publish(message) end" });
+
+// @ts-expect-error Declarations are passed as text.
+decompile(bytes, { header: 5 });
 
 // @ts-expect-error Only decompileBytes accepts an output encoding.
 decompile(bytes, options);

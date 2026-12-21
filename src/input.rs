@@ -50,7 +50,7 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
 pub fn chunk(
   bytes: &[u8],
   args: &Args,
-  settings: Settings,
+  settings: &Settings,
   compilers: &Compilers,
 ) -> Result<Chunk> {
   if args.source.is_none() {

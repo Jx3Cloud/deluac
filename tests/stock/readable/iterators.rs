@@ -95,7 +95,7 @@ fn inspect(source: &str, stripped: bool) {
   assert!(aliases.contains("for index, item in "), "{aliases}");
   for name in ["AfterEach", "AfterNumeric"] {
     let part = function(source, name);
-    assert!(part.contains("local pointX, pointY ="), "{part}");
+    assert!(part.contains("local point, point_2 ="), "{part}");
     assert!(
       part.contains("local contact, contact_2, contact_3 ="),
       "{part}"

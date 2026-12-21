@@ -71,6 +71,10 @@ matches `deluac::decompile` and omits the CLI verification header.
 
 - Use `proto` to select a function, `ignoreDebug` to discard names and line tables,
   and `optLevel` to favor round trips (`0`) or readability (`3`).
+- At `optLevel: 3`, pass [API declarations](https://github.com/Jx3Cloud/deluac#name-values-with-api-declarations)
+  as text in `header` to supply heuristic names for stripped chunks. For example,
+  `decompile(bytes, { optLevel: 3, header: "function publish(message) end" })`
+  can recover the name `message` from a call to `publish`.
 - `comment` controls function annotations. Use `namingMode`, `debugLikeIncludeFunction`,
   `indentWidth`, `maxLineLength`, `quoteStyle`, `readableStrings` and `numberFormat`
   to customize the source. Table layout and inlining limits use the same camelCase

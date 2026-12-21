@@ -39,7 +39,8 @@ use value::{boolean_conversion, BooleanConversion};
 
 struct Render<'a> {
   layout: Layout,
-  options: RenderOptions,
+  options: RenderOptions<'a>,
+  signatures: Option<names::SignatureNames>,
   out: String,
   last_indent: Option<usize>,
   helpers: bool,
@@ -461,7 +462,16 @@ impl<'selection> Render<'selection> {
       .body
       .as_deref()
       .filter(|_| style.naming_mode == NamingMode::Heuristic)
-      .map(|body| names::infer(node, body, &used, receiver, parent))
+      .map(|body| {
+        names::infer(
+          node,
+          body,
+          &used,
+          receiver,
+          parent,
+          self.signatures.as_ref(),
+        )
+      })
       .unwrap_or_default();
     let native_arg = node.native_arg_binding();
     // Allocate the underscore as part of the name so it cannot hide a
@@ -487,6 +497,9 @@ impl<'selection> Render<'selection> {
           .map(str::to_owned)
           .or_else(|| {
             let name = inferred.defaults.get(&r)?;
+            if unread_parameters.contains(r) && name != "self" && !name.starts_with('_') {
+              return Some(format!("_{name}"));
+            }
             if node.readable_syntax() && r >= f.incoming_registers() && !name.starts_with('_') {
               generated_names |= slot(r);
             }
@@ -3045,10 +3058,15 @@ fn prefix(e: &Expr, s: String) -> String {
   }
 }
 impl<'a> Render<'a> {
-  fn new(layout: Layout, options: RenderOptions) -> Self {
+  fn new(layout: Layout, options: RenderOptions<'a>, root: &Node) -> Self {
+    let signatures = options
+      .header
+      .filter(|_| root.readable_syntax() && options.generate.naming_mode == NamingMode::Heuristic)
+      .map(|header| names::SignatureNames::collect(root, header));
     Self {
       layout,
       options,
+      signatures,
       out: String::new(),
       last_indent: None,
       helpers: false,
@@ -3067,7 +3085,7 @@ pub(super) fn write_function(
   options: RenderOptions,
   proto: deluac_core::Prototype<'_>,
 ) -> Result<()> {
-  let mut renderer = Render::new(layout, options);
+  let mut renderer = Render::new(layout, options, root);
   let id = proto.id.to_string();
   renderer.factories(root, &id, false)?;
   let factories = std::mem::take(&mut renderer.out);
@@ -3126,7 +3144,7 @@ pub(super) fn write_node(
   encoding: RenderOptions,
   selected: Option<RenderSelection<'_>>,
 ) -> Result<Vec<RenderSite>> {
-  let mut r = Render::new(layout, encoding);
+  let mut r = Render::new(layout, encoding, root);
   r.choices = selected.map(|selected| RenderChoices::new(root, selected));
   r.factories(root, "0", false)?;
   let factories = std::mem::take(&mut r.out);

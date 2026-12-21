@@ -122,7 +122,14 @@ fn render(input: &[u8], options_len: usize, meta: bool) -> Result<Vec<u8>, Strin
     chunk.strip_debug();
   }
   let mut out = Vec::new();
-  source::render_prototype(&chunk, request.proto, &mut out, &request.source).map_err(message)?;
+  source::render_prototype_with_header(
+    &chunk,
+    request.proto,
+    &mut out,
+    &request.source,
+    &request.header,
+  )
+  .map_err(message)?;
   if !meta {
     return Ok(out);
   }
@@ -138,6 +145,7 @@ fn render(input: &[u8], options_len: usize, meta: bool) -> Result<Vec<u8>, Strin
 #[derive(Default)]
 struct Request {
   source: SourceOptions,
+  header: source::Header,
   proto: usize,
   ignore_debug: bool,
 }
@@ -164,6 +172,7 @@ impl Request {
       match name.as_str() {
         "proto" => request.proto = number()?,
         "ignoreDebug" => request.ignore_debug = boolean()?,
+        "header" => request.header.extend(text()?).map_err(message)?,
         "stringEncoding" => request.source.encoding.strings = text()?.parse().map_err(message)?,
         "outputEncoding" => request.source.encoding.output = text()?.parse().map_err(message)?,
         "optLevel" => {

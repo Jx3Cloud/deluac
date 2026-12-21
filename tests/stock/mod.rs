@@ -1,4 +1,5 @@
 //! Exercise the shared language subset against each stock compiler and VM.
+mod headers;
 mod iterator_guards;
 mod loop_headers;
 mod loop_transfers;
@@ -295,6 +296,7 @@ pub fn check(release: &str, extra: &[(&str, bool)]) -> Result<()> {
   let input = dir.path().join("input.luac");
   let recovered = dir.path().join("recovered.lua");
   let command = || Command::new(env!("CARGO_BIN_EXE_deluac"));
+  headers::check(dir.path(), &compiler, lua)?;
 
   // Select a child that inherits _ENV after another capture, including on
   // stripped inputs where the environment can only be found via descriptors.

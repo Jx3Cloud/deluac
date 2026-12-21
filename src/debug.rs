@@ -231,7 +231,7 @@ impl<'a> Focus<'a> {
 
 pub fn run(
   args: &Args,
-  settings: Settings,
+  settings: &Settings,
   chunk: &Chunk,
   start: Instant,
   out: &mut impl Write,
@@ -313,7 +313,7 @@ pub fn run(
   if debug.stop_after == Stage::Generate {
     let start = Instant::now();
     let mut bytes = Vec::new();
-    structured.render(&mut bytes)?;
+    structured.render_with_header(&mut bytes, &settings.header)?;
     report.record(Stage::Generate, start);
     if debug.shows(Stage::Generate) {
       report.add("Dump Generate", bytes);

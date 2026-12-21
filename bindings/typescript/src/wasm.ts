@@ -10,6 +10,8 @@ interface SourceOptions {
   optLevel?: 0 | 3;
   comment?: "none" | "minimal" | "full";
   namingMode?: "heuristic" | "simple" | "debug-like";
+  /** Lua declaration text for heuristic names at optLevel 3. */
+  header?: string;
   debugLikeIncludeFunction?: boolean;
   /** Spaces per indentation level, from 0 through 64. */
   indentWidth?: number;

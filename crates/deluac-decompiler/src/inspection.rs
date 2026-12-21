@@ -5,7 +5,7 @@ use crate::{
   bytecode::{InstructionGraph, NormalizedCode, NormalizedPrototype},
   ir::{LayoutRecovery, Node, Stmt},
   render,
-  source::{RenderOptions, SourceOptions},
+  source::{Header, RenderOptions, SourceOptions},
   Error, Result,
 };
 use deluac_core::{Chunk, Prototype};
@@ -218,9 +218,16 @@ impl Structured<'_> {
 
   /// Write the complete script or the selected anonymous function expression.
   pub fn render(&self, out: &mut impl Write) -> Result<()> {
+    self.render_with_header(out, &Header::default())
+  }
+
+  /// Apply declarations only when allocating heuristic names for readable Lua.
+  /// The same structured tree can be rendered with different headers.
+  pub fn render_with_header(&self, out: &mut impl Write, header: &Header) -> Result<()> {
     let input = self.input;
     let options = input.options;
-    let style = RenderOptions::resolve(&input.chunk.main, options.encoding, options.generate)?;
+    let mut style = RenderOptions::resolve(&input.chunk.main, options.encoding, options.generate)?;
+    style.header = (!header.is_empty()).then_some(header);
     let layout = input.chunk.layout;
     match input.focus {
       Some(proto) => render::write_function(layout, &self.root, out, style, proto),

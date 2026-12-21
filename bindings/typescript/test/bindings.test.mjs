@@ -18,6 +18,24 @@ const legacy = Buffer.from(
   "1e0000011e00800001000000040300000000000000d6d00000000000000000000000000000000000", "hex",
 );
 
+test("readable naming accepts declaration text per request", () => {
+  // Stripped luac5.4 output for `return function(v) publish(v) end`.
+  const bytes = Buffer.from(
+    "1b4c7561540019930d0a1a0a04080878560000000000000000000000287740018080800001028451" +
+    "0000004f0000004600020146000101808101000081808181010003848b00000000010000c4000201" +
+    "c70001008104887075626c69736881000000808080808080808080", "hex",
+  );
+  const header = "function publish(message) end";
+  const options = { optLevel: 3, header };
+  const text = decompile(bytes, options);
+  assert.match(text, /function\(message\).*publish\(message\)/s);
+  assert.equal(decompileWithMeta(bytes, options).source, text);
+  assert.equal(decompileBytes(bytes, options).toString(), new TextEncoder().encode(text).toString());
+  assert.equal(decompile(bytes, { header }), decompile(bytes));
+  assert.throws(() => decompile(bytes, { header: "publish(1)" }), /header line 1/);
+  assert.doesNotMatch(decompile(bytes, { optLevel: 3 }), /message/);
+});
+
 test("the package loads the Cargo artifact without host imports", () => {
   const wasm = readFileSync(new URL(import.meta.resolve("deluac/deluac.wasm")));
   const module = new WebAssembly.Module(wasm);

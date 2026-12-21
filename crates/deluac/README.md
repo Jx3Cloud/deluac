@@ -49,6 +49,22 @@ Use `chunk.prototypes()` to enumerate the script and nested functions,
 then `source::render_prototype` to render one function by ID. For a child,
 the result is a function expression with free references to its upvalues.
 
+For stripped code, parse [API declarations](https://github.com/Jx3Cloud/deluac#name-values-with-api-declarations) once and reuse the header across chunks. The header only supplies names in readable mode with heuristic naming.
+
+```rust
+# #[cfg(feature = "decompiler")]
+fn recover_with_names(bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+  use deluac::{decompile_with_header, Header, OptimizationLevel, SourceOptions};
+
+  let header: Header = "---@return string line\nfunction read(path) end".parse()?;
+  let options = SourceOptions {
+    optimization: OptimizationLevel::Readable,
+    ..Default::default()
+  };
+  Ok(decompile_with_header(bytes, &options, &header)?)
+}
+```
+
 ## Inspect bytecode
 
 ```rust

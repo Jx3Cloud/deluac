@@ -5,11 +5,13 @@ mod functions;
 mod library;
 mod parameters;
 mod receivers;
+mod signatures;
 mod tables;
 mod updates;
 mod usage;
 
 pub(in crate::render) use aliases::Aliases;
+pub(in crate::render) use signatures::SignatureNames;
 
 use crate::dialect::constant_text;
 use crate::func::Constant;
@@ -81,6 +83,16 @@ struct Binding {
   slot: usize,
 }
 
+impl Binding {
+  fn in_scope(scopes: &[(Registers, *const Stmt)], slot: usize) -> Self {
+    let owner = scopes
+      .iter()
+      .rev()
+      .find_map(|(slots, start)| slots.contains(slot).then_some(*start));
+    Self { owner, slot }
+  }
+}
+
 struct Assignment {
   first: *const Stmt,
   hint: Option<Hint>,
@@ -99,12 +111,16 @@ struct AssignedValue<'a> {
 }
 
 impl<'a> AssignedValue<'a> {
+  fn expands(value: &Expr) -> bool {
+    matches!(value, Call(..) | Method(..) | Spread(_))
+  }
+
   fn select(values: &'a [Expr], position: usize, targets: usize) -> Option<Self> {
     let last = values.len().checked_sub(1)?;
     let index = position.min(last);
     let source = &values[index];
     let result = position - index;
-    let count = if index == last && matches!(source, Call(..) | Method(..) | Spread(_)) {
+    let count = if index == last && Self::expands(source) {
       targets - index
     } else {
       1
@@ -137,12 +153,7 @@ struct Assignments<'a> {
 
 impl<'a> Assignments<'a> {
   fn binding(&self, r: usize) -> Binding {
-    let owner = self
-      .scopes
-      .iter()
-      .rev()
-      .find_map(|(slots, start)| slots.contains(r).then_some(*start));
-    Binding { owner, slot: r }
+    Binding::in_scope(&self.scopes, r)
   }
 
   fn record(
@@ -324,6 +335,7 @@ pub(in crate::render) fn infer(
   reserved: &HashSet<String>,
   receiver: bool,
   parent: Option<(&Aliases, &[Capture])>,
+  signatures: Option<&SignatureNames>,
 ) -> Inferred {
   let mut assignments = Assignments::default();
   let readable = node.readable_syntax() && node.f.locals.is_empty();
@@ -345,10 +357,24 @@ pub(in crate::render) fn infer(
   };
   assignments.collect(&names, body);
   assignments.sequence_inputs();
-  let receivers = assignments.receivers(node);
+  let mut receivers = assignments.receivers(node);
+  let signatures = signatures.filter(|_| readable);
+  if let Some(signatures) = signatures {
+    receivers.extend(
+      node
+        .children
+        .iter()
+        .map(|child| child.f.id)
+        .filter(|id| signatures.methods.contains(id)),
+    );
+  }
   let mut bindings = assignments.bindings;
   let mut uses = assignments.uses;
   for (binding, writes) in &mut bindings {
+    if let Some(role) = signatures.and_then(|s| s.name(node, *binding)) {
+      writes.hint = Some(Hint::Name(role.to_owned()));
+      continue;
+    }
     if uses.called.contains(binding) {
       if writes.single_value && writes.hint.is_none() {
         writes.hint = aliases
@@ -394,6 +420,13 @@ pub(in crate::render) fn infer(
     receivers,
     ..Inferred::default()
   };
+  if let Some(signatures) = signatures {
+    for slot in 0..usize::from(node.f.signature.parameters) {
+      if let Some(role) = signatures.name(node, Binding { owner: None, slot }) {
+        names.defaults.insert(slot, role.to_owned());
+      }
+    }
+  }
   for (binding @ &Binding { owner, slot: r }, writes) in &bindings {
     // The function header names incoming values. A later assignment to
     // the same register cannot describe the original parameter.
@@ -693,7 +726,11 @@ fn prefixed(prefix: &str, field: &str) -> Option<String> {
 fn accessor(mut name: &str, result: usize, count: usize) -> Option<Hint> {
   let getter = |stem: String| {
     if count > 1 {
-      Hint::Component(component(stem, result, count))
+      Hint::Component(if result == 0 {
+        stem
+      } else {
+        format!("{stem}_{}", result + 1)
+      })
     } else {
       Hint::Name(stem)
     }
@@ -727,45 +764,6 @@ fn accessor(mut name: &str, result: usize, count: usize) -> Option<Hint> {
       return None;
     }
     name = tail;
-  }
-}
-
-// Use component names only for a complete word and a matching arity.
-// An arbitrary getter says nothing about the meaning of its extra results.
-fn component(stem: String, index: usize, count: usize) -> String {
-  if matches!(count, 2 | 3) {
-    for word in ["pos", "position", "offset", "point", "size"] {
-      let Some(split) = stem.len().checked_sub(word.len()) else {
-        continue;
-      };
-      let Some(suffix) = stem.get(split..) else {
-        continue;
-      };
-      let snake = stem[..split].ends_with('_');
-      if !suffix.eq_ignore_ascii_case(word)
-        || split > 0 && !snake && !suffix.as_bytes()[0].is_ascii_uppercase()
-      {
-        continue;
-      }
-      if word == "size" {
-        let dimension = ["Width", "Height", "Depth"][index];
-        if split == 0 || snake {
-          return format!("{}{}", &stem[..split], dimension.to_ascii_lowercase());
-        }
-        return format!("{}{dimension}", &stem[..split]);
-      }
-      let axis = ["X", "Y", "Z"][index];
-      return if snake {
-        format!("{stem}_{}", axis.to_ascii_lowercase())
-      } else {
-        format!("{stem}{axis}")
-      };
-    }
-  }
-  if index == 0 {
-    stem
-  } else {
-    format!("{stem}_{}", index + 1)
   }
 }
 

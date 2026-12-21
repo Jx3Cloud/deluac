@@ -1,15 +1,15 @@
 //! Command-line parsing and precedence. Explicit flags override preset values.
 use crate::compiler::{self, CompilerVersion};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use clap::{
   builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
   ArgGroup, Parser, ValueEnum,
 };
 use deluac_core::LuaVersion;
 use deluac_decompiler::source::{
-  EncodingOptions, FunctionComments, GenerateOptions, NamingMode, NumberFormat, OptimizationLevel,
-  OutputEncoding, QuoteStyle, ReadabilityOptions, SourceOptions, StringEncoding, TableCellAlign,
-  TableStyle,
+  EncodingOptions, FunctionComments, GenerateOptions, Header, NamingMode, NumberFormat,
+  OptimizationLevel, OutputEncoding, QuoteStyle, ReadabilityOptions, SourceOptions, StringEncoding,
+  TableCellAlign, TableStyle,
 };
 use std::{
   num::NonZeroUsize,
@@ -266,6 +266,9 @@ pub struct StyleArgs {
   /// Fallback names when local debug names are unavailable.
   #[arg(short, long, value_parser=choices(&[("heuristic",NamingMode::Heuristic),("simple",NamingMode::Simple),("debug-like",NamingMode::DebugLike)]))]
   naming_mode: Option<NamingMode>,
+  /// Read UTF-8 Lua declarations for heuristic names at -O3. May be repeated.
+  #[arg(long, value_name = "FILE")]
+  header: Vec<PathBuf>,
   /// Include the function ID in numbered names (default true).
   #[arg(long, num_args=0..=1, value_name="BOOL", default_missing_value="true")]
   debug_like_include_function: Option<bool>,
@@ -322,9 +325,10 @@ pub struct StyleArgs {
   access_base_inline_max_complexity: Option<usize>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct Settings {
   pub source: SourceOptions,
+  pub header: Header,
   pub comment: Comment,
   pub parse: Mode,
   pub generate: Mode,
@@ -342,7 +346,7 @@ impl Args {
       .unwrap()
   }
 
-  fn validate(&self, settings: Settings) -> Result<()> {
+  fn validate(&self, settings: &Settings) -> Result<()> {
     let directory = self.input().is_dir() && self.input() != Path::new("-");
     let inspect = self.disassemble || self.line.is_some() || self.list_protos;
     ensure!(
@@ -483,15 +487,24 @@ impl Args {
       },
       generate,
     };
-    let settings = Settings {
+    let mut settings = Settings {
       source,
+      header: Header::default(),
       comment,
       parse: self.parse_mode.unwrap_or(parse),
       generate: style.generate_mode.unwrap_or(mode),
       dialect: self.dialect.0,
       ignore_debug: self.ignore_debug,
     };
-    self.validate(settings)?;
+    self.validate(&settings)?;
+    for path in &style.header {
+      let text =
+        std::fs::read_to_string(path).with_context(|| format!("read header {}", path.display()))?;
+      settings
+        .header
+        .extend(&text)
+        .with_context(|| format!("parse header {}", path.display()))?;
+    }
     Ok(settings)
   }
 }

@@ -13,7 +13,7 @@ pub use deluac_decompiler::{
 };
 
 #[cfg(feature = "decompiler")]
-pub use source::{render_source_with_options, GenerateOptions, SourceOptions};
+pub use source::{render_source_with_options, GenerateOptions, Header, HeaderError, SourceOptions};
 
 #[cfg(feature = "vm")]
 pub use deluac_vm as vm;
@@ -34,8 +34,18 @@ pub fn decompile_with_options(
   bytes: &[u8],
   options: &SourceOptions,
 ) -> decompiler::Result<Vec<u8>> {
+  decompile_with_header(bytes, options, &Header::default())
+}
+
+/// Use a previously parsed API header when choosing readable names.
+#[cfg(feature = "decompiler")]
+pub fn decompile_with_header(
+  bytes: &[u8],
+  options: &SourceOptions,
+  header: &Header,
+) -> decompiler::Result<Vec<u8>> {
   let chunk = Chunk::decode(bytes)?;
   let mut output = Vec::new();
-  render_source_with_options(&chunk, &mut output, options)?;
+  source::render_prototype_with_header(&chunk, 0, &mut output, options, header)?;
   Ok(output)
 }

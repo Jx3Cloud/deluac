@@ -61,7 +61,7 @@ pub(super) const CASE: Case = Case {
   end
   function Reserved(api)
     local x, y = api:GetAnchorPos()
-    return x, y, anchorPosX
+    return x, y, anchorPos
   end
   function Forwarded(api)
     local a, b, c = assert(api:GetPoint(), api:GetSize())
@@ -75,7 +75,7 @@ pub(super) const CASE: Case = Case {
   function Ignored(api, save)
     local w, h = api:GetSize()
     local point = api:GetPoint()
-    save(h, _width, _point)
+    save(h, _size, _point)
   end
   function Scoped(api, flag, save)
     if flag then
@@ -139,13 +139,13 @@ pub(super) const CASE: Case = Case {
     return "found"
   end
   assert(table.concat({Geometry(api)}, ",") == "2,3,4,5,6,7,8")
-  anchorPosX = 11
+  anchorPos = 11
   assert(table.concat({Reserved(api)}, ",") == "2,3,11")
   local p, w, h, x, y = Forwarded(api)
   assert(p == 12 and w == 4 and h == 5 and x == 2 and y == nil)
   local present, code = Predicate(api)
   assert(present and code == 42)
-  _width, _point, _title = 100, 200, "global"
+  _size, _point, _title = 100, 200, "global"
   Ignored(api, function(h, w, p) assert(h == 5 and w == 100 and p == 200) end)
   Scoped(api, true, function(s) assert(s == "global") end)
   Scoped(api, false, function(s) assert(s == "found") end)
@@ -225,33 +225,33 @@ fn inspect(source: &str, stripped: bool) {
   );
   let geometry = function(source, "Geometry");
   for names in [
-    "anchorPosX, anchorPosY",
-    "width, height",
-    "world_position_x, world_position_y, world_position_z",
+    "anchorPos, anchorPos_2",
+    "size, size_2",
+    "world_position, world_position_2, world_position_3",
   ] {
     assert!(geometry.contains(&format!("local {names} =")), "{geometry}");
   }
   let reserved = function(source, "Reserved");
   assert!(
-    reserved.contains("local anchorPosX_2, anchorPosY ="),
+    reserved.contains("local anchorPos_2, anchorPos_2_2 ="),
     "{reserved}"
   );
   let forwarded = function(source, "Forwarded");
   assert!(
-    forwarded.contains("local point, width, height =")
+    forwarded.contains("local point, size, size_2 =")
       && forwarded.contains("local anchorPos, ")
-      && !forwarded.contains("anchorPosY"),
+      && !forwarded.contains("anchorPos_2"),
     "{forwarded}"
   );
   let predicate = function(source, "Predicate");
   assert!(
-    predicate.contains("local has_get_pos, ") && !predicate.contains("posY"),
+    predicate.contains("local has_get_pos, ") && !predicate.contains("pos_2"),
     "{predicate}"
   );
   let components = function(source, "Components");
   let ignored = function(source, "Ignored");
   assert!(
-    ignored.contains("local _width_2, height =") && ignored.contains("local _point_2 ="),
+    ignored.contains("local _size_2, size_2 =") && ignored.contains("local _point_2 ="),
     "{ignored}"
   );
   let scoped = function(source, "Scoped");
@@ -266,15 +266,12 @@ fn inspect(source: &str, stripped: bool) {
   let several = function(source, "Several");
   assert!(
     several.contains("local size")
-      && several.contains("pointX, pointY =")
-      && several.contains("local panelWidth, panelHeight ="),
+      && several.contains("point, point_2 =")
+      && several.contains("local panelSize, panelSize_2 ="),
     "{several}"
   );
   let single = function(source, "Single");
-  assert!(
-    !single.contains("pointX") && !single.contains("pointY"),
-    "{single}"
-  );
+  assert!(!single.contains("point_2"), "{single}");
   let unrelated = function(source, "Unrelated");
   assert!(
     unrelated.contains("local composition, composition_2 ="),
