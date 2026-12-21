@@ -77,14 +77,14 @@ pub(super) fn check(dir: &Path, compiler: &OsStr, lua: &Path) -> Result<()> {
           "(count, start)",
           "function(path)",
           "local stream = files.open(path)",
-          "local line_2, offset = stream:GetEntry()",
+          "local line_a, offset_a = stream:GetEntry()",
           "local count, start = pair()",
           "local label, bytes = stream.describe(\"*\")",
         ] {
           assert!(text.contains(expected), "missing {expected} in {text}");
         }
       } else {
-        assert!(text.contains("local entry, entry_2 ="), "{text}");
+        assert!(text.contains("local entry_1, entry_2 ="), "{text}");
       }
       fs::write(dir.join("output.lua"), &text)?;
       assert_eq!(run("output.lua")?, expected, "{text}");

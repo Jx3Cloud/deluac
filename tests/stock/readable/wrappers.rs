@@ -118,7 +118,7 @@ pub(super) const CASE: Case = Case {
 fn inspect(source: &str, stripped: bool) {
   let wrapper = function(source, "Wrapper");
   let names = if stripped {
-    ["getUserID", "render", "send", "render_2"]
+    ["getUserID", "render_a", "send", "render_b"]
   } else {
     ["original", "project", "push", "adjusted"]
   };
@@ -146,7 +146,7 @@ fn inspect(source: &str, stripped: bool) {
     ("Predicates", "isFalse"),
     ("Lazy", "loadClient"),
     ("Export", "label"),
-    ("Collide", "format_2"),
+    ("Collide", "format_a"),
   ] {
     let body = function(source, owner);
     assert!(body.contains(&format!("local function {name}(")), "{body}");

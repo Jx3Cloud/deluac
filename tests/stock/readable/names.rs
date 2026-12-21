@@ -170,7 +170,7 @@ fn inspect(source: &str, stripped: bool) {
       ("Messages", "local message = "),
       ("Label", "local label = "),
       ("Code", "local code = "),
-      ("Shadow", "local count_2 = "),
+      ("Shadow", "local count_a = "),
     ] {
       let body = function(source, name);
       assert!(body.contains(declaration), "{body}");

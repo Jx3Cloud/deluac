@@ -101,6 +101,6 @@ fn inspect(source: &str, stripped: bool) {
   assert!(reassigned.contains("local value"), "{reassigned}");
   let readers = function(source, "Readers");
   assert!(readers.contains("local tag = "), "{readers}");
-  assert!(readers.contains("local name_2 = "), "{readers}");
-  assert!(readers.contains("return name_2, name"), "{readers}");
+  assert!(readers.contains("local name_a = "), "{readers}");
+  assert!(readers.contains("return name_a, name"), "{readers}");
 }

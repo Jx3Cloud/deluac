@@ -169,7 +169,7 @@ fn inspect(source: &str, stripped: bool) {
     "Lookup(tbl, arg2)",
     "function(tbl, key)",
     "Fake(arg1, arg2, arg3, arg4)",
-    "return string.sub(text_2, start_2), text, start",
+    "return string.sub(text_a, start_a), text, start",
   ] {
     check(part);
   }

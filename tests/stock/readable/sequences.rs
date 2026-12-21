@@ -225,7 +225,7 @@ fn inspect(source: &str, stripped: bool) {
     "local separator = arg1()",
     "local text = arg1()",
     "local pattern = arg1()",
-    "local parts_2 = {}",
+    "local parts_a = {}",
     "function prototype:push(",
     "self[#self + 1]",
     "local items = arg1.items",

@@ -280,15 +280,16 @@ impl Scope {
   fn iterator_bindings(
     &self,
     n: &Node,
-    slots: std::ops::Range<usize>,
-    body_start: usize,
-    iter: &[Expr],
-    body: &[Stmt],
+    stmt: &Stmt,
     naming: NamingMode,
   ) -> Result<(String, Scope)> {
+    let Stmt::Each(r, count, iter, body, captures) = stmt else {
+      unreachable!()
+    };
+    let slots = *r..r + count;
     let mut inner = self.clone();
     let bindings = range(slots.start, slots.end);
-    inner.name_loop_bindings(bindings, body_start);
+    inner.name_loop_bindings(bindings, captures.body_start);
     let mut names = inner
       .regs
       .get(slots.clone())
@@ -298,9 +299,7 @@ impl Scope {
     if naming == NamingMode::Heuristic && n.f.locals.is_empty() {
       let mut taken = self.loop_names(n);
       let discard = !taken.contains("_");
-      let used = body
-        .iter()
-        .fold(Registers::EMPTY, |r, stmt| r | stmt.free_registers());
+      let used = names::iterator_uses(body);
       let roles = names::iterator_roles(n, self.aliases.as_deref(), iter, slots.len());
       for (i, (slot, name)) in slots.zip(&mut names).enumerate() {
         if n.environments.contains(&Capture::Local(slot)) {
@@ -311,8 +310,8 @@ impl Scope {
           // reuse the same register and still needs its own binding.
           *name = "_".into();
           inner.locals &= !crate::registers::slot(slot);
-        } else if let Some(role) = roles.get(i) {
-          *name = allocate((*role).to_owned(), &mut taken);
+        } else if let Some(role) = self.loop_role(stmt, slot).or_else(|| roles.get(i).copied()) {
+          *name = allocate(role.to_owned(), &mut taken);
           inner.regs[slot] = name.clone();
         }
       }
@@ -474,6 +473,23 @@ impl<'selection> Render<'selection> {
       })
       .unwrap_or_default();
     let native_arg = node.native_arg_binding();
+    // A numbered placeholder must not take a later result's spelling,
+    // including a name used only inside a nested declaration.
+    let mut planned = HashSet::new();
+    if node.readable_syntax() && f.locals.is_empty() {
+      planned.extend(
+        inferred
+          .defaults
+          .values()
+          .chain(inferred.locals.values())
+          .map(String::as_str),
+      );
+    }
+    let fallback = |base, used: &mut HashSet<String>| {
+      choose_name(base, |name| {
+        !planned.contains(name) && used.insert(name.to_owned())
+      })
+    };
     // Allocate the underscore as part of the name so it cannot hide a
     // global or an upvalue. Keep debug names and implicit receivers intact.
     let unread_parameters = match node.body.as_deref() {
@@ -492,7 +508,7 @@ impl<'selection> Render<'selection> {
         if native_arg && r == usize::from(f.signature.parameters) {
           return String::from("arg");
         }
-        let base = names
+        if let Some(base) = names
           .unique(r)
           .map(str::to_owned)
           .or_else(|| {
@@ -506,40 +522,36 @@ impl<'selection> Render<'selection> {
             Some(name.clone())
           })
           .filter(|name| f.language.can_bind(name))
-          .unwrap_or_else(|| {
-            if style.naming_mode == NamingMode::DebugLike {
-              let role = if r < usize::from(f.signature.parameters) {
-                "p"
-              } else {
-                "r"
-              };
-              if style.debug_like_include_function {
-                format!("{role}{}_{r}", f.id)
-              } else {
-                format!("{role}{r}")
-              }
-            } else if r < (f.signature.parameters as usize) {
-              let prefix = if unread_parameters.contains(r) {
-                "_"
-              } else {
-                ""
-              };
-              format!("{prefix}arg{}", r + 1)
-            } else {
-              generated_names |= slot(r);
-              format!("value{}", r + 1)
-            }
-          });
-        choose_name(base, |candidate| {
-          inferred.priority.allows(None, r, candidate) && used.insert(candidate.to_owned())
-        })
+        {
+          return allocate(base, &mut used);
+        }
+        let parameter = r < usize::from(f.signature.parameters);
+        let base = if style.naming_mode == NamingMode::DebugLike {
+          let role = if parameter { "p" } else { "r" };
+          if style.debug_like_include_function {
+            format!("{role}{}_{r}", f.id)
+          } else {
+            format!("{role}{r}")
+          }
+        } else if parameter {
+          let prefix = if unread_parameters.contains(r) {
+            "_"
+          } else {
+            ""
+          };
+          format!("{prefix}arg{}", r + 1)
+        } else {
+          generated_names |= slot(r);
+          format!("value{}", r + 1)
+        };
+        fallback(base, &mut used)
       })
       .collect();
     let cells = regs
       .iter()
       .enumerate()
       .filter(|(r, _)| node.cells.contains(*r))
-      .map(|(r, name)| (r, allocate(format!("{name}Cell"), &mut used)))
+      .map(|(r, name)| (r, fallback(format!("{name}Cell"), &mut used)))
       .collect();
     let unread_names = regs
       .iter()
@@ -547,7 +559,7 @@ impl<'selection> Render<'selection> {
       .map(|(r, name)| {
         generated_names
           .contains(r)
-          .then(|| allocate(format!("_{name}"), &mut used))
+          .then(|| fallback(format!("_{name}"), &mut used))
       })
       .collect();
     // Only the inner level of consecutive closes needs a distinct
@@ -2671,6 +2683,7 @@ impl<'selection> Render<'selection> {
         let mut inner = s.clone();
         inner.name_index(
           n,
+          stmt,
           *r,
           captures.body_start,
           self.options.generate.naming_mode,
@@ -2695,14 +2708,7 @@ impl<'selection> Render<'selection> {
         "end".into()
       }
       Stmt::Each(r, count, iter, body, captures) => {
-        let (vars, mut inner) = s.iterator_bindings(
-          n,
-          *r..r + count,
-          captures.body_start,
-          iter,
-          body,
-          self.options.generate.naming_mode,
-        )?;
+        let (vars, mut inner) = s.iterator_bindings(n, stmt, self.options.generate.naming_mode)?;
         let prefix = format!("for {vars} in");
         let offset = prefix.chars().count() + 1;
         let vals = self.values_at(iter, n, s, id, (d, offset + " do".len()), true)?;

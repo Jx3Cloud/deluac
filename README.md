@@ -127,7 +127,16 @@ With debug information, `-O3` can give separate names to locals that share a reg
 
 At `-O3`, generated names for unread parameters and locals can get an underscore prefix. For example, `function selectSecond(_arg1, arg2) return arg2 end` keeps both argument positions. Reads through closures count as uses. Debug names and the explicit `debug-like` naming mode take precedence.
 
-Without more information, a getter such as `reader:GetEntry()` suggests `entry, entry_2`. A later field store or an [API declaration](#name-values-with-api-declarations) can supply more specific names. Only the final expression in a list can supply extra results, and parentheses can limit it to one.
+With stripped input and heuristic naming, `-O3` uses numbers for result positions and letters to distinguish calls whose local names would overlap. Only the final expression in a list can supply extra results, and parentheses can limit it to one.
+
+| Calls in the same scope | Inferred local names |
+| --- | --- |
+| One `reader:GetEntry()` with two results | `entry_1, entry_2` |
+| Two `reader:GetEntry()` calls with one result each | `entry_a` and `entry_b` |
+| Two `reader:GetEntry()` calls with two results each | `entry_a1, entry_a2` and `entry_b1, entry_b2` |
+| The same two calls with declared results `line, offset` | `line_a, offset_a` and `line_b, offset_b` |
+
+A later field store or an [API declaration](#name-values-with-api-declarations) can supply more specific names. A single call with distinct roles keeps `line, offset`. In the last example, if `offset_a` already names a global or upvalue, the first pair becomes `line_b, offset_b`. Letters continue with `aa` and `ab` after `z`. Locals in disjoint scopes can reuse a name.
 
 By default, each reconstructed chunk starts with a Lua comment that records the original binary layout and the optimization level. When a compiler is available, the comment names it and reports executable bytecode equality and both indexed and resolved IR equality. Differences name the first affected prototype. Add `--solve` to try alternate layouts before reporting the emitted result.
 

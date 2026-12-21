@@ -2,6 +2,7 @@
 
 mod aliases;
 mod functions;
+mod groups;
 mod library;
 mod parameters;
 mod receivers;
@@ -30,7 +31,8 @@ enum Hint {
   Import(String),
   Function(usize),
   Result(&'static str),
-  Component(String),
+  Iterator(&'static str),
+  Component(String, usize),
 }
 
 impl Hint {
@@ -38,7 +40,7 @@ impl Hint {
     match self {
       Self::Name(name) => Some(name),
       Self::Import(path) => path.rsplit(['.', '/']).next(),
-      Self::Function(_) | Self::Result(_) | Self::Component(_) => None,
+      Self::Function(_) | Self::Result(_) | Self::Iterator(_) | Self::Component(..) => None,
     }
   }
 }
@@ -48,29 +50,16 @@ pub(in crate::render) struct Inferred {
   pub defaults: HashMap<usize, String>,
   pub locals: HashMap<(*const Stmt, usize), String>,
   pub receivers: HashSet<usize>,
-  pub priority: NamePriority,
   pub aliases: Option<Rc<Aliases>>,
 }
 
-// Suffixes are chosen only when the lexical allocator knows which
-// names are in scope. A role cannot take a name claimed by a field
-// or import, including one declared later in the same function.
-#[derive(Default)]
-pub(in crate::render) struct NamePriority {
-  roles: HashSet<Binding>,
-  claimed: HashSet<String>,
-}
-
-impl NamePriority {
-  pub(in crate::render) fn allows(
-    &self,
-    owner: Option<*const Stmt>,
-    slot: usize,
-    name: &str,
-  ) -> bool {
-    self.roles.is_empty()
-      || !self.roles.contains(&Binding { owner, slot })
-      || !self.claimed.contains(name)
+impl Inferred {
+  fn insert(&mut self, binding: Binding, name: String) {
+    if let Some(first) = binding.owner {
+      self.locals.insert((first, binding.slot), name);
+    } else {
+      self.defaults.insert(binding.slot, name);
+    }
   }
 }
 
@@ -95,6 +84,8 @@ impl Binding {
 
 struct Assignment {
   first: *const Stmt,
+  order: usize,
+  result: Option<usize>,
   hint: Option<Hint>,
   requires_call: bool,
   single_value: bool,
@@ -142,6 +133,7 @@ impl Assignment {
 #[derive(Default)]
 struct Assignments<'a> {
   scopes: Vec<(Registers, *const Stmt)>,
+  scopes_by_start: HashMap<*const Stmt, groups::Scope<'a>>,
   scoped: Registers,
   bindings: HashMap<Binding, Assignment>,
   uses: Uses<'a>,
@@ -156,6 +148,13 @@ impl<'a> Assignments<'a> {
     Binding::in_scope(&self.scopes, r)
   }
 
+  fn close_scope(&mut self, body: &'a [Stmt]) {
+    let (_, first) = self.scopes.pop().unwrap();
+    self
+      .scopes_by_start
+      .insert(first, groups::Scope::new(body, self.bindings.len()));
+  }
+
   fn record(
     &mut self,
     names: &Hints<'_, '_>,
@@ -163,8 +162,10 @@ impl<'a> Assignments<'a> {
     r: usize,
     hint: Option<Hint>,
     source: Option<&Expr>,
+    result: Option<usize>,
   ) {
     let binding = self.binding(r);
+    let order = self.bindings.len();
     let requires_call = matches!(source, Some(Global(_)));
     // A closure can change a table's contents without assigning its slot.
     if names.readable
@@ -177,6 +178,11 @@ impl<'a> Assignments<'a> {
       .bindings
       .entry(binding)
       .and_modify(|writes| {
+        // A loop header introduces a fresh variable on each iteration.
+        // A write in its body cannot change which iterator supplies it.
+        if matches!(writes.hint, Some(Hint::Iterator(_))) {
+          return;
+        }
         writes.requires_call |= requires_call;
         writes.single_value = false;
         writes.updates = writes
@@ -193,6 +199,8 @@ impl<'a> Assignments<'a> {
       })
       .or_insert_with(|| Assignment {
         first: std::ptr::from_ref(stmt),
+        order,
+        result,
         hint,
         requires_call,
         single_value: source.is_some(),
@@ -200,7 +208,7 @@ impl<'a> Assignments<'a> {
       });
   }
 
-  fn collect(&mut self, names: &Hints<'a, '_>, body: &[Stmt]) {
+  fn collect(&mut self, names: &Hints<'a, '_>, body: &'a [Stmt]) {
     for stmt in body {
       self.inspect_reads(names, stmt);
       match stmt {
@@ -210,7 +218,8 @@ impl<'a> Assignments<'a> {
               let input = AssignedValue::select(values, i, to.len())
                 .filter(|v| names.readable || v.result == 0);
               let source = input.map(|v| v.source);
-              let hint = input
+              let forwarded = input.and_then(|v| names.forwarded(v));
+              let hint = forwarded
                 .and_then(|v| names.result(*r, v))
                 .or_else(|| match source {
                   Some(Field(owner, key)) if self.indexed_item(owner, key) => {
@@ -218,7 +227,10 @@ impl<'a> Assignments<'a> {
                   }
                   _ => None,
                 });
-              self.record(names, stmt, *r, hint, source);
+              // Just one expression can expand in an assignment, even
+              // when assert forwards several arguments.
+              let result = forwarded.filter(|v| v.count > 1).map(|v| v.result);
+              self.record(names, stmt, *r, hint, source, result);
             }
           }
         }
@@ -230,7 +242,7 @@ impl<'a> Assignments<'a> {
           }
           self.collect(names, block);
           if names.readable {
-            self.scopes.pop();
+            self.close_scope(block);
           }
         }
         Stmt::For(r, bounds, block, _) | Stmt::Each(r, _, bounds, block, _) => {
@@ -246,10 +258,29 @@ impl<'a> Assignments<'a> {
             self.scoped |= slots;
             self.scopes.push((slots, std::ptr::from_ref(stmt)));
           }
+          let roles = if names.readable && generic {
+            iterator_roles(names.node, Some(names.aliases), bounds, count)
+          } else {
+            &[]
+          };
+          let used = if roles.is_empty() {
+            Registers::EMPTY
+          } else {
+            super::iterator_uses(block) | names.node.cells
+          };
           for i in slots.iter() {
-            let hint =
-              (!generic && !names.node.readable_syntax()).then(|| Hint::Name("index".into()));
-            self.record(names, stmt, i, hint, None);
+            let hint = if !generic && names.readable {
+              Some(Hint::Iterator("index"))
+            } else if !generic && !names.node.readable_syntax() {
+              Some(Hint::Name("index".into()))
+            } else {
+              roles
+                .get(i - r)
+                .filter(|_| used.contains(i))
+                .copied()
+                .map(Hint::Iterator)
+            };
+            self.record(names, stmt, i, hint, None, (count > 1).then_some(i - r));
           }
           let depth = self.traversals.len();
           if names.readable {
@@ -263,7 +294,7 @@ impl<'a> Assignments<'a> {
           self.collect(names, block);
           self.traversals.truncate(depth);
           if names.readable {
-            self.scopes.pop();
+            self.close_scope(block);
           }
         }
         Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => {
@@ -344,7 +375,7 @@ pub(in crate::render) fn infer(
   } else {
     Aliases::default()
   };
-  let names = Hints {
+  let hints = Hints {
     node,
     readable,
     receiver,
@@ -355,7 +386,7 @@ pub(in crate::render) fn infer(
       None
     },
   };
-  assignments.collect(&names, body);
+  assignments.collect(&hints, body);
   assignments.sequence_inputs();
   let mut receivers = assignments.receivers(node);
   let signatures = signatures.filter(|_| readable);
@@ -403,7 +434,7 @@ pub(in crate::render) fn infer(
     }
   }
   // Keep the distinguishing parent of two imports such as net.client
-  // and db.client. The usual lexical allocator handles remaining clashes.
+  // and db.client before considering suffixes.
   let mut seen = HashSet::new();
   let mut repeated = HashSet::new();
   for name in bindings
@@ -415,7 +446,7 @@ pub(in crate::render) fn infer(
     }
   }
   let mut names = Inferred {
-    defaults: names.incoming_names(&mut uses, &assignments.owners, reserved, &seen),
+    defaults: hints.incoming_names(&mut uses, &assignments.owners, reserved, &seen),
     receivers,
     ..Inferred::default()
   };
@@ -426,6 +457,7 @@ pub(in crate::render) fn infer(
       }
     }
   }
+  let mut plan = groups::Plan::default();
   for (binding @ &Binding { owner, slot: r }, writes) in &bindings {
     // The function header names incoming values. A later assignment to
     // the same register cannot describe the original parameter.
@@ -435,13 +467,15 @@ pub(in crate::render) fn infer(
     // Decide call roles after the stronger field and import hints.
     // A weak role should never qualify an import or displace a field.
     let owner = owner.or_else(|| assignments.scoped.contains(r).then_some(writes.first));
+    let declaration = Binding { owner, slot: r };
+    let mut weaker = false;
     let mut name = if let Some(name) = writes.hint.as_ref().and_then(Hint::explicit) {
       name.to_owned()
     } else {
       let input = uses.local_role(binding).filter(|_| writes.single_value);
       let result = match &writes.hint {
-        Some(Hint::Result(role)) => Some(*role),
-        Some(Hint::Component(name)) => Some(name.as_str()),
+        Some(Hint::Result(role) | Hint::Iterator(role)) => Some(*role),
+        Some(Hint::Component(name, _)) => Some(name.as_str()),
         _ => None,
       };
       // An operation like string.upper describes its result more
@@ -465,9 +499,8 @@ pub(in crate::render) fn infer(
       }) else {
         continue;
       };
-      if seen.contains(name.as_str()) {
-        names.priority.roles.insert(Binding { owner, slot: r });
-      }
+      weaker = seen.contains(name.as_str())
+        && !matches!(&writes.hint, Some(Hint::Component(stem, _)) if stem == &name);
       name
     };
     if let Some(Hint::Import(path)) = &writes.hint {
@@ -483,22 +516,32 @@ pub(in crate::render) fn infer(
     }
     // An unrelated inner binding must not inherit a frame-level hint.
     // Defer the outer name too when a scope reuses its register.
-    if let Some(start) = owner {
-      if node.f.language.can_bind(&name)
-        && !node.cells.contains(r)
-        && !node.environments.contains(&crate::ir::Capture::Local(r))
-      {
-        names.locals.insert((start, r), name);
-      }
-    } else {
-      names.defaults.insert(r, name);
+    if owner.is_some()
+      && (node.environments.contains(&Capture::Local(r))
+        || node.cells.contains(r) && !matches!(writes.hint, Some(Hint::Iterator(_))))
+    {
+      continue;
     }
+    if readable {
+      if !node.f.language.can_bind(&name) {
+        continue;
+      }
+      plan.local(declaration, writes, weaker);
+    }
+    names.insert(declaration, name);
   }
-  if !names.priority.roles.is_empty() {
-    names.priority.claimed = seen.into_iter().map(str::to_owned).collect();
+  // Safe global aliases are recognized by their original spelling.
+  let globals = aliases.declaration_aliases(node, &uses.single_globals, &names);
+  if readable {
+    plan.qualify(
+      &mut names,
+      &assignments.scopes_by_start,
+      &hints,
+      body,
+      reserved,
+    );
   }
   let has_iterators = assignments.has_iterators;
-  let globals = aliases.declaration_aliases(node, &uses.single_globals, &names);
   names.aliases = aliases.for_scope(node, has_iterators, globals);
   names
 }
@@ -512,32 +555,50 @@ struct Hints<'a, 'f> {
 }
 
 impl Hints<'_, '_> {
-  fn result(&self, r: usize, input: AssignedValue<'_>) -> Option<Hint> {
-    let AssignedValue {
-      mut source,
-      result,
-      count,
-    } = input;
-    if self.readable {
-      source = match source {
+  // Resolve forwarding once so that the hint and the result position always
+  // refer to the same call. In particular, assert can forward several calls.
+  fn forwarded<'e>(&self, mut input: AssignedValue<'e>) -> Option<AssignedValue<'e>> {
+    if !self.readable {
+      return Some(input);
+    }
+    loop {
+      let AssignedValue {
+        source,
+        result,
+        count,
+      } = input;
+      input.source = match source {
         Spread(value) => value,
         SingleResult(value) | RetainedInitializer(value) if result == 0 => value,
         value => value,
       };
+      let Call(f, args, _) = input.source else {
+        break;
+      };
+      if self.aliases.symbol(self.node, f) != Some(("", "assert")) {
+        break;
+      }
+      let forwarded = if matches!(args.last(), Some(Spread(_))) {
+        count
+      } else {
+        count.min(args.len())
+      };
+      if result >= forwarded {
+        return None;
+      }
+      input = AssignedValue::select(args, result, forwarded)?;
+    }
+    Some(input)
+  }
+
+  fn result(&self, r: usize, input: AssignedValue<'_>) -> Option<Hint> {
+    let AssignedValue {
+      source,
+      result,
+      count,
+    } = input;
+    if self.readable {
       if let Call(f, args, _) = source {
-        // On success assert forwards its arguments, including multiple
-        // results only when the final argument has an open result list.
-        if self.aliases.symbol(self.node, f) == Some(("", "assert")) {
-          let forwarded = if matches!(args.last(), Some(Spread(_))) {
-            count
-          } else {
-            count.min(args.len())
-          };
-          if result >= forwarded {
-            return None;
-          }
-          return self.result(r, AssignedValue::select(args, result, forwarded)?);
-        }
         if let Some(name) = self.call(f, args, result) {
           return Some(name);
         }
@@ -725,11 +786,7 @@ fn prefixed(prefix: &str, field: &str) -> Option<String> {
 fn accessor(mut name: &str, result: usize, count: usize) -> Option<Hint> {
   let getter = |stem: String| {
     if count > 1 {
-      Hint::Component(if result == 0 {
-        stem
-      } else {
-        format!("{stem}_{}", result + 1)
-      })
+      Hint::Component(stem, result)
     } else {
       Hint::Name(stem)
     }

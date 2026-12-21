@@ -245,9 +245,9 @@ fn inspect(source: &str, stripped: bool) {
   ] {
     assert!(source.contains(line), "missing {line}\n{source}");
   }
-  assert!(body("Multi").contains("return items, items_2, items_3, items_4"));
-  assert!(body("MultiParts").contains("table.concat(parts_2), table.concat(parts_3), parts"));
-  assert!(body("Shadow").contains("return substring, substring_2, substring_3"));
+  assert!(body("Multi").contains("return items, items_a, items_b, items_c"));
+  assert!(body("MultiParts").contains("table.concat(parts_a), table.concat(parts_b), parts"));
+  assert!(body("Shadow").contains("return substring, substring_a, substring_b"));
   assert!(!source.contains("_2_2"));
   assert!(!body("Single").contains("replacements"));
   assert!(!body("SelectTwo").contains("count"));

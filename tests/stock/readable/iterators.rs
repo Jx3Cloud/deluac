@@ -37,6 +37,20 @@ pub(super) const CASE: Case = Case {
   function Other(object, visit)
     for v in object:gmatch() do visit(v) end
   end
+  function Nested(rows, visit)
+    for k, row in pairs(rows) do
+      for n, v in pairs(row) do
+        if v < 0 then v = -v end
+        visit(k, row, n, v)
+      end
+    end
+  end
+  function Named(data, visit)
+    for k, v in pairs(data) do
+      local x = v:GetValue()
+      visit(k, v, x)
+    end
+  end
   function AfterEach(data, api, log)
     for _, row in ipairs(data) do log(row) end
     local a, b, c = api:GetContact()
@@ -69,6 +83,14 @@ pub(super) const CASE: Case = Case {
     assert(sum == 309)
   end
   Other({gmatch = function() return ipairs({7}) end}, function(i) assert(i == 1) end)
+  local row = {first = -7}
+  Nested({only = row}, function(k, t, n, v)
+    assert(k == "only" and t == row and n == "first" and v == 7)
+  end)
+  function row:GetValue() return self.first end
+  Named({only = row}, function(k, t, v)
+    assert(k == "only" and t == row and v == -7)
+  end)
   local api = {}
   function api:GetContact() return "a", "b", "c" end
   function api:GetPoint() return 10, 20 end
@@ -93,11 +115,24 @@ fn inspect(source: &str, stripped: bool) {
     return;
   }
   assert!(aliases.contains("for index, item in "), "{aliases}");
+  let nested = function(source, "Nested");
+  assert!(
+    nested.contains("for key_a, value_a in pairs(")
+      && nested.contains("for key_b, value_b in pairs(value_a)")
+      && nested.contains("value_b = -value_b"),
+    "{nested}"
+  );
+  let named = function(source, "Named");
+  assert!(
+    named.contains("for key_a, value_a in pairs(")
+      && named.contains("local value = value_a:GetValue()"),
+    "{named}"
+  );
   for name in ["AfterEach", "AfterNumeric"] {
     let part = function(source, name);
-    assert!(part.contains("local point, point_2 ="), "{part}");
+    assert!(part.contains("local point_1, point_2 ="), "{part}");
     assert!(
-      part.contains("local contact, contact_2, contact_3 ="),
+      part.contains("local contact_1, contact_2, contact_3 ="),
       "{part}"
     );
   }

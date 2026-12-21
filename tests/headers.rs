@@ -43,6 +43,233 @@ fn render(program: &str, api: &str) -> Result<String> {
 }
 
 #[test]
+fn positions_and_repeated_calls_have_separate_suffixes() -> Result<()> {
+  let text = render(
+    r#"
+    function once()
+      local a,b = GetSize()
+      return a,b
+    end
+    function repeated()
+      local a,b = GetSize()
+      local c,d = GetSize()
+      local p = GetPlayer(1)
+      local q = GetPlayer(2)
+      return a,b,c,d,p,q
+    end
+    function parallel()
+      local a,b,c = GetItem(), GetItem()
+      local d,e,f = assert(GetItem(), GetItem())
+      return a,b,c,d,e,f
+    end
+  "#,
+    "",
+  )?;
+  for expected in [
+    "local size_1, size_2 = GetSize()",
+    "local size_a1, size_a2 = GetSize()",
+    "local size_b1, size_b2 = GetSize()",
+    "local player_a = GetPlayer(1)",
+    "local player_b = GetPlayer(2)",
+    "return item_a, item_b1, item_b2, item_c, item_d1, item_d2",
+  ] {
+    assert!(text.contains(expected), "missing {expected} in {text}");
+  }
+  Ok(())
+}
+
+#[test]
+fn repeated_declared_results_keep_their_roles_and_share_a_letter() -> Result<()> {
+  let text = render(
+    r#"
+    function read()
+      local a,b = primary:GetEntry()
+      local c,d = primary:GetEntry()
+      local e,f = values()
+      local g,h = values()
+      return a,b,c,d,e,f,g,h
+    end
+  "#,
+    &format!("{API}\n---@return number value, number value\nfunction values() end"),
+  )?;
+  for expected in [
+    "local line_a, offset_a = primary:GetEntry()",
+    "local line_b, offset_b = primary:GetEntry()",
+    "local value_a1, value_a2 = values()",
+    "local value_b1, value_b2 = values()",
+  ] {
+    assert!(text.contains(expected), "missing {expected} in {text}");
+  }
+  Ok(())
+}
+
+#[test]
+fn a_reserved_spelling_skips_the_letter_for_the_whole_call() -> Result<()> {
+  let text = render(
+    r#"
+    function read()
+      local a,b = primary:GetEntry()
+      local c,d = primary:GetEntry()
+      local e,f = GetPoint()
+      local g,h = GetPoint()
+      return a,b,c,d,e,f,g,h,offset_a,line_c,point_a2
+    end
+  "#,
+    API,
+  )?;
+  for expected in [
+    "local line_b, offset_b =",
+    "local line_d, offset_d =",
+    "local point_b1, point_b2 =",
+    "local point_c1, point_c2 =",
+    "offset_a, line_c, point_a2",
+  ] {
+    assert!(text.contains(expected), "missing {expected} in {text}");
+  }
+  Ok(())
+}
+
+#[test]
+fn suffixes_respect_sibling_scopes_and_captured_names() -> Result<()> {
+  let text = render(
+    r#"
+    function branches(test, row, save)
+      if test then
+        local a,b = GetPoint()
+        save(a,b)
+      else
+        local x = row.point_1
+        save(x)
+      end
+    end
+    function capture()
+      local a, b = GetPair()
+      return function()
+        local c, d = GetPair()
+        return a, b, c, d
+      end
+    end
+  "#,
+    "",
+  )?;
+  for expected in [
+    "local point_1, point_2 = GetPoint()",
+    "local point_1 = arg2.point_1",
+    "return pair_1, pair_2, pair_a1, pair_a2",
+  ] {
+    assert!(text.contains(expected), "missing {expected} in {text}");
+  }
+  Ok(())
+}
+
+#[test]
+fn group_letters_continue_past_z_in_source_order() -> Result<()> {
+  let mut program = String::new();
+  let mut results = Vec::new();
+  for i in 1..=28 {
+    program.push_str(&format!("local x{i}, y{i} = GetPair({i})\n"));
+    results.push(format!("x{i}, y{i}"));
+  }
+  program.push_str(&format!("return {}", results.join(", ")));
+  let text = render(&program, "")?;
+  for (i, letter) in [(1, "a"), (26, "z"), (27, "aa"), (28, "ab")] {
+    let expected = format!("local pair_{letter}1, pair_{letter}2 = GetPair({i})");
+    assert!(text.contains(&expected), "missing {expected} in {text}");
+  }
+  assert_eq!(text, render(&program, "")?);
+  Ok(())
+}
+
+#[test]
+fn declared_roles_and_natural_suffixes_are_preserved() -> Result<()> {
+  let text = render(
+    r#"
+    function read(row)
+      local a,b,c = values()
+      local d = GetItem()
+      local e = GetItem()
+      local f = row.item_a
+      local g = row.value_1
+      return a,b,c,d,e,f,g
+    end
+  "#,
+    "---@return number value, string label, number value\nfunction values() end",
+  )?;
+  for expected in [
+    "local value_a1, label_a, value_a3 = values()",
+    "local item_b = GetItem()",
+    "local item_c = GetItem()",
+    "return value_a1, label_a, value_a3, item_b, item_c, item_a, value_1",
+  ] {
+    assert!(text.contains(expected), "missing {expected} in {text}");
+  }
+  Ok(())
+}
+
+#[test]
+fn unread_markers_and_placeholders_cannot_split_a_result_group() -> Result<()> {
+  let text = render(
+    r#"
+    function unused()
+      local a, b = pair()
+      return b
+    end
+    function used()
+      local a, b = pair()
+      return a, b
+    end
+    function fields(row)
+      local a, b = point()
+      local c, d = point()
+      local e = row._x
+      local f = row._x
+      return b, d, e, f
+    end
+    function generic()
+      local a = unknown()
+      local b, c = GetValue1()
+      return a, b, c, value1
+    end
+  "#,
+    r#"
+    ---@return number x, number _x
+    function pair() end
+    ---@return number x, number y
+    function point() end
+  "#,
+  )?;
+  for expected in [
+    "local _x_1, _x_2 = pair()",
+    "local x, _x = pair()",
+    "local _x_a, y_a = point()",
+    "local _x_b, y_b = point()",
+    "return y_a, y_b, _x_c, _x_d",
+    "local value1_1, value1_2 = GetValue1()",
+    "return value1_3, value1_1, value1_2, value1",
+  ] {
+    assert!(text.contains(expected), "missing {expected} in {text}");
+  }
+  Ok(())
+}
+
+#[test]
+fn a_result_named_self_cannot_displace_a_method_receiver() -> Result<()> {
+  let text = render(
+    r#"
+    function Reader:copy()
+      local a, b = copy(self)
+      return a, b, self
+    end
+  "#,
+    &format!("{API}\nfunction Reader:copy() end\n---@return Reader self, boolean ok\nfunction copy(original) end"),
+  )?;
+  assert!(text.contains("function Reader:copy()"), "{text}");
+  assert!(text.contains("local self_a, ok_a = copy(self)"), "{text}");
+  assert!(text.contains("return self_a, ok_a, self"), "{text}");
+  Ok(())
+}
+
+#[test]
 fn a_method_needs_a_receiver_or_an_explicit_wildcard() -> Result<()> {
   let program = r#"
     function fetch(obj)
@@ -66,7 +293,7 @@ fn a_method_needs_a_receiver_or_an_explicit_wildcard() -> Result<()> {
     );
   }
   assert!(
-    typed.contains("local entry, entry_2 = arg1:GetEntry()"),
+    typed.contains("local entry_1, entry_2 = arg1:GetEntry()"),
     "{typed}"
   );
   assert!(both.contains("local text, ok = arg1:GetEntry()"), "{both}");
@@ -95,8 +322,8 @@ fn signatures_cross_captured_aliases_and_forwarding_functions() -> Result<()> {
   )?;
   for expected in [
     "function loadFrom(path)",
-    "local reader = open(path)",
-    "local reader_2 = reader",
+    "local reader_a = open(path)",
+    "local reader_b = reader_a",
     "local count, start = pair()",
     "local line, offset =",
   ] {
@@ -271,15 +498,15 @@ fn only_open_results_expand_and_their_positions_are_preserved() -> Result<()> {
   "#,
     API,
   )?;
-  assert!(text.contains("local line = primary:GetEntry()"), "{text}");
+  assert!(text.contains("local line_a = primary:GetEntry()"), "{text}");
   assert!(
-    text.contains("local index, title = backup:GetEntry()"),
+    text.contains("local index_a, title_a = backup:GetEntry()"),
     "{text}"
   );
-  assert!(text.contains("local line_2 = primary:GetEntry()"), "{text}");
+  assert!(text.contains("local line_b = primary:GetEntry()"), "{text}");
   assert!(!text.contains("offset"), "{text}");
   assert!(
-    text.contains("local index_2, title_2 = assert(backup:GetEntry())"),
+    text.contains("local index_b, title_b = assert(backup:GetEntry())"),
     "{text}"
   );
   Ok(())
@@ -316,7 +543,11 @@ fn disagreement_and_reassignment_do_not_become_false_evidence() -> Result<()> {
     API,
   )?;
   assert!(text.contains("function mixed(arg1, arg2)"), "{text}");
-  assert_eq!(text.matches("local entry, entry_2 = ").count(), 3, "{text}");
+  assert_eq!(
+    text.matches("local entry_1, entry_2 = ").count(),
+    3,
+    "{text}"
+  );
   assert!(!text.contains("reader") && !text.contains("path"), "{text}");
   Ok(())
 }
@@ -341,7 +572,8 @@ fn replacing_a_global_or_namespace_invalidates_its_members() -> Result<()> {
   let shared = format!("{API}\n---@return string text, boolean ok\nfunction _:GetEntry() end");
   let text = render(program, &shared)?;
   assert!(
-    text.contains("local text, ok = primary:GetEntry()"),
+    text.contains("local text_a, ok_a = primary:GetEntry()")
+      && text.contains("local text_b, ok_b = value4:GetEntry()"),
     "{text}"
   );
   assert!(!text.contains("line") && !text.contains("offset"), "{text}");
@@ -391,7 +623,7 @@ fn inferred_parameter_types_require_caller_agreement() -> Result<()> {
       &format!("{prefix}\nfetch(primary)\nreturn fetch({other})"),
       API,
     )?;
-    assert!(text.contains("local entry, entry_2 ="), "{text}");
+    assert!(text.contains("local entry_1, entry_2 ="), "{text}");
   }
   Ok(())
 }
@@ -449,8 +681,8 @@ fn declared_names_precede_field_stores_but_must_keep_globals_visible() -> Result
   "#,
     API,
   )?;
-  assert!(text.contains("local line_2, offset ="), "{text}");
-  assert!(text.contains("local index, title_2 ="), "{text}");
+  assert!(text.contains("local line_a, offset_a ="), "{text}");
+  assert!(text.contains("local index_a, title_a ="), "{text}");
   assert!(text.contains("return line, title"), "{text}");
   Ok(())
 }

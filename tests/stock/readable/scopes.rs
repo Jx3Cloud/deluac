@@ -199,7 +199,13 @@ fn inspect(source: &str, stripped: bool) {
     );
   }
   if stripped {
-    assert_eq!(body("Sequences").matches("local items = {}").count(), 2);
+    let sequences = body("Sequences");
+    for name in ["items_a", "items_b", "items"] {
+      assert_eq!(
+        sequences.matches(&format!("local {name} = {{}}")).count(),
+        1
+      );
+    }
   } else {
     assert!(body("Reads").contains("local a, b = read()"));
     assert!(body("Repeated").contains("local next = read(i)"));

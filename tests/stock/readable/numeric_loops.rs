@@ -107,14 +107,15 @@ pub(super) const CASE: Case = Case {
       return;
     }
     let body = |name| function(source, name);
-    for name in ["Forward", "Back", "Table", "Nested"] {
+    for name in ["Forward", "Back", "Table"] {
       let part = body(name);
       assert!(part.contains("local item = items[index]"), "{part}");
     }
     assert!(body("Back").contains("for index = #items, 1, -1 do"));
-    assert!(body("Nested").contains("local item_2 = item[index_2]"));
+    assert!(body("Nested").contains("local item_a = items[index_a]"));
+    assert!(body("Nested").contains("local item_b = item_a[index_b]"));
     assert!(body("Renamed").contains("local current = items[index]"));
-    assert!(body("Globals").contains("local item_2 = items_2[index]"));
+    assert!(body("Globals").contains("local item_a = items_a[index]"));
     assert_eq!(body("Sequential").matches("local item").count(), 1);
     for name in ["Other", "Replaced", "Changed"] {
       let part = body(name);

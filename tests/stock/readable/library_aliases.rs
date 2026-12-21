@@ -126,10 +126,19 @@ pub(super) const CASE: Case = Case {
       return;
     }
     let body = |name| function(source, name);
-    for name in ["Retained", "Several", "Multiple", "Chain"] {
+    for name in ["Retained", "Several"] {
       let text = body(name);
       assert!(
         text.contains("result, replacements =") && text.contains("(text"),
+        "{text}"
+      );
+    }
+    for name in ["Multiple", "Chain"] {
+      let text = body(name);
+      assert!(
+        text.contains("result_a, replacements_a =")
+          && text.contains("result_b, replacements_b =")
+          && text.contains("(text"),
         "{text}"
       );
     }
@@ -142,10 +151,14 @@ pub(super) const CASE: Case = Case {
     }
     let calls = body("Calls");
     assert!(
-      calls.contains("result_2, replacements = assert("),
+      calls.contains("result_b, replacements_b = assert("),
       "{calls}"
     );
-    assert!(!calls.contains("result, replacements = assert("), "{calls}");
+    assert!(calls.contains("result_a, value4 = assert("), "{calls}");
+    assert!(
+      calls.contains("result_c, replacements_c = gsub("),
+      "{calls}"
+    );
     assert!(body("Several").contains("stringLib.gsub("), "{source}");
     assert!(
       body("Wrapped").contains("local service = assert("),

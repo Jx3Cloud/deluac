@@ -31,7 +31,6 @@ pub(super) struct DeclarationNames {
   groups: HashMap<usize, Registers>,
   table_ends: HashMap<usize, usize>,
   inferred: HashMap<(*const Stmt, usize), String>,
-  priority: hints::NamePriority,
   pub(super) receivers: HashSet<usize>,
 }
 
@@ -118,7 +117,6 @@ impl<'a> DebugLocals<'a> {
     let mut names = DeclarationNames {
       reserved,
       inferred: inferred.locals,
-      priority: inferred.priority,
       receivers: inferred.receivers,
       ..DeclarationNames::default()
     };
@@ -209,12 +207,10 @@ impl DeclarationNames {
 
   // Globals, upvalues, helpers, and register defaults are reserved for
   // the entire function. A name chosen in a sibling scope is free again.
-  fn bind(&self, regs: &mut [String], r: usize, name: &str, owner: Option<*const Stmt>) {
+  fn bind(&self, regs: &mut [String], r: usize, name: &str) {
     if regs[r] != name {
       regs[r] = choose_name(name.to_owned(), |candidate| {
-        self.priority.allows(owner, r, candidate)
-          && !self.reserved.contains(candidate)
-          && !regs.iter().any(|current| current == candidate)
+        !self.reserved.contains(candidate) && !regs.iter().any(|current| current == candidate)
       });
     }
   }
@@ -261,6 +257,12 @@ impl DeclarationNames {
   }
 }
 
+pub(super) fn iterator_uses(body: &[Stmt]) -> Registers {
+  body
+    .iter()
+    .fold(Registers::EMPTY, |r, stmt| r | stmt.free_registers())
+}
+
 impl Scope {
   // Lua resolves the entire initializer before bringing a local into
   // scope. Never reuse a global for a separate declaration and assignment.
@@ -295,7 +297,23 @@ impl Scope {
     }
   }
 
-  pub(super) fn name_index(&mut self, n: &Node, r: usize, body_start: usize, mode: NamingMode) {
+  pub(super) fn loop_role(&self, stmt: &Stmt, slot: usize) -> Option<&str> {
+    self
+      .declarations
+      .as_ref()?
+      .inferred
+      .get(&(std::ptr::from_ref(stmt), slot))
+      .map(String::as_str)
+  }
+
+  pub(super) fn name_index(
+    &mut self,
+    n: &Node,
+    stmt: &Stmt,
+    r: usize,
+    body_start: usize,
+    mode: NamingMode,
+  ) {
     self.name_loop_bindings(slot(r), body_start);
     // A numeric loop can reuse an unrelated slot. Its index has a
     // fresh lifetime and only competes with names visible in its body.
@@ -306,7 +324,8 @@ impl Scope {
     {
       let mut taken = self.loop_names(n);
       taken.remove(&self.regs[r]);
-      self.regs[r] = allocate("index".into(), &mut taken);
+      let name = self.loop_role(stmt, r).unwrap_or("index");
+      self.regs[r] = allocate(name.to_owned(), &mut taken);
     }
   }
 
@@ -316,7 +335,7 @@ impl Scope {
     };
     for r in (slots & names.slots).iter() {
       if let Some(name) = names.starts.get(&(r, body_start)) {
-        names.bind(&mut self.regs, r, name, None);
+        names.bind(&mut self.regs, r, name);
       }
     }
   }
@@ -335,12 +354,7 @@ impl Scope {
             // Carry its unread marker through lexical name allocation.
             let unread = self.unread_names[r].as_ref() == Some(&self.regs[r]);
             let marked = (unread && !name.starts_with('_')).then(|| format!("_{name}"));
-            names.bind(
-              &mut self.regs,
-              r,
-              marked.as_deref().unwrap_or(name),
-              Some(std::ptr::from_ref(first)),
-            );
+            names.bind(&mut self.regs, r, marked.as_deref().unwrap_or(name));
           }
         }
       }
@@ -373,7 +387,7 @@ impl Scope {
             names.initialized(r, site, &body[i + 1..])
           })
         {
-          names.bind(&mut self.regs, r, name, None);
+          names.bind(&mut self.regs, r, name);
         }
       }
     }
