@@ -17,6 +17,8 @@ pub(super) fn check(dir: &Path, compiler: &OsStr, lua: &Path) -> Result<()> {
     ---@return string line, integer offset
     function Stream:GetEntry() end
     function Stream:Seek(start, count) end
+    ---@return string label, integer bytes
+    function Stream.describe(prefix) end
   "#,
   )?;
   let program = dir.join("load.lua");
@@ -30,8 +32,9 @@ pub(super) fn check(dir: &Path, compiler: &OsStr, lua: &Path) -> Result<()> {
       local s = files.open(k)
       local a, b = s:GetEntry()
       local c, d = pair()
+      local e, f = s.describe("*")
       move(c, d)
-      return a, b, c, d, line
+      return a, b, c, d, e, f, line
     end
   "#,
   )?;
@@ -40,7 +43,10 @@ pub(super) fn check(dir: &Path, compiler: &OsStr, lua: &Path) -> Result<()> {
       r#"
       line = "global"
       output = {{Seek = function(_, x, y) print(x, y) end}}
-      files = {{open = function(p) return {{GetEntry = function() return p, 42 end}} end}}
+      files = {{open = function(p) return {{
+        GetEntry = function() return p, 42 end,
+        describe = function(prefix) return prefix .. p, #p end
+      }} end}}
       function pair() return 1, 2 end
       print(dofile("{file}")("input"))
     "#
@@ -73,6 +79,7 @@ pub(super) fn check(dir: &Path, compiler: &OsStr, lua: &Path) -> Result<()> {
           "local stream = files.open(path)",
           "local line_2, offset = stream:GetEntry()",
           "local count, start = pair()",
+          "local label, bytes = stream.describe(\"*\")",
         ] {
           assert!(text.contains(expected), "missing {expected} in {text}");
         }

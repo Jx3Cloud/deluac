@@ -371,10 +371,6 @@ pub(in crate::render) fn infer(
   let mut bindings = assignments.bindings;
   let mut uses = assignments.uses;
   for (binding, writes) in &mut bindings {
-    if let Some(role) = signatures.and_then(|s| s.name(node, *binding)) {
-      writes.hint = Some(Hint::Name(role.to_owned()));
-      continue;
-    }
     if uses.called.contains(binding) {
       if writes.single_value && writes.hint.is_none() {
         writes.hint = aliases
@@ -402,6 +398,9 @@ pub(in crate::render) fn infer(
         writes.hint = Some(Hint::Name(field.to_owned()));
       }
     }
+    if let Some(role) = signatures.and_then(|s| s.name(node, *binding, writes.hint.as_ref())) {
+      writes.hint = Some(Hint::Name(role.to_owned()));
+    }
   }
   // Keep the distinguishing parent of two imports such as net.client
   // and db.client. The usual lexical allocator handles remaining clashes.
@@ -422,7 +421,7 @@ pub(in crate::render) fn infer(
   };
   if let Some(signatures) = signatures {
     for slot in 0..usize::from(node.f.signature.parameters) {
-      if let Some(role) = signatures.name(node, Binding { owner: None, slot }) {
+      if let Some(role) = signatures.name(node, Binding { owner: None, slot }, None) {
         names.defaults.insert(slot, role.to_owned());
       }
     }

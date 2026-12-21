@@ -178,12 +178,13 @@ end
 Headers support a small LuaLS-style subset.
 
 - Use empty `function` declarations for globals, dotted functions and colon methods. Write the signature on one line. The closing `end` can follow on its own line.
+- On a value typed as `Reader`, `reader.scan(prefix)` uses `function Reader.scan(prefix) end`. A dot call passes no implicit receiver. A more specific declaration such as `function primary.scan(index) end` takes precedence on that global.
 - Use `---@class Reader` with `Reader = {}` and `---@type Reader` with `primary = nil`. Use `---@param input Reader` to give an argument a type. Types can be simple or dotted names with an optional `?`.
 - Repeat `---@return` in order or use `---@return string line, integer offset`. Omit the name or write `_` to leave a position unnamed. A final `...` leaves additional arguments unspecified.
 - A method name by itself doesn't identify its receiver. For unknown receivers, opt in to a shared signature with `function _:seek(start, count) end`. A known type uses its own declarations.
 - Repeated headers can share identical declarations. Conflicting definitions, unsupported annotations and executable statements produce a file and line error.
 
-Usable debug names take precedence. `--ignore-debug` discards them. The renderer follows stable copies, read-only captures and calls between functions in the chunk. It drops conflicting hints and avoids hiding globals and upvalues. Headers have no effect on `-O0`, `--solve`, `simple` or `debug-like` naming.
+Usable debug names take precedence. `--ignore-debug` discards them. The renderer follows stable copies, read-only captures and calls between functions in the chunk. An argument with a field or import name keeps it when passed to a function with a different parameter name. The renderer drops conflicting hints and avoids hiding globals and upvalues. Headers have no effect on `-O0`, `--solve`, `simple` or `debug-like` naming.
 
 ## Rust SDK
 

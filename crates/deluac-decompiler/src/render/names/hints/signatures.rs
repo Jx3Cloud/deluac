@@ -3,7 +3,7 @@
 //! local name can never turn a receiver into a known type.
 mod graph;
 
-use super::{Binding, Node};
+use super::{Binding, Hint, Node};
 use crate::source::{Header, Role, Signature};
 use graph::{CallSite, Definition, Graph, List, Value};
 use std::collections::{HashMap, HashSet};
@@ -15,13 +15,19 @@ const MAX_LINKS: usize = 256;
 
 #[derive(Default)]
 pub(in crate::render) struct SignatureNames {
-  names: HashMap<(usize, Binding), String>,
+  names: HashMap<(usize, Binding), (String, Rank)>,
   pub(super) methods: HashSet<usize>,
 }
 
 impl SignatureNames {
-  pub(super) fn name(&self, node: &Node, binding: Binding) -> Option<&str> {
-    self.names.get(&(node.f.id, binding)).map(String::as_str)
+  pub(super) fn name(&self, node: &Node, binding: Binding, hint: Option<&Hint>) -> Option<&str> {
+    let (name, rank) = self.names.get(&(node.f.id, binding))?;
+    // A parameter at a call site describes one use of a value. Preserve a
+    // field or import that already distinguishes it from other arguments.
+    if *rank < Rank::Result && hint.and_then(Hint::explicit).is_some() {
+      return None;
+    }
+    Some(name)
   }
 
   pub(in crate::render) fn collect(root: &Node, header: &Header) -> Self {
@@ -44,8 +50,8 @@ impl SignatureNames {
         .slots
         .iter()
         .filter_map(|(&key, &id)| {
-          let name = facts.locals[id].name.value?;
-          Some((key, name.to_owned()))
+          let name = facts.locals[id].name;
+          Some((key, (name.value?.to_owned(), name.rank)))
         })
         .collect(),
     }
@@ -138,11 +144,18 @@ impl<'a> Facts<'a> {
   }
 }
 
-// Local table members use the table's binding identity. Only literal global
-// paths can match a declaration such as net.stream.open.
+// Aliases of the same returned object share member writes. Distinct returns,
+// even from the same call, must not invalidate one another.
+#[derive(PartialEq, Eq, Hash)]
+enum Root {
+  Global,
+  Local(usize),
+  Result(usize, usize),
+}
+
 #[derive(PartialEq, Eq, Hash)]
 struct Path {
-  local: Option<usize>,
+  root: Root,
   name: String,
 }
 
@@ -156,7 +169,7 @@ impl Path {
   }
 
   fn global(&self) -> Option<&str> {
-    self.local.is_none().then_some(&self.name)
+    (self.root == Root::Global).then_some(&self.name)
   }
 
   fn replaced(&self, writes: &HashSet<String>) -> bool {
@@ -196,13 +209,19 @@ impl<'a> Graph<'a> {
       match self.origin(value) {
         Value::Global(name) => {
           break Path {
-            local: None,
+            root: Root::Global,
             name: name.into(),
           }
         }
         Value::Local(id) => {
           break Path {
-            local: Some(id),
+            root: Root::Local(id),
+            name: String::new(),
+          }
+        }
+        Value::Result(call, index) => {
+          break Path {
+            root: Root::Result(call, index),
             name: String::new(),
           }
         }
@@ -318,8 +337,8 @@ impl<'a, 'g> Analysis<'a, 'g> {
     }
   }
 
-  // A colon call already has a separate receiver. A cached or dotted method
-  // needs an explicit first argument before its named arguments begin.
+  // A dot declaration takes ordinary arguments even when selected by type.
+  // Calling a colon declaration through a field requires an explicit self.
   fn declared(
     &self,
     prior: &Facts<'a>,
@@ -348,10 +367,16 @@ impl<'a, 'g> Analysis<'a, 'g> {
       return None;
     };
     let (owner, method) = self.graph.fields[i];
+    let owner_type = self.fact(prior, owner).ty.value;
+    if let Some(ty) = owner_type.filter(|_| path.is_some_and(|p| !self.stores.contains_key(p))) {
+      if let Some(signature) = self.header.functions.get(&format!("{ty}.{method}")) {
+        return Some((signature, 0));
+      }
+    }
     let first = *call.args.values.first()?;
     let ty = self.fact(prior, first).ty.value?;
-    let matches_owner = self.fact(prior, owner).ty.value == Some(ty)
-      || self.stable_path(owner).as_ref().and_then(Path::global) == Some(ty);
+    let matches_owner =
+      owner_type == Some(ty) || self.stable_path(owner).as_ref().and_then(Path::global) == Some(ty);
     if !matches_owner {
       return None;
     }

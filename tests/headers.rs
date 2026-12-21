@@ -106,6 +106,103 @@ fn signatures_cross_captured_aliases_and_forwarding_functions() -> Result<()> {
 }
 
 #[test]
+fn dotted_functions_on_typed_values_take_no_implicit_receiver() -> Result<()> {
+  let api = format!(
+    "{API}\n---@return string line, integer offset\nfunction Reader.scan(prefix) end\n\
+     ---@return integer byteCount\nfunction Reader.size() end"
+  );
+  let text = render(
+    r#"
+    function fetch(p, q)
+      local r = files.open(p)
+      local a,b = r.scan(q)
+      local c = r.size()
+      return a,b,c
+    end
+    function delayed(p)
+      local scan = files.open(p).scan
+      return function(q)
+        local a,b = scan(q)
+        return a,b
+      end
+    end
+  "#,
+    &api,
+  )?;
+  for expected in [
+    "function fetch(path, prefix)",
+    "local line, offset = reader.scan(prefix)",
+    "local byteCount = reader.size()",
+    "local line, offset = scan(prefix)",
+  ] {
+    assert!(text.contains(expected), "missing {expected} in {text}");
+  }
+  Ok(())
+}
+
+#[test]
+fn dotted_functions_respect_explicit_paths_types_and_member_writes() -> Result<()> {
+  let api = format!(
+    "{API}\n---@return string line\nfunction Reader.scan(prefix) end\n\
+     ---@return string section\nfunction primary.scan(index) end"
+  );
+  let text = render(
+    r#"
+    function known(x)
+      local a = primary.scan(x)
+      log(a)
+      return a,x
+    end
+    function other(obj, x)
+      local a = obj.scan(x)
+      local b = backup.scan(x)
+      local c = primary:scan(x)
+      return a,b,c
+    end
+    function changed(p, x)
+      local r = files.open(p)
+      local alias = r
+      alias.scan = replacement
+      local a = r.scan(x)
+      return a,x
+    end
+  "#,
+    &api,
+  )?;
+  assert!(
+    text.contains("local section = primary.scan(index)"),
+    "{text}"
+  );
+  assert!(!text.contains("prefix") && !text.contains("line"), "{text}");
+  Ok(())
+}
+
+#[test]
+fn replacing_a_function_on_one_result_preserves_the_others() -> Result<()> {
+  let api = r#"
+    ---@return Reader left, Reader right
+    function pair() end
+    ---@return string line
+    function Reader.scan(prefix) end
+  "#;
+  let text = render(
+    r#"
+    function read(a,b)
+      local x,y = pair()
+      x.scan = replacement
+      local first = x.scan(a)
+      local second = y.scan(b)
+      return first,second
+    end
+  "#,
+    api,
+  )?;
+  assert!(text.contains("function read(arg1, prefix)"), "{text}");
+  assert!(text.contains("local line = right.scan(prefix)"), "{text}");
+  Ok(())
+}
+
+#[test]
 fn methods_keep_the_receiver_distinct_from_named_inputs() -> Result<()> {
   let api =
     format!("{API}\n---@return string description\nfunction Reader:describe(prefix, ignored) end");
@@ -312,6 +409,26 @@ fn a_recursive_result_list_cannot_erase_unrelated_declarations() -> Result<()> {
     API,
   )?;
   assert!(text.contains("local line, offset ="), "{text}");
+  Ok(())
+}
+
+#[test]
+fn a_consumer_parameter_does_not_erase_distinct_names_from_the_producer() -> Result<()> {
+  let text = render(
+    r#"
+    function publish(record, x)
+      local a,b = record.title, record.author
+      display(a)
+      display(b)
+      display(x)
+      return a,b
+    end
+  "#,
+    "function display(text) end",
+  )?;
+  for expected in ["display(title)", "display(author)", "display(text)"] {
+    assert!(text.contains(expected), "missing {expected} in {text}");
+  }
   Ok(())
 }
 
