@@ -37,6 +37,18 @@ pub(super) const CASE: Case = Case {
   function Other(object, visit)
     for v in object:gmatch() do visit(v) end
   end
+  function AfterEach(data, api, log)
+    for _, row in ipairs(data) do log(row) end
+    local a, b, c = api:GetContact()
+    local x, y = api:GetPoint()
+    return a, b, c, x, y
+  end
+  function AfterNumeric(data, api, log)
+    for i = 1, #data do log(data[i]) end
+    local a, b, c = api:GetContact()
+    local x, y = api:GetPoint()
+    return a, b, c, x, y
+  end
 "#,
   exercise: r#"
   local sum = 0
@@ -57,6 +69,14 @@ pub(super) const CASE: Case = Case {
     assert(sum == 309)
   end
   Other({gmatch = function() return ipairs({7}) end}, function(i) assert(i == 1) end)
+  local api = {}
+  function api:GetContact() return "a", "b", "c" end
+  function api:GetPoint() return 10, 20 end
+  for _, run in ipairs({AfterEach, AfterNumeric}) do
+    local hits = 0
+    local a, b, c, x, y = run({2, 5}, api, function(n) hits = hits + n end)
+    assert(hits == 7 and a .. b .. c == "abc" and x == 10 and y == 20)
+  end
   return sum .. ":" .. table.concat(parts, ",")
 "#,
   inspect,
@@ -73,6 +93,14 @@ fn inspect(source: &str, stripped: bool) {
     return;
   }
   assert!(aliases.contains("for index, item in "), "{aliases}");
+  for name in ["AfterEach", "AfterNumeric"] {
+    let part = function(source, name);
+    assert!(part.contains("local pointX, pointY ="), "{part}");
+    assert!(
+      part.contains("local contact, contact_2, contact_3 ="),
+      "{part}"
+    );
+  }
   assert_eq!(
     aliases.matches("for key, value in ").count(),
     2,

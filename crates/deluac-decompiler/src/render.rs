@@ -35,6 +35,7 @@ use std::rc::Rc;
 
 use sites::{LayoutChoice, RenderChoices};
 pub(crate) use sites::{RenderSelection, RenderSite};
+use value::{boolean_conversion, BooleanConversion};
 
 struct Render<'a> {
   layout: Layout,
@@ -463,6 +464,15 @@ impl<'selection> Render<'selection> {
       .map(|body| names::infer(node, body, &used, receiver, parent))
       .unwrap_or_default();
     let native_arg = node.native_arg_binding();
+    // Allocate the underscore as part of the name so it cannot hide a
+    // global or an upvalue. Keep debug names and implicit receivers intact.
+    let unread_parameters = match node.body.as_deref() {
+      Some(body) if node.readable_syntax() && f.signature.parameters != 0 => {
+        Registers::below(usize::from(f.signature.parameters))
+          & !(node.cells | node.captured | names::AnalyzeLocalReads.analyze(body))
+      }
+      _ => Registers::EMPTY,
+    };
     let mut generated_names = Registers::EMPTY;
     let regs: Vec<_> = (0..f.signature.stack as usize)
       .map(|r| {
@@ -475,7 +485,13 @@ impl<'selection> Render<'selection> {
         let base = names
           .unique(r)
           .map(str::to_owned)
-          .or_else(|| inferred.defaults.get(&r).cloned())
+          .or_else(|| {
+            let name = inferred.defaults.get(&r)?;
+            if node.readable_syntax() && r >= f.incoming_registers() && !name.starts_with('_') {
+              generated_names |= slot(r);
+            }
+            Some(name.clone())
+          })
           .filter(|name| f.language.can_bind(name))
           .unwrap_or_else(|| {
             if style.naming_mode == NamingMode::DebugLike {
@@ -490,7 +506,12 @@ impl<'selection> Render<'selection> {
                 format!("{role}{r}")
               }
             } else if r < (f.signature.parameters as usize) {
-              format!("arg{}", r + 1)
+              let prefix = if unread_parameters.contains(r) {
+                "_"
+              } else {
+                ""
+              };
+              format!("{prefix}arg{}", r + 1)
             } else {
               generated_names |= slot(r);
               format!("value{}", r + 1)
@@ -748,6 +769,17 @@ impl<'selection> Render<'selection> {
     level: usize,
     offset: usize,
   ) -> Result<String> {
+    // Spell out a conversion only at a value boundary. Lua 5.1.2 can
+    // return nil from '(x and true or false) and y' when x is nil.
+    // Tests and operands use operand_at directly to retain their precedence.
+    if let Some(BooleanConversion::Inline(test)) = boolean_conversion(e, n) {
+      let test = self.operand_at(test, n, s, id, (level, offset), (AND_PRECEDENCE, true))?;
+      return Ok(
+        self
+          .layout_at(n, level, offset)
+          .infix(&test, "and", "true or false"),
+      );
+    }
     self.operand_at(e, n, s, id, (level, offset), (0, false))
   }
 
@@ -1715,12 +1747,7 @@ impl<'selection> Render<'selection> {
       // Lua's conditional emitter absorbs the last NOT into TEST. Give it
       // a second NOT, then invert the test's jump list with a neutral operand
       // so the expression still has the truth value of the original NOT.
-      let value = operand(
-        value,
-        self.expr(value, n, s, id, d)?,
-        UNARY_PRECEDENCE,
-        false,
-      );
+      let value = self.operand_at(value, n, s, id, (d, 0), (UNARY_PRECEDENCE, false))?;
       let neutral = if jump_on_truth {
         "and true"
       } else {
@@ -1729,7 +1756,7 @@ impl<'selection> Render<'selection> {
       return Ok(format!("not (not not {value} {neutral})"));
     }
     let Expr::Binary(op @ ("and" | "or"), _, _, _) = e else {
-      return self.expr_at(e, n, s, id, d, "if  then".len());
+      return self.operand_at(e, n, s, id, (d, "if  then".len()), (0, false));
     };
     let mut operands = Vec::new();
     logical_terms(e, op, &mut operands);
@@ -1743,11 +1770,19 @@ impl<'selection> Render<'selection> {
         } else {
           *op == "or"
         };
+        // Separate an alternative made of several requirements from
+        // its neighboring alternatives. Value selections stay compact.
+        let conjunction =
+          n.readable_syntax() && *op == "or" && matches!(term, Expr::Binary("and", ..));
         Ok(operand(
           term,
           self.condition_with_jump(term, n, s, id, d + 2, jump)?,
-          precedence(e),
-          false,
+          if conjunction {
+            AND_PRECEDENCE
+          } else {
+            precedence(e)
+          },
+          conjunction,
         ))
       })
       .collect::<Result<Vec<_>>>()?;
@@ -2590,6 +2625,18 @@ impl<'selection> Render<'selection> {
             return self.write_return_plan(plan, n, s, id, d);
           }
         }
+        // A guard observes only truth, so even an early jump carrying
+        // an arbitrary value must reach one of the two boolean returns.
+        if let [value] = values.as_slice() {
+          if let Some(BooleanConversion::Guard(test)) = boolean_conversion(value, n) {
+            let test = self.condition(test, n, s, id, d)?;
+            self.line(d, &format!("if {test} then"));
+            self.line(d + 1, "return true");
+            self.line(d, "end");
+            self.line(d, "return false");
+            return Ok(());
+          }
+        }
         if values.is_empty() {
           "return".into()
         } else {
@@ -2843,13 +2890,14 @@ fn key<'a>(n: &'a Node, k: &Expr) -> Option<&'a str> {
 }
 // Lua 5.3 inserts bitwise operators between comparisons and concatenation.
 // The relative order of the earlier dialects' operators stays the same.
+const AND_PRECEDENCE: u8 = 2;
 const UNARY_PRECEDENCE: u8 = 11;
 
 fn precedence(e: &Expr) -> u8 {
   match e {
     Expr::Binary(op, _, _, _) => match *op {
       "or" => 1,
-      "and" => 2,
+      "and" => AND_PRECEDENCE,
       "==" | "~=" | "<" | "<=" | ">" | ">=" => 3,
       "|" => 4,
       "~" => 5,

@@ -32,12 +32,20 @@ impl<'a> NormalizedPrototype<'a> {
   // anonymous compiler-generated bindings such as loop control variables.
   pub fn local_slots(&self) -> impl Iterator<Item = (usize, &'a [u8], u64, u64)> + '_ {
     let mut active = Vec::new();
-    self.locals.iter().filter_map(move |&(name, start, end)| {
-      active.retain(|to| *to > start);
-      let r = active.len();
-      active.push(end);
-      (r < usize::from(self.signature.stack)).then_some((r, name, start, end))
-    })
+    self
+      .locals
+      .iter()
+      .enumerate()
+      .filter_map(move |(index, &(name, start, end))| {
+        // Lua 5.1 gives every parameter of an empty function the empty
+        // range 0..0. They still occupy distinct slots in the signature.
+        if index >= usize::from(self.signature.parameters) || start != 0 {
+          active.retain(|to| *to > start);
+        }
+        let r = active.len();
+        active.push(end);
+        (r < usize::from(self.signature.stack)).then_some((r, name, start, end))
+      })
   }
 
   pub fn from_chunk(chunk: &'a Chunk) -> Result<Self> {

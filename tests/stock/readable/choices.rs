@@ -127,7 +127,7 @@ fn inspect(source: &str, _stripped: bool) {
     assert!(body.contains("if ") && !body.contains(" or "), "{body}");
   }
   let chosen = function(source, "Chosen");
-  assert_eq!(chosen.matches("not not ").count(), 1, "{chosen}");
+  assert_eq!(chosen.matches("and true or false").count(), 1, "{chosen}");
   assert!(!chosen.contains("if "), "{chosen}");
   let identity = function(source, "IdentityTest");
   assert!(

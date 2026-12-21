@@ -37,6 +37,15 @@ pub(super) const CASE: Case = Case {
   function Open(...)
     return (...) and true or false
   end
+  function Either(a, b)
+    return not not (a or b())
+  end
+  function Both(a, b, c)
+    return not not (a and (b or c()))
+  end
+  function Gate(a, b)
+    return not not a and b()
+  end
   function Skip(t, value, probe)
     local item = probe(1)
     local n = 1
@@ -112,6 +121,12 @@ pub(super) const CASE: Case = Case {
   local mt = {__eq = function() equal = equal + 1 return true end}
   assert(Check(setmetatable({}, mt), setmetatable({}, mt)) and equal == 1)
   assert(Open() == false)
+  local function unused() error("short circuit") end
+  assert(Either(0, unused) == true and Either("", unused) == true)
+  assert(Either(nil, function() return false, true end) == false)
+  assert(Both(1, "yes", unused) == true and Both(nil, 1, unused) == false)
+  assert(Gate(nil, unused) == false and Gate(false, unused) == false)
+  assert(Gate(0, function() return nil end) == nil)
   return calls
 "##,
   inspect,
@@ -127,7 +142,7 @@ fn inspect(source: &str, stripped: bool) {
   let field = body("Field");
   let flag = if stripped { "arg2" } else { "a" };
   assert!(
-    field.contains(&format!("{t}.enabled = not not {flag}")),
+    field.contains(&format!("{t}.enabled = {flag} and true or false")),
     "{field}"
   );
   let comparison = body("Check");
@@ -162,5 +177,14 @@ fn inspect(source: &str, stripped: bool) {
     !chained.contains("and true") && !chained.contains("or nil"),
     "{chained}"
   );
-  assert!(body("Open").contains("return not not ..."));
+  assert!(body("Open").contains("return ... and true or false"));
+  for name in ["Either", "Both"] {
+    let part = body(name);
+    assert!(!part.contains("not not "), "{part}");
+    assert!(
+      part.contains(" and true or false")
+        || (part.contains("return true") && part.contains("return false")),
+      "{part}"
+    );
+  }
 }

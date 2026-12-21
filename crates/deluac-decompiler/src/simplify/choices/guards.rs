@@ -260,7 +260,15 @@ pub(super) fn combine_tests(body: &mut Vec<Stmt>) {
       && rest.is_empty()
       && !(arm.is_empty() && (inner.observed_result() || inner.retains_write()))
     {
-      let combined = test.clone().and(inner.clone());
+      let mut combined = test.clone().and(inner.clone());
+      // Removing a bare return at function end can join tests after
+      // predicate simplification. Consecutive reads of one binding
+      // agree. A second field lookup or call can have a new result.
+      if !combined.observed_result() && !combined.retains_write() {
+        if let Some(binding) = test.common_binding(inner) {
+          combined.expr = binding;
+        }
+      }
       if fits_expression(&combined) {
         *test = combined;
         *yes = std::mem::take(arm);

@@ -130,7 +130,7 @@ fn inspect(source: &str, stripped: bool) {
   assert!(!skipped.contains(&format!("{third}(")), "{skipped}");
   if stripped {
     assert!(
-      skipped.starts_with("Skipped(arg1, arg2, arg3)"),
+      skipped.starts_with("Skipped(arg1, arg2, _arg3)"),
       "{skipped}"
     );
     assert!(!skipped.contains("arg3("), "{skipped}");

@@ -521,7 +521,10 @@ fn terminal_choices_preserve_truthiness_effects_and_return_counts() -> Result<()
       source.contains(" < ") && !source.contains("return true"),
       "{source}"
     );
-    assert!(source.contains("return not not "), "{source}");
+    assert!(
+      source.contains(" and true or false") && !source.contains("not not "),
+      "{source}"
+    );
     assert!(source.contains("return not probe("), "{source}");
     assert!(source.contains("end\n  return produce(...)"), "{source}");
     assert!(source.contains("return (...)"), "{source}");

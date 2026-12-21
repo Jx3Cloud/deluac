@@ -70,6 +70,27 @@ pub(super) const CASE: Case = Case {
     x = 3
     return x
   end
+  function Choice(choose, row, send)
+    local flag = choose()
+    local text = "unused"
+    if flag then text = row.first else text = row.second end
+    send(text)
+    return text
+  end
+  function Partial(choose, row)
+    local text = "keep"
+    if choose() then text = row.first end
+    return text
+  end
+  function Observed(choose, row)
+    local text = "before"
+    if choose(function() return text end) then
+      text = row.first
+    else
+      text = row.second
+    end
+    return text
+  end
   "#,
   exercise: r#"
   local calls = {}
@@ -92,6 +113,17 @@ pub(super) const CASE: Case = Case {
   assert(Look(nil, t) == 2)
   local trace = table.concat(calls, ",")
   assert(trace == "1,3,7,1,7,2,9,4,1,4,2,9,42,5")
+  local function yes() return true end
+  local function no() return false end
+  local values = {first = false, second = "second"}
+  assert(Choice(yes, values, emit) == false)
+  assert(Choice(no, values, emit) == "second")
+  assert(Partial(no, values) == "keep")
+  local function inspect(get)
+    assert(get() == "before")
+    return true
+  end
+  assert(Observed(inspect, values) == false)
   return trace
   "#,
   inspect: |source, _| {
@@ -105,5 +137,14 @@ pub(super) const CASE: Case = Case {
     }
     assert!(function(source, "Look").contains(".key"));
     assert!(!function(source, "InArm").contains("if "));
+    assert!(
+      !function(source, "Choice").contains("\"unused\""),
+      "{source}"
+    );
+    assert!(function(source, "Partial").contains("\"keep\""), "{source}");
+    assert!(
+      function(source, "Observed").contains("\"before\""),
+      "{source}"
+    );
   },
 };

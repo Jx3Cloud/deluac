@@ -93,6 +93,46 @@ pub(super) const CASE: Case = Case {
     if not a then return end
     if b and c then log(9) end
   end
+  function Guard(view, query, log)
+    if view and view.ready then
+      local ok, active = query()
+      if ok ~= false and active ~= false then
+        if view.enabled then log(1) else log(2) end
+      end
+    end
+  end
+  function Redundant(load, key)
+    local row = load(key)
+    if not row then return end
+    if row then row.send(7) end
+  end
+  function RepeatedLookup(row, log)
+    if not row.active then return end
+    if row.active then log(9) end
+  end
+  function Continue(rows, log)
+    for i = 1, #rows do
+      if rows[i] then
+        local row = rows[i]
+        if row.ready then log(i) else log(-i) end
+      end
+    end
+  end
+  function After(item, log)
+    if item then
+      local row = item.row
+      if row then log(1) else log(2) end
+    end
+    log(3)
+  end
+  function Ordered(x, y, log)
+    if x < y then
+      if log(1) then log(2) log(9) else log(3) end
+    end
+  end
+  function Mixed(offline, state, show)
+    if offline or state ~= 1 and state ~= 2 then show(3) end
+  end
 "#,
   exercise: r#"
   local output = ""
@@ -151,6 +191,37 @@ pub(super) const CASE: Case = Case {
   Reject(false, mark)
   Reject(true, mark)
   expect("456")
+  local view = {ready = 0, enabled = true}
+  local function query() mark(4) return nil, 0 end
+  assert(select('#', Guard(nil, error, error)) == 0)
+  assert(select('#', Guard(view, query, mark)) == 0)
+  view.enabled = false
+  Guard(view, query, mark)
+  Guard(view, function() return 0, false end, error)
+  Guard(view, function() return false, 0 end, error)
+  expect("4142")
+  Redundant(function(key) mark(key) return {send = mark} end, 5)
+  Redundant(function() end, 6)
+  expect("57")
+  local reads = 0
+  RepeatedLookup(setmetatable({}, {__index = function()
+    reads = reads + 1
+    return reads == 1
+  end}), error)
+  assert(reads == 2)
+  Continue({false, {}, {ready = 0}}, mark)
+  After(false, mark)
+  After({}, mark)
+  expect("-23323")
+  Ordered(0/0, 1, error)
+  local mt = {__lt = function() mark(6) return true end, __le = error}
+  Ordered(setmetatable({}, mt), setmetatable({}, mt), mark)
+  expect("613")
+  Mixed(false, 1, mark)
+  Mixed(false, 2, mark)
+  Mixed(false, 3, mark)
+  Mixed(true, 2, mark)
+  expect("33")
   return output
 "#,
   inspect,
@@ -158,9 +229,7 @@ pub(super) const CASE: Case = Case {
 
 fn inspect(source: &str, stripped: bool) {
   let body = |name| function(source, name);
-  for name in [
-    "One", "Both", "Repeated", "Choice", "Effect", "Last", "Short",
-  ] {
+  for name in ["One", "Both", "Repeated", "Choice", "Effect", "Short"] {
     let part = body(name);
     assert!(!part.contains("return"), "{part}");
   }
@@ -172,6 +241,7 @@ fn inspect(source: &str, stripped: bool) {
     "Reject",
     "Busy",
     "Long",
+    "Last",
   ] {
     let part = body(name);
     assert!(part.contains("return\n"), "{part}");
@@ -187,6 +257,41 @@ fn inspect(source: &str, stripped: bool) {
     }
   }
   assert_eq!(body("Short").matches(" and ").count(), 2, "{source}");
+  let last = body("Last");
+  assert!(
+    last.contains("if not ") && !last.contains("\n    if "),
+    "{last}"
+  );
+  let guard = body("Guard");
+  assert_eq!(guard.matches("return\n").count(), 2, "{guard}");
+  assert!(
+    guard.contains("== false or ") && !guard.contains("\n    if "),
+    "{guard}"
+  );
+  let redundant = body("Redundant");
+  assert!(
+    !redundant.contains(" and ") && redundant.matches("if ").count() == 1,
+    "{redundant}"
+  );
+  assert_eq!(
+    body("RepeatedLookup").matches(".active").count(),
+    2,
+    "{source}"
+  );
+  for name in ["Continue", "After"] {
+    let part = body(name);
+    assert!(!part.contains("return"), "{part}");
+  }
+  let ordered = body("Ordered");
+  assert!(
+    ordered.contains("if not (") && ordered.contains(" < "),
+    "{ordered}"
+  );
+  let mixed = body("Mixed");
+  assert!(
+    mixed.contains(" or (") && mixed.contains(" and "),
+    "{mixed}"
+  );
   let both = body("Both");
   assert!(
     both.contains(" and ") && both.matches("if ").count() == 1,

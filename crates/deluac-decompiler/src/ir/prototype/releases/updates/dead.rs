@@ -1,5 +1,5 @@
 //! An unused value can still be the last reference visible to a callback.
-use super::{Condition, Expr, Registers, Stmt, Updates};
+use super::{Condition, Expr, Registers, Stmt, Updates, Value};
 use crate::registers::slot;
 
 impl Updates<'_, '_> {
@@ -17,13 +17,18 @@ impl Updates<'_, '_> {
     mut bound: Registers,
     mut dead: Registers,
   ) -> Registers {
-    // Walk past initializers without removing them. Even when a local
-    // is unread, its declaration may still reserve a slot for a call.
+    // Even an unread declaration can reserve a slot for a call. Keep
+    // the slot but omit a literal that every path replaces before use.
     let mut declarations = Vec::new();
-    for (index, stmt) in body.iter().enumerate() {
-      if let Some(slots) = stmt.local_initializer() {
+    for index in 0..body.len() {
+      if let Some(slots) = body[index].local_initializer() {
         let new = slots & !(bound | self.protected);
         if new != Registers::EMPTY {
+          if self.replaced_literal(&body[index], new, body.get(index + 1)) {
+            if let Stmt::Set(_, values) = &mut body[index] {
+              values[0] = Expr::Nil;
+            }
+          }
           declarations.push((index, new));
           bound |= new;
         }
@@ -94,6 +99,22 @@ impl Updates<'_, '_> {
       body.retain(|stmt| !matches!(stmt, Stmt::Empty));
     }
     dead
+  }
+
+  fn replaced_literal(&self, stmt: &Stmt, new: Registers, next: Option<&Stmt>) -> bool {
+    let Some(next @ (Stmt::If(..) | Stmt::ElseIf(..) | Stmt::Set(..))) = next else {
+      return false;
+    };
+    let Some((dst, pc, Value::Constant(_) | Value::Bool(_))) = self.direct(stmt) else {
+      return false;
+    };
+    // Check the original instruction and the reconstructed paths. A
+    // skipped arm must still carry the old value to the continuation.
+    // Unlike a copied object, a constant cannot lose its last reference
+    // when a callback runs before the replacement.
+    new.contains(dst)
+      && !self.lift.live_at(pc + 1).contains(dst)
+      && !crate::simplify::before(std::slice::from_ref(next), new, new).contains(dst)
   }
 }
 

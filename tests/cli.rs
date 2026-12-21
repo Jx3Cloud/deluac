@@ -129,7 +129,7 @@ fn readable_layout_recovers_a_captured_local_before_reusing_its_slot() -> Result
 }
 
 #[test]
-fn readable_layout_retry_still_simplifies_a_boolean_field() -> Result<()> {
+fn readable_layout_retry_still_renders_a_boolean_field() -> Result<()> {
   let script = r#"
     local function set(t)
       t.enabled = t.flag and true or false
@@ -149,7 +149,7 @@ fn readable_layout_retry_still_simplifies_a_boolean_field() -> Result<()> {
     let code = text(pipe(&["-O3", "--comment", "none", "-"], &bytes)?)?;
     let t = if stripped { "arg1" } else { "t" };
     assert!(
-      code.contains(&format!("{t}.enabled = not not {t}.flag")),
+      code.contains(&format!("{t}.enabled = {t}.flag and true or false")),
       "{code}"
     );
     let lua = Lua::new();
@@ -728,6 +728,10 @@ fn readable_argument_names_respect_the_selected_naming_mode() -> Result<()> {
   let script = "function Search(a, b) return string.find(a, b) end";
   let text = source(script, &["-O3", "--comment", "none"])?;
   assert!(text.contains("Search(text, pattern)"), "{text}");
+  let unused = "function Select(a, b) return b end";
+  assert!(source(unused, &["-O3"])?.contains("Select(_arg1, arg2)"));
+  assert!(source(unused, &["-O0"])?.contains("Select(arg1, arg2)"));
+  assert!(!source(unused, &["-O3", "-n", "debug-like"])?.contains("_arg1"));
   for flags in [
     &["-O0"][..],
     &["-O3", "-n", "simple"],
@@ -1452,6 +1456,67 @@ fn short_circuit_returns_follow_the_compiled_jump() -> Result<()> {
         "{version}\n{code}"
       );
     }
+  }
+  Ok(())
+}
+
+#[test]
+#[ignore = "requires luac5.1.2 on PATH"]
+fn readable_boolean_conversions_survive_early_lua51_jumps() -> Result<()> {
+  let program = br#"
+    local function either(a, b)
+      return not not (a or b)
+    end
+    local function convert(a, b)
+      return not not a, not not (a or b), not not a and b
+    end
+    local function check(a, b)
+      local x, y, z = convert(a, b)
+      assert(x == (not not a) and y == (not not (a or b)))
+      assert(either(a, b) == y)
+      if a then assert(z == b) else assert(z == false) end
+    end
+    check(nil, 1)
+    check(nil, false)
+    check(false, 2)
+    check(0, nil)
+    check("", "value")
+    return true
+  "#;
+  // Compiling the readable source with the embedded VM alone would
+  // miss the TESTSET jump threading of the older compiler.
+  let dir = tempfile::tempdir()?;
+  let source = dir.path().join("readable.lua");
+  for strip in ["true", "false"] {
+    let code = text(pipe(
+      &[
+        "-O3",
+        "--comment",
+        "none",
+        "--lua-version",
+        "5.1.2",
+        "--luac",
+        "luac5.1.2",
+        "-s",
+        "-",
+        "--strip",
+        strip,
+      ],
+      program,
+    )?)?;
+    assert!(code.contains(" and true or false"), "{code}");
+    assert!(code.contains("return false"), "{code}");
+    fs::write(&source, &code)?;
+    let compiled = Command::new("luac5.1.2")
+      .args(["-o", "-"])
+      .arg(&source)
+      .output()?;
+    ensure!(
+      compiled.status.success(),
+      "{}",
+      String::from_utf8_lossy(&compiled.stderr)
+    );
+    assert!(Lua::new().load(&compiled.stdout).eval::<bool>()?, "{code}");
   }
   Ok(())
 }

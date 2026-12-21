@@ -14,7 +14,7 @@ pub(in crate::render) use aliases::Aliases;
 use crate::dialect::constant_text;
 use crate::func::Constant;
 use crate::ir::{global_name, Capture, Expr, Node, Stmt, UnaryOp};
-use crate::registers::Registers;
+use crate::registers::{range, Registers};
 use crate::render::key;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -28,6 +28,7 @@ enum Hint {
   Import(String),
   Function(usize),
   Result(&'static str),
+  Component(String),
 }
 
 impl Hint {
@@ -35,7 +36,7 @@ impl Hint {
     match self {
       Self::Name(name) => Some(name),
       Self::Import(path) => path.rsplit(['.', '/']).next(),
-      Self::Function(_) | Self::Result(_) => None,
+      Self::Function(_) | Self::Result(_) | Self::Component(_) => None,
     }
   }
 }
@@ -86,6 +87,34 @@ struct Assignment {
   requires_call: bool,
   single_value: bool,
   updates: Option<Updates>,
+}
+
+// A target selects one result of one RHS expression. Only the final
+// expression can expand. Padding after a scalar has no naming evidence.
+#[derive(Clone, Copy)]
+struct AssignedValue<'a> {
+  source: &'a Expr,
+  result: usize,
+  count: usize,
+}
+
+impl<'a> AssignedValue<'a> {
+  fn select(values: &'a [Expr], position: usize, targets: usize) -> Option<Self> {
+    let last = values.len().checked_sub(1)?;
+    let index = position.min(last);
+    let source = &values[index];
+    let result = position - index;
+    let count = if index == last && matches!(source, Call(..) | Method(..) | Spread(_)) {
+      targets - index
+    } else {
+      1
+    };
+    (result < count).then_some(Self {
+      source,
+      result,
+      count,
+    })
+  }
 }
 
 impl Assignment {
@@ -167,13 +196,17 @@ impl<'a> Assignments<'a> {
         Stmt::Set(to, values) => {
           for (i, lhs) in to.iter().enumerate() {
             if let Reg(r) | RetainedLocal(r) = lhs {
-              let source = values.get(i);
-              let hint = names.result(*r, values, i).or_else(|| match source {
-                Some(Field(owner, key)) if self.indexed_item(owner, key) => {
-                  Some(Hint::Result("item"))
-                }
-                _ => None,
-              });
+              let input = AssignedValue::select(values, i, to.len())
+                .filter(|v| names.readable || v.result == 0);
+              let source = input.map(|v| v.source);
+              let hint = input
+                .and_then(|v| names.result(*r, v))
+                .or_else(|| match source {
+                  Some(Field(owner, key)) if self.indexed_item(owner, key) => {
+                    Some(Hint::Result("item"))
+                  }
+                  _ => None,
+                });
               self.record(names, stmt, *r, hint, source);
             }
           }
@@ -189,37 +222,38 @@ impl<'a> Assignments<'a> {
             self.scopes.pop();
           }
         }
-        // Readable loops allocate their index at the loop itself.
-        Stmt::For(r, bounds, block, _) => {
-          self.record(
-            names,
-            stmt,
-            *r,
-            (!names.node.readable_syntax()).then(|| Hint::Name("index".into())),
-            None,
-          );
-          let depth = self.traversals.len();
+        Stmt::For(r, bounds, block, _) | Stmt::Each(r, _, bounds, block, _) => {
+          let (count, generic) = match stmt {
+            Stmt::Each(_, count, ..) => (*count, true),
+            _ => (1, false),
+          };
+          self.has_iterators |= generic;
+          // The bounds use the enclosing scope. Loop variables belong
+          // only to the body, even when later locals reuse their slots.
+          let slots = range(*r, *r + count);
           if names.readable {
-            self
-              .traversals
-              .extend(self.traversal(names.node, *r, bounds, block));
+            self.scoped |= slots;
+            self.scopes.push((slots, std::ptr::from_ref(stmt)));
           }
-          self.collect(names, block);
-          self.traversals.truncate(depth);
-        }
-        Stmt::Each(r, count, iter, block, _) => {
-          self.has_iterators = true;
-          for i in *r..r + count {
-            self.record(names, stmt, i, None, None);
+          for i in slots.iter() {
+            let hint =
+              (!generic && !names.node.readable_syntax()).then(|| Hint::Name("index".into()));
+            self.record(names, stmt, i, hint, None);
           }
           let depth = self.traversals.len();
           if names.readable {
-            self
-              .traversals
-              .extend(self.iteration(names, *r, iter, block));
+            let traversal = if generic {
+              self.iteration(names, *r, bounds, block)
+            } else {
+              self.traversal(names.node, *r, bounds, block)
+            };
+            self.traversals.extend(traversal);
           }
           self.collect(names, block);
           self.traversals.truncate(depth);
+          if names.readable {
+            self.scopes.pop();
+          }
         }
         Stmt::If(_, a, b) | Stmt::While(a, _, b, _) => {
           self.collect(names, a);
@@ -373,8 +407,9 @@ pub(in crate::render) fn infer(
       name.to_owned()
     } else {
       let input = uses.local_role(binding).filter(|_| writes.single_value);
-      let result = match writes.hint {
-        Some(Hint::Result(role)) => Some(role),
+      let result = match &writes.hint {
+        Some(Hint::Result(role)) => Some(*role),
+        Some(Hint::Component(name)) => Some(name.as_str()),
         _ => None,
       };
       // An operation like string.upper describes its result more
@@ -445,12 +480,12 @@ struct Hints<'a, 'f> {
 }
 
 impl Hints<'_, '_> {
-  fn result(&self, r: usize, values: &[Expr], position: usize) -> Option<Hint> {
-    // Only the last RHS can supply additional results. Parentheses
-    // or a non-call operand never imply a name for a later slot.
-    let index = position.min(values.len().checked_sub(1)?);
-    let result = position - index;
-    let mut source = &values[index];
+  fn result(&self, r: usize, input: AssignedValue<'_>) -> Option<Hint> {
+    let AssignedValue {
+      mut source,
+      result,
+      count,
+    } = input;
     if self.readable {
       source = match source {
         Spread(value) => value,
@@ -460,10 +495,16 @@ impl Hints<'_, '_> {
       if let Call(f, args, _) = source {
         // On success assert forwards its arguments, including multiple
         // results only when the final argument has an open result list.
-        if self.aliases.symbol(self.node, f) == Some(("", "assert"))
-          && (result < args.len() || matches!(args.last(), Some(Spread(_))))
-        {
-          return self.result(r, args, result);
+        if self.aliases.symbol(self.node, f) == Some(("", "assert")) {
+          let forwarded = if matches!(args.last(), Some(Spread(_))) {
+            count
+          } else {
+            count.min(args.len())
+          };
+          if result >= forwarded {
+            return None;
+          }
+          return self.result(r, AssignedValue::select(args, result, forwarded)?);
         }
         if let Some(name) = self.call(f, args, result) {
           return Some(name);
@@ -478,19 +519,29 @@ impl Hints<'_, '_> {
         }
       }
     }
-    if result != 0 {
-      return None;
-    }
     let node = self.node;
-    let getter = |name: &str| call_result_name(name, self.readable);
+    let getter = |name: &str| {
+      if self.readable {
+        if let Some(hint) = accessor(name, result, count) {
+          return Some(hint);
+        }
+      }
+      if result != 0 {
+        return None;
+      }
+      call_result_name(name).map(Hint::Name)
+    };
     match source {
-      Call(f, _, _) => match f.as_ref() {
-        Global(k) => getter(global_name(node.f, *k)?),
-        Field(_, k) => getter(key(node, k)?),
-        _ if self.readable => getter(self.aliases.callee_name(f)?),
-        _ => None,
-      },
-      Method(_, name, _, _) => getter(name),
+      Call(f, _, _) => {
+        return match f.as_ref() {
+          Global(k) => getter(global_name(node.f, *k)?),
+          Field(_, k) => getter(key(node, k)?),
+          _ if self.readable => getter(self.aliases.callee_name(f)?),
+          _ => None,
+        }
+      }
+      Method(_, name, _, _) => return getter(name),
+      _ if result != 0 => return None,
       Field(_, k) => key(node, k).map(str::to_owned),
       Global(k) => global_name(node.f, *k).map(lower_initial_word),
       Closure { prototype, .. } if self.readable && !node.written_captures.contains(r) => {
@@ -639,10 +690,17 @@ fn prefixed(prefix: &str, field: &str) -> Option<String> {
 
 // A flat API can prefix an accessor with several scope names.
 // Only accept a verb at a word boundary, skipping names like target_id.
-fn accessor(mut name: &str) -> Option<String> {
+fn accessor(mut name: &str, result: usize, count: usize) -> Option<Hint> {
+  let getter = |stem: String| {
+    if count > 1 {
+      Hint::Component(component(stem, result, count))
+    } else {
+      Hint::Name(stem)
+    }
+  };
   loop {
     if let Some(suffix) = name.strip_prefix("get_") {
-      return Some(suffix.to_owned());
+      return (!suffix.is_empty() && !suffix.starts_with('_')).then(|| getter(suffix.to_owned()));
     }
     if let Some(suffix) = name
       .strip_prefix("get")
@@ -653,7 +711,7 @@ fn accessor(mut name: &str) -> Option<String> {
         .first()
         .is_some_and(u8::is_ascii_uppercase)
       {
-        return Some(lower_initial_word(suffix));
+        return Some(getter(lower_initial_word(suffix)));
       }
     }
     if ["is", "has", "can"].iter().any(|verb| {
@@ -662,7 +720,7 @@ fn accessor(mut name: &str) -> Option<String> {
         .and_then(|s| s.as_bytes().first())
         .is_some_and(|c| *c == b'_' || c.is_ascii_uppercase())
     }) {
-      return Some(name.to_owned());
+      return (result == 0).then(|| Hint::Name(name.to_owned()));
     }
     let (scope, tail) = name.split_once('_')?;
     if scope.is_empty() || !scope.bytes().all(|c| c.is_ascii_alphanumeric()) {
@@ -672,12 +730,46 @@ fn accessor(mut name: &str) -> Option<String> {
   }
 }
 
-fn call_result_name(name: &str, readable: bool) -> Option<String> {
-  if readable {
-    if let Some(label) = accessor(name) {
-      return Some(label);
+// Use component names only for a complete word and a matching arity.
+// An arbitrary getter says nothing about the meaning of its extra results.
+fn component(stem: String, index: usize, count: usize) -> String {
+  if matches!(count, 2 | 3) {
+    for word in ["pos", "position", "offset", "point", "size"] {
+      let Some(split) = stem.len().checked_sub(word.len()) else {
+        continue;
+      };
+      let Some(suffix) = stem.get(split..) else {
+        continue;
+      };
+      let snake = stem[..split].ends_with('_');
+      if !suffix.eq_ignore_ascii_case(word)
+        || split > 0 && !snake && !suffix.as_bytes()[0].is_ascii_uppercase()
+      {
+        continue;
+      }
+      if word == "size" {
+        let dimension = ["Width", "Height", "Depth"][index];
+        if split == 0 || snake {
+          return format!("{}{}", &stem[..split], dimension.to_ascii_lowercase());
+        }
+        return format!("{}{dimension}", &stem[..split]);
+      }
+      let axis = ["X", "Y", "Z"][index];
+      return if snake {
+        format!("{stem}_{}", axis.to_ascii_lowercase())
+      } else {
+        format!("{stem}{axis}")
+      };
     }
   }
+  if index == 0 {
+    stem
+  } else {
+    format!("{stem}_{}", index + 1)
+  }
+}
+
+fn call_result_name(name: &str) -> Option<String> {
   // Keep the verb in prefixed predicate names such as UI_IsDrawerOpen.
   let (namespace, predicate) = name.split_once('_').unwrap_or(("", name));
   if namespace.bytes().all(|b| b.is_ascii_uppercase())

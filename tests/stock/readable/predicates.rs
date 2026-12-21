@@ -232,7 +232,9 @@ fn inspect(source: &str, stripped: bool) {
   );
   let flags = body("Flags");
   assert!(
-    flags.contains(&format!("return not {x}, not not {x}, {x} == false")),
+    flags.contains(&format!(
+      "return not {x}, {x} and true or false, {x} == false"
+    )),
     "{flags}"
   );
   assert!(body("Unreachable").contains(&format!("return {x}, {x}")));
@@ -258,9 +260,16 @@ fn inspect(source: &str, stripped: bool) {
     again.contains(&format!("return {probe}(), {a}, {b} and {a}")),
     "{again}"
   );
-  assert!(body("Both").contains(&format!(
-    "return not not ({a} and {b}), not not ({a} or {b})"
-  )));
+  let both = body("Both");
+  assert!(
+    both.contains(&format!("return ({a} and {b}) and true or false, ")),
+    "{both}"
+  );
+  assert!(
+    both.contains(&format!("not not ({a} or {b})"))
+      || both.contains(&format!("({a} or {b}) and true or false")),
+    "{both}"
+  );
   assert!(body("Known").contains(&format!("if {a} and {b} and {c} then")));
   assert!(body("Never").contains("return true"));
   assert!(body("Tested").contains(&format!("({a}) and {b} and nil")));

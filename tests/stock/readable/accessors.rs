@@ -53,6 +53,57 @@ pub(super) const CASE: Case = Case {
     for k,v in ipairs(a) do b(k,v) end
     return a
   end
+  function Geometry(api)
+    local x, y = api:GetAnchorPos()
+    local w, h = api:GetSize()
+    local u, v, z = api.view_get_world_position()
+    return x, y, w, h, u, v, z
+  end
+  function Reserved(api)
+    local x, y = api:GetAnchorPos()
+    return x, y, anchorPosX
+  end
+  function Forwarded(api)
+    local a, b, c = assert(api:GetPoint(), api:GetSize())
+    local d, e = assert((api:GetAnchorPos()))
+    return a, b, c, d, e
+  end
+  function Predicate(api)
+    local a, b = api.has_get_pos()
+    return a, b
+  end
+  function Ignored(api, save)
+    local w, h = api:GetSize()
+    local point = api:GetPoint()
+    save(h, _width, _point)
+  end
+  function Scoped(api, flag, save)
+    if flag then
+      local unused = api:GetTitle()
+      save(_title)
+    else
+      local used = api:GetTitle()
+      save(used)
+    end
+  end
+  function Components(api, out)
+    local a, b, c = api:GetContact()
+    out.name, out.address, out.email = a, b, c
+    return a, b, c
+  end
+  function Several(api)
+    local a, b, c = api:GetSize(), api:GetPoint()
+    local d, e = assert(api:GetPanelSize())
+    return a, b, c, d, e
+  end
+  function Single(api)
+    local a, b = (api:GetPoint())
+    return a, b
+  end
+  function Unrelated(api)
+    local a, b = api:GetComposition()
+    return a, b
+  end
 "#,
   exercise: r#"
   local function constant(v) return function() return v end end
@@ -74,6 +125,38 @@ pub(super) const CASE: Case = Case {
     require = constant({1, 2, 3}),
     ipairs = ipairs
   }
+  function api:GetAnchorPos() return 2, 3 end
+  function api:GetSize() return 4, 5 end
+  function api.view_get_world_position() return 6, 7, 8 end
+  function api:GetContact() return "a", "b", "c" end
+  function api:GetPoint() return 12, 13 end
+  function api:GetPanelSize() return 14, 15 end
+  function api:GetComposition() return 16, 17 end
+  function api.has_get_pos() return true, 42 end
+  local calls = 0
+  function api:GetTitle()
+    calls = calls + 1
+    return "found"
+  end
+  assert(table.concat({Geometry(api)}, ",") == "2,3,4,5,6,7,8")
+  anchorPosX = 11
+  assert(table.concat({Reserved(api)}, ",") == "2,3,11")
+  local p, w, h, x, y = Forwarded(api)
+  assert(p == 12 and w == 4 and h == 5 and x == 2 and y == nil)
+  local present, code = Predicate(api)
+  assert(present and code == 42)
+  _width, _point, _title = 100, 200, "global"
+  Ignored(api, function(h, w, p) assert(h == 5 and w == 100 and p == 200) end)
+  Scoped(api, true, function(s) assert(s == "global") end)
+  Scoped(api, false, function(s) assert(s == "found") end)
+  assert(calls == 2)
+  local out = {}
+  assert(table.concat({Components(api, out)}) == "abc")
+  assert(out.name == "a" and out.address == "b" and out.email == "c")
+  assert(table.concat({Several(api)}, ",") == "4,12,13,14,15")
+  local x, y = Single(api)
+  assert(x == 12 and y == nil)
+  assert(table.concat({Unrelated(api)}, ",") == "16,17")
   Storage = {
     row_get_name = function() return "ok", 2 end,
     row_get_status = constant("cached")
@@ -102,6 +185,11 @@ fn inspect(source: &str, stripped: bool) {
       direct.contains("local a = api.project_get_current_page()"),
       "{direct}"
     );
+    let ignored = function(source, "Ignored");
+    assert!(
+      ignored.contains("local w, h =") && ignored.contains("local point ="),
+      "{ignored}"
+    );
     return;
   }
   for name in [
@@ -116,7 +204,7 @@ fn inspect(source: &str, stripped: bool) {
   }
   let cached = function(source, "Cached");
   assert!(
-    cached.contains("local name, ") && cached.contains("local name = "),
+    cached.contains("local name, name_2 = ") && cached.contains("local name = "),
     "{cached}"
   );
   let captured = function(source, "Captured");
@@ -134,5 +222,62 @@ fn inspect(source: &str, stripped: bool) {
   assert!(
     !unknown.contains("local not_a_module") && !unknown.contains("for i, item"),
     "{unknown}"
+  );
+  let geometry = function(source, "Geometry");
+  for names in [
+    "anchorPosX, anchorPosY",
+    "width, height",
+    "world_position_x, world_position_y, world_position_z",
+  ] {
+    assert!(geometry.contains(&format!("local {names} =")), "{geometry}");
+  }
+  let reserved = function(source, "Reserved");
+  assert!(
+    reserved.contains("local anchorPosX_2, anchorPosY ="),
+    "{reserved}"
+  );
+  let forwarded = function(source, "Forwarded");
+  assert!(
+    forwarded.contains("local point, width, height =")
+      && forwarded.contains("local anchorPos, ")
+      && !forwarded.contains("anchorPosY"),
+    "{forwarded}"
+  );
+  let predicate = function(source, "Predicate");
+  assert!(
+    predicate.contains("local has_get_pos, ") && !predicate.contains("posY"),
+    "{predicate}"
+  );
+  let components = function(source, "Components");
+  let ignored = function(source, "Ignored");
+  assert!(
+    ignored.contains("local _width_2, height =") && ignored.contains("local _point_2 ="),
+    "{ignored}"
+  );
+  let scoped = function(source, "Scoped");
+  assert!(
+    scoped.contains("local _title_2 =") && scoped.contains("local title ="),
+    "{scoped}"
+  );
+  assert!(
+    components.contains("local name, address, email ="),
+    "{components}"
+  );
+  let several = function(source, "Several");
+  assert!(
+    several.contains("local size")
+      && several.contains("pointX, pointY =")
+      && several.contains("local panelWidth, panelHeight ="),
+    "{several}"
+  );
+  let single = function(source, "Single");
+  assert!(
+    !single.contains("pointX") && !single.contains("pointY"),
+    "{single}"
+  );
+  let unrelated = function(source, "Unrelated");
+  assert!(
+    unrelated.contains("local composition, composition_2 ="),
+    "{unrelated}"
   );
 }

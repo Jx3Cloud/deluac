@@ -1,11 +1,46 @@
-//! Select source layouts for return values.
+//! Select source layouts for boolean conversions and return values.
 
 use super::{fallback, guard, operand, LayoutChoice, Materialization, RegisterFrame};
 use crate::bytecode::{fields, Op, Word};
 use crate::func::{Constant, Layout};
-use crate::ir::{Expr, Node, Stmt};
+use crate::ir::{Expr, Node, Stmt, UnaryOp};
 use crate::pass::Plan;
 use crate::registers::{range, Registers};
+
+pub(super) enum BooleanConversion<'a> {
+  Inline(&'a Expr),
+  Guard(&'a Expr),
+}
+
+pub(super) fn boolean_conversion<'a>(expr: &'a Expr, n: &Node) -> Option<BooleanConversion<'a>> {
+  if !n.readable_syntax() {
+    return None;
+  }
+  // Materialized negations can carry a required temporary.
+  let Expr::Unary(UnaryOp::Not, inner) = expr else {
+    return None;
+  };
+  let Expr::Unary(UnaryOp::Not, test) = inner.as_ref() else {
+    return None;
+  };
+  // In Lua 5.1.2 a truthy jump can skip the new literal, making
+  // '(x or y) and true or false' return x itself. Earlier operands
+  // of an 'and' chain still have to pass through its final test.
+  let mut tail = test.as_ref();
+  while let Expr::Binary("and", _, last, _) = tail {
+    tail = last;
+  }
+  if n.f.compiler.may_jump_on_true_literal
+    && matches!(
+      tail,
+      Expr::Binary("or", ..) | Expr::K(_) | Expr::Bool(_) | Expr::Nil
+    )
+  {
+    Some(BooleanConversion::Guard(test))
+  } else {
+    Some(BooleanConversion::Inline(test))
+  }
+}
 
 pub(super) enum ReturnPlan<'a> {
   Materialized(Materialization<'a>),

@@ -331,7 +331,16 @@ impl Scope {
       if let Some(first) = body.first() {
         for r in slots.iter() {
           if let Some(name) = names.inferred.get(&(std::ptr::from_ref(first), r)) {
-            names.bind(&mut self.regs, r, name, Some(std::ptr::from_ref(first)));
+            // A scope-specific hint replaces the register's fallback.
+            // Carry its unread marker through lexical name allocation.
+            let unread = self.unread_names[r].as_ref() == Some(&self.regs[r]);
+            let marked = (unread && !name.starts_with('_')).then(|| format!("_{name}"));
+            names.bind(
+              &mut self.regs,
+              r,
+              marked.as_deref().unwrap_or(name),
+              Some(std::ptr::from_ref(first)),
+            );
           }
         }
       }

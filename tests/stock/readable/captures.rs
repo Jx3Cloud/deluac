@@ -190,7 +190,11 @@ pub(super) const CASE: Case = Case {
       );
     }
     let coerce = function(source, "Coerce");
-    assert_eq!(coerce.matches("not not ").count(), 2, "{coerce}");
+    assert_eq!(
+      coerce.matches("and true or false").count() + coerce.matches("not not ").count(),
+      2,
+      "{coerce}"
+    );
     assert!(
       coerce.contains(" or ") && coerce.contains(" and "),
       "{coerce}"
@@ -205,7 +209,8 @@ pub(super) const CASE: Case = Case {
     }
     let guarded = function(source, "Guarded");
     assert!(
-      guarded.contains("not not (") && guarded.contains(" or "),
+      (guarded.contains(") and true or false") || guarded.contains("not not ("))
+        && guarded.contains(" or "),
       "{guarded}"
     );
   },

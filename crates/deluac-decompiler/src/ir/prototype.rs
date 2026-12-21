@@ -405,8 +405,8 @@ impl<'a> Node<'a> {
           readability,
         };
         crate::simplify::simplify_choices(body, Some(choices));
-        if optimization == OptimizationLevel::Readable {
-          crate::simplify::trim_final_returns(body);
+        if !has_closing_local && !has_checked_globals {
+          crate::simplify::simplify_function_exits(body, optimization);
         }
         snapshot("readable", false, body);
       } else {

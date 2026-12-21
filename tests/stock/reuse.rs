@@ -3,6 +3,7 @@
 // A weak key or value survives only while a strong reference remains.
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
+  include_str!("reuse/argument_copy.lua"),
   include_str!("reuse/conditional_operands.lua"),
   include_str!("reuse/grouped_stores.lua"),
   include_str!("reuse/lookup_results.lua"),

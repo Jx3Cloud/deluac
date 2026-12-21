@@ -2,6 +2,7 @@
 use super::guards::{self, terms, MAX_JOINED_TERMS};
 use super::{unused, BlockEnd};
 use crate::ir::{Expr, LocalScopeEnd, Stmt};
+use crate::source::OptimizationLevel;
 
 fn just_return(arm: &[Stmt]) -> bool {
   matches!(arm, [Stmt::Return { values, .. }] if values.is_empty())
@@ -21,7 +22,73 @@ fn cleanup(stmt: Stmt) -> Vec<Stmt> {
   tail
 }
 
-pub(crate) fn trim_final_returns(body: &mut Vec<Stmt>) -> bool {
+pub(crate) fn simplify_function_exits(body: &mut Vec<Stmt>, optimization: OptimizationLevel) {
+  if optimization == OptimizationLevel::Readable {
+    trim_final_returns(body);
+  }
+  // A layout-preserving function can still make a fallthrough explicit.
+  // Keep the original return and its register reservations until the
+  // compiler-specific implicit return pass.
+  let exit = body.pop_if(|stmt| matches!(stmt, Stmt::Return { values, .. } if values.is_empty()));
+  // Choose the shape after joining short tests and dispatchers. Running
+  // those rewrites again would fold the guard back around its continuation.
+  lift_terminal_guards(body);
+  body.extend(exit);
+}
+
+fn nested_control(body: &[Stmt]) -> bool {
+  body.iter().any(|stmt| match stmt {
+    Stmt::If(..)
+    | Stmt::ElseIf(..)
+    | Stmt::For(..)
+    | Stmt::Each(..)
+    | Stmt::While(..)
+    | Stmt::Repeat(..) => true,
+    Stmt::Locals(_, inner, LocalScopeEnd::Inferred | LocalScopeEnd::Shared) => {
+      nested_control(inner)
+    }
+    _ => false,
+  })
+}
+
+// A failed test at the end of the function already returns zero values.
+// Make that path explicit only when the other path contains control flow
+// that would otherwise have to stay indented under the test. Never visit
+// a loop body as a function continuation.
+fn lift_terminal_guards(body: &mut Vec<Stmt>) {
+  match body.last_mut() {
+    Some(Stmt::If(test, yes, no)) => {
+      lift_terminal_guards(yes);
+      lift_terminal_guards(no);
+      if no.is_empty()
+        && !test.retains_write()
+        && !test.retains_negation()
+        && !unused::keeps_skipped_arm(test)
+        && nested_control(yes)
+        && !guards::transfer(yes)
+      {
+        let inverted = test.expr.clone().inverted_test();
+        if crate::render::fits_expression(&inverted) {
+          test.expr = inverted;
+          let mut continuation = std::mem::replace(yes, vec![Stmt::synthetic_return(Vec::new())]);
+          body.append(&mut continuation);
+        }
+      }
+    }
+    Some(Stmt::ElseIf(arms, tail)) => {
+      for (_, arm) in arms {
+        lift_terminal_guards(arm);
+      }
+      lift_terminal_guards(tail);
+    }
+    Some(Stmt::Locals(_, inner, LocalScopeEnd::Inferred | LocalScopeEnd::Shared)) => {
+      lift_terminal_guards(inner);
+    }
+    _ => {}
+  }
+}
+
+fn trim_final_returns(body: &mut Vec<Stmt>) -> bool {
   let mut changed = false;
   while let Some(stmt) = body.last_mut() {
     let edited = match stmt {

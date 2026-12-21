@@ -10,7 +10,7 @@ use Expr::*;
 mod actions;
 mod adjacent;
 mod exits;
-pub(crate) use exits::trim_final_returns;
+pub(crate) use exits::simplify_function_exits;
 mod guards;
 mod iteration;
 mod loops;

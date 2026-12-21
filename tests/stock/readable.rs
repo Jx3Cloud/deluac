@@ -93,6 +93,8 @@ mod overwritten;
 mod padding;
 #[path = "readable/parameter_defaults.rs"]
 mod parameter_defaults;
+#[path = "readable/parameters.rs"]
+mod parameters;
 #[path = "readable/paths.rs"]
 mod paths;
 #[path = "readable/predicates.rs"]
@@ -207,6 +209,7 @@ pub const CASES: &[Case] = &[
   operands::CASE,
   padding::CASE,
   parameter_defaults::CASE,
+  parameters::CASE,
   paths::CASE,
   predicates::CASE,
   receivers::CASE,
@@ -784,7 +787,7 @@ fn inspect(source: &str, stripped: bool) {
   let truth = function("Truth");
   assert_eq!(truth.matches("== true").count(), 1, "{truth}");
   assert!(
-    !truth.contains("== false") && !truth.contains("and true or false"),
+    !truth.contains("== false") && truth.matches("and true or false").count() == 1,
     "{truth}"
   );
   let disabled = function("Disabled");

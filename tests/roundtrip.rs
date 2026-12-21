@@ -22019,7 +22019,7 @@ fn terminal_guards_preserve_predicate_evaluation_and_return_arity() -> Result<()
   let readable = String::from_utf8(readable)?;
   assert!(readable.contains("return arg1 or arg2"));
   assert!(
-    readable.contains(r#"return arg1() and arg2(not not arg1()) and "match" or "miss""#),
+    readable.contains(r#"return arg1() and arg2(arg1() and true or false) and "match" or "miss""#),
     "{readable}"
   );
   check_executable_roundtrip(sample)
@@ -27335,14 +27335,11 @@ fn boolean_literals_reached_through_jumps_return_a_strict_boolean() -> Result<()
   let exercise = "local t = {}; local v = {nil, false, 0, '', true}; for i=1,5 do t[i]=tostring(coerce(v[i])) end; return table.concat(t, ',')";
   let expected = run(&chunk.encode(chunk.layout)?, exercise)?;
   assert_eq!(expected, "false,false,true,true,true");
-  for (level, spelling) in [
-    (OptimizationLevel::Roundtrip, " and true or false"),
-    (OptimizationLevel::Readable, "return not not "),
-  ] {
+  for level in [OptimizationLevel::Roundtrip, OptimizationLevel::Readable] {
     let mut source = Vec::new();
     reconstruct_with_optimization(&chunk, &mut source, level)?;
     let source = String::from_utf8(source)?;
-    assert!(source.contains(spelling), "{source}");
+    assert!(source.contains(" and true or false"), "{source}");
     assert_eq!(run(source.as_bytes(), exercise)?, expected);
   }
   Ok(())
