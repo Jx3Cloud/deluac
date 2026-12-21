@@ -24,10 +24,18 @@ pub fn write(
         dest.is_file(),
         "expected a regular output file or - for stdout"
       );
+      let target = dest.canonicalize()?;
       if !input::stdin(args.input()) {
         ensure!(
-          dest.canonicalize()? != args.input().canonicalize()?,
+          target != args.input().canonicalize()?,
           "output must differ from input"
+        );
+      }
+      for header in &args.style.header {
+        ensure!(
+          target != header.canonicalize()?,
+          "output must differ from header {}",
+          header.display()
         );
       }
     }

@@ -268,7 +268,7 @@ pub struct StyleArgs {
   naming_mode: Option<NamingMode>,
   /// Read UTF-8 Lua declarations for heuristic names at -O3. May be repeated.
   #[arg(long, value_name = "FILE")]
-  header: Vec<PathBuf>,
+  pub header: Vec<PathBuf>,
   /// Include the function ID in numbered names (default true).
   #[arg(long, num_args=0..=1, value_name="BOOL", default_missing_value="true")]
   debug_like_include_function: Option<bool>,

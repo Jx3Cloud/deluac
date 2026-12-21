@@ -27,7 +27,7 @@ Version 0.6 decompiles bytecode by default. Update scripts that used `--source` 
 
 Use one input per invocation. A positional path and `-i/--input` both read bytecode. `-s/--source` takes **Lua text** and compiles it without executing it. Select a source dialect with `-D/--dialect` (`lua5.1`, `lua51` or `5.1` through 5.5) or select an exact [compiler release](#selecting-the-verification-compiler) with `--lua-version`. A dialect given with bytecode must match its header. Source compilation strips optional debug tables by default. Add `--strip false` to keep names and line tables. `--ignore-debug` ignores debug names and source locations after decoding.
 
-Use `-` for stdin or stdout. For a single input, `-o/--output` writes to a temporary file beside the destination and replaces the destination on success. A diagnostic listing can be written to a new file but never replaces an existing file. The input and output files must differ.
+Use `-` for stdin or stdout. For a single input, `-o/--output` writes to a temporary file beside the destination and replaces the destination on success. A diagnostic listing can be written to a new file but never replaces an existing file. The output path must differ from the input and every [`--header` file](#name-values-with-api-declarations).
 
 ```sh
 deluac -i - --comment none < script.luac > recovered.lua

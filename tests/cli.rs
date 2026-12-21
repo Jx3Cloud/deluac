@@ -776,6 +776,36 @@ fn headers_merge_before_a_single_input_or_directory_is_rendered() -> Result<()> 
 }
 
 #[test]
+fn output_cannot_replace_a_declaration_header() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let root = dir.path();
+  fs::create_dir(root.join("sub"))?;
+  fs::write(root.join("input.luac"), compile("return read(1)")?)?;
+  fs::write(root.join("first.d.lua"), "function read(index) end")?;
+  fs::write(root.join("second.d.lua"), "function write(value) end")?;
+  #[cfg(unix)]
+  std::os::unix::fs::symlink("second.d.lua", root.join("alias.d.lua"))?;
+  for (input, dest) in [
+    ("input.luac", "first.d.lua"),
+    ("-", "sub/../second.d.lua"),
+    #[cfg(unix)]
+    ("input.luac", "alias.d.lua"),
+  ] {
+    let before = fs::read(root.join(dest))?;
+    let result = command()
+      .current_dir(root)
+      .args(["-O3", "--header", "first.d.lua", "--header", "second.d.lua"])
+      .args(["-o", dest, input])
+      .stdin(fs::File::open(root.join("input.luac"))?)
+      .output()?;
+    assert!(!result.status.success(), "{dest}");
+    assert!(String::from_utf8(result.stderr)?.contains("output must differ from header"));
+    assert_eq!(fs::read(root.join(dest))?, before);
+  }
+  Ok(())
+}
+
+#[test]
 fn readable_argument_names_respect_the_selected_naming_mode() -> Result<()> {
   let script = "function Search(a, b) return string.find(a, b) end";
   let text = source(script, &["-O3", "--comment", "none"])?;
