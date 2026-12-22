@@ -46,7 +46,7 @@ fn guarded(op: &str, left: &Expr, action: Stmt) -> Stmt {
 // An index, global lookup, arithmetic operation, or comparison may raise
 // or run user code. The renderer can evaluate such a test in a short
 // scope. A call can be emitted directly, with its results discarded.
-fn effects(test: &Expr) -> Option<Stmt> {
+pub(crate) fn effects(test: &Expr) -> Option<Stmt> {
   let test = operand(test);
   match test {
     Call(.., base) | Method(.., base) => Some(Stmt::Call {

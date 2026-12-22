@@ -37,7 +37,8 @@ pub(super) use captures::captures;
 use captures::{expression_captures, new_captures, operand_captures};
 use children::simplify_children;
 pub(super) use choices::{
-  assigned_initializer, simplify_choices, simplify_function_exits, PlanChoiceArm, ReadableChoices,
+  assigned_initializer, simplify_choices, simplify_function_exits, unused_effects, PlanChoiceArm,
+  ReadableChoices,
 };
 pub(super) use constructors::constructor_frame;
 pub(super) use expressions::simplify_expr;

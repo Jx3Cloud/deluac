@@ -22,6 +22,7 @@ mod transfers;
 mod unused;
 mod values;
 
+pub(crate) use unused::effects as unused_effects;
 pub(super) use unused::{discardable, outcome};
 
 use values::{readable_choice, retained_value, ChoiceSite};

@@ -6,10 +6,12 @@ use crate::bytecode::{Arity, Operand, Operation, RegisterValue, Store};
 use crate::ir::{Condition, Expr, Lift, Stmt};
 use crate::registers::{slot, Registers};
 
-pub(in crate::ir::prototype) fn discard_redundant_updates(
-  lift: &Lift<'_>,
+pub(in crate::ir::prototype) fn discard_redundant_updates<'code>(
+  lift: &Lift<'code>,
   body: &mut Vec<Stmt>,
   cells: Registers,
+  plan: &super::ReleasePlan,
+  callers: &super::Callers<'code>,
 ) {
   if Stmt::any_in(body, |stmt| {
     matches!(stmt, Stmt::Label(_) | Stmt::Goto { .. })
@@ -19,12 +21,17 @@ pub(in crate::ir::prototype) fn discard_redundant_updates(
   let protected = cells | lift.all_captures;
   let mut updates = Updates {
     lift,
+    callers,
     protected,
+    observes_top: plan
+      .choice_frame
+      .is_some_and(|frame| frame.observes_temporary),
     discard_dead: lift.optimization == crate::source::OptimizationLevel::Roundtrip,
     shared: Default::default(),
   };
   updates.discard_overwritten(body);
   updates.block(body, Known::default());
+  updates.discard_parameter_copies(body, plan.anchored);
 }
 
 // If the next operand reuses this slot, it did not remain a local.
@@ -134,8 +141,8 @@ fn reserved_by_write(lift: &Lift<'_>, stmt: &Stmt, bound: Registers) -> Option<u
   .then_some(src + 1)
 }
 
-// Both choices require a single, unmodified register copy. A
-// declaration or a checked global can have its own side effects.
+// Only a single, unmodified register copy qualifies. A declaration
+// or a checked global can have its own side effects.
 struct RegisterCopy {
   pc: usize,
   source: usize,
@@ -249,10 +256,37 @@ fn can_forward(
 
 struct Updates<'a, 'code> {
   lift: &'a Lift<'code>,
+  callers: &'a super::Callers<'code>,
   protected: Registers,
+  observes_top: bool,
   discard_dead: bool,
   // A dominating literal can cover writes in several nested arms.
   shared: std::collections::BTreeMap<(usize, usize), Vec<usize>>,
+}
+
+// Calling a local with direct arguments overwrites this entire range
+// before user code can run. Even a global lookup can invoke __index.
+fn direct_call_frame(stmt: &Stmt) -> Option<(usize, Registers)> {
+  let Stmt::Call {
+    base,
+    expression: Expr::Call(callee, args, _),
+  } = stmt
+  else {
+    return None;
+  };
+  (matches!(**callee, Expr::Reg(_) | Expr::RetainedLocal(_))
+    && args.iter().all(|arg| {
+      matches!(
+        arg,
+        Expr::Reg(_) | Expr::RetainedLocal(_) | Expr::K(_) | Expr::Nil | Expr::Bool(_)
+      )
+    }))
+  .then(|| {
+    (
+      *base,
+      crate::registers::range(*base, *base + 1 + args.len()),
+    )
+  })
 }
 
 impl Updates<'_, '_> {
@@ -344,23 +378,9 @@ impl Updates<'_, '_> {
       // Staging several right-hand sides can release a weak reference.
       // Require the next call to overwrite the same slots with its
       // callee and direct arguments before any user code can run.
-      let Stmt::Call {
-        base,
-        expression: Expr::Call(callee, args, _),
-      } = next?
-      else {
-        return None;
-      };
-      let occupies = crate::registers::range(*base, *base + 1 + args.len());
+      let (base, occupies) = direct_call_frame(next?)?;
       if self.discard_dead
-        || !matches!(**callee, Expr::Reg(_) | Expr::RetainedLocal(_))
-        || !args.iter().all(|arg| {
-          matches!(
-            arg,
-            Expr::Reg(_) | Expr::RetainedLocal(_) | Expr::K(_) | Expr::Nil | Expr::Bool(_)
-          )
-        })
-        || dest & !Registers::below(*base) != Registers::EMPTY
+        || dest & !Registers::below(base) != Registers::EMPTY
         || extra & !occupies != Registers::EMPTY
       {
         return None;

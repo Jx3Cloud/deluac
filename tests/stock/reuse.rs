@@ -4,6 +4,29 @@
 // Each script forces a full collection and checks both sides of the update.
 pub const WEAK_REFERENCES: &[&str] = &[
   include_str!("reuse/argument_copy.lua"),
+  include_str!("reuse/unread_call.lua"),
+  // The environment escapes to a helper. No bytecode lookup mentions
+  // the exported function's full name.
+  r#"
+  collectgarbage("stop")
+  local held = setmetatable({}, {__mode = "v"})
+  function PublicSend(make)
+    local saved = make()
+  end
+  local function observe(send, make, row)
+    send(make)
+    return row.x, 1, 2
+  end
+  local send = rawget(_G, "Public" .. "Send")
+  observe(send, function()
+    local item = {}
+    held[1] = item
+    return item
+  end, setmetatable({}, {__index = function()
+    collectgarbage()
+    print(held[1] ~= nil)
+  end}))
+  "#,
   include_str!("reuse/conditional_operands.lua"),
   include_str!("reuse/grouped_stores.lua"),
   include_str!("reuse/lookup_results.lua"),

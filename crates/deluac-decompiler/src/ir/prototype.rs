@@ -90,6 +90,18 @@ impl<'a> Node<'a> {
     optimization: OptimizationLevel,
     readability: &ReadabilityOptions,
     choices: Option<(&LiftAlternatives, &str)>,
+    trace: Option<&mut Trace<'a, '_>>,
+  ) -> Self {
+    let callers = releases::Callers::new(f);
+    Self::lift_tree(f, optimization, readability, choices, &callers, trace)
+  }
+
+  fn lift_tree(
+    f: &'a NormalizedPrototype<'a>,
+    optimization: OptimizationLevel,
+    readability: &ReadabilityOptions,
+    choices: Option<(&LiftAlternatives, &str)>,
+    callers: &releases::Callers<'a>,
     mut trace: Option<&mut Trace<'a, '_>>,
   ) -> Self {
     // Consume analysis in preorder. Reconstruct children before their parent
@@ -100,14 +112,22 @@ impl<'a> Node<'a> {
       .iter()
       .enumerate()
       .map(|(index, child)| match choices {
-        Some((enabled, path)) => Self::lift_observed(
+        Some((enabled, path)) => Self::lift_tree(
           child,
           optimization,
           readability,
           Some((enabled, &format!("{path}.{index}"))),
+          callers,
           trace.as_deref_mut(),
         ),
-        None => Self::lift_observed(child, optimization, readability, None, trace.as_deref_mut()),
+        None => Self::lift_tree(
+          child,
+          optimization,
+          readability,
+          None,
+          callers,
+          trace.as_deref_mut(),
+        ),
       })
       .collect();
     let options = choices
@@ -123,6 +143,7 @@ impl<'a> Node<'a> {
       children,
       optimization,
       readability,
+      callers,
       trace.as_deref_mut(),
     );
     if node.optimization == OptimizationLevel::Roundtrip
@@ -139,6 +160,7 @@ impl<'a> Node<'a> {
       node.children,
       optimization,
       readability,
+      callers,
       trace,
     );
     if !lost_release
@@ -162,6 +184,7 @@ impl<'a> Node<'a> {
     children: Vec<Self>,
     target: OptimizationLevel,
     readability: &ReadabilityOptions,
+    callers: &releases::Callers<'a>,
     mut trace: Option<&mut Trace<'a, '_>>,
   ) -> (Self, bool) {
     let retry = target != lift.optimization;
@@ -367,7 +390,7 @@ impl<'a> Node<'a> {
       if target == OptimizationLevel::Readable {
         snapshot("readable", true, body);
         if !has_closing_local && !has_checked_globals {
-          releases::discard_redundant_updates(&lift, body, cells);
+          releases::discard_redundant_updates(&lift, body, cells, &release_plan, callers);
         }
         let observable = if optimization == OptimizationLevel::Readable {
           cells | lift.all_captures
@@ -464,6 +487,7 @@ impl<'a> Node<'a> {
         node.children,
         target,
         readability,
+        callers,
         trace,
       );
     }

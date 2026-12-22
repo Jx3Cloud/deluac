@@ -11,11 +11,13 @@ use crate::pass::Analyze;
 use crate::registers::{range, slot, Registers};
 use std::collections::VecDeque;
 
+mod callers;
 mod guards;
 mod layout;
 mod local_tests;
 mod updates;
 mod values;
+pub(super) use callers::Callers;
 pub(super) use updates::{discard_redundant_updates, fold_register_copies};
 
 pub(super) struct AnalyzeReleases {
@@ -29,6 +31,9 @@ pub(super) struct ReleasePlan {
   pub preserve: bool,
   // Lua 5.1 can leave a gap below the first observed operand.
   pub entry_operand: Option<usize>,
+  // An uncaptured argument with no writes keeps its value for the
+  // entire activation, even when the source never reads it again.
+  anchored: Registers,
   // Live writes can survive in the simplified body. Keep their instruction
   // positions until we know whether we have to recover the original frame.
   pending: Vec<(usize, Registers)>,
@@ -955,6 +960,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
       plan.preserve |= super::reservations::entry_call(lift)
         .is_some_and(|(_, end, _)| sites[end].reaches_callback);
     }
+    plan.anchored = Registers::below(lift.f.incoming_registers()) & !(written | lift.all_captures);
     plan.tests.last_observer = last;
     if last == 0 {
       return plan;
@@ -979,8 +985,7 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         })
       });
     }
-    let anchored = Registers::below(lift.f.incoming_registers()) & !(written | lift.all_captures);
-    let before = references(lift, anchored, &sites);
+    let before = references(lift, plan.anchored, &sites);
     let top = usize::from(lift.f.signature.stack).saturating_sub(1);
     plan.reference_frames = before
       .iter()
@@ -1121,9 +1126,9 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
         });
       if pc < last && sites[pc].track_overwrite {
         let refs = before[pc].unwrap_or(References::EMPTY);
-        let risk = step.possible_writes()
-          & (refs.slots | !Registers::below(refs.first_temporary))
-          & observed.get(step.end).copied().unwrap_or(Registers::EMPTY);
+        let visible = observed.get(step.end).copied().unwrap_or(Registers::EMPTY);
+        let risk =
+          step.possible_writes() & (refs.slots | !Registers::below(refs.first_temporary)) & visible;
         match step.operation {
           // At the join one of the final boolean loads may be unreachable.
           // Account for every path into the comparison, including jumps
@@ -1142,6 +1147,13 @@ impl Analyze<&Lift<'_>> for AnalyzeReleases {
             value: RegisterValue::Copy(source),
           } => {
             let live = lift.live_at(step.end);
+            // Even a fresh, unread copy can become the last reference
+            // when a later store or closure replaces the argument.
+            let saves_argument = source < lift.f.incoming_registers()
+              && !plan.anchored.contains(source)
+              && !live.contains(destination)
+              && visible.contains(destination);
+            plan.preserve |= saves_argument;
             if refs.slots.contains(destination)
               && (live.contains(destination)
                 || destination < source && updates::reused_call_result(lift, pc, source))

@@ -2121,11 +2121,26 @@ print(collect({-1,3,1,4}))"#;
       &loop_headers::CASE,
       &loop_transfers::CASE,
     ])
-    .map(|case| (format!("{}\n{}", case.program, case.exercise), case.inspect))
+    .map(|case| {
+      (
+        format!("{}\n{}", case.program, case.exercise),
+        case.inspect,
+        None,
+      )
+    })
+    .chain(
+      readable::MODULES
+        .iter()
+        .map(|case| (case.program.to_owned(), case.inspect, Some(case.exercise))),
+    )
     .collect();
   let programs = cases
     .into_iter()
-    .chain(readable_cases.iter().map(|(code, _)| (code.as_str(), true)))
+    .chain(
+      readable_cases
+        .iter()
+        .map(|(code, ..)| (code.as_str(), true)),
+    )
     .chain(iteration_captures.iter().map(|code| (code.as_str(), true)))
     .chain(
       [
@@ -2146,14 +2161,27 @@ print(collect({-1,3,1,4}))"#;
     .chain([(shared_entry, true, true), (shared_upvalue, false, true)]);
   for (code, exact, needs_solver) in programs {
     fs::write(&source, code)?;
+    let case = readable_cases.iter().find(|(program, ..)| code == program);
+    let driver = dir.path().join("exercise.lua");
+    let exercise = case.and_then(|(_, _, exercise)| *exercise);
+    if let Some(script) = exercise {
+      fs::write(&driver, format!("dofile(arg[1])\n{script}"))?;
+    }
+    let run = |path: &Path| {
+      if exercise.is_some() {
+        checked(Command::new(lua).arg(&driver).arg(path))
+      } else {
+        execute(lua, path)
+      }
+    };
     for stripped in [false, true] {
       let mut compile = Command::new(&compiler);
       if stripped {
         compile.arg("-s");
       }
       checked(compile.arg("-o").arg(&input).arg(&source))?;
-      let expected = execute(lua, &input)
-        .with_context(|| format!("original script on Lua {release}\n{code}"))?;
+      let expected =
+        run(&input).with_context(|| format!("original script on Lua {release}\n{code}"))?;
       let mut roundtrip = command();
       roundtrip
         .args(["--roundtrip", "--lua-version", release, "--luac"])
@@ -2178,7 +2206,7 @@ print(collect({-1,3,1,4}))"#;
         }
         let bytes = checked(render.arg(&input))?;
         if opt == "-O3" {
-          if let Some((_, inspect)) = readable_cases.iter().find(|(program, _)| code == program) {
+          if let Some((_, inspect, _)) = case {
             inspect(std::str::from_utf8(&bytes)?, stripped);
           }
         }
@@ -2188,7 +2216,7 @@ print(collect({-1,3,1,4}))"#;
         }
         fs::write(&recovered, &bytes)?;
         assert_eq!(
-          execute(lua, &recovered)?,
+          run(&recovered)?,
           expected,
           "{}",
           String::from_utf8_lossy(&bytes)

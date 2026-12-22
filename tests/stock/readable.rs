@@ -7,6 +7,8 @@ mod accessors;
 mod actions;
 #[path = "readable/adjacent.rs"]
 mod adjacent;
+#[path = "readable/argument_copies.rs"]
+mod argument_copies;
 #[path = "readable/arm_slots.rs"]
 mod arm_slots;
 #[path = "readable/bindings.rs"]
@@ -31,6 +33,8 @@ mod counters;
 mod declarations;
 #[path = "readable/defaults.rs"]
 mod defaults;
+#[path = "readable/discarded_results.rs"]
+mod discarded_results;
 #[path = "readable/distinct_literals.rs"]
 mod distinct_literals;
 #[path = "readable/exits.rs"]
@@ -153,6 +157,10 @@ pub struct Case {
   pub exercise: &'static str,
   pub inspect: fn(&str, bool),
 }
+
+// These cases export functions to a separate caller. Compiling the
+// exercise into the module would add callers to its frame analysis.
+pub const MODULES: &[Case] = &[argument_copies::CASE, discarded_results::CASE];
 
 pub const CASES: &[Case] = &[
   Case {
