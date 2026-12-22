@@ -2,6 +2,8 @@
 
 `deluac` recovers Lua source from Lua 5.1 through 5.5 bytecode. Use the [Rust SDK](#rust-sdk), the [TypeScript bindings](#typescript-and-webassembly) or the [CLI](https://crates.io/crates/deluac-cli). The bundled Lua 5.1.5 compiler requires a C toolchain.
 
+The [browser playground](site/README.md) lets you edit examples, inspect their bytecode and compare Readable and Roundtrip output. All compilation and decompilation happen locally in the browser.
+
 ## Command line
 
 Install the CLI from crates.io. Add `--force` to replace an executable installed by the old `deluac` package.

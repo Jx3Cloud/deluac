@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8ff">
+  <meta name="description" content="Recover source code from Lua 5.1–5.5 bytecode. Explore real examples or decompile your own files locally in the browser with deluac.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>deluac · Lua bytecode decompiler and playground</title>
+  <link rel="icon" href="./cat.svg" type="image/svg+xml">
+  <link rel="preload" href="./inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#playground">Skip to playground</a>
+  <header class="site-header">
+    <div class="wrap navigation">
+      <a class="brand" href="#top"><img src="./cat.svg" alt="" width="40" height="38">deluac</a>
+      <a class="release" href="https://crates.io/crates/deluac/{{version}}" target="_blank" rel="noopener">v{{version}}</a>
+      <nav aria-label="Main" id="navigation">
+        <a href="#playground">Playground</a>
+        <a href="#examples">Examples</a>
+        <a href="#docs">Docs</a>
+      </nav>
+      <a class="button github" href="https://github.com/Jx3Cloud/deluac" target="_blank" rel="noopener">{{icon:github}} GitHub</a>
+      <button id="menu" class="icon-button" aria-controls="navigation" aria-label="Menu" aria-expanded="false">{{icon:menu}}</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="headline">
+      <img class="scene" src="./moonrise.png" alt="" width="510" height="230" fetchpriority="high">
+      <div class="wrap">
+        <h1 id="headline">Lua bytecode,<br><span>made readable.</span></h1>
+        <p>Recover source code from Lua&nbsp;5.1–5.5 bytecode with an open&#8209;source decompiler written in Rust.</p>
+        <div class="hero-actions">
+          <a class="button primary" href="#playground">{{icon:play}} Open playground</a>
+          <button class="button install" data-copy="install" aria-label="Copy install command" title="Copy install command">
+            <span aria-hidden="true">$</span><code id="install">cargo install deluac-cli</code>{{icon:copy}}
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap playground" id="playground" tabindex="-1" aria-labelledby="playground-title">
+      <div class="toolbar">
+        <div class="section-heading">
+          <h2 id="playground-title">Playground</h2>
+          <span class="privacy">{{icon:shield}} Runs locally in your browser</span>
+        </div>
+        <div class="inputs">
+          <label class="select sample">{{icon:box}}
+            <select id="example" aria-label="Choose an example">{{choices}}</select>
+            {{icon:chevron}}
+          </label>
+          <label class="select">
+            <select id="version" aria-label="Lua version">{{versions}}</select>
+            {{icon:chevron}}
+          </label>
+          <input type="file" id="file" hidden>
+          <button class="button" id="open" title="Open Lua bytecode or a UTF-8 .lua file">{{icon:upload}} Open file</button>
+        </div>
+      </div>
+      <noscript>Enable JavaScript and WebAssembly to run the decompiler in your browser.</noscript>
+      <div class="error" id="error" role="alert" hidden>
+        <span></span><button class="icon-button" id="dismiss" aria-label="Dismiss error">{{icon:close}}</button>
+      </div>
+      <div class="workbench" id="workbench" aria-busy="true">
+        <section class="pane" aria-labelledby="input-title">
+          <div class="pane-top">
+            <h3>{{icon:bytes}}<span id="input-title">Bytecode</span></h3>
+            <div class="switch" id="views" role="group" aria-label="Input view">
+              <button aria-pressed="true" value="hex">Hex</button>
+              <button aria-pressed="false" value="assembly">Assembly</button>
+              <button aria-pressed="false" value="source" id="edit">Edit Lua</button>
+            </div>
+            <button class="icon-button" id="download-input" title="Download bytecode" aria-label="Download bytecode" disabled>{{icon:download}}</button>
+          </div>
+          <div class="editor" id="input-code" tabindex="0" role="region" aria-label="Bytecode preview"></div>
+          <div class="editor writing" id="writing" hidden>
+            <div id="highlight" aria-hidden="true"></div>
+            <textarea id="source" aria-label="Lua input" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Write Lua here"></textarea>
+          </div>
+          <div class="pane-bottom" id="file-tools">
+            <span id="filename"></span><span id="size"></span>
+            <button class="subtle" id="paste">{{icon:paste}} Paste bytes</button>
+          </div>
+          <div class="pane-bottom" id="source-tools" hidden>
+            <label title="Omit line numbers and debug names from the compiled bytecode">
+              <input id="strip" type="checkbox"> Strip debug info
+            </label>
+            <button class="subtle" id="revert" title="Discard changes since the last compilation">Revert</button>
+            <button class="button primary" id="compile" title="Compile and decompile (Ctrl or Command + Enter)">Compile</button>
+          </div>
+        </section>
+        <section class="pane" aria-labelledby="output-title">
+          <div class="pane-top">
+            <h3 id="output-title">{{icon:code}}<span>Lua source</span></h3>
+            <div class="switch" id="modes" role="group" aria-label="Decompilation mode">
+              <button aria-pressed="true" value="3" title="Simplify the code for reading">Readable</button>
+              <button aria-pressed="false" value="0" title="Favor matching the original bytecode when recompiled">Roundtrip</button>
+            </div>
+            <button class="icon-button" id="copy-output" aria-label="Copy Lua source" title="Copy Lua source" disabled>{{icon:copy}}</button>
+            <button class="icon-button" id="download-output" title="Download Lua source" aria-label="Download Lua source" disabled>{{icon:download}}</button>
+          </div>
+          <div class="editor" id="output-code" tabindex="0" role="region" aria-label="Recovered Lua source">Loading WebAssembly…</div>
+          <div class="pane-bottom">
+            <span id="stats"></span>
+            <button class="subtle" id="settings">{{icon:sliders}} Options</button>
+            <button class="icon-button" id="expand" aria-pressed="false" title="Expand playground" aria-label="Expand playground">{{icon:expand}}</button>
+          </div>
+        </section>
+      </div>
+      <div class="hint">
+        <span id="mode-help">Readable simplifies the code. Roundtrip favors matching the original bytecode.</span>
+        <span id="input-help">Drop a .lua or .luac file here to try your own.</span>
+      </div>
+    </section>
+
+    <section class="wrap examples" id="examples" aria-labelledby="examples-title">
+      <h2 id="examples-title">Examples</h2>
+      <p>Edit an example and compare the recovered code across Lua versions.</p>
+      <div class="example-list">{{examples}}</div>
+    </section>
+
+    <section class="docs" id="docs" aria-labelledby="docs-title">
+      <div class="wrap docs-inner">
+        <div>
+          <h2 id="docs-title">Quick start</h2>
+          <p>Use the command line, embed the Rust SDK or run the same WebAssembly module as this playground.</p>
+          <a class="text-link" href="https://github.com/Jx3Cloud/deluac#readme" target="_blank" rel="noopener">Read the documentation</a>
+        </div>
+        <div class="snippets">
+          <div class="snippet-head">
+            <div id="languages" role="group" aria-label="Quick start language">
+              <button value="cli" aria-pressed="true">CLI</button>
+              <button value="rust" aria-pressed="false">Rust</button>
+              <button value="typescript" aria-pressed="false">TypeScript</button>
+            </div>
+            <button class="icon-button" id="copy-snippet" aria-label="Copy quick start code" title="Copy code">{{icon:copy}}</button>
+          </div>
+          <div id="cli" class="snippet">
+            <pre tabindex="0"><code>cargo install deluac-cli --locked
+deluac script.luac -o recovered.lua
+deluac --disassemble script.luac</code></pre>
+            <p>Install <a href="https://rustup.rs/" target="_blank" rel="noopener">Rust</a> and a C compiler first. The CLI can also <a href="https://github.com/Jx3Cloud/deluac#round-trip-samples" target="_blank" rel="noopener">verify round trips</a>.</p>
+          </div>
+          <div id="rust" class="snippet" hidden>
+            <pre tabindex="0"><code>fn recover(bytes: &amp;[u8]) -&gt; deluac::decompiler::Result&lt;Vec&lt;u8&gt;&gt; {
+  deluac::decompile(bytes)
+}</code></pre>
+            <p>Run <code>cargo add deluac</code> to use the <a href="https://docs.rs/deluac/" target="_blank" rel="noopener">Rust SDK</a>.</p>
+          </div>
+          <div id="typescript" class="snippet" hidden>
+            <pre tabindex="0"><code>import { decompile } from "deluac";
+
+const recover = (bytes: Uint8Array) =&gt;
+  decompile(bytes, { optLevel: 3 });</code></pre>
+            <p><a href="https://github.com/Jx3Cloud/deluac/tree/main/bindings/typescript" target="_blank" rel="noopener">Build the bindings</a> from source for browsers, Node or Bun.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <a class="brand" href="#top"><img src="./cat.svg" alt="" width="32" height="30">deluac</a>
+    <a href="https://github.com/Jx3Cloud/deluac/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+    <a href="./licenses.txt" target="_blank" rel="noopener">Notices</a>
+    <a href="https://crates.io/crates/deluac" target="_blank" rel="noopener">crates.io</a>
+    <a href="https://github.com/Jx3Cloud/deluac" target="_blank" rel="noopener">GitHub</a>
+  </footer>
+
+  <dialog aria-labelledby="paste-title" id="paste-dialog">
+    <form id="paste-form">
+      <div class="dialog-head">
+        <h2 id="paste-title">Paste bytecode</h2>
+        <button class="icon-button" type="button" data-close aria-label="Close">{{icon:close}}</button>
+      </div>
+      <p>Paste hexadecimal bytes or Base64 from a compiled Lua file. The playground never executes Lua.</p>
+      <textarea aria-label="Hex or Base64 bytecode" id="bytes" rows="6" placeholder="1b 4c 75 61 54 00 19 93 …" required spellcheck="false" autofocus></textarea>
+      <p id="paste-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="button" type="button" data-close>Cancel</button>
+        <button class="button primary">Decompile</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog aria-labelledby="options-title" id="options-dialog">
+    <form id="options-form">
+      <div class="dialog-head">
+        <h2 id="options-title">Decompilation options</h2>
+        <button class="icon-button" type="button" data-close aria-label="Close">{{icon:close}}</button>
+      </div>
+      <label class="field">String encoding
+        <span class="select">
+          <select id="encoding">
+            <option value="auto">Auto</option>
+            <option>UTF-8</option>
+            <option>GB18030</option>
+            <option>Big5</option>
+            <option>Shift_JIS</option>
+            <option>Windows-1252</option>
+          </select>
+          {{icon:chevron}}
+        </span>
+      </label>
+      <label class="field">Indentation
+        <span class="select">
+          <select id="indent">
+            <option value="2">2 spaces</option>
+            <option value="4">4 spaces</option>
+          </select>
+          {{icon:chevron}}
+        </span>
+      </label>
+      <label class="field">Ignore debug information <input id="no-debug" type="checkbox"></label>
+      <label for="header">Lua declarations</label>
+      <p>In Readable mode, supply a header to suggest names for this input. <a href="https://github.com/Jx3Cloud/deluac#name-values-with-api-declarations" target="_blank" rel="noopener">Header syntax</a></p>
+      <textarea id="header" rows="4" maxlength="32768" placeholder="---@return number x&#10;---@return number y&#10;function pointer.position() end" spellcheck="false"></textarea>
+      <div class="dialog-actions">
+        <button class="subtle" id="reset" type="button">Reset</button>
+        <button class="button" type="button" data-close>Cancel</button>
+        <button class="button primary">Apply</button>
+      </div>
+    </form>
+  </dialog>
+  <div role="status" id="status" aria-live="polite"></div>
+  <div id="drop" hidden>{{icon:upload}} Drop a .lua or .luac file</div>
+</body>
+</html>

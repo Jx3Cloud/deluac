@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
+    "types": ["bun"]
+  },
+  "files": ["build.ts", "preview.ts", "site.test.ts", "browser.test.ts"]
+}

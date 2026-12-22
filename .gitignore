@@ -2,4 +2,6 @@
 /bindings/typescript/dist/
 /bindings/typescript/node_modules/
 /bindings/typescript/*.tgz
+/site/dist/
+/site/node_modules/
 /tests/corpus/private/
